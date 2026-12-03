@@ -650,9 +650,10 @@ pub(crate) fn render_sessions(f: &mut Frame, app: &App, area: Rect) {
             item_to_proj.push(Some(i));
             // EVERY ROW OWNS THE LINE UNDER IT, which carries its state cluster
             // ([`project_row_detail`]). `List` has no item spacing, so this second line is its own
-            // `ListItem`, and it maps to `None` — not selectable, not clickable, and `j`/`k` never
-            // land on it. Uniform rather than between-rows-only, which is what makes every
-            // selection the same height and doubles as the gap before the next section header.
+            // `ListItem` — but it is the SAME ROW, so it maps to the same project below and a click
+            // on it selects that session. Uniform rather than between-rows-only, which is what
+            // makes every selection the same height and doubles as the gap before the next section
+            // header.
             let mut spacer = ListItem::new(project_row_detail(
                 v,
                 content_w + ROW_GUTTER_W,
@@ -671,7 +672,13 @@ pub(crate) fn render_sessions(f: &mut Frame, app: &App, area: Rect) {
                 spacer = spacer.style(style);
             }
             items.push(spacer);
-            item_to_proj.push(None);
+            // THE CLICK SURFACE IS THE BAND. A session is two content lines that read as one row,
+            // so the pointer has to agree with the eye: the state line was `None` and a click on
+            // the half of the row that carries its state, cadence and age selected nothing, which
+            // reads as a dead list rather than as a line that is not a row (user: *"i can click on
+            // the row to switch to it instead of the title of the session"*). The blank below stays
+            // unmapped — it is the gap BETWEEN two sessions and belongs to neither.
+            item_to_proj.push(Some(i));
             // AND A BLANK BETWEEN SESSIONS. The state line is the row's own second line, not air,
             // so without this the next row's name sits directly under the previous row's state and
             // the list reads as one block of text (user: *"space between rows too. It is too cramp
@@ -732,10 +739,10 @@ pub(crate) fn render_sessions(f: &mut Frame, app: &App, area: Rect) {
     // (user: *"i think the UI is not clickable on the left panel. i want click to just select it"*).
     // `ls.offset()` is the first VISIBLE item after the render decided its scroll, so visible row `k`
     // shows item `offset + k` at screen row `area.y + 1 + k` — one item per row, offset by 1 for the
-    // top border (the pane has horizontal padding only, no top padding). Header/blank items map to
-    // nothing, so a click on a section header selects nothing — and neither does one on a row
-    // spacer or on the centering pad, which are `None` for the same reason. `inner_h` (hoisted
-    // above, where the pad is measured against it) drops 2 for the borders.
+    // top border (the pane has horizontal padding only, no top padding). A session maps TWO rows,
+    // its name and its state, because both are the same row to the eye; a header and the blank
+    // between sessions map to nothing, so a click there selects nothing. `inner_h` (hoisted above)
+    // drops 2 for the borders.
     let offset = ls.offset();
     let mut hits: Vec<(u16, usize)> = Vec::with_capacity(inner_h);
     for k in 0..inner_h {

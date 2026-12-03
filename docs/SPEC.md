@@ -1088,7 +1088,8 @@ The dashboard MUST make the work and the automation easy to read.
 
 The keyboard and the pointer are equal surfaces for each visible action:
 
-- a click on a session row selects that row;
+- a click on a session row selects that row. A session has two lines of content. A click on either
+  line selects the session. The blank line between two sessions belongs to neither;
 - a click on the title of the preview takes the same route as the keyboard, and MUST NOT make a second
   terminal;
 - a row of the create form takes focus from a click, but focus MUST NOT change a value and MUST NOT move
