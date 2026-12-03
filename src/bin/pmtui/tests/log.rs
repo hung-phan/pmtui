@@ -245,6 +245,30 @@ fn a_left_click_on_the_sessions_pane_selects_that_row() {
         app.selected, before,
         "a click outside the list must not move the selection"
     );
+
+    // AND A ROW'S STATE LINE IS THE SAME ROW. The line under the name carries that session's state,
+    // cadence, engine and age — half of what a human reads before clicking — and it selected
+    // nothing (user: *"i can click on the row to switch to it instead of the title of the
+    // session"*). Taken as the SECOND of a session's two hits, so this fails if the pair stops
+    // being name-then-state.
+    app.selected = 0;
+    t.draw(|f| render(f, &app)).expect("render");
+    let (state_y, target) = app
+        .row_hits
+        .borrow()
+        .chunks(2)
+        .find(|pair| pair[0].1 != 0)
+        .map(|pair| pair[1])
+        .expect("a session other than the selected one drew both of its rows");
+    handle_event(
+        &mut app,
+        mouse(MouseEventKind::Down(MouseButton::Left), sx, state_y),
+        &mut handled,
+    );
+    assert_eq!(
+        app.selected, target,
+        "a click on a row's state line selects that session"
+    );
 }
 
 #[test]

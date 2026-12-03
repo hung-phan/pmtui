@@ -925,12 +925,43 @@ fn click_hits_follow_rows_across_all_group_headers() {
     terminal.draw(|f| render(f, &app)).expect("render");
     let screen = screen_rows(&terminal);
     let hits = app.row_hits.borrow();
-    assert_eq!(hits.len(), app.projects.len(), "{hits:?}");
-    for (y, project_index) in hits.iter().copied() {
-        let row = &screen[usize::from(y)].0;
+    // TWO SCREEN ROWS PER SESSION — its name and the state line under it — because both are the
+    // same row to the eye and a click on either selects that session. Adjacent, and the first of
+    // the pair is the one that carries the id.
+    assert_eq!(hits.len(), app.projects.len() * 2, "{hits:?}");
+    // SCREEN order, not project order: the sections decide where a row is drawn.
+    let mut seen: Vec<usize> = hits.chunks(2).map(|pair| pair[0].1).collect();
+    seen.sort_unstable();
+    assert_eq!(
+        seen,
+        (0..app.projects.len()).collect::<Vec<_>>(),
+        "every session is clickable exactly once: {hits:?}"
+    );
+    for pair in hits.chunks(2) {
+        let [(name_y, project_index), (state_y, state_pi)] = pair else {
+            panic!("a session has no name/state pair: {pair:?}");
+        };
+        let project_index = *project_index;
+        assert_eq!(
+            *state_pi, project_index,
+            "a session's two rows must map to the same project: {hits:?}"
+        );
+        assert_eq!(
+            *state_y,
+            name_y + 1,
+            "a session's two clickable rows must be adjacent: {hits:?}"
+        );
+        let row = &screen[usize::from(*name_y)].0;
         assert!(
             row.contains(&app.projects[project_index].id),
-            "row {y} maps to project {project_index}, but rendered {row:?}"
+            "row {name_y} maps to project {project_index}, but rendered {row:?}"
+        );
+        // And the state line is the one a click used to fall through: it carries the state word,
+        // never the name.
+        let state = &screen[usize::from(*state_y)].0;
+        assert!(
+            !state.contains(&app.projects[project_index].id),
+            "row {state_y} is the state line, but rendered the name: {state:?}"
         );
     }
     for (y, (row, _)) in screen.iter().enumerate() {

@@ -270,7 +270,10 @@ server and daemon when the test ends.
   a Standard row promises a wake nothing will send.
   THE SELECTED ROW'S BAND COVERS BOTH CONTENT LINES AND NOT THE BLANK. A band over one line of a
   spaced list reads as a stripe with air on both sides; one that carried into the gap would touch
-  the next session.
+  the next session. AND THE CLICK SURFACE IS THAT SAME BAND: both lines map to the session in
+  `row_hits`, the blank to nothing. The state line was unmapped at first, so a click on the half of
+  the row carrying the state, cadence and age selected nothing — which reads as a list that is not
+  clickable rather than as a line that is not a row.
   CONSEQUENCE, accepted rather than fixed: in the stacked tier four sessions no longer fit at 24
   rows and the list scrolls. What still holds is the rule the product is shaped around — an
   attention row and the selection are never scrolled out of sight.
