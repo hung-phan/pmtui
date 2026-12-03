@@ -308,6 +308,23 @@ fn send_keys_against_real_tmux_reaches_the_pane() {
     );
 }
 
+/// Every Codex stub that needs a RETRY prints this before its first `read`, and its test waits for
+/// it before sending anything.
+///
+/// THE STUBS USED TO SHOW NOTHING UNTIL THEY HAD CONSUMED AN ENTER, which is a race the driver
+/// cannot win: it pastes, presses Enter, waits 100–200ms and reads the composer back — and a stub
+/// whose `sh` has not drawn yet looks exactly like a composer that submitted. `send_keys` then
+/// returned after one Enter, the stub blocked on its second `read` for good, and the received file
+/// stayed empty. MEASURED on GitHub's hosted runner: about two runs in three failed, in a shifting
+/// subset of these four, while the same tests passed 3/3 locally — same `ubuntu-26.04` image and
+/// the same tmux 3.6a on both the passing and failing runs, so this is stub STARTUP latency and
+/// never a version difference. Only a test that needs the retry can lose the race, which is why
+/// the two `..._submitted_once` fixtures never failed.
+///
+/// The line is deliberately NOT a `›` row: the pre-send gate asks whether any unsent text is
+/// showing, and on a stub's unstyled capture a `›` line answers yes.
+const CODEX_STUB_READY: &str = "codex stub ready";
+
 /// Codex collapses large pastes into a `[Pasted Content N chars]` composer item.
 /// Its first Enter expands/accepts that item; a second Enter submits it. Model that
 /// state machine in a real tmux pane so `send_keys` cannot report success after only
@@ -327,7 +344,8 @@ fn codex_style_collapsed_paste_is_submitted() {
     let codex = dir.path().join("codex");
     std::fs::copy("/bin/sh", &codex).expect("copy shell as codex fixture");
     let command = format!(
-        "IFS= read -r first; \
+        "echo '{CODEX_STUB_READY}'; \
+         IFS= read -r first; \
          printf '\\n› [Pasted Content 1024 chars]\\n'; \
          IFS= read -r ignored; \
          printf '\\n› Ask Codex to do anything\\n'; \
@@ -346,10 +364,11 @@ fn codex_style_collapsed_paste_is_submitted() {
         std::process::id(),
         "x".repeat(1000)
     );
-    let sent = launched
+    let ready = launched
         .as_ref()
         .ok()
-        .map(|_| driver.send_keys(&session, &payload));
+        .map(|_| wait_for_pane_text(&driver, &session, CODEX_STUB_READY));
+    let sent = (ready == Some(true)).then(|| driver.send_keys(&session, &payload));
     let placeholder_seen = sent
         .as_ref()
         .is_some_and(|result| result.is_ok())
@@ -359,6 +378,11 @@ fn codex_style_collapsed_paste_is_submitted() {
     let _ = driver.terminate(&session);
 
     launched.expect("launch collapsed-paste fixture");
+    assert_eq!(
+        ready,
+        Some(true),
+        "the codex stub must draw before anything is sent"
+    );
     assert!(payload.len() > 800 && !payload.contains('\n'));
     sent.expect("collapsed-paste send should run")
         .expect("send_keys should succeed");
@@ -393,7 +417,8 @@ fn codex_visible_draft_is_retried_until_submitted() {
     let codex = dir.path().join("codex");
     std::fs::copy("/bin/sh", &codex).expect("copy shell as codex fixture");
     let command = format!(
-        "IFS= read -r first; \
+        "echo '{CODEX_STUB_READY}'; \
+         IFS= read -r first; \
          printf '\n› [Pasted Content 2400 chars]\n'; \
          IFS= read -r ignored_one; \
          printf '\n› [Pasted Content 2400 chars]\n'; \
@@ -414,10 +439,11 @@ fn codex_visible_draft_is_retried_until_submitted() {
         std::process::id(),
         "x".repeat(2400)
     );
-    let sent = launched
+    let ready = launched
         .as_ref()
         .ok()
-        .map(|_| driver.send_keys(&session, &payload));
+        .map(|_| wait_for_pane_text(&driver, &session, CODEX_STUB_READY));
+    let sent = (ready == Some(true)).then(|| driver.send_keys(&session, &payload));
     let output = wait_for_file_contents(
         &received,
         "AM_VISIBLE_DRAFT_SUBMIT_",
@@ -427,6 +453,11 @@ fn codex_visible_draft_is_retried_until_submitted() {
     let _ = driver.terminate(&session);
 
     launched.expect("launch visible-draft fixture");
+    assert_eq!(
+        ready,
+        Some(true),
+        "the codex stub must draw before anything is sent"
+    );
     assert!(payload.len() > 2_000 && !payload.contains('\n'));
     sent.expect("visible-draft send should run")
         .expect("send_keys should keep submitting while the Codex draft remains visible");
@@ -450,7 +481,7 @@ fn codex_visible_literal_message_is_retried_until_submitted() {
     let codex = dir.path().join("codex");
     std::fs::copy("/bin/sh", &codex).expect("copy shell as codex fixture");
     let command = format!(
-        "IFS= read -r first; printf '\n› %s\n' \"$first\"; IFS= read -r ignored; printf '\n› Ask Codex to do anything\n'; printf '%s\n' \"$first\" > {}; sleep 5",
+        "echo '{CODEX_STUB_READY}'; IFS= read -r first; printf '\n› %s\n' \"$first\"; IFS= read -r ignored; printf '\n› Ask Codex to do anything\n'; printf '%s\n' \"$first\" > {}; sleep 5",
         received.display()
     );
     driver
@@ -461,6 +492,10 @@ fn codex_visible_literal_message_is_retried_until_submitted() {
             &agent_manager::tmux::ManagedEnv::default(),
         )
         .expect("launch literal fixture");
+    assert!(
+        wait_for_pane_text(&driver, &session, CODEX_STUB_READY),
+        "the codex stub must draw before anything is sent"
+    );
     let payload = "AM_LITERAL_MESSAGE_SUBMIT_OK";
     driver
         .send_keys(&session, payload)
@@ -539,7 +574,8 @@ fn codex_wrapped_literal_message_is_retried_until_submitted() {
     // Draw the swallowed draft as Codex does: 60 columns on the `›` row, the rest indented below,
     // then the blank row and footer. Only the second Enter submits.
     let command = format!(
-        "IFS= read -r first; rest=$(printf '%s' \"$first\" | cut -c61-); \
+        "echo '{CODEX_STUB_READY}'; \
+         IFS= read -r first; rest=$(printf '%s' \"$first\" | cut -c61-); \
          printf '\\n› %.60s\\n  %s\\n\\n  footer\\n' \"$first\" \"$rest\"; \
          IFS= read -r ignored; \
          printf '\\n\\033[1m›\\033[0m \\033[2mAsk Codex to do anything\\033[0m\\n'; \
@@ -554,6 +590,10 @@ fn codex_wrapped_literal_message_is_retried_until_submitted() {
             &agent_manager::tmux::ManagedEnv::default(),
         )
         .expect("launch wrapped-literal fixture");
+    assert!(
+        wait_for_pane_text(&driver, &session, CODEX_STUB_READY),
+        "the codex stub must draw before anything is sent"
+    );
     let payload = format!(
         "AM_WRAPPED_LITERAL_{} please review the recent commits and summarize the three riskiest changes END",
         std::process::id()
