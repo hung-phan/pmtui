@@ -1,0 +1,427 @@
+//! `pmtui session` — one lifecycle action on one session, from the command line.
+//!
+//! Called over ssh by a dashboard on another machine: those actions write files on the host that
+//! owns the session, and one pmtui owns a registry. Needs no dashboard running, and brokers
+//! nothing — no verb here creates a row, which only a dashboard may do.
+//!
+//! THE VERSION-SKEW CONTRACT: every `--json` document carries `"command": "session"`, on EVERY
+//! exit including a usage error. An older pmtui answers with its dashboard parser (exit 2,
+//! `unknown argument "session"`) and cannot produce that field. A new build's own usage error is
+//! also exit 2, so the code alone cannot tell them apart — and matching on error WORDING is the
+//! mistake `install.sh --check` already paid for. See `docs/decisions.md`.
+
+use std::path::{Path, PathBuf};
+
+use agent_manager::registry::Registry;
+use agent_manager::state::Tier;
+use serde::Serialize;
+
+use crate::session_ops::{self, Done, Refusal};
+
+/// The one verb this invocation performs.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub(crate) enum Verb {
+    Pause,
+    Resume,
+    Rename(String),
+    SetTier(Tier),
+    SetCadence(u64),
+    /// Close the session for good. DESTRUCTIVE, so it needs `--yes`.
+    Remove,
+    /// Type one message into the session's pane, as the human's `s` does.
+    Message(String),
+}
+
+impl Verb {
+    /// The verb's name on the wire, for the result document.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::Rename(_) => "rename",
+            Self::SetTier(_) => "tier",
+            Self::SetCadence(_) => "cadence",
+            Self::Remove => "remove",
+            Self::Message(_) => "message",
+        }
+    }
+
+    /// What the outcome line says happened, in `session_ops`' vocabulary.
+    fn past_tense(&self) -> String {
+        match self {
+            Self::Pause => "paused".into(),
+            Self::Resume => "resumed".into(),
+            Self::Rename(n) if n.is_empty() => "unnamed".into(),
+            Self::Rename(n) => format!("named {n:?}"),
+            Self::SetTier(t) => format!("on {}", tier_word(*t)),
+            Self::SetCadence(s) => format!("on a {s}s cadence"),
+            Self::Remove => "removed".into(),
+            Self::Message(_) => "sent".into(),
+        }
+    }
+}
+
+fn tier_word(t: Tier) -> &'static str {
+    match t {
+        Tier::Autopilot => "autopilot",
+        Tier::Standard => "standard",
+    }
+}
+
+/// What the command was asked to do.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Args {
+    pub(crate) id: String,
+    pub(crate) verb: Verb,
+    pub(crate) registry: Option<PathBuf>,
+    /// Needed because an ssh invocation has no `$TMUX`, which is how `message` finds its socket.
+    pub(crate) socket: String,
+    pub(crate) json: bool,
+}
+
+/// The families the exit code is derived from.
+#[derive(Debug)]
+pub(crate) enum State {
+    /// The files say what was asked. Includes the already-there case.
+    Done(Done),
+    /// Ask again under the SAME arguments.
+    Busy,
+    /// Retrying cannot help.
+    Failed,
+}
+
+/// One result document.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub(crate) struct Output {
+    /// ALWAYS `"session"` — the skew discriminator; see the module doc.
+    pub(crate) command: &'static str,
+    pub(crate) verb: &'static str,
+    pub(crate) id: String,
+    pub(crate) state: &'static str,
+    pub(crate) changed: bool,
+    pub(crate) detail: String,
+}
+
+/// A usage error keeps this surface's shape, so the discriminator survives it.
+pub(crate) fn usage(verb: &'static str, message: String) -> Output {
+    Output {
+        command: "session",
+        verb,
+        id: String::new(),
+        state: "usage_error",
+        changed: false,
+        detail: message,
+    }
+}
+
+/// The contract an agent and a dashboard both branch on.
+pub(crate) fn exit_code(out: &Output) -> i32 {
+    match out.state {
+        "done" => 0,
+        "busy" => 3,
+        "usage_error" => 2,
+        _ => 1,
+    }
+}
+
+/// Printed on EVERY exit, so a caller that asked for JSON never parses an empty string.
+pub(crate) fn render(out: &Output, json: bool) -> String {
+    if !json {
+        return out.detail.clone();
+    }
+    match serde_json::to_string_pretty(out) {
+        Ok(text) => text,
+        // `Output` is owned strings and bools, so this arm cannot be taken. It still answers with
+        // the discriminator, because a caller that asked for JSON parses stdout.
+        Err(e) => format!("{{\"command\": \"session\", \"detail\": \"{e}\"}}"),
+    }
+}
+
+/// Hand-rolled like the other two surfaces. A repeated or conflicting verb is a usage error,
+/// never last-one-wins.
+pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
+    let mut id: Option<String> = None;
+    let mut registry: Option<PathBuf> = None;
+    let mut socket = agent_manager::remote::DEFAULT_SOCKET.to_string();
+    let mut yes = false;
+    let mut verb: Option<Verb> = None;
+    let json = argv.iter().any(|a| a == "--json");
+    let mut i = 0;
+
+    let bad = |m: String| Err(usage("session", m));
+
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        let value = |what: &str| -> Result<String, Output> {
+            match argv.get(i + 1) {
+                None => Err(usage("session", format!("{arg} needs {what}"))),
+                // A flag-shaped value is a MISSING value: `--rename --json` once stored the
+                // literal name `"--json"`. An empty name stays expressible, so nothing is lost.
+                Some(v) if v.starts_with("--") => Err(usage(
+                    "session",
+                    format!("{arg} needs {what}, but was followed by {v:?}"),
+                )),
+                Some(v) => Ok(v.clone()),
+            }
+        };
+        let set = |v: Verb, verb: &mut Option<Verb>| -> Result<(), Output> {
+            if verb.is_some() {
+                return Err(usage(
+                    "session",
+                    "give exactly one of --pause/--resume/--rename/--tier/--cadence/--remove/--message"
+                        .into(),
+                ));
+            }
+            *verb = Some(v);
+            Ok(())
+        };
+        match arg {
+            "-h" | "--help" => return Ok(None),
+            "--json" => i += 1,
+            "--id" => {
+                if id.is_some() {
+                    return bad("--id given twice".into());
+                }
+                id = Some(value("a session id")?);
+                i += 2;
+            }
+            "--registry" => {
+                registry = Some(PathBuf::from(value("a path")?));
+                i += 2;
+            }
+            "--socket" => {
+                socket = value("a tmux socket name")?;
+                i += 2;
+            }
+            // Over ssh there is nobody to ask, so a destructive verb is confirmed in the
+            // arguments or it does not run.
+            "--yes" => {
+                yes = true;
+                i += 1;
+            }
+            "--pause" => {
+                set(Verb::Pause, &mut verb)?;
+                i += 1;
+            }
+            "--resume" => {
+                set(Verb::Resume, &mut verb)?;
+                i += 1;
+            }
+            "--rename" => {
+                let n = value("a name")?;
+                set(Verb::Rename(n), &mut verb)?;
+                i += 2;
+            }
+            "--tier" => {
+                let raw = value("standard or autopilot")?;
+                let t = match raw.as_str() {
+                    "autopilot" => Tier::Autopilot,
+                    "standard" => Tier::Standard,
+                    other => {
+                        return bad(format!("--tier takes standard or autopilot, not {other:?}"));
+                    }
+                };
+                set(Verb::SetTier(t), &mut verb)?;
+                i += 2;
+            }
+            "--message" => {
+                let text = value("the message text")?;
+                set(Verb::Message(text), &mut verb)?;
+                i += 2;
+            }
+            "--remove" => {
+                set(Verb::Remove, &mut verb)?;
+                i += 1;
+            }
+            "--cadence" => {
+                let raw = value("seconds, or a duration like 30m")?;
+                let secs = crate::edit::parse_cadence(&raw).map_err(|e| usage("session", e))?;
+                set(Verb::SetCadence(secs), &mut verb)?;
+                i += 2;
+            }
+            other => return bad(format!("unknown argument {other:?}")),
+        }
+    }
+
+    let Some(verb) = verb else {
+        return bad(
+            "give one of --pause/--resume/--rename/--tier/--cadence/--remove/--message".into(),
+        );
+    };
+    let Some(id) = id else {
+        return bad("--id names the session to act on".into());
+    };
+    if verb == Verb::Remove && !yes {
+        return bad(format!(
+            "--remove closes {id} for good and deletes its state \u{2014} pass --yes to confirm"
+        ));
+    }
+    Ok(Some(Args {
+        id,
+        verb,
+        registry,
+        socket,
+        json,
+    }))
+}
+
+/// Injected so every arm is testable.
+pub(crate) struct SessionDeps<'a> {
+    /// Resolve an environment variable.
+    pub(crate) env: &'a dyn Fn(&str) -> Option<String>,
+    /// The registry used when neither `--registry` nor the environment names one.
+    pub(crate) default_registry: &'a dyn Fn() -> PathBuf,
+    /// The tmux the two pane-touching verbs talk to, built from `--socket`. Injected for the
+    /// reason `TmuxDriver::tmux` is a field: `--remove` and `--message` are otherwise only
+    /// reachable with a real tmux server.
+    pub(crate) driver: &'a dyn Fn(&str) -> Box<dyn agent_manager::tmux::Driver>,
+}
+
+/// The real tmux, for every caller that is not a test.
+pub(crate) fn real_driver(socket: &str) -> Box<dyn agent_manager::tmux::Driver> {
+    Box::new(agent_manager::tmux::TmuxDriver::with_socket(socket))
+}
+
+/// `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default — `message`'s precedence,
+/// so a session under another dashboard is not resolved in the wrong fleet.
+fn registry_path(args: &Args, deps: &SessionDeps<'_>) -> PathBuf {
+    if let Some(p) = &args.registry {
+        return p.clone();
+    }
+    if let Some(p) = (deps.env)("PMTUI_REGISTRY").map(PathBuf::from)
+        && p.is_absolute()
+    {
+        return p;
+    }
+    (deps.default_registry)()
+}
+
+/// Perform the verb.
+pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
+    let reg_path = registry_path(args, deps);
+    let verb_name = args.verb.name();
+
+    // The per-session files live under the row's root.
+    let root = match Registry::load(&reg_path) {
+        Ok(reg) => reg
+            .projects
+            .iter()
+            .find(|p| p.id == args.id)
+            .map(|p| p.root.clone()),
+        Err(e) => {
+            return out(
+                args,
+                verb_name,
+                State::Failed,
+                format!("could not read {}: {e:#}", reg_path.display()),
+            );
+        }
+    };
+
+    let result = match (&args.verb, root.as_deref()) {
+        (Verb::Pause, _) => session_ops::set_enabled(&reg_path, &args.id, false),
+        (Verb::Resume, _) => session_ops::set_enabled(&reg_path, &args.id, true),
+        (Verb::Rename(n), _) => session_ops::rename(&reg_path, &args.id, n),
+        (_, None) => Err(Refusal::Terminal(format!(
+            "{} is gone from the list",
+            args.id
+        ))),
+        (Verb::SetTier(t), Some(root)) => session_ops::set_tier(root, &args.id, *t),
+        (Verb::SetCadence(s), Some(root)) => {
+            session_ops::set_cadence(root, &reg_path, &args.id, *s)
+        }
+        (Verb::Message(text), Some(root)) => {
+            let _ = root;
+            let driver = (deps.driver)(&args.socket);
+            session_ops::send_message(&reg_path, &args.id, text, driver.as_ref())
+        }
+        (Verb::Remove, Some(root)) => {
+            // Derived the way the dashboard derives it, so the CLI cannot end another terminal.
+            let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
+            let driver = (deps.driver)(&args.socket);
+            session_ops::remove(&reg_path, &args.id, &session, driver.as_ref()).map(|done| {
+                if done.state_kept {
+                    Done::AlreadyThere
+                } else {
+                    Done::Changed
+                }
+            })
+        }
+    };
+
+    match result {
+        Ok(done) => {
+            let detail = session_ops::describe(&args.id, &args.verb.past_tense(), &done);
+            out(args, verb_name, State::Done(done), detail)
+        }
+        Err(r) if r.is_retryable() => out(args, verb_name, State::Busy, r.message().to_string()),
+        Err(r) => out(args, verb_name, State::Failed, r.message().to_string()),
+    }
+}
+
+fn out(args: &Args, verb: &'static str, state: State, detail: String) -> Output {
+    let (state, changed) = match state {
+        State::Done(Done::Changed) => ("done", true),
+        State::Done(Done::AlreadyThere) => ("done", false),
+        State::Busy => ("busy", false),
+        State::Failed => ("failed", false),
+    };
+    Output {
+        command: "session",
+        verb,
+        id: args.id.clone(),
+        state,
+        changed,
+        detail,
+    }
+}
+
+/// `pmtui session --help`.
+pub(crate) fn help() -> String {
+    "\
+pmtui session — one lifecycle action on one session, performed by the host that owns it
+
+Usage: pmtui session --id <session-id> <one verb> [--json] [--registry <path>]
+
+Verbs (exactly one):
+  --pause                 stop driving it (the registry switch pmd reads)
+  --resume                start driving it again
+  --rename <name>         set the row's label; an empty name clears it
+  --tier standard|autopilot   the autonomy dial, in the session's own config.json
+  --cadence <secs|30m>    the human heartbeat, in the session's own control.json
+  --message <text>        type it into the session's pane, through the same gate as `s`
+  --remove --yes          close it for good: end its terminal, answer its parent, delete its
+                          own state and drop its row. --yes is required.
+
+  --id <session-id>       who to act on, as shown by `pmtui message --list`
+  --registry <path>       registry JSON (default: PMTUI_REGISTRY, else ~/.config/pmd/registry.json)
+  --socket <name>         tmux socket the terminal lives on (default: pmd)
+  --json                  print one JSON document instead of one line
+
+Exit codes: 0 done (including already-in-that-state) · 3 ask again under the same arguments
+            1 will not work by retrying · 2 usage error
+
+The JSON document always carries \"command\": \"session\". A pmtui too old for this surface
+cannot print that field, so a caller can tell \"this host needs an update\" from \"bad
+arguments\" even though both exit 2.
+"
+    .to_string()
+}
+
+/// Matching every other surface.
+pub(crate) fn default_registry() -> PathBuf {
+    registry_under(std::env::var_os("HOME").as_deref())
+}
+
+/// Split from [`default_registry`] so the no-`HOME` answer is testable: `$HOME` is process-global,
+/// so a test cannot unset it without racing every other test in the binary.
+fn registry_under(home: Option<&std::ffi::OsStr>) -> PathBuf {
+    match home {
+        Some(h) => Path::new(h).join(".config/pmd/registry.json"),
+        None => PathBuf::from("registry.json"),
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/session_cli.rs"]
+mod tests;

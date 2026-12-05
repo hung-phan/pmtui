@@ -19,33 +19,18 @@ pub(crate) fn preview_stop_block(
 ) -> Vec<Line<'static>> {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let inner_w = inner.width;
-    // Color-coded by effective risk (Hard red, Medium yellow, Low default). Each
-    // stop shows the agent's actual question + options, not just its kind — the
-    // whole point of surfacing a decision. Three caps keep that free text from
-    // stealing the transcript's rows, since this block's height is reserved out of
-    // the log's: at most PREVIEW_MAX_STOPS stops, at most PREVIEW_MAX_STOP_LINES
-    // rows each, and at most HALF the pane for the block as a whole. Anything
-    // dropped by any of the three is counted in the section's `+N more` marker.
-    // NOTHING TO SHOW ON A ROW NOTHING DRIVES. User: *"when autopilot is off, the answer panel still
-    // shows. This isn't correct, since user will drive, we don't need to do anything here"*. Right, and
-    // it was worse than clutter: `a`'s gate is `answer_reaches_the_agent`, so on an undriven row the
-    // panel offered lettered options to a key that refuses — and nothing reads `answers.json` for that
-    // row, so an answer would strand. The human drives such a session in the chat, where the agent's
-    // question is already on screen.
-    //
-    // The daemon's OWN predicate, so this cannot disagree with the key: `pmd_drives_row` is true for
-    // native `Auto` and interactive rows (which pmd drives at every tier), so this only ever hides the
-    // block on a Standard agent-loop row — exactly the one where `a` says "autopilot off — press m".
+    // NOTHING TO SHOW ON A ROW NOTHING DRIVES: `s`'s gate is `answer_reaches_the_agent`, so on an
+    // undriven row this panel offered options to a key that refuses, and nothing reads `answers.json`
+    // for that row — an answer would strand. The daemon's OWN predicate, so the panel cannot disagree
+    // with the key. Two caps keep the free text from stealing the transcript's rows, since this
+    // block's height is reserved out of the log's: at most PREVIEW_MAX_STOPS, and at most HALF the pane.
     let driven = agent_manager::daemon::pmd_drives_row(v.mode, v.tier);
     let mut stops: Vec<Line> = Vec::new();
     if !v.stops.is_empty() && driven {
         let text_w = usize::from(inner_w).saturating_sub(2);
-        // Half the pane, minus the section rule and a possible `+N more` row; at
-        // least one row so a single stop's header always survives a tiny pane. A
-        // stop squeezed by this budget degrades down a deliberate ladder — its rows
-        // are ordered header, question, options, and only whole leading rows are
-        // kept — so the worst case is the bare header line the preview showed before
-        // this feature, never a garbled half-row.
+        // Half the pane, minus the section rule and a possible `+N more` row; at least one row so a
+        // single stop's header always survives a tiny pane. A squeezed stop degrades down the ladder in
+        // `stop_preview_lines` (header, question, options — whole leading rows only), never a half-row.
         let row_budget = usize::from(inner.height / 2).saturating_sub(2).max(1);
         let mut shown = 0usize;
         let mut rows: Vec<Line> = Vec::new();
@@ -74,16 +59,9 @@ pub(crate) fn preview_stop_block(
             shown += 1;
         }
         let hidden = v.stops.len().saturating_sub(shown);
-        // The rule over the block a human must act on carries the row's severity. It was
-        // `fg(Cyan)` — the same accent as the `Log` rule above a transcript nobody has to
-        // answer — which is how "the one thing to act on" ended up the quietest region on
-        // the screen, below the log, behind a dim line.
-        // The rule NAMES THE KEY, because this block is a summary on purpose — its height is
-        // reserved out of the log's, so it is capped at half the pane and its question and
-        // options are truncated with `…`. That is the right trade for a glance, but a human
-        // staring at a clipped decision had no signal that anything would show them the rest;
-        // the user's report was *"it is not interactable or for me to be able to see the whole
-        // set of commands"*, and half of that is this block not pointing at `a`.
+        // The rule over the block a human must act on carries the ROW'S SEVERITY (it was the same quiet
+        // accent as the `Log` rule) and NAMES THE KEY: the block is capped at half the pane with its
+        // question and options truncated, so a human at a clipped decision needs the way to the rest.
         stops.push(section_line_styled(
             // Names what the key DOES, not `a answers` (which read as "a-answers", a noun). User:
             // *"It is confusing … update the message like Stops for answers"*.

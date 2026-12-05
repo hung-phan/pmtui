@@ -1,19 +1,11 @@
 //! "Is this program here?" — asked once, for the whole tool.
 //!
-//! There were THREE of these, and two of them answered the same question differently. The supervisor's
-//! copy returned "yes" when `PATH` could not be read at all, on purpose: *I could not tell* must not
-//! become *switch the feature off*. The tmux driver's copy returned "no" in the same situation, and it
-//! gates a launch — so a `pmd` started from a systemd or launchd unit with no `PATH` in its environment
-//! got both answers inside one process: the launch pre-check reported the agent was not installed while
-//! the decider kept consulting as though it were. The doctor's copy made three, and `executable_file`
-//! was duplicated word for word between two of them.
+//! The unreadable-`PATH` case is a VALUE here ([`Found::PathUnknown`]) rather than a convention
+//! each caller re-chooses in silence. A plain `bool` is what let three copies drift: under a `pmd`
+//! with no `PATH` in its environment, the launch pre-check reported the agent was not installed
+//! while the decider kept consulting as though it were.
 //!
-//! So the unreadable-`PATH` case is a VALUE here, not a convention each caller re-chooses in silence.
-//! Returning a plain `bool` is what let the two drift; [`Found::PathUnknown`] makes every caller say
-//! out loud what it does with "I could not tell".
-//!
-//! Hand-rolled rather than shelling out to `which`/`command -v`: the daemon asks this inside its 500ms
-//! sweep, and spawning a subprocess to find out whether we can spawn a subprocess is the wrong trade.
+//! Hand-rolled rather than shelling out to `which`: the daemon asks this inside its 500ms sweep.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -31,9 +23,9 @@ pub enum Found {
 }
 
 impl Found {
-    /// Read "I could not tell" as `yes`. The FAIL-OPEN reading, for a caller whose alternative is to
-    /// disable itself: refusing to launch an agent, or switching off a consult, because this process's
-    /// environment is missing `PATH` is worse than trying and reporting the real error.
+    /// Read "I could not tell" as `yes` — FAIL-OPEN, for a caller whose alternative is to disable
+    /// itself. Refusing to launch an agent because this process has no `PATH` is worse than trying
+    /// and reporting the real error.
     pub fn or_unknown(self) -> bool {
         matches!(self, Self::Yes | Self::PathUnknown)
     }
@@ -83,8 +75,7 @@ pub fn is_executable(path: &Path) -> bool {
     metadata.is_file() && executable_bit(&metadata)
 }
 
-/// The execute-permission half of [`is_executable`], split out so the `cfg` covers one expression
-/// instead of a function body with two tails.
+/// The execute-permission half of [`is_executable`].
 #[cfg(unix)]
 fn executable_bit(metadata: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;

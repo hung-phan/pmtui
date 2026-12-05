@@ -1,20 +1,13 @@
-//! Render an agent's event stream — claude's `--output-format stream-json`, codex's `exec --json` —
-//! into readable lines.
-//!
-//! The wake worker runs `claude -p … --output-format stream-json --verbose`, so
-//! each `steps/<seq>.log` is a stream of newline-delimited JSON events rather than
-//! plain prose. Showing that raw in the pmtui wake pane is unreadable, so this
-//! module turns the events into terse, human-friendly lines:
+//! Render an agent's event stream — claude's `--output-format stream-json`, codex's `exec --json`
+//! — into readable lines:
 //!   - assistant prose (`text` blocks) verbatim,
 //!   - `→ Tool: <input summary>` for a `tool_use`,
 //!   - `  ⎿ <first line>` for a `tool_result`,
 //!   - `✔ <result>` / `✖ <error>` for the final `result` event.
 //!
-//! It is intentionally DEFENSIVE and PURE (no I/O): a line that is not a JSON
-//! object passes through verbatim (so a plain error like "No conversation found…"
-//! still shows), unknown event types are skipped, and nothing here ever panics —
-//! this is presentation-adjacent code that must never crash the TUI. A later
-//! chunk reuses this parser for a full-screen transcript view.
+//! DEFENSIVE and PURE: a line that is not a JSON object passes through verbatim (so a plain error
+//! like "No conversation found…" still shows), unknown event types are skipped, and nothing here
+//! panics — this is presentation-adjacent code that must never crash the TUI.
 
 use serde_json::Value;
 
@@ -34,9 +27,7 @@ pub fn render_transcript(raw: &str) -> Vec<String> {
             continue;
         }
         match serde_json::from_str::<Value>(trimmed) {
-            // A JSON object is a stream-json event; anything else (bare string,
-            // number, array) or invalid JSON passes through verbatim so plain
-            // errors are never silently dropped.
+            // Anything that is not a JSON object passes through, so plain errors are never dropped.
             Ok(v) if v.is_object() => render_event(&v, &mut out),
             _ => out.push(truncate(trimmed, MAX_LINE)),
         }
@@ -46,10 +37,8 @@ pub fn render_transcript(raw: &str) -> Vec<String> {
 
 /// Dispatch a single parsed event object on its `type`.
 ///
-/// Both engines' streams land here, because both are read for the same reason — a human looking at what
-/// a run is doing. claude's `assistant`/`user`/`result` and codex's `item.completed`/`turn.*` describe
-/// the same three things (prose, a tool, an ending), so they render to the same three shapes rather than
-/// to two transcripts that look nothing alike.
+/// Both engines land here: claude's `assistant`/`user`/`result` and codex's
+/// `item.completed`/`turn.*` describe the same three things, so they render to the same shapes.
 fn render_event(v: &Value, out: &mut Vec<String>) {
     match v.get("type").and_then(Value::as_str) {
         Some("assistant") => render_message(v, out, true),

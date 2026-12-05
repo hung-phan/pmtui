@@ -2,6 +2,8 @@ use crate::*;
 
 impl App {
     pub(crate) fn begin_rename(&mut self) {
+        // The rename prompt is local; the WRITE is delegated in `submit_rename`, so a remote row is
+        // renamed with the same keys and the same field as a local one.
         let Some(view) = self.selected_view() else {
             self.status = "R renames a session (nothing is selected)".into();
             return;
@@ -24,6 +26,16 @@ impl App {
                 return;
             }
         };
+        // A REMOTE row's label lives in the far host's registry, so the far host writes it. The
+        // prompt above was local, so the human renamed it with the same keys and the same field.
+        if self.selected_view().is_some_and(|v| v.host.is_some()) {
+            let typed = name.clone().unwrap_or_default();
+            if self.delegate_if_remote(&["--rename", &typed]) {
+                self.mode = UiMode::Normal;
+                self.refresh();
+                return;
+            }
+        }
         let mut found = false;
         let stored = name.clone();
         if let Err(error) = Registry::update(&self.registry_path, |registry| {

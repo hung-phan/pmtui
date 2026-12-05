@@ -52,7 +52,6 @@ pub(super) const READINESS_AFTER_FIRST_MS: u128 = 1_000;
 /// Pane lines captured to look for a dialog, the depth the dashboard's activity capture uses.
 pub(super) const READINESS_CAPTURE_LINES: usize = 40;
 
-/// Everything the broker keeps between frames.
 /// How long a cancelled job is given between the signal and the kill.
 ///
 /// Neither engine has a "stop and emit your final payload" handshake, so TIME is the only thing a cancel
@@ -666,17 +665,7 @@ pub(super) fn plan_child(reg: &Registry, request: &SpawnRequest) -> Result<Child
                 ),
             ))
         })?;
-    // NO DEPTH RULE. A spawned session used to be refused here with `nested_spawn_refused`, so a
-    // coordinator could delegate work but never delegate COORDINATION — and the refusal did not
-    // tell apart the two kinds of child it was aimed at. A JOB still cannot spawn, and by
-    // construction rather than by a check: it is given no `ManagedEnv`, so it cannot name itself to
-    // the command at all. What the rule actually stopped was a SESSION, which has its own human,
-    // its own row and its own goal, from asking for the help its own work needs.
-    //
-    // NOTHING NOW BOUNDS DEPTH, as nothing bounds breadth since the per-parent cap went. That is the
-    // chosen trade and not an oversight: the guards that remain are the engine's own rate limits and
-    // a human who sees every session as a row. A real bound, if one is ever wanted, has to be a
-    // bound on LIVE agents rather than on the shape of the tree — the shape is what the work is.
+    // NO DEPTH RULE and no breadth cap; see docs/decisions.md, "No per-parent child cap".
     let dir = resolve_dir(args.dir.as_deref(), &parent.root, reg)?;
     let parent_engine = parent.engine.unwrap_or(Engine::Claude);
     let engine = args.agent.unwrap_or(parent_engine);
@@ -823,9 +812,6 @@ pub(super) fn set_launch_state(entry: &mut ProjectEntry, state: LaunchState) {
         .map(|launch| LaunchRecord { state, ..launch });
 }
 
-/// What a job child REPORTED, read from what its harness left in the child's own state directory:
-/// claude's `result` event in the tee'd `job.log`, or codex's `-o` file. `None` when it reported
-/// nothing — it crashed, was killed, or has not got there yet.
 /// Where a job's worktree lives: inside its own state directory, so a purge takes it with the row.
 pub(super) fn worktree_path(paths: &ProjectPaths) -> PathBuf {
     paths.state_dir().join("worktree")
@@ -841,6 +827,9 @@ pub(crate) fn job_worktree(row: &ProjectEntry) -> Option<worktree::JobWorktree> 
     })
 }
 
+/// What a job child REPORTED, read from what its harness left in the child's own state directory:
+/// claude's `result` event in the tee'd `job.log`, or codex's `-o` file. `None` when it reported
+/// nothing.
 pub(super) fn job_result_of(row: &ProjectEntry) -> Option<spawn::JobResult> {
     let paths = entry_state_paths(row);
     let log = std::fs::read_to_string(paths.job_log()).unwrap_or_default();
@@ -866,7 +855,7 @@ pub(super) fn job_state_word(state: ReceiptState) -> &'static str {
 }
 
 /// The child a receipt reports on, from its row. Never carries the Message.
-pub(super) fn receipt_session(row: &ProjectEntry) -> ReceiptSession {
+pub(crate) fn receipt_session(row: &ProjectEntry) -> ReceiptSession {
     ReceiptSession {
         id: row.id.clone(),
         title: row.task_title.clone(),

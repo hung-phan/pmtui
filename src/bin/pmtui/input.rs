@@ -1,12 +1,6 @@
 //! A single-line editable text buffer with a movable caret — the one model behind every
 //! text field the dashboard has (the answer overlay, the inline goal/directive/cadence
 //! fields, the send field, and the create form's Directory/Goal rows).
-//!
-//! Before this, each of those stored a bare `String` and only ever `push`/`pop`ed the END,
-//! so `Left`/`Right`/`Home`/`End` did nothing and a typo three characters back meant deleting
-//! everything after it. User: *"when i enter goal, direct, or send, i try to use arrow key to
-//! navigate and change the input text but it doesn't seem to work"*. A [`Field`] carries the
-//! text AND the caret together, so the caret can never desync from the string it indexes.
 
 /// A one-line text buffer and the caret position within it.
 ///
@@ -100,16 +94,10 @@ impl Field {
         self.caret = self.char_len();
     }
 
-    /// The windowed slice a one-row widget `cols` columns wide should draw: the text to the
-    /// LEFT of the caret, the character UNDER it (empty when the caret is at the end, which the
-    /// renderer draws as a trailing `_`), and the text to its RIGHT — scrolled so the caret is
-    /// always visible.
+    /// The windowed slice a one-row widget `cols` columns wide should draw: text LEFT of the caret,
+    /// the character UNDER it (empty at the end, drawn as a trailing `_`), and text to its RIGHT.
     ///
-    /// The caret always occupies one column (a reversed character, or the trailing `_`), so at
-    /// most `cols` columns are ever returned across the three parts. While the text fits it is
-    /// shown from the start; once it outgrows the row the window follows the caret at the right
-    /// edge — the same tail-scroll the old `caret_tail` did, now around a caret that can sit
-    /// anywhere in the line.
+    /// The caret always occupies one column, so at most `cols` columns are returned across the three.
     pub(crate) fn caret_view(&self, cols: usize) -> Caret {
         let cols = cols.max(1);
         let chars: Vec<char> = self.text.chars().collect();

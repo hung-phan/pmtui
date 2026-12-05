@@ -347,6 +347,48 @@ fn lifecycle_helpers_report_corrupt_or_missing_registry_rows() {
     assert!(app.status.contains("ghost is gone from the list"));
 }
 
+/// A CORRUPT registry is REPORTED, never read as empty: `unwrap_or_default` plus a save blanked
+/// every row and persisted that. Nothing is written, and the file is left exactly as it was.
+#[test]
+fn pause_reports_a_registry_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let corrupt = dir.path().join("registry.json");
+    std::fs::write(&corrupt, "{not-json").unwrap();
+    let mut app = app_with(vec![agent_loop_view("bot")], UiMode::Normal);
+    app.registry_path = corrupt.clone();
+
+    app.pause_session();
+    assert!(
+        app.status.contains("could not read the list"),
+        "{}",
+        app.status
+    );
+    assert_eq!(std::fs::read_to_string(&corrupt).unwrap(), "{not-json");
+}
+
+/// A WRITE THAT FAILS says so and stops: a row reported as paused while still enabled would be
+/// relaunched by pmd's next sweep.
+#[test]
+fn pause_reports_a_registry_it_cannot_write() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, _root) = reg_with_agent_loop(dir.path(), "bot");
+    let mut app = app_with(vec![agent_loop_view("bot")], UiMode::Normal);
+    app.registry_path = reg_path.clone();
+
+    let original = std::fs::metadata(dir.path()).unwrap().permissions();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    app.pause_session();
+    std::fs::set_permissions(dir.path(), original).unwrap();
+
+    assert!(app.status.contains("could not pause"), "{}", app.status);
+    assert!(
+        Registry::load(&reg_path).unwrap().projects[0].enabled,
+        "the row is still enabled, which is the honest state"
+    );
+}
+
 #[test]
 fn pause_reports_when_autopilot_state_is_unreadable() {
     let dir = tempfile::tempdir().unwrap();

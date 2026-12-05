@@ -39,15 +39,8 @@ pub(crate) struct SendTarget {
     /// interlock is not a refusal (we ARE typing there), and `deliver` must not claim that
     /// interlock, because releasing it afterwards would clear the real chat's own marker.
     pub(crate) in_chat: bool,
-    /// WHICH ENGINE draws this pane, because one of the gate's questions is only meaningful
-    /// for one of them. `None` = the row names no engine, which is read as "not codex".
-    ///
-    /// It exists because the Codex arm of [`pane_refusal`] shipped engine-BLIND and broke
-    /// sending on claude: `is_codex_composer` matches any line beginning `›` that is not a
-    /// numbered option, anywhere in a 40-line window, so a markdown blockquote or a quoted
-    /// prompt in claude's own transcript read as an unsent draft. On a claude pane there is
-    /// no codex composer, so every match there is a false positive — and because a
-    /// transcript does not change, the refusal never cleared.
+    /// WHICH ENGINE draws this pane: the Codex arm of [`pane_refusal`] is only meaningful there.
+    /// `None` = the row names no engine, read as "not codex".
     pub(crate) engine: Option<Engine>,
 }
 
@@ -88,20 +81,6 @@ pub(crate) const SEND_GATE_LINES: usize = 40;
 /// the agent's own pane is the honest route.
 pub(crate) const SEND_MAX_BYTES: usize = 8 * 1024;
 
-/// After claiming the chat interlock, how long to let an in-flight pmd nudge finish
-/// before writing our own bytes.
-///
-/// This does NOT close the interleaving window, and saying otherwise would be the
-/// mistake. `JobScheduler::drive` reads `human_present` ONCE at the top of a tick, so a
-/// marker written after that read is seen by nobody — and between that gate and pmd's
-/// final `Enter` there are several tmux spawns plus the post-paste submit check,
-/// inside a 500ms sweep. Unguarded, the failure is concrete: pmd pastes a nudge, we
-/// append our text, and pmd's `Enter` submits the concatenation.
-///
-/// So the marker stops the NEXT tick and this delay outlasts a tick already in flight.
-/// The residual window is small and accepted; it is also exactly zero on the row this
-/// key matters most for, because with autopilot OFF `pmd_drives_row` returns false and
-/// the sweep never touches that pane at all (hence the `driven` gate on the sleep).
 /// The refusals that need no tmux at all. Checked FIRST so a dead-end press costs
 /// nothing and, in the empty case, so `send-keys -l -- ""` plus `Enter` never submits an
 /// empty turn to a live agent.
@@ -251,14 +230,9 @@ pub(crate) fn write_to_pane(d: &dyn tmux::Driver, t: &SendTarget, text: &str) ->
 /// documented as "ask again under the SAME arguments" — so without this arm the retry pastes onto
 /// the text already stuck in that box.
 ///
-/// IT IS ASKED ONLY ON CODEX, and that gate is the fix for a bug this function shipped with.
-/// `is_codex_composer` matches ANY line beginning `›` that is not a numbered option, anywhere in
-/// the 40-line window. On a codex pane the last such line is the composer. On a claude pane there
-/// is no composer to find, so the match is always something else — a blockquote, a quoted prompt,
-/// a file the agent printed — and reading it as a draft refused every send with "the agent's input
-/// box has unsent text". A transcript does not change, so the refusal never cleared: the human
-/// could not send at all. `engine` is therefore not a nicety; without it this question has no
-/// meaning. Claude's own box is read by `claude_draft_in_box`, which locates it structurally.
+/// The codex draft question IS ASKED ONLY ON CODEX: `is_codex_composer` matches any `›`-led
+/// non-numbered line, so on a claude pane every match is a false positive. Claude's box is found
+/// structurally by `claude_draft_in_box`.
 pub(crate) fn pane_refusal(styled: &str, engine: Option<Engine>) -> Option<&'static str> {
     let cap = tmux::unstyled(styled);
     if tmux::classify_dialog(&cap).is_some() {

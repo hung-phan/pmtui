@@ -1,0 +1,283 @@
+//! What the local dashboard knows about every remote host, and the thread that keeps it fresh.
+//!
+//! SSH NEVER RUNS ON THE RENDER PATH: one handshake outlasts a frame, and an unreachable host
+//! would block for [`CONNECT_TIMEOUT_S`]. Each host gets one poll thread; the UI reads only the
+//! last answer left behind.
+//!
+//! An unreachable host is a STATE, not an error — the normal condition of a shut laptop. A
+//! snapshot keeps its previous sessions beside the failure, because a row that vanished on a
+//! dropped connection would read as a session that ended.
+
+use std::collections::BTreeMap;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::remote::host::{CONNECT_TIMEOUT_S, RemoteHost};
+use crate::view::SessionSummary;
+
+/// How often each host is asked for its session list.
+pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Two polls plus the timeout, so one slow poll does not flicker a host to stale.
+pub const STALE_AFTER: Duration =
+    Duration::from_secs(2 * POLL_INTERVAL.as_secs() + CONNECT_TIMEOUT_S as u64);
+
+/// The last thing a host said, and when.
+#[derive(Debug, Clone, Default)]
+pub struct HostSnapshot {
+    /// From the last SUCCESSFUL listing, kept across a failure: a shut laptop has not ended its
+    /// sessions.
+    pub sessions: Vec<SessionSummary>,
+    /// Why the last attempt failed, when it did. `None` means the last attempt succeeded.
+    pub error: Option<String>,
+    /// When the last SUCCESSFUL listing landed. `None` until one ever has.
+    pub fetched: Option<Instant>,
+    /// So a first frame says "connecting" rather than "no sessions", which would be a claim.
+    pub probed: bool,
+    /// As the host itself reported it. A delegated verb must name it: otherwise a host on a
+    /// non-default registry has the action applied to the wrong fleet.
+    pub registry: Option<String>,
+}
+
+impl HostSnapshot {
+    /// Whether the newest reading is too old to present as current.
+    pub fn is_stale(&self, now: Instant) -> bool {
+        match self.fetched {
+            None => self.probed,
+            Some(at) => now.duration_since(at) > STALE_AFTER,
+        }
+    }
+
+    /// The one-line condition for the UI: `None` when all is well.
+    pub fn trouble(&self, now: Instant) -> Option<&str> {
+        if !self.probed {
+            return Some("connecting");
+        }
+        if let Some(e) = &self.error {
+            return Some(e);
+        }
+        if self.is_stale(now) {
+            return Some("stale");
+        }
+        None
+    }
+}
+
+/// One remote pane's last capture, for the preview.
+#[derive(Debug, Clone, Default)]
+struct PreviewSlot {
+    text: Option<String>,
+    at: Option<Instant>,
+    /// Without this, a cache miss spawns a thread every frame and the ssh connections pile up
+    /// faster than they finish.
+    inflight: bool,
+}
+
+/// Longer than the local preview's TTL: each refresh costs an ssh round trip.
+pub const PREVIEW_TTL: Duration = Duration::from_secs(4);
+
+/// How many rows of a remote pane to capture.
+const PREVIEW_LINES: u16 = 200;
+
+/// Every configured remote host's latest snapshot, shared with the poll threads.
+#[derive(Debug, Clone, Default)]
+pub struct RemoteFleet {
+    hosts: Vec<RemoteHost>,
+    snapshots: Arc<Mutex<BTreeMap<String, HostSnapshot>>>,
+    previews: Arc<Mutex<BTreeMap<String, PreviewSlot>>>,
+}
+
+impl RemoteFleet {
+    /// One poll thread per host. No hosts configured ⇒ no threads, so a local-only dashboard
+    /// pays nothing for this existing.
+    pub fn spawn(hosts: Vec<RemoteHost>) -> Self {
+        let fleet = Self {
+            hosts: hosts.clone(),
+            snapshots: Arc::new(Mutex::new(BTreeMap::new())),
+            previews: Arc::new(Mutex::new(BTreeMap::new())),
+        };
+        for host in hosts {
+            Self::poll(Arc::clone(&fleet.snapshots), host);
+        }
+        fleet
+    }
+
+    /// Detached, so the dashboard can exit while a poll waits out an unreachable host.
+    fn poll(snapshots: Arc<Mutex<BTreeMap<String, HostSnapshot>>>, host: RemoteHost) {
+        std::thread::spawn(move || {
+            loop {
+                let outcome = fetch_document(&host);
+                if let Ok(mut map) = snapshots.lock() {
+                    let slot = map.entry(host.ssh.clone()).or_default();
+                    slot.probed = true;
+                    match outcome {
+                        Ok((registry, sessions)) => {
+                            slot.sessions = sessions;
+                            slot.registry = registry;
+                            slot.error = None;
+                            slot.fetched = Some(Instant::now());
+                        }
+                        // The previous sessions are LEFT IN PLACE. See the module doc.
+                        Err(e) => slot.error = Some(e),
+                    }
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+        });
+    }
+
+    /// Start polling one more host. Each thread owns a single host, so adding a host is adding a
+    /// thread; respawning the fleet would leak every existing one.
+    pub fn add(&mut self, host: RemoteHost) {
+        Self::poll(Arc::clone(&self.snapshots), host.clone());
+        self.hosts.push(host);
+    }
+
+    /// The configured hosts, in the order the human listed them.
+    pub fn hosts(&self) -> &[RemoteHost] {
+        &self.hosts
+    }
+
+    /// Whether any host is configured at all.
+    pub fn is_empty(&self) -> bool {
+        self.hosts.is_empty()
+    }
+
+    /// The last capture of a remote pane, fetching one in the BACKGROUND when stale.
+    ///
+    /// NEVER BLOCKS: the first look returns `None` (the caller says "loading") and the capture
+    /// appears a moment later.
+    pub fn preview(&self, host: &RemoteHost, session: &str) -> Option<String> {
+        let key = format!("{}\0{session}", host.ssh);
+        let mut map = self.previews.lock().ok()?;
+        let slot = map.entry(key.clone()).or_default();
+        let stale = slot
+            .at
+            .is_none_or(|at| Instant::now().duration_since(at) > PREVIEW_TTL);
+        if stale && !slot.inflight {
+            slot.inflight = true;
+            let (host, session) = (host.clone(), session.to_string());
+            let previews = Arc::clone(&self.previews);
+            std::thread::spawn(move || {
+                let text = capture(&host, &session);
+                if let Ok(mut map) = previews.lock() {
+                    let slot = map.entry(key).or_default();
+                    slot.inflight = false;
+                    // A failed capture keeps the previous text: a pane that could not be read
+                    // has not gone blank, and blanking it reads as an agent that stopped.
+                    if let Some(text) = text {
+                        slot.text = Some(text);
+                    }
+                    slot.at = Some(Instant::now());
+                }
+            });
+        }
+        slot.text.clone()
+    }
+
+    /// Seed a host's snapshot as if a poll had answered, for tests that must get past the
+    /// "has not answered yet" guard without a reachable host.
+    #[cfg(any(test, debug_assertions))]
+    pub fn seed_for_test(&self, ssh: &str, registry: &str, sessions: Vec<SessionSummary>) {
+        if let Ok(mut map) = self.snapshots.lock() {
+            let slot = map.entry(ssh.to_string()).or_default();
+            slot.probed = true;
+            slot.registry = Some(registry.to_string());
+            slot.sessions = sessions;
+            slot.fetched = Some(Instant::now());
+        }
+    }
+
+    /// Seed one pane's last capture, as if the background fetch had landed. The fetch is a
+    /// thread, so a renderer's first look at a real host always says "loading"; this is how a
+    /// test reaches the frame AFTER that.
+    #[cfg(any(test, debug_assertions))]
+    pub fn seed_preview_for_test(&self, ssh: &str, session: &str, text: &str) {
+        if let Ok(mut map) = self.previews.lock() {
+            let slot = map.entry(format!("{ssh}\0{session}")).or_default();
+            slot.text = Some(text.to_string());
+            slot.at = Some(Instant::now());
+        }
+    }
+
+    /// The latest snapshot for one host.
+    pub fn snapshot(&self, ssh: &str) -> HostSnapshot {
+        self.snapshots
+            .lock()
+            .ok()
+            .and_then(|m| m.get(ssh).cloned())
+            .unwrap_or_default()
+    }
+}
+
+/// Ask one host for its session list.
+///
+/// stdout is parsed BEFORE the exit code is judged: a failed listing still prints its document,
+/// and discarding it would turn a partial answer into no answer.
+pub fn fetch(host: &RemoteHost) -> Result<Vec<SessionSummary>, String> {
+    fetch_document(host).map(|(_, sessions)| sessions)
+}
+
+/// [`fetch`], keeping the registry path the far host reported.
+pub fn fetch_document(host: &RemoteHost) -> Result<(Option<String>, Vec<SessionSummary>), String> {
+    let argv = host.list_argv();
+    let out = Command::new(&argv[0])
+        .args(&argv[1..])
+        .output()
+        .map_err(|e| format!("ssh: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    match parse_document(&stdout) {
+        Some(doc) => Ok(doc),
+        None if out.status.success() => Err("unreadable listing".to_string()),
+        None => Err(short_error(&String::from_utf8_lossy(&out.stderr))),
+    }
+}
+
+/// The sessions in a `pmtui message --list --json` document, or `None` when it is not one.
+pub fn parse_listing(stdout: &str) -> Option<Vec<SessionSummary>> {
+    parse_document(stdout).map(|(_, sessions)| sessions)
+}
+
+/// The whole document: the registry the far host read, and its sessions.
+pub fn parse_document(stdout: &str) -> Option<(Option<String>, Vec<SessionSummary>)> {
+    // BOTH FIELDS ARE REQUIRED, because together they IDENTIFY a listing. With either defaulted,
+    // ANY json object parsed as "that host has zero sessions" — so a host that answered some other
+    // document had every row dropped, which is the one thing this module must never do. See
+    // `docs/decisions.md`. `message --list --json` always prints both.
+    #[derive(serde::Deserialize)]
+    struct Listing {
+        registry: String,
+        sessions: Vec<SessionSummary>,
+    }
+    serde_json::from_str::<Listing>(stdout.trim())
+        .ok()
+        .map(|l| (Some(l.registry), l.sessions))
+}
+
+/// One line of an ssh failure, fit for a row.
+///
+/// The LAST non-empty line: ssh's first lines are a banner or a warning, not the reason.
+pub fn short_error(stderr: &str) -> String {
+    let line = stderr
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or("unreachable");
+    let line = line.strip_prefix("ssh: ").unwrap_or(line);
+    if line.chars().count() > 60 {
+        format!("{}…", line.chars().take(59).collect::<String>())
+    } else {
+        line.to_string()
+    }
+}
+
+/// One `capture-pane` over ssh. `None` when the pane could not be read at all.
+fn capture(host: &RemoteHost, session: &str) -> Option<String> {
+    let argv = host.capture_argv(session, PREVIEW_LINES);
+    let out = Command::new(&argv[0]).args(&argv[1..]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}

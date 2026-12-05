@@ -1,8 +1,7 @@
-//! Parking the session on a human, and coming back. The routines that synthesize an
-//! open stop — an in-pane dialog, a spent budget, a decision the harness will not
-//! take — and the `Blocked` round trip that resumes once an answer lands. One unit
-//! because a park and its resume have to agree about which answers count, what the
-//! answer text becomes, and which counters a human touch resets.
+//! Parking the session on a human, and coming back: the routines that synthesize an open stop
+//! and the `Blocked` round trip that resumes once an answer lands. One unit because a park and
+//! its resume must agree about which answers count, what the answer text becomes, and which
+//! counters a human touch resets.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -129,20 +128,11 @@ impl JobScheduler {
         let mut base = ledger.clone();
         reset_persisted_progress(&mut base);
         base.open_stops.clear();
-        // The answer rides into the resume as `pending_context` — the ONE durable
-        // carrier — so it is on DISK before anything tries to type it. Handing it down
-        // as a by-value argument instead is what made a transient `send_keys` error
-        // DESTROY a human decision: the error branch re-parked a `base` that did not
-        // carry it, the ledger left `Blocked` with the stops already cleared, and `tick`
-        // only routes to `on_blocked` FROM `Blocked` — so nothing ever re-read
-        // `answers.json` and the answer was gone for good.
-        //
-        // Anything already parked and UNDELIVERED is appended to, never overwritten. Both
-        // are things a human said: an answer can sit undelivered across an escalation (the
-        // pane was dead when we tried to type it), and the old by-value `extra` — which
-        // simply won over `pending_context` — would have dropped the earlier one. Growth is
-        // human-paced and self-limiting: every append needs a fresh human answer, and the
-        // first delivered nudge consumes the whole payload at once.
+        // The answer rides into the resume as `pending_context` — the ONE durable carrier — so
+        // it is on DISK before anything tries to type it. Passing it by value is what made a
+        // transient `send_keys` error DESTROY a human decision: the error branch re-parked a
+        // `base` that did not carry it, and `tick` only routes to `on_blocked` FROM `Blocked`.
+        // Anything already parked and UNDELIVERED is appended to, never overwritten.
         if !extra.trim().is_empty() {
             // The human's half of the loop, on the feed: without this the feed jumps
             // "needs you → nudged" and the answer that unblocked it leaves no trace.
@@ -364,16 +354,10 @@ impl JobScheduler {
         Ok(JobTick::Monitoring { until: now })
     }
 
-    /// Resume a just-unblocked session by nudging the live persistent session with the
-    /// human's answer. Ensures the session is alive (re-launching it — resuming the SAME
-    /// conversation id — if it died during the Blocked wait). Never types into a busy or
-    /// DEAD pane.
-    ///
-    /// Takes no `extra`: the caller has already written the answer onto `base` as
-    /// `pending_context`, so EVERY outcome here (relaunch, busy re-park, dead-pane
-    /// escalation, transient send failure) persists a `base` that still carries it and
-    /// the first successful idle nudge delivers it. That is why this can be so plain —
-    /// there is no longer a second, non-durable copy of the answer to keep in sync.
+    /// Resume a just-unblocked session by nudging the live session with the human's answer,
+    /// relaunching it on the SAME conversation id if it died during the Blocked wait. Never
+    /// types into a busy or DEAD pane. Takes no `extra`: the caller already wrote the answer
+    /// onto `base` as `pending_context`, so EVERY outcome here persists a `base` carrying it.
     fn resume_with_answer(
         &mut self,
         driver: &dyn Driver,
@@ -424,29 +408,20 @@ impl JobScheduler {
         }
     }
 
-    /// Park `Blocked` on a dialog that cannot be delegated, carrying the agent's
-    /// real question + options to the human, and surface it ONCE.
+    /// Park `Blocked` on a dialog that cannot be delegated, carrying the agent's real question
+    /// and options to the human, and surface it ONCE.
     ///
-    /// Kind: [`StopKind::Capability`] — the honest one. This is not `Stuck` (the agent
-    /// is not wedged; it is working correctly and waiting, and calling it "no progress"
-    /// is the misleading message this feature exists to replace) and not `Ambiguity` /
-    /// `ExpertNeeded` (both floor to `Medium`, which **auto-flows under Autopilot** — the
-    /// one outcome that must never happen here). `Capability` is forced `Hard` by
-    /// [`crate::policy::effective_risk_kind`], so every tier escalates and no tier can
-    /// auto-flow it, and it means precisely "the harness cannot do this itself": only a
-    /// human at the terminal may answer a permission prompt.
+    /// [`StopKind::Capability`] is the honest kind and the only safe one: `Stuck` would read as
+    /// "wedged / no progress", which is untrue, and `Ambiguity`/`ExpertNeeded` both floor to
+    /// `Medium`, which AUTO-FLOWS under Autopilot — the one outcome that must never happen for a
+    /// permission prompt. `Capability` is forced `Hard`, so every tier escalates.
     ///
     /// Positively identified goal-choice dialogs are intercepted earlier by
-    /// `spawn_dialog_advice`: Autopilot may delegate them to the read-only decider,
-    /// then select its validated index under `input.lock`. This function is the
-    /// fail-closed remainder: permission/trust/unknown chrome, hard-floor wording,
-    /// Standard mode, no goal, no decider, and every refusal still reach the human.
+    /// `spawn_dialog_advice`; this is the fail-closed remainder (permission/trust/unknown
+    /// chrome, hard-floor wording, Standard mode, no goal, no decider).
     ///
-    /// Notify-once + idempotence come from the existing machinery rather than new state:
-    /// this parks `JobRun::Blocked`, so every later tick routes to
-    /// [`JobScheduler::on_blocked`] (which re-emits `Escalated` for the SAME stop id and
-    /// never re-classifies the pane) — no second stop is ever created, and the daemon's
-    /// id-keyed dedup keeps it silent after the first notification.
+    /// Notify-once comes from the park itself: every later tick routes to
+    /// [`JobScheduler::on_blocked`], which re-emits the SAME stop id and never re-classifies.
     pub(super) fn park_dialog(
         &mut self,
         now: Epoch,
@@ -480,18 +455,11 @@ impl JobScheduler {
     }
 
     /// Park `JobRun::Blocked` on ONE synthesized [`StopKind::Capability`] stop carrying
-    /// `question` + `options`, with `status` as the dashboard line, and surface it once as
-    /// `Escalated`. The shared persistence core behind [`JobScheduler::park_dialog`] (an
-    /// in-pane permission prompt) and [`JobScheduler::park_advice_refusal`] (the
-    /// supervisor declined or was unusable).
-    ///
-    /// Shared rather than duplicated because the two state resets below are load-bearing
-    /// and easy to forget: a copy that omitted them would let the stall backstop fire a
-    /// second, contradictory escalation on top of this one.
-    ///
-    /// `Capability` for both callers, and for the same reason — see
-    /// [`JobScheduler::park_advice_refusal`] for the `WorkerStuck`/`Medium`/`AutoFlow`
-    /// trap that rules the alternatives out.
+    /// `question` + `options`, with `status` as the dashboard line, surfaced once as
+    /// `Escalated`. The shared core behind [`JobScheduler::park_dialog`] and
+    /// [`JobScheduler::park_advice_refusal`] — shared rather than duplicated because the two
+    /// state resets below are load-bearing and easy to forget: a copy that omitted them would
+    /// let the stall backstop fire a second, contradictory escalation on top of this one.
     pub(super) fn park_capability_stop(
         &mut self,
         now: Epoch,

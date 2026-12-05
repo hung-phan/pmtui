@@ -7,30 +7,25 @@ use crate::*;
 
 /// The text buffer of whichever ONE-LINE overlay is open, or `None` in every other mode.
 ///
-/// The answer, cadence, rename and switcher overlays edit a [`Field`] — a caret and a `String`, which
-/// is all a decision reply, an interval, an id or a query is — so the shared editing keys reach it
-/// through this one place. The three PROSE surfaces (Message, goal, directive) are absent on purpose:
-/// each edits a [`Composer`] and routes its own keys to the library. The create form is excluded too
-/// — it has two text fields and its own `←/→` (which also cycle the toggle fields), so it routes
-/// through [`CreateForm`] instead.
+/// The three PROSE surfaces (Message, goal, directive) are absent on purpose: each edits a
+/// [`Composer`] and routes its own keys to the library. The create form is excluded too — it has two
+/// text fields and its own `←/→`, so it routes through [`CreateForm`].
 fn active_field(mode: &mut UiMode) -> Option<&mut Field> {
     match mode {
         UiMode::Answering { input, .. }
         | UiMode::EditingCadence { input, .. }
         | UiMode::Renaming { input, .. }
+        | UiMode::AddingHost { input }
         | UiMode::Switching { query: input, .. } => Some(input),
         _ => None,
     }
 }
 
-/// Apply a shared single-line EDITING key to the open text field, returning whether it consumed
-/// the key. Typing, Backspace, and the caret motions `←/→/Home/End/Delete` edit a [`Field`] the
-/// same way in every overlay, so this is defined ONCE and each overlay's own handler keeps only
-/// its mode-specific keys (Enter/Esc, and the answer's option cursor or the `^E`/`^X` chords).
+/// Apply a shared single-line EDITING key to the open text field, returning whether it consumed the
+/// key. Defined ONCE so each overlay keeps only its mode-specific keys.
 ///
-/// Returns `false` — leaving the key for the caller — on Enter/Esc/Up/Down/PgUp/PgDn, which carry
-/// per-overlay meaning (submit, cancel, the option cursor, question scroll). Every Ctrl chord is
-/// intercepted by the caller BEFORE this runs, so a `Char` here is always plain typing.
+/// Returns `false` on Enter/Esc/Up/Down/PgUp/PgDn, which carry per-overlay meaning. Every Ctrl chord
+/// is intercepted by the caller BEFORE this runs, so a `Char` here is always plain typing.
 fn edit_active_field(app: &mut App, code: KeyCode) -> bool {
     let Some(field) = active_field(&mut app.mode) else {
         return false;
@@ -75,6 +70,12 @@ fn swallow_chord(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
 /// composer opens in Task detail because only detail shows the transcript its delivery lands in.
 /// A refused open leaves no stale return flag and no detail the key did not open.
 fn begin_message_or_answer(app: &mut App, from_board: bool) {
+    // A remote row's MESSAGE is delegated (`App::deliver` routes it to that host's own
+    // `pmtui message`), so `s` is open. An ANSWER is not: it writes the local `answers.json`,
+    // which a remote session does not read — so that one branch still refuses.
+    if message_routes_to_answer(app) && app.refuse_if_remote("answering a decision") {
+        return;
+    }
     let answer = message_routes_to_answer(app);
     app.return_to_board_after_answer = from_board && answer;
     app.return_to_board_after_send = from_board && !answer;
@@ -172,6 +173,18 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         match code {
             KeyCode::Enter => app.submit_rename(),
             KeyCode::Esc => app.cancel_rename(),
+            _ => {}
+        }
+        return;
+    }
+    // The host field: the same two keys as a rename, because it is the same shape of overlay.
+    if matches!(app.mode, UiMode::AddingHost { .. }) {
+        if edit_active_field(app, code) {
+            return;
+        }
+        match code {
+            KeyCode::Enter => app.submit_add_host(),
+            KeyCode::Esc => app.mode = UiMode::Normal,
             _ => {}
         }
         return;
@@ -383,12 +396,10 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
             KeyCode::Enter if app.board_detail_open => app.request_attach(),
             KeyCode::Enter => app.board_detail_open = true,
             KeyCode::Char(' ') => app.board_detail_open = !app.board_detail_open,
-            // An OPEN DETAIL owns the whole work area: the lanes these keys navigate are not on
-            // screen, so moving the selection only swapped the card being inspected out from under
-            // the human (user: *"i don't want that to happen when we are in the big screen"*). They
-            // are inert here rather than routed elsewhere — Esc closes the detail and hands them
-            // back. The pointer's equivalent, a wheel over a lane, is gated the same way in
-            // `handle_event`.
+            // An OPEN DETAIL owns the whole work area: the lanes these keys navigate are off screen,
+            // so moving the selection only swapped the inspected card out from under the human. Inert
+            // here rather than routed elsewhere — Esc closes the detail and hands them back. A wheel
+            // over a lane is gated the same way in `handle_event`.
             KeyCode::Left
             | KeyCode::Right
             | KeyCode::Up
@@ -706,23 +717,13 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         // tier (the worker launch carries `--model` on both driven and human-driven paths), so this
         // opens straight on the Model stage for the entry's create-time engine.
         KeyCode::Char('w') => app.begin_model_pick(PickTarget::Worker),
-        // `?` opens the key reference — the safety net for the adaptive keybar, which
-        // drops chips on a narrow pane. Previously unbound.
+        // `?` opens the key reference — the safety net for the adaptive keybar, which drops chips.
         KeyCode::Char('?') => app.mode = UiMode::Help { scroll: 0 },
-        // `g` edits the SELECTED session's live goal in $EDITOR. Previously unbound;
-        // deliberately NOT folded into any existing key. Shifted `G` is the INLINE
-        // field for the same goal — a shifted pair, so the two intensities of one
-        // action stay on one letter instead of stealing an unrelated key.
-        // ONE goal key. `g` opens the inline field and `^E` inside it hands off to
-        // `$EDITOR` — the user's own words: *"Press g will allow to edit the goal inline,
-        // when we in the view, press Ctrl+E will allow to edit it in editor."* The old
-        // split (`G` inline, `g` straight to the editor) made a shifted pair carry a
-        // distinction nobody can make before seeing the goal, and spent two keybar chips
-        // saying it. `G` is now unbound.
+        // ONE goal key: `g` opens the inline field and `^E` inside it hands off to `$EDITOR`.
+        // `G` is unbound.
         KeyCode::Char('g') => app.begin_goal_edit(),
-        // `i` — the session's standing DIRECTIVE, the RESTRICTIVE counterpart to `g`'s goal.
-        // `g` says what to do; `i` sets the one rule the decider may only ever forbid by.
-        // Previously unbound.
+        // `i` — the session's standing DIRECTIVE, the RESTRICTIVE counterpart to `g`'s goal: `g` says
+        // what to do, `i` sets the one rule the decider may only ever forbid by.
         KeyCode::Char('i') => app.begin_directive_edit(),
         // `c` — how often pmd nudges this session. The other half of `g`: what to do, and
         // how often to be asked about it.
@@ -891,25 +892,14 @@ pub(crate) fn handle_create_key(app: &mut App, code: KeyCode, mods: KeyModifiers
     }
 }
 
-/// A bracketed paste: one event carrying the whole block, delivered to whichever text
-/// field is open — and to NOTHING otherwise.
+/// A bracketed paste: one event carrying the whole block, delivered to whichever text field is open —
+/// and to NOTHING otherwise.
 ///
-/// TWO sanitizers, because the fields differ in kind:
-///
-/// - The one-line [`Field`]s (answer, rename, cadence, switcher, and the create form's rows) are
-///   flattened with [`advise::sanitize_control_bytes`]: newlines and every other control byte become
-///   spaces and whitespace runs collapse. That is the honest treatment for a one-row field — the
-///   alternative is a string it cannot render and the caret cannot navigate.
-/// - The three PROSE buffers (Message, goal, directive) KEEP THEIR LINES, which is most of the reason
-///   they are buffers. They use [`tmux::sanitize_send_text`], the same cleaner the delivery path runs,
-///   so what a paste puts on screen is exactly what the agent will receive.
-///
-/// The prose half is a fix, not a feature: these fields became `ratatui-textarea` buffers while this
-/// function still flattened every paste, so the composer's own `insert_str` test passed (it inserts
-/// directly) while a real bracketed paste still arrived as one long line.
-///
-/// In `Normal` mode a paste does NOTHING but say so. It must never be replayed as key
-/// presses: `d`, `q` and `m` are all live there.
+/// TWO sanitizers. One-line [`Field`]s are flattened with [`advise::sanitize_control_bytes`] (a
+/// one-row field cannot render or navigate a newline). The three PROSE buffers KEEP THEIR LINES and
+/// use [`tmux::sanitize_send_text`], the same cleaner the delivery path runs, so a paste on screen is
+/// exactly what the agent receives. In `Normal` mode a paste does NOTHING but say so: `d`, `q` and
+/// `m` are all live there.
 pub(crate) fn handle_paste(app: &mut App, raw: &str) {
     let prose = matches!(
         app.mode,

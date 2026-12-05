@@ -1,0 +1,646 @@
+//! `pmtui session` — parsing, the exit-code families, and the version-skew contract.
+
+use agent_manager::state::Tier;
+
+use super::{Args, Output, Verb, exit_code, parse, render, usage};
+
+fn parsed(words: &[&str]) -> Args {
+    let argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    parse(&argv).expect("parses").expect("not the help form")
+}
+
+fn rejected(words: &[&str]) -> Output {
+    let argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    parse(&argv).expect_err("is a usage error")
+}
+
+#[test]
+fn each_verb_parses() {
+    assert_eq!(parsed(&["--id", "a", "--pause"]).verb, Verb::Pause);
+    assert_eq!(parsed(&["--id", "a", "--resume"]).verb, Verb::Resume);
+    assert_eq!(
+        parsed(&["--id", "a", "--rename", "The Build"]).verb,
+        Verb::Rename("The Build".into())
+    );
+    assert_eq!(
+        parsed(&["--id", "a", "--tier", "autopilot"]).verb,
+        Verb::SetTier(Tier::Autopilot)
+    );
+    assert_eq!(
+        parsed(&["--id", "a", "--tier", "standard"]).verb,
+        Verb::SetTier(Tier::Standard)
+    );
+}
+
+/// A duration goes through the SAME parser the dashboard's cadence field uses, so `30m` means the
+/// same thing on both surfaces.
+#[test]
+fn a_cadence_accepts_the_dashboards_own_durations() {
+    assert_eq!(
+        parsed(&["--id", "a", "--cadence", "30m"]).verb,
+        Verb::SetCadence(1800)
+    );
+    assert_eq!(
+        parsed(&["--id", "a", "--cadence", "90"]).verb,
+        Verb::SetCadence(90)
+    );
+}
+
+/// TWO VERBS IS A USAGE ERROR, not last-one-wins: "pause and also resume" has no safe reading.
+#[test]
+fn two_verbs_are_refused() {
+    let out = rejected(&["--id", "a", "--pause", "--resume"]);
+    assert_eq!(out.state, "usage_error");
+    assert_eq!(exit_code(&out), 2);
+}
+
+#[test]
+fn a_missing_id_or_verb_is_a_usage_error() {
+    assert_eq!(exit_code(&rejected(&["--pause"])), 2);
+    assert_eq!(exit_code(&rejected(&["--id", "a"])), 2);
+    assert_eq!(exit_code(&rejected(&["--id"])), 2);
+    assert_eq!(exit_code(&rejected(&["--id", "a", "--tier"])), 2);
+    assert_eq!(exit_code(&rejected(&["--id", "a", "--tier", "turbo"])), 2);
+    assert_eq!(exit_code(&rejected(&["--id", "a", "--pause", "--wat"])), 2);
+}
+
+#[test]
+fn help_is_not_an_error() {
+    let argv = vec!["--help".to_string()];
+    assert!(parse(&argv).expect("help parses").is_none());
+}
+
+/// THE EXIT-CODE CONTRACT. A caller branches on these, so each family is pinned.
+#[test]
+fn the_exit_code_families_are_fixed() {
+    for (state, code) in [("done", 0), ("busy", 3), ("failed", 1), ("usage_error", 2)] {
+        let out = Output {
+            command: "session",
+            verb: "pause",
+            id: "a".into(),
+            state,
+            changed: false,
+            detail: String::new(),
+        };
+        assert_eq!(exit_code(&out), code, "{state}");
+    }
+}
+
+/// THE VERSION-SKEW DISCRIMINATOR. `command` must be on EVERY document, including a usage error,
+/// because a new build's usage error exits 2 exactly as an old build's "unknown argument" does.
+/// Without this field the caller cannot tell "that host needs an update" from "I typed it wrong",
+/// and telling them apart by error WORDING is the mistake `install.sh --check` already paid for.
+#[test]
+fn every_document_names_the_command() {
+    let err = rejected(&["--id", "a", "--tier", "turbo"]);
+    assert_eq!(err.command, "session");
+    assert_eq!(usage("session", "x".into()).command, "session");
+
+    // And it survives rendering, which is what the caller actually parses.
+    let json = render(&err, true);
+    let doc: serde_json::Value = serde_json::from_str(&json).expect("a usage error is still JSON");
+    assert_eq!(doc["command"], "session");
+}
+
+/// `--json` prints a document; plain prints the one line a human reads.
+#[test]
+fn rendering_has_two_forms() {
+    let out = Output {
+        command: "session",
+        verb: "pause",
+        id: "alpha".into(),
+        state: "done",
+        changed: true,
+        detail: "alpha: paused".into(),
+    };
+    assert_eq!(render(&out, false), "alpha: paused");
+    let doc: serde_json::Value = serde_json::from_str(&render(&out, true)).unwrap();
+    assert_eq!(doc["changed"], true);
+    assert_eq!(doc["verb"], "pause");
+}
+
+/// `--json` anywhere in argv turns the document on, as it does on the other two surfaces — so a
+/// usage error can still answer in JSON.
+#[test]
+fn json_is_detected_anywhere() {
+    assert!(parsed(&["--json", "--id", "a", "--pause"]).json);
+    assert!(parsed(&["--id", "a", "--pause", "--json"]).json);
+    assert!(!parsed(&["--id", "a", "--pause"]).json);
+}
+
+/// A VALUE FLAG MUST NOT SWALLOW THE NEXT FLAG. Measured on a real host: `--rename --json`
+/// stored the literal name `"--json"` on a live registry, because the next token was taken on
+/// sight. An empty name stays expressible, so refusing a `--` prefix costs nothing.
+#[test]
+fn a_value_flag_refuses_a_flag_shaped_value() {
+    for words in [
+        vec!["--id", "a", "--rename", "--json"],
+        vec!["--id", "a", "--tier", "--json"],
+        vec!["--id", "a", "--cadence", "--json"],
+        vec!["--id", "--pause"],
+    ] {
+        let out = rejected(&words);
+        assert_eq!(out.state, "usage_error", "{words:?}");
+        assert_eq!(exit_code(&out), 2, "{words:?}");
+    }
+    // An EMPTY name is still accepted — it is how a label is cleared.
+    assert_eq!(
+        parsed(&["--id", "a", "--rename", ""]).verb,
+        Verb::Rename(String::new())
+    );
+}
+
+// ---- `run`: the verb actually performed, against a real temp registry -------------------
+
+use agent_manager::registry::{Engine, Mode, ProjectEntry, Registry};
+
+fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let reg_path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    reg.projects.push(ProjectEntry {
+        id: "alpha".into(),
+        display_name: None,
+        root,
+        enabled: true,
+        mode: Mode::AgentLoop,
+        engine: Some(Engine::Claude),
+        worker_model: None,
+        initial_prompt: None,
+        task_title: None,
+        forked_from: None,
+        spawned_by: None,
+        launch: None,
+        conversation_id: None,
+        cadence_s: None,
+    });
+    reg.save(&reg_path).unwrap();
+    (dir, reg_path)
+}
+
+fn run_verb(reg: &std::path::Path, words: &[&str]) -> Output {
+    let mut argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    argv.push("--registry".into());
+    argv.push(reg.display().to_string());
+    let args = parse(&argv).unwrap().unwrap();
+    // `--registry` is always given here, so neither dep is consulted; they exist because the
+    // struct requires them.
+    let d = super::SessionDeps {
+        env: &|_| None,
+        default_registry: &|| std::path::PathBuf::from("/nonexistent/registry.json"),
+        driver: &dead_driver,
+    };
+    super::run(&args, &d)
+}
+
+/// No tmux at all: every session is dead and every send fails. The verbs `run_verb` exercises
+/// never reach a pane, so this proves they do not.
+fn dead_driver(_socket: &str) -> Box<dyn agent_manager::tmux::Driver> {
+    Box::new(crate::tests::FakePane::default())
+}
+
+/// One verb through a SCRIPTED pane, for the two verbs that touch one.
+fn run_verb_on(reg: &std::path::Path, words: &[&str], pane: crate::tests::FakePane) -> Output {
+    let mut argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    argv.push("--registry".into());
+    argv.push(reg.display().to_string());
+    let args = parse(&argv).unwrap().unwrap();
+    let make =
+        move |_socket: &str| -> Box<dyn agent_manager::tmux::Driver> { Box::new(pane.clone()) };
+    let d = super::SessionDeps {
+        env: &|_| None,
+        default_registry: &|| std::path::PathBuf::from("/nonexistent/registry.json"),
+        driver: &make,
+    };
+    super::run(&args, &d)
+}
+
+#[test]
+fn pause_and_resume_change_the_registry() {
+    let (_d, reg) = fixture();
+    let out = run_verb(&reg, &["--id", "alpha", "--pause"]);
+    assert_eq!((out.state, out.changed), ("done", true));
+    assert_eq!(exit_code(&out), 0);
+    assert!(!Registry::load(&reg).unwrap().projects[0].enabled);
+
+    // The IDEMPOTENT repeat is still exit 0, with `changed: false` as the only difference.
+    let again = run_verb(&reg, &["--id", "alpha", "--pause"]);
+    assert_eq!((again.state, again.changed), ("done", false));
+    assert_eq!(exit_code(&again), 0);
+
+    let up = run_verb(&reg, &["--id", "alpha", "--resume"]);
+    assert!(up.changed);
+    assert!(Registry::load(&reg).unwrap().projects[0].enabled);
+}
+
+#[test]
+fn rename_and_tier_and_cadence_run() {
+    let (_d, reg) = fixture();
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--rename", "Build"]).state,
+        "done"
+    );
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects[0]
+            .display_name
+            .as_deref(),
+        Some("Build")
+    );
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--tier", "autopilot"]).state,
+        "done"
+    );
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--cadence", "20m"]).state,
+        "done"
+    );
+}
+
+/// An unknown id is the TERMINAL family — polling will not make the row appear.
+#[test]
+fn an_unknown_id_exits_one() {
+    let (_d, reg) = fixture();
+    let out = run_verb(&reg, &["--id", "ghost", "--pause"]);
+    assert_eq!(out.state, "failed");
+    assert_eq!(exit_code(&out), 1);
+    assert_eq!(out.command, "session", "even a failure names the surface");
+}
+
+/// An UNREADABLE registry is terminal too, and it must not be mistaken for an empty one.
+#[test]
+fn a_corrupt_registry_exits_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = dir.path().join("registry.json");
+    std::fs::write(&reg, "{not json").unwrap();
+    let out = run_verb(&reg, &["--id", "alpha", "--pause"]);
+    assert_eq!(exit_code(&out), 1);
+    assert!(out.detail.contains("could not read"), "{}", out.detail);
+}
+
+/// A verb needing the project ROOT cannot run on a row that is not there, and says so rather
+/// than writing a config under a guessed path.
+#[test]
+fn a_root_bearing_verb_needs_the_row() {
+    let (_d, reg) = fixture();
+    let out = run_verb(&reg, &["--id", "ghost", "--tier", "autopilot"]);
+    assert_eq!(exit_code(&out), 1);
+}
+
+/// REGISTRY PRECEDENCE: `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default. A
+/// RELATIVE environment value is ignored rather than resolved against the agent's cwd — the same
+/// rule `message` follows, so a session under another dashboard is not resolved in the wrong fleet.
+#[test]
+fn the_registry_precedence_matches_the_message_surface() {
+    let (_d, reg) = fixture();
+    let fallback = std::path::PathBuf::from("/fallback/registry.json");
+
+    // 1. `--registry` wins over everything.
+    let argv: Vec<String> = [
+        "--id",
+        "alpha",
+        "--pause",
+        "--registry",
+        &reg.display().to_string(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let args = parse(&argv).unwrap().unwrap();
+    let env_abs = std::path::PathBuf::from("/env/registry.json");
+    let d = super::SessionDeps {
+        env: &|k| (k == "PMTUI_REGISTRY").then(|| env_abs.display().to_string()),
+        default_registry: &move || fallback.clone(),
+        driver: &dead_driver,
+    };
+    assert_eq!(super::run(&args, &d).state, "done", "--registry was used");
+
+    // 2. With no flag, an ABSOLUTE env value is used; 3. a RELATIVE one is ignored.
+    let argv: Vec<String> = ["--id", "alpha", "--pause"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let args = parse(&argv).unwrap().unwrap();
+    let reg2 = reg.clone();
+    let d = super::SessionDeps {
+        env: &|k| (k == "PMTUI_REGISTRY").then(|| reg2.display().to_string()),
+        default_registry: &|| std::path::PathBuf::from("/nope/registry.json"),
+        driver: &dead_driver,
+    };
+    assert_eq!(super::run(&args, &d).state, "done", "absolute env was used");
+
+    let reg3 = reg.clone();
+    let d = super::SessionDeps {
+        env: &|_| Some("relative/registry.json".to_string()),
+        default_registry: &move || reg3.clone(),
+        driver: &dead_driver,
+    };
+    assert_eq!(
+        super::run(&args, &d).state,
+        "done",
+        "a relative env value is ignored, so the default was used"
+    );
+}
+
+#[test]
+fn the_help_and_default_registry_are_available() {
+    assert!(super::help().contains("--tier standard|autopilot"));
+    assert!(super::help().contains("\"command\": \"session\""));
+    assert!(super::default_registry().ends_with("registry.json"));
+}
+
+/// Every verb's past tense is rendered, including the empty-name case.
+#[test]
+fn every_verb_describes_itself() {
+    let (_d, reg) = fixture();
+    for (words, expect) in [
+        (vec!["--id", "alpha", "--pause"], "paused"),
+        (vec!["--id", "alpha", "--resume"], "resumed"),
+        (vec!["--id", "alpha", "--rename", ""], "unnamed"),
+        (vec!["--id", "alpha", "--rename", "X"], "named"),
+        (vec!["--id", "alpha", "--tier", "standard"], "standard"),
+        (vec!["--id", "alpha", "--cadence", "60"], "cadence"),
+    ] {
+        let out = run_verb(&reg, &words);
+        assert!(
+            out.detail.contains(expect),
+            "{words:?} -> {:?} lacks {expect:?}",
+            out.detail
+        );
+    }
+}
+
+// ---- the two verbs that touch a pane, through the injected driver ----------------------
+
+/// `--remove --yes` ends the terminal, drops the row and reports `done`.
+#[test]
+fn remove_closes_the_session_for_good() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--remove", "--yes"], pane.clone());
+    assert_eq!((out.state, out.changed), ("done", true));
+    assert_eq!(exit_code(&out), 0);
+    assert_eq!(pane.terminated(), vec![session]);
+    assert!(Registry::load(&reg).unwrap().projects.is_empty());
+}
+
+/// REMOVE IS DESTRUCTIVE, so over ssh it is confirmed in the arguments or it does not run.
+#[test]
+fn remove_without_yes_is_a_usage_error() {
+    let doc = rejected(&["--id", "alpha", "--remove"]);
+    assert_eq!(exit_code(&doc), 2);
+    assert_eq!(doc.command, "session");
+    assert!(doc.detail.contains("--yes"), "{}", doc.detail);
+}
+
+/// `--message` goes through the pane gate and reports `sent`.
+#[test]
+fn a_message_is_typed_into_the_pane() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> ");
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--message", "ship it"], pane);
+    assert_eq!(out.state, "done");
+    assert!(out.detail.contains("sent"), "{}", out.detail);
+}
+
+/// A PANE THAT CANNOT TAKE IT IS THE RETRYABLE FAMILY: a human may detach, so the caller is told
+/// to ask again rather than to give up.
+#[test]
+fn a_message_to_an_attached_session_is_busy() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live_attached(&session, "> ");
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--message", "ship it"], pane);
+    assert_eq!(out.state, "busy");
+    assert_eq!(exit_code(&out), 3);
+}
+
+/// A WORKTREE THAT WILL NOT PRUNE keeps the session's state, which the document reports as
+/// `changed: false` — the row went, but not everything the caller asked for.
+#[test]
+fn a_remove_that_keeps_state_is_reported_as_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let reg = dir.path().join("registry.json");
+    let mut r = Registry::default();
+    let mut row = ProjectEntry {
+        id: "alpha".into(),
+        display_name: None,
+        root: root.clone(),
+        enabled: true,
+        mode: Mode::AgentLoop,
+        engine: Some(Engine::Claude),
+        worker_model: None,
+        initial_prompt: None,
+        task_title: None,
+        forked_from: None,
+        spawned_by: None,
+        launch: None,
+        conversation_id: None,
+        cadence_s: None,
+    };
+    // A launch record naming a BRANCH is what makes the row a worktree job.
+    row.launch = Some(agent_manager::registry::LaunchRecord {
+        request_id: "11111111-2222-3333-4444-555555555555".into(),
+        args_hash: "h".into(),
+        state: agent_manager::registry::LaunchState::Started,
+        outcome: None,
+        kind: agent_manager::registry::LaunchKind::Job,
+        branch: Some("am/alpha".into()),
+        base_commit: Some("abc1234".into()),
+    });
+    r.projects.push(row);
+    r.save(&reg).unwrap();
+    // The worktree DIRECTORY exists but `root` is not a repository, so `git worktree remove`
+    // fails — the "would not prune" case, which keeps the session's state.
+    std::fs::create_dir_all(
+        agent_manager::state::ProjectPaths::for_session(&root, "alpha")
+            .state_dir()
+            .join("worktree"),
+    )
+    .unwrap();
+
+    let out = run_verb_on(
+        &reg,
+        &["--id", "alpha", "--remove", "--yes"],
+        crate::tests::FakePane::default(),
+    );
+    assert_eq!((out.state, out.changed), ("done", false));
+    assert!(
+        Registry::load(&reg).unwrap().projects.is_empty(),
+        "the row still went"
+    );
+}
+// ---- the whole command line, through `main`'s own dispatch ----------------------------
+
+/// `pmtui session …` through `main`'s dispatch: the arm that picks the renderer and the exit
+/// code. `--registry` is always given, so neither the environment nor the default is consulted.
+fn dispatch_session(line: &[&str]) -> (i32, String) {
+    let mut waiter = crate::spawn_cli::ThreadWaiter::new();
+    let mut spawn = crate::spawn_cli::SpawnDeps {
+        env: &|_| None,
+        clock: &agent_manager::clock::SystemClock,
+        waiter: &mut waiter,
+    };
+    let message = crate::message_cli::MessageDeps {
+        env: &|_| None,
+        clock: &agent_manager::clock::SystemClock,
+        driver: &|_| None,
+        default_registry: &|| std::path::PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let argv: Vec<String> = line.iter().map(|w| w.to_string()).collect();
+    let code = crate::dispatch(
+        crate::parse_action(&argv),
+        &mut |_| panic!("a session command must never open the dashboard"),
+        &mut spawn,
+        &message,
+        &mut out,
+        &mut err,
+    )
+    .unwrap();
+    let mut text = String::from_utf8(out).unwrap();
+    text.push_str(&String::from_utf8(err).unwrap());
+    (code, text)
+}
+
+/// THE HAPPY PATH, end to end: the verb runs, the document is printed, and the exit code is the
+/// contract's own.
+#[test]
+fn a_session_verb_runs_through_the_dispatch() {
+    let (_d, reg) = fixture();
+    let (code, text) = dispatch_session(&[
+        "session",
+        "--id",
+        "alpha",
+        "--pause",
+        "--json",
+        "--registry",
+        &reg.display().to_string(),
+    ]);
+    assert_eq!(code, 0);
+    assert!(text.contains("\"command\": \"session\""), "{text}");
+    assert!(!Registry::load(&reg).unwrap().projects[0].enabled);
+}
+
+/// A USAGE ERROR KEEPS THIS SURFACE'S SHAPE. It travels as its own Action, not wrapped in the
+/// spawn-shaped `pmtui: … see --help` prose, because the whole point of the document is that a
+/// caller can read it to tell an old host from a bad argument.
+#[test]
+fn a_session_usage_error_prints_its_own_document() {
+    let (code, text) = dispatch_session(&["session", "--id", "alpha", "--nonsense", "--json"]);
+    assert_eq!(code, 2);
+    assert!(text.contains("\"command\": \"session\""), "{text}");
+    assert!(
+        !text.contains("see --help"),
+        "not the spawn wrapper: {text}"
+    );
+
+    // Without `--json` the same error is the one line a human reads.
+    let (code, text) = dispatch_session(&["session", "--id", "alpha", "--nonsense"]);
+    assert_eq!(code, 2);
+    assert!(text.contains("unknown argument"), "{text}");
+}
+
+/// `--help` is not an error.
+#[test]
+fn session_help_exits_zero_through_the_dispatch() {
+    let (code, text) = dispatch_session(&["session", "--help"]);
+    assert_eq!(code, 0);
+    assert!(text.contains("one lifecycle action"), "{text}");
+}
+
+// ---- the remaining parse arms, each its own refusal -----------------------------------
+
+/// Every argument that takes a value refuses a MISSING one, a repeated `--id` is an error rather
+/// than last-one-wins, and an unknown tier names what it takes.
+#[test]
+fn each_argument_refuses_its_own_misuse() {
+    for (words, expect) in [
+        (vec!["--id", "a", "--id", "b", "--pause"], "twice"),
+        (vec!["--id"], "a session id"),
+        (vec!["--registry"], "a path"),
+        (vec!["--socket"], "a tmux socket name"),
+        (vec!["--rename"], "a name"),
+        (vec!["--tier"], "standard or autopilot"),
+        (vec!["--message"], "the message text"),
+        (vec!["--cadence"], "seconds"),
+        (vec!["--id", "a", "--tier", "turbo"], "not \"turbo\""),
+        (vec!["--id", "a", "--cadence", "soon"], "needs a number"),
+        (vec!["--mystery"], "unknown argument"),
+    ] {
+        let doc = rejected(&words);
+        assert_eq!(doc.command, "session", "{words:?}");
+        assert_eq!(exit_code(&doc), 2, "{words:?}");
+        assert!(
+            doc.detail.contains(expect),
+            "{words:?} -> {:?} lacks {expect:?}",
+            doc.detail
+        );
+    }
+}
+
+/// `--socket` reaches the parsed arguments, because an ssh invocation has no `$TMUX` to read it
+/// from — which is how `message` finds its socket.
+#[test]
+fn the_socket_is_taken_from_the_arguments() {
+    let args = parsed(&["--id", "a", "--pause", "--socket", "other"]);
+    assert_eq!(args.socket, "other");
+    // The default is the shared constant, not a second spelling of "pmd".
+    assert_eq!(
+        parsed(&["--id", "a", "--pause"]).socket,
+        agent_manager::remote::DEFAULT_SOCKET
+    );
+}
+
+/// The default registry is `$HOME/.config/pmd/registry.json`, and a machine with no `HOME`
+/// answers a relative path rather than one rooted at `/`.
+#[test]
+fn the_default_registry_falls_back_without_a_home() {
+    assert_eq!(
+        super::registry_under(Some(std::ffi::OsStr::new("/home/me"))),
+        std::path::PathBuf::from("/home/me/.config/pmd/registry.json")
+    );
+    assert_eq!(
+        super::registry_under(None),
+        std::path::PathBuf::from("registry.json")
+    );
+}
+
+/// The production driver is built from the socket it is handed, which is the one thing a test can
+/// assert about it without a tmux server.
+#[test]
+fn the_real_driver_is_built_from_the_socket() {
+    let driver = super::real_driver("some-socket");
+    assert_eq!(
+        driver.is_alive("pm-nothing-here").ok(),
+        Some(false),
+        "no session by that name on a socket with no server"
+    );
+}
+
+/// WITHOUT `--registry` the dispatch resolves one from the ENVIRONMENT, then the default. Driven
+/// against an id no machine can have, so this only ever reads: the answer is "gone from the list"
+/// on any registry it finds, which is the whole assertion.
+#[test]
+fn the_dispatch_resolves_a_registry_when_none_is_given() {
+    let (code, text) = dispatch_session(&[
+        "session",
+        "--id",
+        "pmtui-dispatch-env-probe-0000",
+        "--pause",
+        "--json",
+    ]);
+    assert_eq!(code, 1, "no such row: {text}");
+    assert!(text.contains("\"command\": \"session\""), "{text}");
+}

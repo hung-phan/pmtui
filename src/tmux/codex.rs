@@ -1,6 +1,11 @@
 //! Exact Codex rollout identity discovery from a live tmux pane's Linux process tree.
 //! Codex opens its active rollout JSONL for the life of the session, so the process's
 //! file descriptors are a stronger binding than cwd-wide "latest session" scans.
+//!
+//! THE `/proc` HALF IS LINUX-ONLY and its one caller is `#[cfg(target_os = "linux")]`, so every
+//! process-tree item here is unreachable on darwin. One conditional `allow` says that once; it
+//! stays an ERROR on Linux, where dead code would be a real finding.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs::File;

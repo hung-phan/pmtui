@@ -15,6 +15,7 @@ mod driver;
 mod fake;
 mod fork_identity;
 mod launch;
+mod orphan_client;
 mod real;
 mod send_gate;
 mod send_text;

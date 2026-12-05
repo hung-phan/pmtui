@@ -239,13 +239,10 @@ fn checked_supervisor_text(raw: Option<&str>, field: &str) -> Result<String, Ref
 
 /// Recover our JSON object from the consult's tee'd log.
 ///
-/// The log holds the child's COMBINED output, so a `claude --output-format json`
-/// envelope (one line) can be surrounded by stderr noise, and the object we want may be
-/// nested: `.structured_output` (from `--json-schema`) or `.result` (a STRING holding
-/// the model's reply, possibly inside a ```` ``` ```` fence). Lines are scanned from the
-/// END because the result line is the last thing written; the whole-capture brace span
-/// is only a fallback for a pretty-printed envelope. Returns `None` rather than erroring
-/// on anything unrecognisable.
+/// The log holds COMBINED output, so a `claude --output-format json` envelope can be surrounded by
+/// stderr noise, and the object may be nested: `.structured_output` (from `--json-schema`) or
+/// `.result` (a STRING, possibly inside a fence). Lines are scanned from the END because the result
+/// line is written last; the whole-capture brace span is only a pretty-printed-envelope fallback.
 fn extract_object(raw: &str) -> Option<Map<String, Value>> {
     for line in raw.lines().rev() {
         let line = line.trim();

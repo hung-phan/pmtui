@@ -185,3 +185,43 @@ fn the_tier_is_the_views_and_is_absent_before_a_config_exists() {
         Some(Tier::Autopilot)
     );
 }
+
+/// THE DOCUMENT THIS TYPE PRINTS MUST BE READABLE BY THIS TYPE.
+///
+/// `skip_serializing_if` omits a field, so every omitted field needs a default on the way in.
+/// Without that, `message --list --json` printed a document it could not itself parse as soon as
+/// one session had no `next_action` — which is every session whose hint is empty. Asserted over
+/// the EMPTY cases specifically, because the populated ones always worked.
+#[test]
+fn an_emptied_summary_round_trips_through_its_own_json() {
+    let e = entry("bot");
+    let mut s = SessionSummary::of(&e, &view(), NOW, false);
+    s.next_action = String::new();
+    s.name = None;
+    s.tier = None;
+    s.waiting_s = None;
+    s.working = None;
+    s.spawned_by = None;
+    s.last_activity = None;
+
+    let json = serde_json::to_string(&s).expect("serializes");
+    assert!(
+        !json.contains("next_action"),
+        "the empty hint is omitted, which is the whole hazard: {json}"
+    );
+    let back: SessionSummary = serde_json::from_str(&json).expect("its own output parses back");
+    assert_eq!(back, s, "the round trip is lossless");
+}
+
+/// The same for a whole listing document, which is the shape a remote dashboard actually reads.
+#[test]
+fn a_listing_of_hintless_sessions_parses() {
+    let doc = r#"{"registry":"/r","sessions":[
+      {"id":"a","root":"/w/a","engine":"claude","job":false,"enabled":false,
+       "mode":"agent_loop","state":"monitoring","needs_you":false,
+       "working_confirmed":false,"attached":false,"live":false,"self":false,"tier":"standard"}]}"#;
+    let sessions = crate::remote::fleet::parse_listing(doc)
+        .expect("a session with no next_action is readable");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].next_action, "");
+}

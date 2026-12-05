@@ -1,20 +1,12 @@
-//! Phase-worker dispatch (spec §6): the harness builds a phase prompt, launches
-//! ONE authenticated `claude`/`codex` CLI session (via the existing tmux
-//! substrate), and parses the worker's machine result. **Worker proposes,
-//! harness disposes** — the worker only ever writes artifacts + its
-//! `result.json`; the harness alone validates and commits control state.
+//! Phase-worker dispatch (spec §6): the harness builds a phase prompt, launches ONE authenticated
+//! `claude`/`codex` CLI session, and parses the worker's machine result. **Worker proposes, harness
+//! disposes** — the worker only writes artifacts + its `result.json`; the harness alone validates
+//! and commits control state. Spawning reuses `tmux::Driver::spawn_step` (detached, non-blocking),
+//! so the daemon sweep never blocks on a worker.
 //!
-//! This module owns the two pure pieces: constructing the exact CLI argv for an
-//! engine, and the agent-authored proposal schema (`StopDraft`). Actual
-//! spawning reuses `tmux::Driver::spawn_step` (the detached, non-blocking,
-//! done-signal substrate), so the daemon sweep never blocks on a worker.
-//!
-//! One launch shape per file: `launch` builds the argv for the two that must not drift
-//! (the ephemeral headless `-p` worker and the persistent interactive REPL the daemon
-//! nudges), which is why they share a module; `result` is the strict proposal schema the
-//! agent hands back (`StopDraft`); and `supervisor` is the deliberately
-//! different third shape — one model-pinned, spend-capped consult that answers one question
-//! with one JSON object.
+//! `launch` builds the argv for the two shapes that must not drift (the ephemeral headless `-p`
+//! worker and the persistent REPL the daemon nudges); `result` is the agent-authored proposal
+//! schema; `supervisor` is the deliberately different third shape — one model-pinned consult.
 
 mod launch;
 mod result;

@@ -17,11 +17,6 @@ use crate::*;
 /// `mode` alone is not enough (an Autopilot agent-loop row IS answerable) and `tier`
 /// alone is not either (a `Mode::Auto` row is driven at every tier and stays
 /// answerable) — which is exactly the two-input shape the shared predicate has.
-///
-/// An UNREADABLE tier now closes this gate, because driving became opt-in: nothing is
-/// driving such a row, so nothing would ever read the `answers.json` we wrote. Delegating
-/// rather than re-deriving is what made that follow for free — pmtui cannot drift from the
-/// sweep on the one question that decides whether an answer is deliverable at all.
 pub(crate) fn answer_reaches_the_agent(mode: Mode, tier: Option<Tier>) -> bool {
     pmd_drives(mode) && agent_manager::daemon::pmd_drives_row(mode, tier)
 }
@@ -34,17 +29,9 @@ pub(crate) enum MessageRoute {
     Message,
     /// An open stop pmd would deliver an answer for: `s` opens Answer.
     ///
-    /// AN OPEN STOP IS ONLY AN ANSWER WHEN AN ANSWER CAN BE DELIVERED. A row nothing drives used to
-    /// have a third variant here that refused `s` and pointed at `m`, and it was a dead end: the row
-    /// said "needs you", and the one key for acting on it asked the human to change the session's
-    /// autonomy first — so that an answer could go through a file only a driven row's tick reads.
-    ///
-    /// Such a row is an ORDINARY [`Self::Message`] row, with nothing special about it. The preview
-    /// already hides its stop block on the user's own ruling — *"when autopilot is off, the answer
-    /// panel still shows. This isn't correct, since user will drive, we don't need to do anything
-    /// here"* — because the agent's question is on screen in its own terminal, which is where the
-    /// human answers it, and `s` delivers exactly there. So there is no second kind of answering to
-    /// name, and every surface that would have had to special-case one keeps one fewer branch.
+    /// AN OPEN STOP IS ONLY AN ANSWER WHEN AN ANSWER CAN BE DELIVERED. A row nothing drives is an
+    /// ORDINARY [`Self::Message`] row: its question is on screen in its own terminal, and `s`
+    /// delivers exactly there.
     Answer,
     /// A row a failed fork left behind: it has no conversation to message, and any live
     /// terminal under it is the unverified child, so `s` refuses and names `d`.
@@ -125,13 +112,9 @@ pub(crate) fn agent_loop_enter(
 /// adopted into the ledger). Pure — computed in `request_attach` and fed to
 /// [`agent_loop_enter`], so a second Enter on a seed-only session yields
 /// `Chat(seed)`, never a re-mint.
-/// `captured_cid` is the id the ENGINE itself last reported — codex's `notify` hook writes its
-/// `thread_id` to `ProjectPaths::codex_conversation_id`. It ranks LAST deliberately: the ledger and
-/// the registry are DECISIONS (pmd's and pmtui's), while this is an observation, so putting it last
-/// keeps the change purely additive — it can only decide a row where both others are empty. That is
-/// exactly the codex case, which has no caller-chosen id to record in either. Before this, a codex
-/// session that had run for hours still looked never-woken, so Enter opened a SECOND conversation
-/// and the first became unreachable.
+/// `captured_cid` is what the ENGINE reported (codex's `notify` hook). It ranks LAST because the
+/// ledger and the registry are DECISIONS and this is an observation — so it can only decide a row
+/// where both are empty, which is exactly the codex case.
 pub(crate) fn effective_id(
     ledger_cid: Option<&str>,
     registry_cid: Option<&str>,
@@ -205,12 +188,8 @@ pub(crate) enum FirstEnterRoute {
     /// writer of this conversation. Ensure a daemon and ARM the auto-attach; never mint
     /// an id, never seed the registry, never open a chat.
     EnsureDaemonThenArm,
-    /// `Tier::Standard`: today's lease-keyed create-and-chat / arm / nudge routing,
-    /// byte-for-byte. Chattable-on-create is the POINT of Standard — you can talk to a
-    /// brand-new session immediately even with pmd down. Since m15 that is the WHOLE
-    /// story for Standard: pmd does not drive such a row at all
-    /// (`agent_manager::daemon::pmd_drives_row`), so this route is not a fallback while
-    /// waiting for the daemon — it IS how a Standard session runs.
+    /// `Tier::Standard`: lease-keyed create-and-chat / arm / nudge routing. Chattable-on-create is
+    /// the POINT of Standard — pmd does not drive such a row at all, so this is not a fallback.
     LeaseKeyed,
 }
 
@@ -254,12 +233,8 @@ pub(crate) enum AutopilotFirstEnter {
 /// The ensure is a PRECONDITION of arming, not a race: this branch is only reached
 /// after `first_enter_route` chose it, so there is no lease probe to disagree with.
 ///
-/// Copy notes: `keybar_line` caps a transient status at a THIRD of the bar and
-/// truncates the TAIL, so the important word is front-loaded and the `Refuse` reason is
-/// last — the reason is the right thing to lose on a narrow pane, the `m` hint is not.
-/// And the arm promises "you'll drop in", not "you WILL land in": `move_sel` disarms on
-/// navigation, so a human who arrows away right after Enter has to press Enter again
-/// (which then attaches via the `loop_alive` pre-empt). pmd is driving either way.
+/// The `Refuse` reason is last in its string because `keybar_line` truncates the TAIL; the `m` hint
+/// must survive a narrow pane.
 pub(crate) fn autopilot_first_enter(id: &str, ensure: &DaemonEnsure) -> AutopilotFirstEnter {
     if ensure.is_up() {
         AutopilotFirstEnter::Arm(format!(
@@ -405,12 +380,8 @@ pub(crate) enum ArmedWait {
 ///   immediately, so there is a legitimate window — process spawn, dynamic linking,
 ///   `create_dir_all`, then `try_acquire` — in which no daemon holds the lock yet and
 ///   the honest answer is still "starting". Requiring
-///   [`DAEMON_DOWN_DISARM_SAMPLES`] CONSECUTIVE fresh samples turns that into a real
-///   time bound: samples are taken at most once per [`DAEMON_PROBE_TTL`], so this is
-///   ≈9s of UNBROKEN observed-DOWN before anything is claimed — three orders of
-///   magnitude over a normal boot, and still far tighter than claude's ~30s drain bound
-///   (and the FIRST bound codex has ever had). Any `Up`/`Unknown` sample resets the
-///   streak, so a daemon that comes up late is never punished for a slow start.
+///   [`DAEMON_DOWN_DISARM_SAMPLES`] CONSECUTIVE fresh samples, taken at most once per
+///   [`DAEMON_PROBE_TTL`] (≈9s of unbroken observed-DOWN). Any `Up`/`Unknown` resets the streak.
 pub(crate) fn armed_wait_decision(live: DaemonLive, down_streak: u32) -> ArmedWait {
     match live {
         DaemonLive::Down if down_streak >= DAEMON_DOWN_DISARM_SAMPLES => {

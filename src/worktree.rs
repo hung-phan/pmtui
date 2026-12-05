@@ -1,19 +1,12 @@
 //! A job's own git worktree: where a spawned child writes, and how its work comes back.
 //!
-//! Children run at the same time in the same project, so without this they share one checkout and
-//! overwrite each other's edits. A worktree gives each one its own files and its own branch while
-//! sharing the repository's `.git`, which is what makes the work reachable afterwards: a commit the
-//! child made is already in the parent checkout's object store, on a branch, before anyone integrates
-//! anything.
+//! Children run at the same time in the same project, so without this they share one checkout.
+//! A worktree gives each its own files and branch while sharing `.git`, which is what makes the
+//! work reachable afterwards: a child's commit is already in the parent's object store.
 //!
-//! ISOLATION IS NOT INTEGRATION. Nothing here merges a child's work on its own. A finished job reports
-//! `{branch, commit, touched}` and a HUMAN decides, because this tool's rule is that no machine declares
-//! a project done and the human's checkout is theirs. [`integrate`] is what that keystroke runs — one
-//! branch at a time, every commit on it — and it refuses a dirty checkout rather than mixing a child's
-//! work into uncommitted changes.
-//!
-//! What this module will NOT do: delete uncommitted work. [`prune`] removes a worktree only when the
-//! child left nothing behind that is not already a commit. A dirty worktree outlives its row on purpose.
+//! ISOLATION IS NOT INTEGRATION. Nothing here merges a child's work on its own; a finished job
+//! reports `{branch, commit, touched}` and a HUMAN decides, through [`integrate`]. And nothing
+//! here deletes uncommitted work: [`prune`] refuses a dirty worktree, which outlives its row.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -123,14 +116,11 @@ pub fn create(repo: &Path, at: &Path, branch: &str) -> Result<JobWorktree> {
 
 /// The branch's tip when the child has committed something, `None` when it has not.
 ///
-/// THE CHEAP HALF OF [`collect`], split out because it is the only part a FRAME needs: the dashboard
-/// draws a job row twice a second and reads nothing but "is there anything to apply?". `collect` also
-/// runs `git diff` and a `git status` that walks the whole working tree, so asking it per frame cost
-/// three git processes per job row — fifteen a tick at the five children this supports, with a full
-/// `git status` among them, which in a large repository takes longer than the tick itself.
+/// THE CHEAP HALF OF [`collect`], and the only part a FRAME may call: the dashboard draws job
+/// rows twice a second, and `collect` also runs `git diff` plus a `git status` that walks the
+/// whole working tree, which in a large repository takes longer than a tick. This reads one ref.
 ///
-/// `rev-parse HEAD` reads one ref and nothing else. A worktree that is gone, or whose HEAD cannot be
-/// read, has committed nothing as far as this question goes.
+/// A worktree that is gone, or whose HEAD cannot be read, has committed nothing.
 pub fn committed_tip(worktree: &JobWorktree) -> Option<String> {
     if !worktree.path.is_dir() {
         return None;
@@ -143,12 +133,8 @@ pub fn committed_tip(worktree: &JobWorktree) -> Option<String> {
 /// Read what the job did in its worktree: its commit, what that changed, and whether anything is
 /// uncommitted.
 ///
-/// THE FULL READING, for the few callers that need all of it — finishing a job, and the cleanup that
-/// decides whether a directory may be deleted. A caller that only wants the commit wants
-/// [`committed_tip`].
-///
-/// A worktree that is gone reports empty work rather than an error — the caller is finishing a job
-/// either way, and "there is nothing there" is the honest answer.
+/// THE FULL READING; a caller that only wants the commit wants [`committed_tip`]. A worktree that
+/// is gone reports empty work rather than an error — the caller is finishing a job either way.
 pub fn collect(worktree: &JobWorktree) -> JobWork {
     let mut work = JobWork {
         branch: worktree.branch.clone(),
@@ -169,11 +155,9 @@ pub fn collect(worktree: &JobWorktree) -> JobWork {
         .map(str::to_string)
         .collect();
     }
-    // `--porcelain` lists staged, unstaged AND untracked paths; anything at all means the child left
-    // work that only exists in this directory. A status this CANNOT READ counts as dirty: the only
-    // consumer of this flag is the cleanup that deletes the directory, so the unknown answer has to be
-    // the one that keeps it. Reading a failure as clean made that cleanup run `--force` over work it
-    // could not see.
+    // `--porcelain` covers staged, unstaged AND untracked. A status this CANNOT READ counts as
+    // dirty: the only consumer is the cleanup that deletes the directory, so the unknown answer
+    // must be the one that keeps it. Reading a failure as clean ran `--force` over unseen work.
     work.dirty = match git(&worktree.path, &["status", "--porcelain"]) {
         Ok(status) => !status.trim().is_empty(),
         Err(_) => true,
@@ -183,9 +167,8 @@ pub fn collect(worktree: &JobWorktree) -> JobWork {
 
 /// Remove a job's worktree directory, keeping its branch and commits.
 ///
-/// REFUSES A DIRTY WORKTREE. Everything else about a job is reconstructible from its receipt, but
-/// uncommitted changes exist nowhere else, so this is the one cleanup that declines to run. `git worktree
-/// remove` is used rather than a plain delete so the repository's own bookkeeping goes with it.
+/// REFUSES A DIRTY WORKTREE: everything else about a job is reconstructible from its receipt, but
+/// uncommitted changes exist nowhere else. `git worktree remove`, so the repo's bookkeeping goes too.
 pub fn prune(repo: &Path, worktree: &JobWorktree) -> Result<()> {
     if collect(worktree).dirty {
         bail!(
@@ -216,19 +199,15 @@ pub fn drop_branch(repo: &Path, branch: &str) -> Result<()> {
     git(repo, &["branch", "-D", branch]).map(|_| ())
 }
 
-/// Apply a child's WHOLE BRANCH to the parent checkout, as a cherry-pick of `base..head` onto its
-/// current HEAD.
+/// Apply a child's WHOLE BRANCH to the parent checkout, as a cherry-pick of `base..head`.
 ///
-/// THE RANGE, NOT THE TIP. A child commits as often as it likes, and [`collect`] reports the files
-/// changed across the whole branch — so picking only `head` applied part of the work while the
-/// dashboard named the full file count as applied. Two commits ("add the function", "add its test")
-/// lost the first one silently. The range makes what is reported and what lands the same thing, which
-/// is also why the job prompt no longer has to ask the model for exactly one commit.
+/// THE RANGE, NOT THE TIP. A child commits as often as it likes and [`collect`] reports the files
+/// changed across the whole branch, so picking only `head` applied part of the work while the
+/// dashboard named the full file count as applied.
 ///
-/// Refuses rather than guesses: an empty range, not a repository, or a checkout with changes of its
-/// own. On a conflict the pick is aborted so the human's checkout is exactly as they left it — a
-/// half-applied cherry-pick in someone else's working tree is the worst outcome available here, and
-/// `--abort` undoes the WHOLE sequence, not just the commit that failed.
+/// Refuses rather than guesses: an empty range, not a repository, or a checkout with changes of
+/// its own. On a conflict the pick is `--abort`ed, which undoes the WHOLE sequence and not just
+/// the commit that failed, so the human's checkout is exactly as they left it.
 pub fn integrate(repo: &Path, base: &str, head: &str) -> Integration {
     if base.is_empty() || head.is_empty() || base == head {
         return Integration::Refused("there is no commit to integrate".into());
@@ -236,13 +215,10 @@ pub fn integrate(repo: &Path, base: &str, head: &str) -> Integration {
     if !is_repo(repo) {
         return Integration::Refused(format!("{} is not a git repository", repo.display()));
     }
-    // TRACKED changes only. Untracked paths are not a reason to refuse: every managed project already
-    // has an untracked `.project-state/`, and that is where the children's own worktrees live — reading
-    // those as "the human has uncommitted work" would refuse every integration in a repository that does
-    // not ignore it. A cherry-pick that would actually overwrite an untracked file is stopped by git
-    // itself, which lands below as a conflict with the checkout put back.
-    // A status this cannot read is not a second kind of refusal: it falls through to the pick below,
-    // which fails safely and puts the checkout back. One branch fewer for the same guarantee.
+    // TRACKED changes only. Every managed project has an untracked `.project-state/`, and that is
+    // where the children's worktrees live, so reading untracked paths as "the human has uncommitted
+    // work" would refuse every integration in a repo that does not ignore it. A pick that would
+    // really overwrite an untracked file is stopped by git itself, and lands below as a conflict.
     if !git(repo, &["status", "--porcelain", "--untracked-files=no"])
         .unwrap_or_default()
         .trim()

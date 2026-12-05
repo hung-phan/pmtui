@@ -1,84 +1,20 @@
 //! How loud a row is allowed to be, and the glyphs and styles that say so.
 //!
-//! ONE place holds the whole dashboard palette. Before this module the answer was
-//! spread across `project_row_line`, `render_status_bar`, `stop_preview_lines` and
-//! `wake_state_color`, each inventing its own literal — which is how a `Stuck` row
-//! came to draw a red `✕` above a yellow `!!` badge, the glyph and the badge
-//! disagreeing about severity on the same row (see [`Level`]).
+//! One module owns the whole attention palette, built from `crate::theme`'s roles.
+//! Severity rides on the glyph and the word as well as the hue, because a theme's red can
+//! fall to 2.69:1 (Gruvbox). Backgrounds are reached through `REVERSED`, never `.bg()`:
+//! the list's `highlight_style` is applied AFTER the row's own spans, so an explicit
+//! background inverts exactly when the human selects the row. `REVERSED` buys area, not
+//! contrast.
 //!
-//! # The colour rule, restated precisely
+//! Measured on Catppuccin Mocha, the palette this was tuned against: every hue clears 7:1
+//! there, and `DarkGray` at 2.46 is reserved for things that must recede.
 //!
-//! Chrome may use the sixteen NAMED [`Color`] variants, as foreground or as
-//! background, plus any [`Modifier`]. Those land on palette indices 0–15 — exactly
-//! the slots a terminal theme defines — so the user's own theme picks the actual
-//! hue. `Color::Indexed(n)` for `n >= 16` and `Color::Rgb` are forbidden in chrome
-//! because they bypass the theme and pin an absolute colour onto an unknown
-//! background. (The Log pane is the deliberate exception: it MIRRORS the agent's own
-//! bytes, so `crate::ansi` reproduces whatever the agent emitted, indexed and RGB
-//! included. Nothing here touches that.)
+//! No blink. tmux normalises rapid blink (`SGR 6`) to slow (`SGR 5`), terminal honouring
+//! is inconsistent, and it is a WCAG 2.2.2 / 2.3.1 hazard.
 //!
-//! # Backgrounds are reached through `REVERSED`, not `.bg()`
-//!
-//! Two independent reasons, both measured:
-//!
-//! 1. **`.bg()` inverts under selection.** The list's `highlight_style` is applied
-//!    AFTER the row's own spans (`ratatui-widgets`'s `list::rendering` calls
-//!    `buf.set_style(row_area, highlight_style)`, and `Cell::set_style` does
-//!    `modifier.insert`). An explicit `fg(Black).bg(Red)` fill would therefore flip
-//!    to red-text-on-black exactly when the human selects the row.
-//! 2. **It cannot get the pairing wrong.** `REVERSED` paints the field in the fg
-//!    colour and the glyphs in the terminal's OWN background colour — a pair the
-//!    theme author already chose to be readable together.
-//!
-//! What `REVERSED` does NOT do is improve contrast. Contrast is symmetric, so
-//! `fg(X) + REVERSED` has exactly the ratio of plain `fg(X)` on the same
-//! background: reverse video buys AREA, not ratio. Measured minima across ten
-//! popular dark themes (sRGB relative luminance, theme fg/bg pairs): bare
-//! `REVERSED` 4.75, Yellow 4.68, Green 4.69, **Red 2.69** (Gruvbox; 2.71 on the
-//! linux console, 3.05 on Nord).
-//!
-//! That last number is why [`fill_hard`] is built the way it is. Red is the one hue
-//! that cannot carry text on its own on EVERY theme, so on a Hard row it is never the
-//! only carrier: the `✕` glyph, the word `stuck`/`needs you`, and the `!!!` badge all
-//! say the same thing, and — deliberately — the session **id keeps the theme's own
-//! foreground** (bold, not hued), so identifying WHICH session is shouting never
-//! depends on a low-contrast colour.
-//!
-//! # Tuned against Catppuccin Mocha
-//!
-//! The palette this UI was tuned on, measured (relative luminance, against that
-//! theme's own `#1e1e2e` background):
-//!
-//! | idx | name       | hex       | vs bg |
-//! |-----|------------|-----------|-------|
-//! | 0   | Black      | `#45475a` |  1.80 |
-//! | 1   | Red        | `#f38ba8` |  7.08 |
-//! | 2   | Green      | `#a6e3a1` | 11.03 |
-//! | 3   | Yellow     | `#f9e2af` | 12.91 |
-//! | 4   | Blue       | `#89b4fa` |  7.79 |
-//! | 5   | Magenta    | `#f5c2e7` | 10.74 |
-//! | 6   | Cyan       | `#94e2d5` | 11.01 |
-//! | 8   | DarkGray   | `#585b70` |  2.46 |
-//! | 15  | White      | `#bac2de` |  9.26 |
-//!
-//! Two things follow, and both shaped the design:
-//!
-//! 1. **Index 0 is not black — it is LIGHTER than the background** (1.80). Catppuccin
-//!    calls it `surface1` and uses it for raised panels, which is exactly what
-//!    [`surface`] uses it for. An overlay is a lighter surface INSIDE its border, the way
-//!    a card is — the border draws the edge, the surface makes it a card rather than a
-//!    hole punched in the dashboard.
-//! 2. **Every hue clears 7:1 here**, red included, so on this theme hue can be trusted
-//!    and the redundancy above is belt-and-braces rather than load-bearing. The
-//!    conservative rule stays anyway, because a terminal's palette is the user's to
-//!    change and Gruvbox's red really is 2.69.
-//!
-//! `DarkGray` at 2.46 is deliberately reserved for things that must recede — pane
-//! borders, section rules, de-emphasised text — and is never asked to carry a fact on
-//! its own.
-//!
-//! No blink. tmux normalises rapid blink (`SGR 6`) to slow (`SGR 5`), terminal
-//! honouring is inconsistent, and it is a WCAG 2.2.2 / 2.3.1 hazard.
+//! The Log pane is the deliberate exception: `crate::ansi` mirrors the agent's own bytes,
+//! indexed and RGB included.
 
 use ratatui::style::{Color, Modifier, Style};
 
@@ -91,11 +27,9 @@ use crate::view::{Posture, ProjectView};
 /// Derived from a [`ProjectView`] and nothing else, so it is a pure function of what
 /// is on disk and testable without a terminal.
 ///
-/// The split between [`Level::Hard`] and [`Level::Soft`] is also a bug fix. It used
-/// to be computed from `v.stops` alone, but a `Stuck` row reached through the
-/// driver's `Timeout`/repeated-failure path has NO stops (see
-/// `view::derive_posture`), so such a row drew the red `✕` of the stuck bucket above
-/// the yellow `!!` badge of the medium one. Folding `Stuck` into `Hard` closes that.
+/// `Stuck` folds into [`Level::Hard`] because a `Stuck` row reached through the driver's
+/// timeout/repeated-failure path has NO stops (`view::derive_posture`) — deriving the
+/// level from `v.stops` alone contradicted the row's own glyph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     /// Wedged, or waiting on a decision the harness refuses to make for you.
@@ -128,9 +62,7 @@ pub fn level(v: &ProjectView) -> Level {
 
 /// [`level`] as if the row were enabled.
 ///
-/// A disabled row still needs the level UNDERNEATH its `Off`, because it keeps its
-/// hue and its badge — dropping only the fill. Splitting this out is what keeps
-/// `Off` from having to mean two things at once.
+/// A disabled row keeps the hue and the badge of the level underneath its `Off`.
 pub fn level_active(v: &ProjectView) -> Level {
     if v.posture == Posture::Stuck {
         return Level::Hard;
@@ -177,37 +109,20 @@ impl Level {
 
     /// The style for this level's SECONDARY LABEL — the row's `needs you` / `stuck` /
     /// `working` column, and the preview's matching badge.
-    ///
-    /// This is where "background colour on text" lands, and it costs zero columns:
-    /// the label is already there and already 14 wide.
     pub fn label_style(self) -> Style {
         match self {
             Level::Hard => fill_hard(),
             Level::Soft => fill_soft(),
             Level::Live => text_live(),
             Level::Calm => text_dim(),
-            // A disabled row is dimmed whole-row by the caller, and `DIM` over a `BOLD`
-            // fill is implementation-defined — so `Off` keeps the hue and drops the fill.
             Level::Off => text_dim(),
         }
     }
 }
 
-// There was a `Level::badge() -> Option<&str>` here, giving `!!!` for Hard and `!! ` for Soft.
-// REMOVED at the user's word (*"i want to remove !!! from needs you"*), and deleted rather than
-// left unused so nothing looks like a feature that is merely unwired.
-//
-// It was the row's only non-colour carrier of hard-vs-soft. That distinction now lives where a
-// human actually acts on it: `stop_preview_lines` gives every stop a `hard`/`medium` chip in the
-// preview, and the `a` overlay repeats it per option. `Level::hue` still separates the two on the
-// row (red vs yellow fill), which is emphasis rather than the whole message.
-
 /// The secondary label's style for one row, `Off` included.
 ///
-/// A DISABLED row keeps the hue of the level underneath and drops the fill: the
-/// caller dims the whole row, and `DIM` stacked on a `BOLD` reverse-video field emits
-/// `\e[1m\e[2m`, whose text intensity is implementation-defined — so a disabled row
-/// with a fill could render brighter than an active one.
+/// A disabled row keeps the hue of the level underneath and drops the fill — see [`Level::Off`].
 pub fn label_style_for(v: &ProjectView) -> Style {
     let lvl = level(v);
     if lvl != Level::Off {
@@ -220,9 +135,6 @@ pub fn label_style_for(v: &ProjectView) -> Style {
 }
 
 /// Waiting on a human, and irreversible or undecidable: a red field, bold.
-///
-/// See the module docs for why this is `REVERSED` rather than `.bg(Color::Red)`, and
-/// why red's 2.69 floor is acceptable HERE and nowhere else.
 pub fn fill_hard() -> Style {
     crate::theme::fill(crate::theme::hard())
 }
@@ -232,71 +144,48 @@ pub fn fill_soft() -> Style {
     crate::theme::fill(crate::theme::soft())
 }
 
-/// Working. Plain hued text on the theme's own background — the pair the theme
-/// tuned. Deliberately NOT filled: a fill means "act on me", and a working agent
-/// needs nothing. It replaces a `DIM` with no foreground at all, which rendered
-/// "working" and "done" identically.
+/// Working. Hued text on the theme's own background, deliberately NOT filled: a fill means
+/// "act on me", and a working agent needs nothing.
 pub fn text_live() -> Style {
     Style::default().fg(crate::theme::live())
 }
 
-/// The resting style for secondary text. Unchanged from what shipped.
+/// The resting style for secondary text.
 pub fn text_dim() -> Style {
     Style::default()
         .fg(crate::theme::dim())
         .add_modifier(Modifier::DIM)
 }
 
-/// The ` pmtui ` brand chip, and any other label that wants to read as a chip
-/// without claiming a severity.
-///
-/// Replaces `fg(White).bg(Blue)`, which measured **1.06:1** on Catppuccin Mocha,
-/// 1.56 on TokyoNight and 2.34 on Nord — i.e. the loudest pixels on the screen were
-/// spent on a label that was, on most dark themes, invisible.
+/// The ` pmtui ` brand chip, and any other label that wants to read as a chip without
+/// claiming a severity. Not `fg(White).bg(Blue)`: that measured 1.06:1 on Catppuccin Mocha,
+/// 1.56 on TokyoNight, 2.34 on Nord.
 pub fn chip_brand() -> Style {
     crate::theme::fill(crate::theme::brand())
 }
 
 /// The dashboard's own base pair: the theme's canvas and its ordinary ink.
 ///
-/// Painted over the whole frame before anything draws, and again over any rect a widget has `Clear`ed.
-/// `Clear` resets cells to the TERMINAL's default pair, and ratatui PATCHES styles rather than
-/// replacing them, so plain text over a cleared rect would otherwise inherit the terminal's ink rather
-/// than the theme's — invisible where the two disagree, which is every light theme in a dark terminal.
+/// Repainted over any rect a widget `Clear`s. `Clear` resets cells to the TERMINAL's default
+/// pair and ratatui PATCHES styles, so plain text over a cleared rect inherits the wrong ink.
 pub fn canvas() -> Style {
     Style::default()
         .bg(crate::theme::base_bg())
         .fg(crate::theme::text())
 }
 
-/// A RAISED PANEL: palette index 0.
+/// A RAISED PANEL: the theme's elevated background, so an overlay reads as a card.
 ///
-/// On Catppuccin Mocha that is `surface1` `#45475a`, 1.80 against the background — the
-/// colour the theme itself uses for cards and popups, so a filled panel reads as
-/// floating above the dashboard. This is what replaced the overlay borders.
-///
-/// It degrades honestly rather than dangerously: on a theme whose index 0 IS the
-/// background the panel simply goes flat, and the modal's edge is carried by its BORDER,
-/// which is drawn regardless. That is also why the border is not optional.
-///
-/// Carries the theme's INK as well as its background, for the reason [`canvas`] does.
+/// Goes flat on a theme whose elevated background equals the base, which is why the modal's
+/// BORDER is not optional. Carries the theme's INK too, for the reason [`canvas`] does.
 pub fn surface() -> Style {
-    // FOREGROUND TOO. An overlay starts with `Clear`, which resets every cell to the terminal's own
-    // default pair, so the card's own style is the only thing between unstyled text inside it and
-    // whatever colour the terminal happens to use — white on a light theme's card, for instance.
-    // Naming both sides here themes every overlay's plain text at one stroke, and a span that wants its
-    // own hue still overrides it.
     Style::default()
         .bg(crate::theme::surface_bg())
         .fg(crate::theme::text())
 }
 
-/// Structural lines that must recede: pane borders and section rules.
-///
-/// Pane borders used to be drawn in the theme's full-strength FOREGROUND (11.34 on
-/// Mocha), which made the frame the loudest thing on a screen whose whole job is to
-/// show what is inside it. At 2.46 the line is still legible as structure and stops
-/// competing with content.
+/// Structural lines that must recede: pane borders and section rules. At 2.46 on Mocha a
+/// line is still legible as structure without competing with the content.
 pub fn rule() -> Style {
     Style::default().fg(crate::theme::rule())
 }
@@ -311,13 +200,8 @@ pub fn pane_title() -> Style {
 
 /// The SELECTED row: a raised surface, like [`surface`].
 ///
-/// It was `UNDERLINED`, which was chosen only because the previous `REVERSED` collided
-/// with the attention fills. A raised background collides with nothing (a `REVERSED`
-/// span inside it still draws as a hued block, just with the surface as its text
-/// colour) and reads far better than an underline under every span of a row.
-///
-/// The `▸ ` gutter remains the PRIMARY indicator, which is what makes this safe on a
-/// theme whose index 0 equals the background.
+/// The `▸ ` gutter stays the PRIMARY indicator, which is what makes this safe on a theme
+/// whose selection background equals the base.
 pub fn selection() -> Style {
     Style::default().bg(crate::theme::selection_bg())
 }
@@ -362,13 +246,10 @@ pub const LOW_RISK: &str = "·";
 
 /// Every glyph this module hands to the renderer.
 ///
-/// Pinned one column wide by `every_glyph_is_one_column`. That test borrows
-/// ratatui's own `unicode-width` tables (no new dependency), which is exactly as far
-/// as it can go: `◐ ● ○ ·` are East-Asian-Width **Ambiguous**, so a terminal
-/// explicitly configured to render ambiguous-width characters WIDE would still draw
-/// them in two cells. `⧗` and `▸` are Neutral. What the test does close is the
-/// regression that actually happened — a glyph whose display width exceeds its char
-/// count, making `text_cols` undercount and the truncator evict a chip.
+/// Pinned one column wide by `every_glyph_is_one_column`, which can only go so far: `◐ ● ○ ·`
+/// are East-Asian-Width Ambiguous, so a terminal configured to draw ambiguous characters WIDE
+/// still takes two cells. What the test closes is a glyph whose display width exceeds its char
+/// count, which makes `text_cols` undercount and the truncator evict a chip.
 pub const GLYPHS: &[&str] = &["◐", "●", "○", "✕", "⧗", "·", "▸"];
 
 #[cfg(test)]

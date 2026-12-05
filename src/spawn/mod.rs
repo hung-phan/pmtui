@@ -1,16 +1,10 @@
-//! The spawn protocol: how an agent inside a managed session asks the dashboard for a
-//! Standard child session, and how the dashboard answers.
+//! The spawn protocol: an agent inside a managed session publishes one request file into its own
+//! state directory, which every sandbox can write; the dashboard is the only process that turns a
+//! request into a registry row, and answers in a receipt beside it.
 //!
-//! The agent (through `pmtui spawn`) publishes one request file into its own session's
-//! state directory, which every sandbox can write; the dashboard is the only process that
-//! turns a request into a registry row, and it reports progress in a receipt beside it.
-//!
-//! One concern per file: `request` is the agent-owned request schema plus the normalized
-//! argument hash that makes a replay recognizable, `receipt` is the dashboard-owned receipt
-//! schema, `result` is the job report the HARNESS writes when a child exits, and `files` is the
-//! hardened file I/O both sides go through: a no-clobber publish,
-//! a scan that never follows a symlink or blocks on a FIFO, and atomic receipt replacement.
-//! Every item is re-exported here.
+//! `request` is the agent-owned schema plus the normalized argument hash that makes a replay
+//! recognizable, `receipt` the dashboard-owned answer, `result` the job report the HARNESS writes,
+//! `files` the hardened I/O both sides go through. Every item is re-exported here.
 
 mod files;
 mod prompt;
@@ -35,22 +29,10 @@ pub const RECEIPT_SCHEMA_VERSION: u32 = 3;
 pub const REQUESTS_DIR: &str = "spawn-requests";
 /// The largest request (or receipt) file the dashboard reads.
 pub const MAX_REQUEST_BYTES: u64 = 64 * 1024;
-/// The most children of all parents that may be LIVE at once, across the whole dashboard.
-///
-/// THE ONLY REAL CEILING, and it counts the right thing. Its predecessor counted ROWS per parent,
-/// so a job that failed or was cancelled held a place for as long as its row did and five corpses
-/// could block a parent for good. [`MAX_UNFINISHED_PER_PARENT`] reads like a ceiling and is not
-/// one: a job leaves the queue the moment it has LAUNCHED, which frees window room at once.
-///
-/// This counts LIVE children plus the ones already on their way, so it bounds the processes
-/// actually running on the machine — which is what a human cares about, since each child is a real
-/// engine process in its own terminal. GLOBAL rather than per-parent, because depth is unbounded:
-/// a per-parent budget renewed at every level bounds nothing.
-///
-/// Over the ceiling the dashboard simply DOES NOT CLAIM the request. It stays durable and is
-/// claimed when a child exits, and the caller reads `queued` — exit 3, "ask again under the same
-/// request id", which is already in the skill. That is the whole difference from the cap that was
-/// removed: a slot here genuinely frees, so deferring is honest rather than a wait with no end.
+/// The most children that may be LIVE at once across the whole dashboard, counting those already
+/// on their way. GLOBAL rather than per-parent: depth is unbounded, so a per-parent budget renewed
+/// at each level bounds nothing. Over the ceiling a request is left UNCLAIMED rather than refused —
+/// it stays durable, the caller reads `queued`, and it is claimed when a child exits.
 pub const MAX_LIVE_CHILDREN: usize = 16;
 
 /// The most unfinished requests the dashboard processes per parent directory at once.

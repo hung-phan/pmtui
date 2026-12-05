@@ -8,18 +8,13 @@
 //! delivery itself, through the same [`send`] gate and the same `input.lock` the dashboard's `s`
 //! key uses, and the dashboard need not even be running.
 //!
-//! A REPLY IS JUST A SEND BACK, which is what makes this a conversation without a mailbox: the
-//! envelope tells the recipient who asked and what command answers them, and their answer arrives
-//! in the sender's pane as an ordinary turn. Nothing polls, nothing blocks, and no agent can
-//! deadlock waiting on another's turn.
+//! A REPLY IS JUST A SEND BACK, which is what makes this a conversation with no mailbox: nothing
+//! polls, nothing blocks, and no agent can deadlock waiting on another's turn.
 //!
 //! Everything it needs is in a managed pane's environment: `PMTUI_SESSION` is the sender,
-//! `PMTUI_STATE_DIR` yields the sender's root and houses the hop ledger, `$TMUX` names the tmux
-//! socket, and `PMTUI_REGISTRY` names the session list its own dashboard owns. That last one used
-//! to be absent, and it is the one thing a session could not infer: a registry maps an id to a
-//! project root, which a tmux session name merely hashes. The command fell back to the default
-//! path, so a session under any other dashboard resolved peers in the wrong fleet. `--registry`
-//! still overrides both.
+//! `PMTUI_STATE_DIR` yields the sender's root and houses the hop ledger, `$TMUX` names the socket,
+//! and `PMTUI_REGISTRY` names the session list its own dashboard owns — the one thing a session
+//! cannot infer, since a tmux session name merely hashes a root. `--registry` overrides both.
 
 use std::path::{Path, PathBuf};
 
@@ -189,18 +184,11 @@ pub(crate) fn render_plain(out: &MessageOutput) -> String {
     }
 }
 
-/// One reachable session, as `--list` reports it: the shared projection plus the one fact only
-/// this command knows.
+/// One reachable session, as `--list` reports it: [`SessionSummary`] plus the one fact only this
+/// command knows.
 ///
-/// IT CARRIES STATE NOW, and that is the point. This used to be seven hand-written fields — id,
-/// name, root, engine, live, attached, self — so an agent could ADDRESS a peer but could not tell
-/// a working one from a blocked one, a paused row from a live one. A coordinator cannot coordinate
-/// on an address book; it could only broadcast and hope.
-///
-/// The fields are NOT added here. They come from [`SessionSummary`], which the dashboard builds
-/// from the same constructor, because hand-building a second surface is how this one already drew
-/// `display_name` RAW while the dashboard normalized it — one field, two answers, measured. A
-/// field added by hand is the next one of those.
+/// Fields are added to `SessionSummary`'s single constructor, NEVER here: the dashboard reads the
+/// same projection, and a hand-built field is how this surface already printed `display_name` raw.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Peer {
     #[serde(flatten)]
@@ -343,13 +331,8 @@ fn failed(to: &str, from: &str, hop: u32, detail: impl Into<String>) -> MessageO
 
 /// Resolve the registry path, then load it.
 ///
-/// THREE ANSWERS, IN THIS ORDER. `--registry` is the human's explicit one. Then `PMTUI_REGISTRY`,
-/// which the dashboard (and pmd) now put in every managed terminal's environment — a session can
-/// therefore resolve peers in ITS OWN fleet, which is the one thing it previously could not do: an
-/// id only becomes a project root through a registry, and a tmux session name merely hashes that
-/// root. The default path is last, and is now only reached outside a managed session. MEASURED: a
-/// child in a scratch dashboard listed the developer's real sessions, because the default was the
-/// only answer available to it.
+/// THREE ANSWERS, IN THIS ORDER: `--registry`, then `PMTUI_REGISTRY` (which pmtui and pmd put in
+/// every managed terminal), then the default path — reached only outside a managed session.
 fn load_registry(cli: &MessageCli, deps: &MessageDeps<'_>) -> Result<(PathBuf, Registry), String> {
     let path = cli
         .registry
@@ -519,20 +502,9 @@ pub(crate) fn run_message(cli: &MessageCli, deps: &MessageDeps<'_>) -> MessageOu
         };
         return failed(&to, &from, 0, hint);
     };
-    // A JOB IS NOT A PEER. Refused HERE — before the hop ledger, so this costs no budget — and in
-    // the 1 family rather than 3, because a job never becomes messageable: it reports and exits, so
-    // "ask again under the same arguments" is a loop with no exit. Same reasoning as
-    // `tmux::SUBMIT_UNPROVEN`.
-    //
-    // WITHOUT THIS GUARD THE PANE DECIDED, AND IT DECIDES BY A GLYPH. Measured on a real pane: a
-    // well-behaved `claude -p` job leaves only its result on screen, so the composer probe finds
-    // nothing and the send is refused — but the probe is `is_bare_prompt(line) ||
-    // is_codex_composer(line) || claude_box(..)`, asked ENGINE-BLIND here, and a line trimming to
-    // `>` or `❯`, or any line starting `›` that is not a numbered option, matches. A running job
-    // that echoes a shell prompt or prints a `›`-led status line therefore read as sendable, and
-    // the delivery is a paste plus Enter into that run's stdin. `› Ready` is this repo's own stub
-    // fixture. That refusal also landed in the RETRYABLE family, so an agent polling a job spent
-    // its whole hop budget learning nothing.
+    // A JOB IS NOT A PEER. Refused HERE — before the hop ledger, so it costs no budget — and in the
+    // 1 family, not 3: a job reports and exits, so it never becomes messageable and "ask again" is a
+    // loop with no exit. Without this the pane would decide, and it decides by a glyph.
     if entry.is_job() {
         return failed(
             &to,

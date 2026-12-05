@@ -51,6 +51,7 @@ if [[ "${PM_COVERAGE_THRESHOLD_ONLY:-0}" != 1 ]]; then
       ! -path '*/src/bin/pmtui/mode.rs' \
       ! -path '*/src/escalation/mod.rs' \
       ! -path '*/src/lib.rs' \
+      ! -path '*/src/remote/mod.rs' \
       ! -path '*/src/spawn/mod.rs' \
       ! -path '*/src/state/mod.rs' \
       ! -path '*/src/tmux/mod.rs' \

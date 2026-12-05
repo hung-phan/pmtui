@@ -52,16 +52,12 @@ impl Escalation {
         let body = stops
             .iter()
             .map(|s| {
-                // ONE mapping shared with pmtui's Stops block and answer overlay (see
-                // `state::stop_product_text`). This used to fall back to the bare `&s.kind`,
-                // so a stop the HARNESS synthesized — which by definition carries no draft
-                // text — notified the human with the body `[stop-…] confirm_done` and
-                // nothing else. This is the message that leaves the machine, so it is the
-                // worst of the three surfaces to say nothing on.
+                // ONE mapping shared with pmtui's Stops block and answer overlay
+                // (`state::stop_product_text`). This is the message that LEAVES the machine, so a
+                // synthesized stop must not notify a human with a bare `[stop-…] confirm_done`.
                 let product = crate::state::stop_product_text(s);
-                // A kind the harness never synthesizes still has no product string (a
-                // text-less `publish` means the AGENT dropped its question, and no fixed
-                // sentence could say WHAT would be published) — keep the old bare-kind body
+                // A kind the harness never synthesizes has no product string (a text-less
+                // `publish` means the AGENT dropped its question) — keep the bare-kind body
                 // for those rather than shipping an empty one.
                 let q = if product.is_empty() {
                     s.kind.as_str()

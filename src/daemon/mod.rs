@@ -1,26 +1,15 @@
-//! The daemon's per-sweep orchestration, extracted from the `pmd` binary so it
-//! is unit-testable over fake `Driver`/`Clock`/`Notifier` (the binary is then
-//! just arg-parsing + the sleep loop).
+//! The daemon's per-sweep orchestration, extracted from the `pmd` binary so it is unit-testable
+//! over fake `Driver`/`Clock`/`Notifier`.
 //!
-//! Each `sweep` reloads nothing itself — the caller passes a freshly-loaded
-//! [`Registry`] — and then, for the live project set:
-//!   - **prunes** runners whose id left the registry (no unbounded growth);
-//!   - **rebuilds** a runner whose `root` changed, or that was just re-enabled
-//!     (so a paused project re-activates without a daemon restart);
-//!   - **drives** each enabled, non-poisoned project one tick and routes its
-//!     escalations — **unless the row's autonomy tier says not to**
-//!     ([`pmd_drives_row`]: anything but autopilot ON means pmd does not touch
-//!     that session at all);
-//!   - **pauses** a project that errors on `POISON_THRESHOLD` consecutive ticks
-//!     (corrupt state), surfacing it once instead of a tight retry loop (§11).
+//! Each `sweep` takes a freshly-loaded [`Registry`] and, for the live project set: PRUNES runners
+//! whose id left the registry; REBUILDS one whose `root` changed or that was re-enabled; DRIVES
+//! each enabled, non-poisoned row one tick and routes its escalations — unless [`pmd_drives_row`]
+//! says not to; PAUSES a row that errors on `POISON_THRESHOLD` consecutive ticks.
 //!
-//! The sweep itself stays HERE, because [`Daemon`] is the only thing that holds
-//! state across sweeps (the runner table, each runner's lease, the notify-once
-//! dedup); the two files beside it are what a sweep asks about ONE row. `row` reads
-//! that row — its paths, its autonomy tier — and answers the drive-or-skip question
-//! ([`pmd_drives_row`], re-exported here because pmtui and the job engine read the
-//! same predicate as `daemon::pmd_drives_row`). `stops` turns a parked ledger's
-//! `open_stops` into the `Stop`s an escalation carries.
+//! The sweep stays here because [`Daemon`] holds the only cross-sweep state (the runner table,
+//! each runner's lease, the notify-once dedup). `row` answers what a sweep asks about ONE row
+//! ([`pmd_drives_row`] is re-exported here because pmtui and the job engine read it too); `stops`
+//! turns a parked ledger's `open_stops` into the `Stop`s an escalation carries.
 
 mod reap;
 mod row;
@@ -133,19 +122,13 @@ fn interrupt_runner_advice(
     true
 }
 
-/// How long pmd may sit with NOTHING to drive before it exits.
+/// How long pmd may sit with NOTHING to drive before it exits. pmd is spawned on demand, so
+/// spinning at the tick rate when no enabled row needs it is pure waste. An Autopilot row parked
+/// on a long cadence is NOT idle, so this only triggers when nothing is drivable at all.
 ///
-/// pmd is spawned on demand (pmtui ensures one when you turn autopilot on and at startup),
-/// so keeping it spinning at the tick rate when no enabled row needs it — all paused,
-/// removed, Standard, or interactive — is pure waste. It shuts itself down instead, and the
-/// next thing that needs driving brings it back.
-///
-/// A GRACE window, not an immediate exit, and that is the point: toggling autopilot off then
-/// on again must keep the SAME daemon (no thrash, no "pmd DOWN" flicker, no lost in-memory
-/// runner state) — a property `autopilot_off_stops_the_nudges_without_killing_the_session`
-/// pins. Five minutes is far longer than any such toggle and short enough to reclaim a truly
-/// idle daemon. An Autopilot row parked on a long cadence is NOT idle — it still needs pmd to
-/// fire the next nudge — so this only ever triggers when nothing is drivable at all.
+/// A GRACE window, not an immediate exit: toggling autopilot off then on must keep the SAME daemon
+/// (no thrash, no lost in-memory runner state) — pinned by
+/// `autopilot_off_stops_the_nudges_without_killing_the_session`.
 pub const IDLE_EXIT_S: i64 = 300;
 
 /// What a sweep concluded, for the caller's loop.
@@ -225,19 +208,12 @@ impl Daemon {
         clock: &dyn Clock,
         notifier: &dyn Notifier,
     ) -> SweepReport {
-        // Prune runners for ids no longer present at all (frees dead state and
-        // lets a reused id start fresh). Dropping a `Runner` does NOT terminate its
-        // tmux worker (there is no Drop-abort), so before removing each pruned
-        // runner we abort its in-flight worker — otherwise a human who closes an
-        // agent-loop session mid-wake (its id leaves the registry) would orphan the
-        // `pmj-…` pane, which would keep editing the tree. `abort` is a no-op when
-        // nothing is running, so this is safe/universal for every mode. Mirrors the
-        // interactive-switch abort below.
-        //
-        // That comment used to claim abort "never touches the per-session on-disk state under
-        // `sessions/<id>/`", which was never true — it records a terminal fate, and the write
-        // RECREATED the directory the dashboard had just purged. The guard lives in
-        // `write_driver_end` now, because this is only one of the paths that reaches it.
+        // Prune runners for ids no longer present (frees dead state, lets a reused id start
+        // fresh). Dropping a `Runner` does NOT terminate its tmux worker, so abort each pruned
+        // runner's in-flight worker first — otherwise closing a session mid-wake orphans a `pmj-…`
+        // pane that keeps editing the tree. `abort` is a no-op when nothing is running. The abort
+        // records a terminal fate; `write_driver_end` is what guards against recreating a state
+        // directory the dashboard just purged.
         let live: std::collections::HashSet<&str> =
             reg.projects.iter().map(|p| p.id.as_str()).collect();
         let removed: Vec<String> = self
@@ -400,29 +376,15 @@ impl Daemon {
             r.lease = None;
             return; // disabled or surfaced-and-paused
         }
-        // AUTOPILOT OFF MEANS OFF. `m` in pmtui flips the per-session `config.autonomy`,
-        // and until now the whole engine read that tier at exactly ONE site
-        // (`policy::decide_kind`) — so it only decided whether a stop the agent REPORTED
-        // was auto-approved or escalated. The heartbeat itself was tier-blind, which
-        // meant `m` could START the driving (`cycle_tier` → `ensure_daemon`) and could
-        // NEVER stop it.
+        // AUTOPILOT OFF MEANS OFF. Gated HERE, in reconcile, rather than at the nudge: skipping
+        // the whole `JobScheduler::tick` is what stops all three things that type into a session
+        // — the cadence nudge, `ensure_session`'s launch/relaunch, and answer injection. Before
+        // this gate the heartbeat was tier-blind, so `m` could start driving but never stop it.
         //
-        // Gate it HERE, in the reconcile path, rather than at the nudge: skipping the
-        // whole `JobScheduler::tick` is what makes "off" mean off for all THREE things
-        // that type into a session — the cadence nudge, `ensure_session`'s
-        // launch/relaunch, and answer injection — since all three live inside that tick.
-        //
-        // Deliberately NOT inside `nudge` / at the `idle_observed` call site: an answer a
-        // human writes while the pane is not idle is parked in `pending_context`, whose
-        // ONLY reader is `nudge`. Answering also flips `run` out of `Blocked`, so
-        // `on_blocked` never re-enters — a gate at the nudge would therefore ORPHAN that
-        // parked answer forever ("answer accepted", agent never hears it). Skipping the
-        // tick instead leaves the ledger byte-identical, so nothing is consumed and
-        // nothing is stranded.
-        //
-        // A live project terminal is NOT killed: this is a plain `return`, and nothing on
-        // this path calls `terminate`/`abort`. The human keeps their agent and drives it by
-        // hand (Enter attaches it in pmtui) — that IS what "you drive it" means.
+        // A gate at the nudge would ORPHAN a parked answer forever: `pending_context`'s only
+        // reader is `nudge`, and answering flips `run` out of `Blocked` so `on_blocked` never
+        // re-enters. Skipping the tick leaves the ledger byte-identical instead. A plain `return`,
+        // so the project terminal is never killed — the human drives it by hand.
         if !pmd_drives_row(p.mode, tier) {
             if !interrupt_runner_advice(r, driver, clock.now(), "the session left Autopilot") {
                 return;

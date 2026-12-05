@@ -6,42 +6,33 @@
 use crate::*;
 
 impl App {
-    /// `p` — PAUSE the selected session: stop the driving and kill the agent.
+    /// `p` — PAUSE: clear `registry.enabled` (what actually stops pmd) and kill the agent.
     ///
-    /// The user's spec: *"Pause can stop the current session or autopilot, then kill claude/codex so
-    /// it is not running. When i press enter on pause session, it will resume for me."*
-    ///
-    /// Both halves are needed and neither is enough alone. Clearing `registry.enabled` stops pmd
-    /// (its sweep returns before anything else on a disabled row) but leaves the agent's process
-    /// alive and idling — "not running" has to mean the process is gone. Killing the pane alone
-    /// would have pmd relaunch it on the very next sweep.
-    ///
-    /// It writes BOTH switches, and which one does what matters:
-    ///   * `registry.enabled = false` is the pause itself — pmd's sweep returns there before
-    ///     anything else, and it is what `Enter` lifts.
-    ///   * `config.autonomy = Standard` turns AUTOPILOT off, at the user's direction: *"when i press
-    ///     pause, i want to stop autopilot too, only when i press m again, then it start again."*
-    ///
-    /// The second one is the deliberate change of mind. This first shipped preserving the tier, so
-    /// that `Enter` restored the session exactly as it was, autopilot and all. The user's model is
-    /// the opposite and it is the better one: pause means STOPPED, and a stop you can walk away from
-    /// must not restart itself the moment you press the key that brings the session back. So the two
-    /// ways out say two different things — `Enter` brings the session back for YOU to drive, and `m`
-    /// is the one key that starts the driving again. Nothing here is lost by not preserving the
-    /// tier: `m` is a single keystroke, and the goal on disk (which is what autopilot actually needs)
-    /// is untouched.
-    ///
-    /// There WAS a `p` key, removed in m15 because `enabled:false` had no undo from this screen.
-    /// That objection is answered by `Enter` resuming, so the badge reads "paused" and the key is
-    /// back.
+    /// Also writes `config.autonomy = Standard`, so a resumed session does not restart its own
+    /// driving — `m` is the only key that does. Neither switch alone is enough; see
+    /// docs/decisions.md, "`p` writes both switches".
     pub(crate) fn pause_session(&mut self) {
+        // A REMOTE row is paused by the host that owns it, through its own `pmtui session`.
+        if self.delegate_if_remote(&["--pause"]) {
+            return;
+        }
         let Some(v) = self.selected_view() else {
             self.status = "p pauses a session (nothing is selected)".into();
             return;
         };
         let id = v.id.clone();
-        let mut reg = Registry::load(&self.registry_path).unwrap_or_default();
-        let Some(e) = reg.projects.iter_mut().find(|p| p.id == id) else {
+        // DECIDE from a plain read, then APPLY under the write lease — same split as
+        // `resume_session`, and for the same reason: the refusals below bail without writing.
+        // `unwrap_or_default` + `reg.save` was a lost update, and on a corrupt registry it blanked
+        // every row and persisted that.
+        let reg = match Registry::load(&self.registry_path) {
+            Ok(reg) => reg,
+            Err(e) => {
+                self.status = format!("{id}: could not read the list ({e:#})");
+                return;
+            }
+        };
+        let Some(e) = reg.projects.iter().find(|p| p.id == id) else {
             self.status = format!("{id} is gone from the list");
             self.refresh();
             return;
@@ -56,8 +47,11 @@ impl App {
         // DISABLE FIRST, then kill. The other order races the daemon: pmd's sweep runs every 500ms,
         // so a pane killed while the row is still enabled can be relaunched before the registry
         // write lands, leaving a "paused" row with a live agent.
-        e.enabled = false;
-        if let Err(err) = reg.save(&self.registry_path) {
+        if let Err(err) = Registry::update(&self.registry_path, |reg| {
+            if let Some(e) = reg.projects.iter_mut().find(|p| p.id == id) {
+                e.enabled = false;
+            }
+        }) {
             self.status = format!("{id}: could not pause ({err})");
             return;
         }
@@ -132,8 +126,19 @@ impl App {
     /// starting a daemon "for" a Standard row would drive every OTHER enabled project while doing
     /// nothing here.
     pub(crate) fn resume_session(&mut self, id: &str, root: &Path) {
-        let mut reg = Registry::load(&self.registry_path).unwrap_or_default();
-        let Some(e) = reg.projects.iter_mut().find(|p| p.id == id) else {
+        // DECIDE from a plain read, then APPLY under the write lease. The refusals below need the
+        // row's fields and must be able to bail without writing, which `Registry::update`'s
+        // closure cannot do — so the decision reads, and only the one-field mutation runs locked.
+        // (The previous shape mutated the loaded copy and saved it: a lost update, and
+        // `unwrap_or_default` turned a corrupt registry into an empty one it then persisted.)
+        let reg = match Registry::load(&self.registry_path) {
+            Ok(reg) => reg,
+            Err(e) => {
+                self.status = format!("{id}: could not read the list ({e:#})");
+                return;
+            }
+        };
+        let Some(e) = reg.projects.iter().find(|p| p.id == id) else {
             self.status = format!("{id} is gone from the list");
             self.refresh();
             return;
@@ -141,13 +146,16 @@ impl App {
         if self.refuse_unstartable(e) {
             return;
         }
-        e.enabled = true;
         let (engine, mode, worker_model) = (
             e.engine.unwrap_or(Engine::Claude),
             e.mode,
             e.worker_model.clone(),
         );
-        if let Err(err) = reg.save(&self.registry_path) {
+        if let Err(err) = Registry::update(&self.registry_path, |reg| {
+            if let Some(e) = reg.projects.iter_mut().find(|p| p.id == id) {
+                e.enabled = true;
+            }
+        }) {
             self.status = format!("{id}: could not resume ({err})");
             return;
         }
@@ -177,6 +185,9 @@ impl App {
     /// Always a CONFIRM: a restart throws away whatever turn the agent is mid-way
     /// through, and `r` sits one key from `d`.
     pub(crate) fn begin_restart(&mut self) {
+        if self.refuse_if_remote("restarting an agent") {
+            return;
+        }
         let Some(v) = self.selected_view() else {
             self.status = "r restarts a session's agent (nothing is selected)".into();
             return;
@@ -373,6 +384,8 @@ impl App {
     /// (design: the human closes/deletes). Closing a running agent is significant, so
     /// it first asks for confirmation so a running agent isn't fat-fingered away.
     pub(crate) fn begin_delete(&mut self) {
+        // NOT refused for a remote row: `d` confirms locally — the human deciding is the whole
+        // point — and `remove_project` delegates the removal to the host that owns the session.
         // Same silent dead end `request_attach` and `cycle_tier` had: `d` on an empty
         // list must say why nothing happened.
         let Some(v) = self.selected_view() else {
@@ -494,98 +507,42 @@ impl App {
     /// neither is any sibling session's state: `.project-state/` itself goes only when nothing
     /// is left in it (see [`App::tidy_empty_state_dirs`]).
     pub(crate) fn remove_project(&mut self, id: &str, session: &str) {
-        let _ = self.agent_tmux.terminate(session);
-        let mut reg = Registry::load(&self.registry_path).unwrap_or_default();
-        let before = reg.projects.len();
-        // Capture the root + mode before dropping the entry so we can clear its
-        // pmtui-owned markers and its own state below.
-        let removed = reg
-            .projects
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| (p.root.clone(), p.mode, job_worktree(p)));
-        // A JOB's parent is waiting on a receipt. Removing the row by hand IS a cancellation, so say so
-        // before the row is gone — otherwise an agent polls `ready` for a child that no longer exists.
-        if let Some(row) = reg.projects.iter().find(|p| p.id == id).cloned() {
-            self.cancel_child_receipt(&row);
-        }
-        reg.projects.retain(|p| p.id != id);
-        if reg.projects.len() == before {
+        // THE ACTION ITSELF LIVES IN `session_ops`, shared with `pmtui session --remove` so a
+        // remote row is closed by exactly this logic running on the host that owns it. What stays
+        // here is the dashboard's own half: the drafts, the status line, the mode and the refresh.
+        //
+        // A REMOTE row is closed by its own host, through `pmtui session --remove --yes`. The
+        // confirmation already happened locally, which is what `--yes` is asserting on its behalf.
+        if self.delegate_if_remote(&["--remove", "--yes"]) {
             self.message_drafts.remove(id);
             self.initial_message_retries.remove(id);
-            self.status = format!("{id} is gone from the list");
             self.mode = UiMode::Normal;
             self.refresh();
             return;
         }
-        // Delete removes the session for good, so clear the pmtui-owned resume
-        // marker (`session.json`). Otherwise a NEW session created later at the
-        // same path would find the stale marker and resume this deleted
-        // conversation instead of starting fresh. The rest of `.project-state/`
-        // and the source tree are left untouched.
-        if let Some((root, mode, worktree)) = removed {
-            let _ = std::fs::remove_file(ProjectPaths::new(&root).session());
-            // Clear attach intent so a reused id at the same root never inherits it.
-            if mode == Mode::AgentLoop {
-                chat_lock::clear(&ProjectPaths::for_session(&root, id));
-            }
-            // A SESSION'S STATE LIVES EXACTLY AS LONG AS ITS ROW, whoever owned the row. Once it is
-            // gone its `.project-state/sessions/<seg>/` is unreachable: the dashboard lists registry
-            // rows, so nothing can open that ledger, answer that question or resume that conversation
-            // again. For a job what it achieved is in the parent's receipt; for a human the row leaving
-            // the list IS the human deciding, which is why this is not a machine declaring their work
-            // finished — `d` asks first, and the confirmation names what it deletes.
-            // Only the session's own subtree: the project ledger, any sibling session and the source
-            // tree are untouched, and the guard for that lives in `purge_session_state` itself.
-            // THE WORKTREE GOES THROUGH GIT, and only when it holds nothing but commits. `git worktree
-            // remove` is what makes the repository forget it; a plain delete would leave admin files
-            // behind. A worktree with uncommitted changes REFUSES, and then the state purge is skipped
-            // too — those changes exist nowhere else, so the one thing this must never do is delete them
-            // to tidy up. The branch stays either way: a commit's last home is not ours to drop.
-            let mut keep_state = false;
-            if let Some(worktree) = worktree.as_ref()
-                && let Err(error) = agent_manager::worktree::prune(&root, worktree)
-            {
-                keep_state = true;
-                self.log_line(&format!(
-                    "spawn: {id}'s worktree is kept on {} ({error:#})",
-                    worktree.branch
-                ));
-            }
-            if !keep_state {
-                if let Err(error) =
-                    agent_manager::state::purge_session_state(&ProjectPaths::for_session(&root, id))
-                {
-                    self.log_line(&format!("spawn: could not clear {id}'s state ({error:#})"));
+        match crate::session_ops::remove(&self.registry_path, id, session, self.agent_tmux.as_ref())
+        {
+            Ok(done) => {
+                for warning in &done.warnings {
+                    self.log_line(&format!("spawn: {warning}"));
                 }
-                Self::tidy_empty_state_dirs(&root);
-            }
-        }
-        match reg.save(&self.registry_path) {
-            Ok(()) => {
                 self.message_drafts.remove(id);
                 self.initial_message_retries.remove(id);
-                self.status = format!("removed {id}");
+                self.status = if done.state_kept {
+                    format!("removed {id} — its state is kept (uncommitted work)")
+                } else {
+                    format!("removed {id}")
+                };
             }
-            Err(e) => self.status = format!("save failed: {e}"),
+            Err(why) => {
+                // A row already gone is not a failure to report as one: the human asked for it to
+                // be absent and it is. `refresh` below drops the stale row from the screen.
+                self.message_drafts.remove(id);
+                self.initial_message_retries.remove(id);
+                self.status = why.message().to_string();
+            }
         }
         self.mode = UiMode::Normal;
         self.refresh();
-    }
-
-    /// Remove `.project-state/sessions/` and `.project-state/` when the last session leaves —
-    /// and ONLY while they are empty, which is the whole safety property.
-    ///
-    /// `remove_dir` (not `remove_dir_all`) fails on a non-empty directory, so a sibling session,
-    /// a project ledger, or anything else a human or an agent put there keeps the folder alive
-    /// without this needing to know what any of it is. Deleting the whole folder on a confirm
-    /// would take a sibling's state with it; a session at the same root is a different session.
-    ///
-    /// Best-effort by construction: there is nothing to report. An empty directory left behind
-    /// costs nothing, and a non-empty one is the answer rather than an error.
-    fn tidy_empty_state_dirs(root: &Path) {
-        let state = root.join(agent_manager::state::STATE_DIR);
-        let _ = std::fs::remove_dir(state.join("sessions"));
-        let _ = std::fs::remove_dir(state);
     }
 }

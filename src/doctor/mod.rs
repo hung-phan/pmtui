@@ -201,18 +201,14 @@ pub(crate) trait RuntimeProbe {
     fn tmux_version(&self) -> Result<String, String>;
     fn tmux_sessions(&self, socket: &str) -> Result<Vec<String>, String>;
     fn tmux_pane_dead(&self, socket: &str, session: &str) -> Result<bool, String>;
-    /// The environment variable that proves there is a desktop session to deliver a notification to,
-    /// or `None` when nothing does. Named rather than a bare `bool` so the report can say which fact
-    /// it is standing on — and so "no desktop here" is a sentence rather than a shrug.
+    /// The environment variable that proves there is a desktop session to deliver to, or `None`.
+    /// Named rather than a bare `bool` so the report can say which fact it stands on.
     fn desktop_session(&self) -> Option<&'static str>;
-    /// Does anything on the session bus actually SERVE notifications — `Some(true)` a daemon owns
-    /// `org.freedesktop.Notifications`, `Some(false)` nothing does, `None` the question could not
-    /// be asked (no `gdbus`, or it answered something unparseable).
-    ///
-    /// The fourth answer exists because THREE WERE NOT ENOUGH, measured: a bus address can be set
-    /// with no notification daemon on the bus, and the env reading alone then reports a PASS while
-    /// every delivery fails with `ServiceUnknown`. "Could not ask" is a fact, not a verdict, and
-    /// must never be reported as either a working or a broken transport.
+    /// Does anything on the session bus actually SERVE notifications — `Some(true)`/`Some(false)`,
+    /// `None` when the question could not be asked (no `gdbus`, or an unparseable answer). THE
+    /// FOURTH ANSWER EXISTS BECAUSE THREE WERE NOT ENOUGH: measured, a bus address can be set with
+    /// no daemon on the bus, and the env reading alone then PASSES while every delivery fails with
+    /// `ServiceUnknown`.
     fn notification_daemon(&self) -> Option<bool>;
 }
 

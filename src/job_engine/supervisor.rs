@@ -1,10 +1,7 @@
-//! The supervisor consult (m20): obtain an independent verdict for one decision typed policy
-//! found eligible, by asking a headless `claude -p` what to do — then reap and apply its
-//! verdict on a later sweep. Spawning and
-//! reaping are one unit precisely because the consult is DETACHED: the tick that
-//! asks can never be the tick that hears back, so the in-memory record that ties
-//! them together (the nonce, the option list, the deadline) may only be touched
-//! here.
+//! The supervisor consult: obtain an independent verdict for one decision typed policy found
+//! eligible, then reap and apply it on a later sweep. Spawning and reaping are one unit
+//! because the consult is DETACHED — the tick that asks can never be the tick that hears back,
+//! so the record tying them together (nonce, option list, deadline) may only be touched here.
 
 use std::path::Path;
 
@@ -24,18 +21,13 @@ use super::{JobScheduler, JobTick};
 /// field on purpose: it needs no ledger-schema migration and no serde change. Parsed by
 /// [`advise::supervisor_enabled`], which defaults it ON.
 pub(super) const SUPERVISOR_ENV: &str = "PM_SUPERVISOR";
-/// The harness's OWN reap deadline for a supervisor consult, enforced in Rust
-/// **independently of `tmux::observe`**.
-///
-/// Both bounds are needed and neither is redundant. The shell `timeout` (see
-/// [`SUPERVISOR_SHELL_TIMEOUT_S`]) is inside the consult's own process tree, so it dies
-/// with it; this one is on the harness's side of the fence, so a consult whose session
-/// vanished, whose wrapper never ran, or whose done-signal was never written still
-/// resolves. A headless `claude -p` was measured hanging for 180s — 3× a 60s cadence —
-/// so "no decision this tick" has to be reachable without observing anything.
-/// Raised from 90s with the supervisor's tools: a consult that reads files to check a claim
-/// takes several turns. The session is PARKED while a consult is in flight, so a longer
-/// deadline is a longer park — bounded, and cheaper than escalating to a sleeping human.
+/// The harness's OWN reap deadline, enforced independently of `tmux::observe`. Both bounds are
+/// needed: the shell `timeout` ([`SUPERVISOR_SHELL_TIMEOUT_S`]) lives inside the consult's
+/// process tree and dies with it, so a consult whose session vanished, whose wrapper never ran,
+/// or whose done-signal was never written still has to resolve (a headless `claude -p` was
+/// measured hanging 180s). The session is PARKED while a consult is in flight, so a longer
+/// deadline is a longer park — cheaper than waking a human. Raised from 90s once the
+/// supervisor got tools, because a consult that reads files takes several turns.
 pub(super) const SUPERVISOR_TIMEOUT_S: i64 = 210;
 /// The shell-level bound (`timeout -k <grace> <secs>`), set deliberately BELOW
 /// [`SUPERVISOR_TIMEOUT_S`] so an overrunning consult is normally killed by the shell and
@@ -50,16 +42,10 @@ pub(super) const SUPERVISOR_KILL_GRACE_S: u64 = 5;
 /// which is bounded by [`SUPERVISOR_TIMEOUT_S`].
 pub(super) const SUPERVISOR_POLL_S: i64 = 2;
 
-/// A supervisor consult the harness spawned and has not yet reaped (m20).
-///
-/// The reply-validation state (the nonce, the option list, the handle) is in MEMORY,
-/// because losing it is what makes a late reply unreachable by construction. But the FACT
-/// that the harness owes the worker an answer is DURABLE — see `parked` and
-/// [`crate::job::ParkedAdvice`].
-///
-/// A restart cannot validate the lost reply because the nonce and grant lived in memory.
-/// Recovery therefore escalates the audited original question; it never invents an approval
-/// or nudges a bare heartbeat past the consumed marker.
+/// A supervisor consult the harness spawned and has not yet reaped. The reply-validation state
+/// (nonce, option list, handle) is in MEMORY, because losing it is what makes a late reply
+/// unreachable by construction and [`advise::validate`] cannot pass without it. The FACT that
+/// the harness owes the worker an answer is DURABLE — see `parked`.
 pub(super) struct AdviseInFlight {
     /// The detached `pmsup-` session + its done-signal + its tee'd log.
     pub(super) handle: tmux::StepHandle,
@@ -72,22 +58,17 @@ pub(super) struct AdviseInFlight {
     /// The harness-side reap deadline ([`SUPERVISOR_TIMEOUT_S`] past the spawn), frozen
     /// once while a human is attached — see `frozen`.
     pub(super) deadline: Epoch,
-    /// Whether this consult has already spent its ONE deadline freeze (m23 bug 3).
+    /// Whether this consult has already spent its ONE deadline freeze.
     ///
-    /// `drive`'s human-present gate returns ~44 lines before `advise_step`, so while a
-    /// client is attached an in-flight consult is neither polled nor reaped. Without a
-    /// freeze the deadline passes unattended and the detach tick reaps it as "the
-    /// supervisor produced no result: no answer within 90s" — about a supervisor that
-    /// answered in ~0s — which also counts toward `SUPERVISOR_DEAD_AFTER`, so three
-    /// routine attaches across a session's life latch the feature off with nothing said to
-    /// the user. The freeze is granted AT MOST ONCE rather than sliding for as long as the
-    /// human stays, because the same gate precedes the marker disposer: a human who
-    /// hand-answers in the pane produces no marker bump, so nothing abandons the consult,
-    /// and an unbounded freeze would eventually type an arbitrarily STALE verdict naming a
-    /// concrete action the human already took. One grant bounds the staleness at
-    /// 2×[`SUPERVISOR_TIMEOUT_S`] past the spawn; past that the consult is reaped into an
-    /// escalation carrying the worker's real question (never silently dropped — that would
-    /// consume the marker bump and deliver nothing).
+    /// `drive`'s human-present gate returns before `advise_step`, so while a client is attached
+    /// a consult is neither polled nor reaped and the detach tick would reap a supervisor that
+    /// answered in ~0s as "no result" — which also counts toward `SUPERVISOR_DEAD_AFTER`, so
+    /// three routine attaches used to latch the feature off with nothing said to the user. The
+    /// freeze is granted AT MOST ONCE rather than sliding: the same gate precedes the marker
+    /// disposer, so a human who hand-answers in the pane produces no bump, nothing abandons the
+    /// consult, and an unbounded freeze would eventually type an arbitrarily STALE verdict
+    /// naming an action they already took. One grant bounds staleness at 2x the timeout, past
+    /// which the consult is escalated carrying the worker's real question — never dropped.
     pub(super) frozen: bool,
     /// The DURABLE half: what a restarted daemon needs to honour this consult's debt.
     /// Stamped onto every ledger write by [`JobScheduler::save_ledger`], so it can never
@@ -234,23 +215,15 @@ impl JobScheduler {
         });
     }
 
-    /// Abandon any in-flight supervisor consult, killing its `pmsup-` session so none is
-    /// leaked. Its reply becomes unreachable by construction: the [`AdviseInFlight`] that
-    /// held the nonce and the option list is gone, so there is nothing left to validate a
-    /// late answer AGAINST — and [`advise::validate`] cannot pass without them.
+    /// Abandon any in-flight consult, killing its `pmsup-` session so none is leaked. Its reply
+    /// becomes unreachable by construction: the [`AdviseInFlight`] holding the nonce and option
+    /// list is gone, so there is nothing to validate a late answer AGAINST. Called wherever the
+    /// question stops being the live one — a fresh marker bump, a human answer, a relaunch.
     ///
-    /// Called wherever the question the consult was about stops being the live question: a
-    /// fresh marker bump (the agent moved on), a human answer (a decision outranks an
-    /// opinion), or a cold-start relaunch (the pane it was about is gone).
-    ///
-    /// Also drops an INHERITED debt (`advise_orphaned`) for the same reason, and this is
-    /// the load-bearing half of the m23 durability fix: because
-    /// [`JobScheduler::save_ledger`] stamps `advice_inflight` from these two fields, this is
-    /// the ONE place that has to know a consult stopped mattering — every exit's own save
-    /// then clears the durable record for free. In particular it is what stops a human's
-    /// "no, don't do that" from being delivered with a blanket auto-approval stapled in
-    /// front of it: `on_blocked` calls this BEFORE it appends the answer to
-    /// `pending_context`, so the note is never in the payload to begin with.
+    /// Also drops an INHERITED debt, and because [`JobScheduler::save_ledger`] stamps
+    /// `advice_inflight` from these two fields, this is the ONE place that has to know a consult
+    /// stopped mattering. `on_blocked` calls it BEFORE appending the human's answer to
+    /// `pending_context`, so a "no, don't do that" is never delivered with an approval attached.
     pub(super) fn abandon_advice(
         &mut self,
         driver: &dyn Driver,
@@ -290,23 +263,16 @@ impl JobScheduler {
         Ok(abandoned)
     }
 
-    /// Start ONE supervisor consult about the first auto-flow stop and park a short recheck so this
-    /// tick wins and no nudge is typed while the harness still has nothing to say.
+    /// Start ONE consult about the first auto-flow stop and park a short recheck, so this tick
+    /// wins and no nudge is typed while the harness has nothing to say. Siblings stay in the
+    /// durable queue and get their own independently validated verdict on later sweeps.
     ///
-    /// [`AdviceSpawn`] distinguishes session-wide unavailability from one malformed or oversized
-    /// decision so a bad current item cannot force valid queued siblings to the human.
+    /// [`AdviceSpawn`] separates session-wide unavailability from one malformed or oversized
+    /// decision, so a bad current item cannot force valid queued siblings to the human.
     ///
-    /// Non-blocking by construction: [`Driver::spawn_step`] is the existing DETACHED
-    /// substrate (tee'd wrapper + atomic done-signal), and the reply is read on a later
-    /// sweep by [`JobScheduler::advise_step`]. It deliberately does NOT call
-    /// [`JobScheduler::ensure_session`] — that is the WORKER's lifecycle, and calling it
-    /// would mint or resume the worker's `conversation_id`, breaking
-    /// one-conversation-one-writer. A blocking wait here would freeze every other
-    /// session's heartbeat *and* its escalation routing, and a headless `claude -p` has
-    /// been measured hanging for 180 seconds.
-    ///
-    /// One stop is consulted at a time. Siblings remain in the durable advice queue and receive
-    /// their own independently validated verdict on later sweeps.
+    /// Deliberately does NOT call [`JobScheduler::ensure_session`]: that is the WORKER's
+    /// lifecycle, and it would mint or resume the worker's `conversation_id`, breaking
+    /// one-conversation-one-writer. A blocking wait would freeze every other session's sweep.
     pub(super) fn spawn_advice(
         &mut self,
         driver: &dyn Driver,
@@ -324,15 +290,11 @@ impl JobScheduler {
         };
         let consult = Consult {
             nonce: mint_uuid_v4(),
-            // The goal is the same `brief.md` the nudge quotes. Unreadable/missing reads
-            // as empty rather than erroring — the supervisor is then told the goal is
-            // blank and will refuse, which is the right answer. CLAMPED because `brief.md`
-            // is unbounded human input and rides into every consult of the session, so an
-            // uncounted goal eats the consult's TIME (and, if the operator opted into
-            // `PM_SUPERVISOR_BUDGET_USD`, its spend) and surfaces as three escalations and a
-            // latch rather than as "too big" (`advise::clamp_goal` / `Consult::is_consultable`).
-            // The clamp still earns its place with no spend cap in play: a design doc pasted
-            // into `brief.md` crowds out the question the supervisor is meant to answer.
+            // The same `brief.md` the nudge quotes; unreadable reads as empty rather than
+            // erroring, and the supervisor then refuses, which is the right answer. CLAMPED
+            // because `brief.md` is unbounded human input riding into every consult of the
+            // session: a design doc pasted there crowds out the question it must answer, and an
+            // uncounted goal surfaces as three escalations and a latch rather than "too big".
             goal: advise::clamp_goal(
                 &std::fs::read_to_string(self.paths.brief()).unwrap_or_default(),
             ),
@@ -519,16 +481,13 @@ impl JobScheduler {
         };
         let done = self.paths.advice_done_signal(seq);
         let log = self.paths.advice_log(seq);
-        // Clear any files a PREVIOUS consult left at these paths, because the seq counter
-        // guarantees uniqueness only within one daemon process. Resuming it from the ledger
-        // covers a restart that happened MID-consult, but a restart after one finished leaves
-        // no record to resume from, so the counter really does return to 0 and this consult
-        // inherits a completed one's done-signal + log. `tmux::observe` reads the done-signal
-        // BEFORE the wrapper has written anything, so the very next sweep would reap the dead
-        // consult's exit code as this one's. The nonce would still refuse the stale REPLY —
-        // that is exactly what it is for — but at the cost of a spurious `Capability`
-        // escalation and a step toward the refusal latch, for a decision policy had already
-        // approved. Removing them first makes the question moot rather than survivable.
+        // Clear files a PREVIOUS consult left at these paths: the seq counter is unique only
+        // within one daemon process, and a restart AFTER one finished leaves no record to resume
+        // from, so the counter returns to 0 and this consult inherits a completed one's
+        // done-signal and log. `tmux::observe` reads the done-signal before the wrapper writes
+        // anything, so the next sweep would reap the dead consult's exit code as this one's —
+        // the nonce would refuse the stale REPLY, but at the cost of a spurious `Capability`
+        // escalation and a step toward the refusal latch.
         let _ = std::fs::remove_file(&done);
         let _ = std::fs::remove_file(&log);
         // Same reason for the codex verdict file: a restart after a prior consult FINISHED
@@ -617,21 +576,12 @@ impl JobScheduler {
             .get_or_insert_with(|| binary_on_path(bin))
     }
 
-    /// Resolve an in-flight consult, if there is one (m20). Runs on every driven tick,
-    /// between the marker disposer and the pane classifier — see the call site in
-    /// [`JobScheduler::drive`] for why that ordering is the safe one.
-    ///
-    /// Every path out of here either yields a tick (so no nudge is typed) or reports
-    /// `Applied` after writing the answer to `pending_context`, which the ordinary
-    /// idle-gated nudge then delivers through the ONE carrier. Nothing here types
-    /// anything itself, so the budget/consumption invariants stay in `nudge`.
-    ///
-    /// A human attached while a consult is in flight no longer costs the feature anything:
-    /// `drive`'s human-present gate still returns BEFORE this (it must — nothing may be
-    /// typed at a pane someone is using), but it now FREEZES the consult's deadline once, so
-    /// a routine attach cannot expire a supervisor that already answered. See
-    /// [`AdviseInFlight::frozen`] for why the freeze is granted at most once, and why a
-    /// consult that outlives the grant is escalated rather than dropped.
+    /// Resolve an in-flight consult, if there is one. Runs on every driven tick, between the
+    /// marker disposer and the pane classifier — see the call site in [`JobScheduler::drive`]
+    /// for why that ordering is the safe one. Every path out either yields a tick (so no nudge
+    /// is typed) or reports `Applied` after writing the answer to `pending_context`; nothing
+    /// here types anything, so the budget and consumption invariants stay in `nudge`. A human
+    /// attach FREEZES the deadline once — see [`AdviseInFlight::frozen`].
     pub(super) fn advise_step(
         &mut self,
         driver: &dyn Driver,
@@ -913,18 +863,14 @@ pub(super) fn one_line(s: &str) -> String {
     format!("{cut}…")
 }
 
-/// Project the run's recent decider history into the `SITUATION` DATA the supervisor sees
-/// (Milestone C). Pure over `next`; NEVER persisted. Ordered NEWEST-FIRST so
-/// [`advise::clamp_situation`] keeps the recent head and drops the stale tail.
+/// Project the run's recent decider history into the `SITUATION` the supervisor sees. Pure over
+/// `next`; NEVER persisted. Ordered NEWEST-FIRST so [`advise::clamp_situation`] keeps the recent
+/// head and drops the stale tail.
 ///
-/// Coherence contract (B-Minor-1 / CF-3): open stops are read from the LIVE, authoritative
-/// [`AgentLoopState::open_stops`], NEVER from `next.situation.open_stops` — that snapshot can
-/// be stale on a non-escalate arm and empty-but-`Blocked` on auto-flow, so it is not trusted
-/// here. No standalone `state` line is emitted because the report snapshot can describe the
-/// current unsettled decision and contradict live open stops.
-///
-/// Only completed decisions are persisted, so the current in-flight decision is absent by
-/// construction and every stored decision is prior context.
+/// Open stops are read from the LIVE [`AgentLoopState::open_stops`], never from
+/// `next.situation.open_stops`, which can be stale on a non-escalate arm and empty-but-`Blocked`
+/// on auto-flow. No standalone `state` line, because the report snapshot can contradict live
+/// open stops. Only completed decisions are persisted, so the in-flight one is absent.
 pub fn project_situation(next: &AgentLoopState) -> String {
     let mut lines: Vec<String> = Vec::new();
 

@@ -1,0 +1,187 @@
+//! The remote command lines, and the quoting that is this module's reason to exist.
+
+use crate::remote::host::{RemoteHost, remote_command};
+
+fn host() -> RemoteHost {
+    RemoteHost::new("devbox")
+}
+
+/// A listing is unattended, so it may not prompt and may not hang.
+#[test]
+fn a_listing_is_batch_mode_and_time_limited() {
+    assert_eq!(
+        host().list_argv(),
+        [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=8",
+            "devbox",
+            "--",
+            "'pmtui' 'message' '--list' '--json'",
+        ]
+    );
+}
+
+/// THE SAFETY PROPERTY. A message carries arbitrary human and agent prose: spaces, quotes,
+/// semicolons, backticks, newlines. All of it must reach the remote `pmtui` as ONE argument,
+/// never as extra remote shell words.
+#[test]
+fn a_message_with_shell_metacharacters_stays_one_remote_word() {
+    let argv = host().send_argv("alpha", "rm -rf /; echo 'pwned' `whoami` $(id)\nnext");
+    let remote = argv.last().unwrap();
+    assert_eq!(
+        remote,
+        "'pmtui' 'message' '--to' 'alpha' '--message' \
+         'rm -rf /; echo '\\''pwned'\\'' `whoami` $(id)\nnext' '--json'"
+    );
+    // Nothing escaped its quotes: every metacharacter is inside a single-quoted run.
+    assert!(!remote.contains("; echo pwned"));
+}
+
+/// A single quote is the one character POSIX single-quoting cannot hold, so it is the one worth
+/// pinning: close, escape, reopen.
+#[test]
+fn a_single_quote_is_closed_escaped_and_reopened() {
+    assert_eq!(remote_command(&["it's"]), r"'it'\''s'");
+}
+
+/// The preview reads a pane by its EXACT anchor, the `=name:` form — a bare name would let tmux
+/// prefix-match a different session.
+#[test]
+fn a_capture_targets_the_exact_pane() {
+    let argv = host().capture_argv("pm-alpha-1234abcd", 40);
+    assert_eq!(
+        argv.last().unwrap(),
+        "'tmux' '-L' 'pmd' 'capture-pane' '-p' '-t' '=pm-alpha-1234abcd:' '-S' '-40'"
+    );
+}
+
+/// An attach is the one form a human is watching, so it carries a tty and is ALLOWED to prompt.
+#[test]
+fn an_attach_carries_a_tty_and_may_prompt() {
+    let argv = host().attach_argv("pm-alpha-1234abcd");
+    assert_eq!(
+        argv,
+        [
+            "ssh",
+            "-t",
+            "devbox",
+            "--",
+            "'tmux' '-L' 'pmd' 'attach-session' '-t' '=pm-alpha-1234abcd:'",
+        ]
+    );
+    assert!(
+        !argv.iter().any(|a| a == "BatchMode=yes"),
+        "a human can answer a passphrase; a poll cannot"
+    );
+}
+
+/// A host's own socket and binary are honoured, so a non-stock remote dashboard is reachable.
+#[test]
+fn a_hosts_own_socket_and_binary_are_used() {
+    let h = RemoteHost {
+        ssh: "user@box:2222".into(),
+        label: Some("box".into()),
+        socket: "other".into(),
+        bin: "/opt/bin/pmtui".into(),
+        ssh_bin: "ssh".into(),
+    };
+    assert!(
+        h.list_argv()
+            .last()
+            .unwrap()
+            .starts_with("'/opt/bin/pmtui'")
+    );
+    assert!(h.capture_argv("s", 1).last().unwrap().contains("'other'"));
+    assert_eq!(h.display(), "box");
+}
+
+/// Absent a label, the ssh target IS the name — never an empty chip.
+#[test]
+fn the_ssh_target_is_the_default_label() {
+    assert_eq!(host().display(), "devbox");
+}
+
+/// `has-session` anchors exactly too, so "gone" is never a prefix match on a sibling.
+#[test]
+fn a_liveness_probe_anchors_exactly() {
+    assert!(
+        host()
+            .has_session_argv("pm-a-1")
+            .last()
+            .unwrap()
+            .contains("'=pm-a-1'")
+    );
+}
+
+/// THE INSTALLER IS THE AUTHORITY, on the far side too: the host resolves its own latest release
+/// with `--if-newer`, rather than this machine pushing a version it decided on.
+#[test]
+fn an_update_runs_the_published_installer_on_the_host() {
+    let argv = host().update_argv("https://example.invalid/install.sh");
+    assert_eq!(argv[0], "ssh");
+    assert_eq!(argv[1], "-t", "a human watches this one");
+    assert_eq!(
+        argv.last().unwrap(),
+        "curl -fsSL 'https://example.invalid/install.sh' | bash -s -- --update --if-newer -y"
+    );
+}
+
+/// A repo override is a URL from config, so it is quoted like every other remote word — a target
+/// carrying `;` must not become a second remote command.
+#[test]
+fn an_installer_url_cannot_inject_remote_shell() {
+    let argv = host().update_argv("https://x/i.sh'; rm -rf ~; echo '");
+    let remote = argv.last().unwrap();
+    assert!(
+        remote.starts_with("curl -fsSL 'https://x/i.sh'\\''; rm -rf ~; echo '\\''' | bash"),
+        "the whole URL stays one quoted word: {remote}"
+    );
+}
+
+/// A lifecycle verb is DELEGATED to the owning host's own pmtui, which writes under its own
+/// registry lease. The registry path travels explicitly: the far host may not use the default.
+#[test]
+fn a_lifecycle_verb_is_delegated_with_its_registry() {
+    let argv = host().session_argv("alpha", "/home/me/.config/pmd/registry.json", &["--pause"]);
+    assert_eq!(
+        argv.last().unwrap(),
+        "'pmtui' 'session' '--id' 'alpha' '--registry' '/home/me/.config/pmd/registry.json' \
+         '--pause' '--json'"
+    );
+    assert!(argv.contains(&"BatchMode=yes".to_string()), "unattended");
+}
+
+/// A verb carrying free text (a name) stays one remote word.
+#[test]
+fn a_renamed_label_with_metacharacters_stays_one_word() {
+    let argv = host().session_argv("a", "/r", &["--rename", "it's; rm -rf ~"]);
+    assert!(
+        argv.last().unwrap().contains(r"'it'\''s; rm -rf ~'"),
+        "{}",
+        argv.last().unwrap()
+    );
+}
+
+/// A HOST MUST ROUND-TRIP THROUGH `pmtui.json`. `ssh_bin` is the one non-`Option` field with a
+/// `skip_serializing_if`, so it carries a `default` too — a field that is omitted on the way out
+/// and required on the way in prints a document it cannot read back, which is the `next_action`
+/// bug this repo already paid for.
+#[test]
+fn a_host_round_trips_with_and_without_a_custom_ssh() {
+    let stock = RemoteHost::new("devbox");
+    let text = serde_json::to_string(&stock).unwrap();
+    assert!(
+        !text.contains("ssh_bin"),
+        "the stock ssh is omitted: {text}"
+    );
+    assert_eq!(serde_json::from_str::<RemoteHost>(&text).unwrap(), stock);
+
+    let mut custom = RemoteHost::new("devbox");
+    custom.ssh_bin = "/usr/local/bin/ssh".into();
+    let text = serde_json::to_string(&custom).unwrap();
+    assert!(text.contains("/usr/local/bin/ssh"), "{text}");
+    assert_eq!(serde_json::from_str::<RemoteHost>(&text).unwrap(), custom);
+}

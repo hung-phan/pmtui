@@ -262,6 +262,17 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
             ..
         } => render_goal_field(f, area, id, input, *then_autopilot),
         UiMode::EditingDirective { id, input, .. } => render_directive_field(f, area, id, input),
+        // The host field borrows the rename overlay: both are "one line, Enter saves, Esc
+        // cancels". `id` is the prompt's subject, so it names what is being added.
+        UiMode::AddingHost { input } => render_one_line_field(
+            f,
+            area,
+            "Add a remote host",
+            "enter add \u{b7} esc cancel",
+            "an ssh target, or a Host alias from ~/.ssh/config",
+            "its sessions appear in this list within a few seconds",
+            input,
+        ),
         UiMode::Renaming { id, current, input } => {
             render_rename_field(f, area, id, current.as_deref(), input)
         }

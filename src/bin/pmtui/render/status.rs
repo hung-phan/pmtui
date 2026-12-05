@@ -27,49 +27,32 @@ fn lead_spans(app: &App, width: u16) -> Vec<Span<'static>> {
     let (ng, _nc) = category_glyph(0); // glyph feeds the CTA chip; the need-you tally is gone (see below)
     let (sg, _sc) = category_glyph(3);
     let mut spans = vec![
-        // Was `fg(White).bg(Blue)` — measured 1.06:1 on Catppuccin Mocha, 1.56 on
-        // TokyoNight, 2.34 on Nord. The only background in the whole binary was spent on
-        // a brand label, and on most dark themes it was invisible. Same chip SHAPE,
-        // reached through reverse video (see `attention::chip_brand`).
+        // Reverse video, not `fg(White).bg(Blue)` — that measured 1.06:1 on Catppuccin Mocha.
+        // See `attention::chip_brand`.
         Span::styled(" pmtui ", attention::chip_brand()),
         Span::raw("  "),
     ];
     spans.extend(tab_spans(app, width));
-    // THE CALL TO ACTION, in the loudest pixels on the screen, BEFORE the tally.
-    //
-    // This line is a clipped `Paragraph` with no wrap, so what comes first survives a
-    // narrow terminal — and until now the whole bar could say nothing louder than a
-    // dim-ish `◐ 2 need-you` while `escalation::Escalation::for_stops` was already
-    // firing a desktop notification reading "2 decisions need you". pmtui was quieter
-    // than `notify-send`.
-    //
-    // Absent entirely at zero, the same "zero is not news" rule the stuck count follows.
+    // THE CALL TO ACTION, before the tally: this line is a clipped `Paragraph` with no wrap, so what
+    // comes first survives a narrow terminal. Absent entirely at zero, the same "zero is not news"
+    // rule the stuck count follows.
     let wants_you = needs + stuck;
     if wants_you > 0 {
         let any_hard = app
             .projects
             .iter()
             .any(|v| attention::level(v) == attention::Level::Hard);
-        // SHAPE FOLLOWS THE BUCKET, HUE FOLLOWS SEVERITY — the same rule the rows use,
-        // and the reason this is split rather than one condition. Choosing `✕` because a
-        // STOP is Hard borrowed the stuck bucket's glyph for a row drawing `◐`, which is
-        // the very glyph/severity disagreement this milestone set out to fix — caught by
-        // looking at a real screen, not by any test.
+        // SHAPE FOLLOWS THE BUCKET, HUE FOLLOWS SEVERITY — the same rule the rows use, and why this is
+        // two conditions rather than one: `✕` on a row drawing `◐` is the disagreement being avoided.
         let chip_glyph = if stuck > 0 { sg } else { ng };
         let chip_style = if any_hard {
             attention::fill_hard()
         } else {
             attention::fill_soft()
         };
-        // THE CHIP SHEDS ITS WORDS BEFORE THE BAR DAMAGES THE DAEMON FACT. `need you` costs nine
-        // columns, and the chip sits between the tab strip and `pmd DOWN`, so on a ~50-column
-        // terminal the third tab was enough to clip the daemon chip to `pmd DO` — the ambiguous
-        // fragment this lead exists to prevent. Glyph, count and the loud fill stay: they ARE the
-        // call to action, the words only name it. Same shed order as the tabs and the top controls,
-        // which drop labels before badges.
-        //
-        // Measured against the columns already spent rather than a width constant, because the
-        // count's own width varies. The tabs come BEFORE this, so no hit region moves with the fleet.
+        // THE CHIP SHEDS ITS WORDS BEFORE THE BAR CLIPS THE DAEMON FACT: `need you` costs nine columns,
+        // and on a ~50-column terminal the third tab clipped `pmd DOWN` to `pmd DO`. Measured against
+        // the columns already SPENT, not a width constant, because the count's own width varies.
         let spent: usize = spans.iter().map(Span::width).sum();
         let (daemon, _) = app.daemon_live().chip();
         let words = format!(" {chip_glyph} {wants_you} need you ");
@@ -93,24 +76,14 @@ fn lead_spans(app: &App, width: u16) -> Vec<Span<'static>> {
     spans
 }
 
-/// Top status bar: the ` pmtui ` chip + colorized running/need-you/stuck/idle counts
-/// (each carrying its bucket's glyph as well as its colour, per [`category_glyph`]) +
-/// the `pmd up`/`pmd DOWN` indicator + a dim socket hint.
+/// Top status bar: the ` pmtui ` chip, the view tabs, the need-you CTA, the `pmd up`/`pmd DOWN`
+/// indicator, then the routine tallies and a dim socket hint.
 ///
-/// The daemon indicator comes BEFORE the socket on purpose. `app.socket` is a tmux
-/// SOCKET NAME, not liveness — it reads identically whether or not anything is running,
-/// and its presence was part of why nothing on this screen ever answered "is a daemon
-/// running?". This line is a plain `Paragraph` (clipped at the right edge, never
-/// wrapped), so putting the answer first means a narrow terminal loses the socket hint
-/// rather than the fact that matters.
-///
-/// Cost: `app.daemon_live()` is CACHED ([`DAEMON_PROBE_TTL`]) — the bar is redrawn every
-/// ~500ms tick and must not `open()` the lock file per frame.
+/// The daemon indicator comes BEFORE the socket: `app.socket` is a tmux socket NAME, not liveness.
+/// `app.daemon_live()` is CACHED ([`DAEMON_PROBE_TTL`]) — this bar redraws every ~500ms.
 pub(crate) fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
-    // One column clear on each side ([`BAR_PAD_X`]), so the brand chip's text lands in the same
-    // column as the pane titles below it instead of overhanging the frame's corner. Everything
-    // downstream — the width tiers, the controls' right edge, every hit region — is derived from
-    // this rect, so the tab a click lands on is the tab that was drawn.
+    // One column clear each side ([`BAR_PAD_X`]). Every width tier and hit region downstream is
+    // derived from THIS rect, so the tab a click lands on is the tab that was drawn.
     let area = bar_inset(area);
     let (_, running, idle, stuck) = counts(app);
     let dim = Style::default().add_modifier(Modifier::DIM);
@@ -121,20 +94,14 @@ pub(crate) fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     // Columns through the daemon chip: the part of this line the top controls may never clip.
     let daemon_end: usize = spans.iter().map(Span::width).sum();
     spans.push(Span::styled("  · ", dim));
-    // NO SEPARATE need-you TALLY. The loud CTA chip above already carries the need-you count (it
-    // is `needs + stuck`), so a dim `◐ N need-you` here just said the same thing a second time —
-    // user: *"i see 2 need you … '1 need you', '0 running', 'icon 1 need-you'. This is redundant"*.
-    // Running stays the tally's anchor; stuck (a distinct word, shown only when non-zero) and idle
-    // follow.
+    // NO SEPARATE need-you TALLY: the loud CTA chip above already carries that count (`needs + stuck`).
+    // Running is the tally's anchor; stuck (only when non-zero) and idle follow.
     spans.push(Span::styled(
         format!("{rg} {running} running"),
         Style::default().fg(rc),
     ));
-    // The stuck bucket is shown ONLY when it is non-zero, and next to need-you because
-    // both are the human's to act on. This line is a clipped `Paragraph` and the
-    // `pmd up`/`pmd DOWN` chip sits to its right, so a permanently-present fourth count
-    // would spend a narrow terminal's last columns reporting a zero and push the daemon
-    // fact — the one thing nothing else on this screen says — off the edge.
+    // Only when non-zero: this is a clipped `Paragraph` with the daemon chip to its right, so a
+    // permanently-present fourth count would spend a narrow terminal's last columns on a zero.
     if stuck > 0 {
         spans.push(Span::styled(" · ", dim));
         spans.push(Span::styled(
@@ -152,6 +119,18 @@ pub(crate) fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         // it rendered as "· pmd up  · pmd", which reads as the daemon being mentioned
         // twice rather than as a daemon state plus the tmux socket it drives.
         spans.push(Span::styled(format!("  · sock {}", app.socket), dim));
+    }
+    // A HOST THAT CANNOT BE SEEN MUST SAY SO: an unreachable host keeps showing the rows it last saw,
+    // so without this a human acts on a stale row believing it current. ONLY the troubled ones are
+    // named — the `@host` tag on a working host's rows already says where they live.
+    for host in app.remote.hosts() {
+        let snapshot = app.remote.snapshot(&host.ssh);
+        if let Some(trouble) = snapshot.trouble(std::time::Instant::now()) {
+            spans.push(Span::styled(
+                format!("  · {} {}", host.display(), trouble),
+                Style::default().fg(sc).add_modifier(Modifier::BOLD),
+            ));
+        }
     }
     // The tabs are drawn as part of the lead, so their hit regions are published even where the
     // action controls yield — they are location, and they survive longest.
@@ -198,37 +177,21 @@ pub(crate) fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
 }
 
 // ── The view tabs ────────────────────────────────────────────────────────────────
-//
-// TABS, not chips. The first shot at this put `1 Sessions` and `2 Tasks` in the top-right control
-// row, where they sat among `/ Switch` and `n New` as four identical badges — one row that mixed
-// WHERE YOU ARE with WHAT YOU CAN DO, so finding your location meant reading it. User: *"The
-// indicator / Switch · 1 Sessions · 2 Tasks · n New, is not a good UI design, you may need to have
-// Sth like Tabs, so people don't need to think"*.
-//
-// So the two views LEAD the bar, right after the brand chip, and the active one is UNDERLINED as
-// well as bold and cyan. The underline is the terminal attribute, never a drawn `─` row: a tab strip
-// that cost a second row would take it from the session list, and this dashboard's scarcest resource
-// is rows.
+// The views LEAD the bar, right after the brand chip, and the active one is underlined as well as
+// bold and cyan. The underline is the terminal ATTRIBUTE, never a drawn `─` row: a tab strip that
+// cost a second row would take it from the session list.
 
-/// Columns the brand chip and its gap occupy, i.e. the first tab's x offset inside the bar.
-///
-/// The tabs sit BEFORE the need-you chip so this offset is a constant: a chip that appears the
-/// moment a session blocks must not slide a click target out from under the pointer.
+/// Columns the brand chip and its gap occupy — the first tab's x offset inside the bar. A constant
+/// because the tabs sit BEFORE the need-you chip, which must not slide a click target as it appears.
 const TAB_X: u16 = 9;
 
-/// Tab labels from this width. Below it the tabs keep their `1`/`2`/`0` badges — narrower is exactly
-/// when knowing which view you are in matters most, and a badge still carries the underline.
-///
-/// Raised with the third tab: ` Settings ` plus its badge is eleven more columns, and at the old
-/// threshold the labelled strip pushed the daemon chip off the end.
+/// Tab labels from this width; below it the tabs keep their `1`/`2`/`0` badges, which still carry the
+/// underline. Raised with the third tab — ` Settings ` plus its badge is eleven more columns.
 const TAB_LABELS_W: u16 = 84;
 
 /// Below this the tabs yield: even the bare badges and their rule would push `pmd DOWN` off the end,
-/// and an ambiguous daemon fragment is worse than no tab strip.
-///
-/// Raised with the third tab, by the same derivation that set the old floor of 28: the brand chip and
-/// its gap (9) plus three badges, two gaps and the rule (16) plus a whole `pmd DOWN` (8) is 33. One
-/// column less and the daemon fact is a fragment.
+/// and an ambiguous daemon fragment is worse than no tab strip. 33 = the brand chip and its gap (9)
+/// + three badges, two gaps and the rule (16) + a whole `pmd DOWN` (8).
 const TAB_MIN_W: u16 = 33;
 
 /// The dim vertical rule that separates the tabs from the state readout.
@@ -292,9 +255,8 @@ fn tab_spans(app: &App, width: u16) -> Vec<Span<'static>> {
         if index > 0 {
             spans.push(Span::raw("  "));
         }
-        // The badge keeps the keybar's reversed-bold style. It carries the underline ONLY on the
-        // badge-only tier, where there is no label to carry it — the location cue must not be the
-        // thing that narrowness removes.
+        // The badge carries the underline ONLY on the badge-only tier, where there is no label to carry
+        // it — the location cue must not be the thing narrowness removes.
         let mut badge = Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
         if *active && label.is_empty() {
             badge = badge.add_modifier(Modifier::UNDERLINED);
@@ -333,8 +295,6 @@ fn tab_hits(app: &App, area: Rect) -> Vec<KeyHit> {
         }
         let width = u16::try_from(control_cols(key, label)).unwrap_or(u16::MAX);
         hits.push(KeyHit {
-            // Clamped to the bar, exactly as the top-right controls are: a click can never land on
-            // a column the text did not reach, and `rect_contains` ignores a zero-width region.
             area: Rect::new(x, area.y, width.min(area.right().saturating_sub(x)), 1),
             code: *code,
             modifiers: KeyModifiers::NONE,
@@ -347,15 +307,10 @@ fn tab_hits(app: &App, area: Rect) -> Vec<KeyHit> {
 /// One top-right control: its key badge, its label (empty when key-only), and the key it sends.
 type TopControl = (&'static str, &'static str, KeyCode);
 
-/// The `/` and `n` controls the status bar draws at `width` beside a lead `daemon_end` columns wide,
-/// or `None` when this mode has none or they yield.
-///
-/// These are ACTIONS only; the two views are tabs in the lead now (see above). Labelled from 72
-/// columns and only while the labels still leave the daemon chip whole — the lead includes the tab
-/// strip, so this check is what keeps a wide tab strip plus a loud need-you chip from turning
-/// `pmd DOWN` into an ambiguous fragment. Otherwise both drop to key-only badges (as the keybar's
-/// own key tier does) so Switch and New stay visible and clickable; only when even those do not fit
-/// do they yield together.
+/// The `/` and `n` controls at `width` beside a lead `daemon_end` columns wide, or `None` when this
+/// mode has none or they yield. ACTIONS only — the views are tabs in the lead. Labelled from 72
+/// columns and only while the labels leave the daemon chip whole, since the lead includes the tab
+/// strip; otherwise key-only badges, and only then do they yield together.
 fn top_controls(app: &App, width: u16, daemon_end: usize) -> Option<[TopControl; 2]> {
     let new_label = match &app.mode {
         UiMode::Normal => "New",
@@ -379,12 +334,11 @@ fn top_controls(app: &App, width: u16, daemon_end: usize) -> Option<[TopControl;
     fits(&keys_only).then_some(keys_only)
 }
 
-/// Whether the status bar draws its top-right controls at `width`. The Task view binds no `?`,
-/// so its keybar keeps the way back to the Session view where they yield.
+/// Whether the status bar draws its top-right controls at `width`. The Task view binds no `?`, so
+/// its keybar keeps the way back where the controls yield.
 pub(crate) fn top_controls_shown(app: &App, width: u16) -> bool {
-    // `width` is the whole row, as the keybar sees it; the bar itself draws inside
-    // [`bar_inset`]. Answering from the full width would let the keybar drop its way back at a
-    // width where the controls had already yielded — two bars disagreeing by two columns.
+    // `width` is the whole row, as the keybar sees it; the bar draws inside [`bar_inset`], and
+    // answering from the full width would let the two bars disagree by two columns.
     let width = bar_width(width);
     let daemon_end = lead_spans(app, width).iter().map(Span::width).sum();
     top_controls(app, width, daemon_end).is_some()

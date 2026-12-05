@@ -1,23 +1,11 @@
-//! The NO-PROGRESS circuit breaker (slice 1): a *product-of-output* stall signal that
-//! complements the report/pane signals the rest of the engine already has. Every other
-//! stall guard here reasons about the agent's REPORTS (`stale_plan_streak`,
-//! `marker_less_rechecks`) or the PANE (`busy_since`, the turn-end hook). This one asks a
-//! different question — *did the last N nudges actually change the repository?* — because
-//! an agent can keep looking idle-at-its-prompt and even keep writing fresh markers while
-//! producing nothing. Borrowed from `ralphex`'s diff-fingerprint idea.
+//! The NO-PROGRESS circuit breaker: a product-of-output stall signal. Every other guard here
+//! reasons about the agent's REPORTS or the PANE; this one asks whether the last N nudges
+//! actually changed the repository, because an agent can look idle-at-prompt and even keep
+//! writing fresh markers while producing nothing.
 //!
-//! Two pieces, kept apart so the decision is byte-pure and unit-testable without git or a
-//! terminal: [`tree_fingerprint`] shells out to git for a fingerprint of the working tree
-//! (returning `None` — the detector does nothing — for a non-git tree or any git error),
-//! and [`step_no_progress`] is the pure evaluator that turns two fingerprints + a streak
-//! into "continue" or "escalate". The wiring on `JobScheduler`
-//! ([`JobScheduler::no_progress_backstop`]) holds only the in-memory streak, exactly like
-//! `busy_since`.
-//!
-//! Fail-safe by construction: the detector can only ever ESCALATE (surface to the human,
-//! who resets it by answering "keep going"), never terminate; a git error disables it for
-//! that tick; and it is gated on a threshold that a kill switch (`PM_NO_PROGRESS`) or a
-//! test can set to `0` (off).
+//! Two pieces, so the decision is byte-pure and testable without git or a terminal:
+//! [`tree_fingerprint`] shells out to git (`None` ⇒ cannot observe ⇒ the detector does
+//! nothing) and [`step_no_progress`] is the pure evaluator. It can only ever ESCALATE.
 
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -69,19 +57,12 @@ pub(super) struct ProgressStep {
     pub escalate: bool,
 }
 
-/// The byte-pure heart of the circuit breaker. Given the fingerprint stored at the previous
-/// nudge, the current one, the current streak, and the threshold, decide the next state.
+/// The byte-pure heart of the circuit breaker: given the fingerprint stored at the previous
+/// nudge, the current one, the streak and the threshold, decide the next state.
 ///
-/// - `cur_fp == None` (git unavailable / not a repo): the detector cannot observe, so it
-///   forgets the baseline and never escalates — we must not compare across a gap we could
-///   not see.
-/// - `threshold == 0`: disabled — never escalate (baseline still tracked so re-enabling is
-///   clean).
-/// - `prev == None`: first observation since a reset — establish the baseline; no interval
-///   has been observed yet, so streak stays `0`.
-/// - `prev == cur`: the tree is byte-identical to the previous nudge, so that whole interval
-///   produced nothing — count it, and escalate once the run reaches `threshold`.
-/// - `prev != cur`: the tree changed — real progress — so reset the run and re-baseline.
+/// `cur_fp == None` (git unavailable / not a repo) FORGETS the baseline rather than keeping it:
+/// we must not compare across a gap we could not see. `prev == None` establishes a baseline
+/// without counting an interval.
 pub(super) fn step_no_progress(
     prev_fp: Option<u64>,
     cur_fp: Option<u64>,

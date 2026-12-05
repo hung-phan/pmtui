@@ -6,18 +6,10 @@ use crate::*;
 use std::os::unix::process::ExitStatusExt;
 
 /// Hand the real terminal to a foreground child: leave raw mode, DROP the two modes pmtui turns on
-/// at startup (mouse capture and bracketed paste), leave the alternate screen. The exact
-/// counterpart to [`restore_tui`] — the two MUST stay symmetric, and both must mirror `main`'s
-/// startup so a return from a child lands the terminal in the SAME modes as a fresh launch.
-///
-/// RE-ASSERTING these on return (in `restore_tui`) is the fix for input going wrong after a detach:
-/// a child like tmux / `claude` reprograms the terminal's mouse-tracking and paste modes, and pmtui
-/// used to never re-issue its own on return, so the dashboard came back running in the CHILD's
-/// leftover modes. For the WHEEL that meant the burst stopped coalescing into one frame and every
-/// notch forced a `capture-pane` fork (user: *"after i enter the session then Ctrl+q to quit, the
-/// scrolling stop working smoothly"*); for PASTE it would mean a bracketed paste arriving as raw
-/// keystrokes. Best-effort on both toggles, like `main`'s startup: a terminal that refuses one is no
-/// reason to fail the handoff.
+/// at startup (mouse capture, bracketed paste), leave the alternate screen. The exact counterpart to
+/// [`restore_tui`] — the two MUST stay symmetric and both must mirror `main`'s startup, because a
+/// child like tmux or `claude` reprograms those modes and pmtui would otherwise come back running in
+/// the CHILD's leftovers. Best-effort on both toggles, like startup.
 #[cfg(not(test))]
 fn suspend_tui() -> Result<()> {
     disable_raw_mode()?;
@@ -145,16 +137,12 @@ pub(crate) fn install_spawn_skill(root: &Path, engine: Engine, env: &tmux::Manag
     let _ = agent_manager::skills::install_spawn_skill_for_launch(root, engine, env);
 }
 
-/// Build the argv for a **real interactive** engine REPL resuming a session's
-/// conversation by id — the on-demand chat launch. Mirrors the poll worker's
-/// resume shape but WITHOUT the headless flags, so the human gets a live REPL on
-/// the SAME conversation the poll drives:
-/// - `Engine::Claude` → `env -u CLAUDECODE claude --settings <turn-hook>
-///   --resume <id>` (NO `-p`). The
-///   `env -u CLAUDECODE` drops the inherited Claude Code marker — pmtui may itself
-///   run inside a Claude Code session — exactly like the poll worker and the
-///   verified spike; without it the child refuses to start a nested session.
-/// - `Engine::Codex` → `codex resume <id>` (NO `exec`; that is the headless path).
+/// Build the argv for a **real interactive** engine REPL resuming a session's conversation by id —
+/// the on-demand chat launch. The poll worker's resume shape WITHOUT the headless flags, so the
+/// human gets a live REPL on the SAME conversation the poll drives.
+///
+/// `env -u CLAUDECODE` drops the inherited Claude Code marker (pmtui may itself run inside one);
+/// without it the child refuses to start a nested session.
 pub(crate) fn build_chat(
     engine: Engine,
     conversation_id: &str,
@@ -169,20 +157,12 @@ pub(crate) fn build_chat(
     )
 }
 
-/// Build the argv for a **real interactive** engine REPL that CREATES a brand-new
-/// conversation with a caller-chosen id — the "chattable-on-create" launch (the
-/// CREATE sibling of [`build_chat`], which RESUMES). Only `Engine::Claude` is
-/// creatable in v1: interactive `claude --session-id <uuid>` opens a chattable REPL
-/// on that exact id, so pmtui can mint the id, seed it into the registry (the daemon
-/// then adopts+resumes it), and hand the human a live conversation immediately —
-/// with NO `-p` (interactive, not headless) and NO `--resume` (it is a fresh
-/// create). `env -u CLAUDECODE` drops the inherited Claude Code marker exactly like
-/// [`build_chat`]/the poll worker, so the child isn't refused as a nested session.
+/// Build the argv for a **real interactive** REPL that CREATES a conversation with a caller-chosen
+/// id — the CREATE sibling of [`build_chat`]. pmtui mints the id and seeds it into the registry, so
+/// the human gets a live conversation at once and the daemon adopts that same id.
 ///
-/// `Engine::Codex` is UNREACHABLE here: codex exposes no caller-chosen id for an
-/// interactive session, so it is never created by pmtui in v1 (it uses the armed
-/// auto-open fallback). The `request_attach` router never routes codex to a create,
-/// so this arm cannot be hit; it panics to make that invariant explicit.
+/// CLAUDE ONLY: codex exposes no caller-chosen id for an interactive session, so `request_attach`
+/// never routes it here and this arm PANICS to keep that invariant explicit.
 pub(crate) fn build_chat_create(
     engine: Engine,
     conversation_id: &str,
@@ -382,6 +362,75 @@ pub(crate) fn drain_terminal_requests(
             attach_loop_with_handoff(handoff, &*app.agent_tmux, &paths, &app.socket, &session)
         });
         finish_pending_attach(app, &label, result);
+    }
+    // A REMOTE ATTACH IS JUST SSH, handed the real terminal exactly as a local attach is: the
+    // human lands in that host's own pane, detaches with the same keys, and comes back here. No
+    // local tmux is involved, so there is no `input.lock` to take and no pane to classify —
+    // which is also why this cannot reuse `attach_loop_with_handoff`.
+    if let Some(attach) = app.pending_remote_attach.take() {
+        let label = attach.label.clone();
+        let argv = attach.argv.clone();
+        let status = with_terminal_handoff(
+            handoff,
+            Box::new(move || {
+                Ok(std::process::Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .status()?)
+            }),
+        );
+        // An ssh that EXITS NONZERO is reported rather than swallowed: unreachable, a refused
+        // key, or no such session over there all land here, and a silent return to the dashboard
+        // would read as a key that does nothing.
+        app.status = match status {
+            Ok(Ok(s)) if s.success() => format!("detached from {label} (still running)"),
+            Ok(Ok(s)) => format!("{label}: ssh exited {}", s.code().unwrap_or(-1)),
+            Ok(Err(e)) | Err(e) => format!("{label}: {e}"),
+        };
+    }
+    // EVERY HOST'S INSTALLER, IN TURN, on the real terminal. Sequential and visible for the same
+    // reason the local installer is: a human replacing their own tools should watch it happen —
+    // and here it is several other machines, so a readable log of which host did what is worth
+    // more than finishing sooner. `Ctrl+C` stops the run between hosts.
+    if let Some(update) = app.pending_remote_update.take() {
+        let runs = update.runs;
+        let total = runs.len();
+        let outcome = with_terminal_handoff(
+            handoff,
+            Box::new(move || {
+                let mut failed: Vec<String> = Vec::new();
+                for (n, (label, argv)) in runs.iter().enumerate() {
+                    println!("\n=== [{}/{total}] updating {label} ===", n + 1);
+                    match std::process::Command::new(&argv[0])
+                        .args(&argv[1..])
+                        .status()
+                    {
+                        Ok(s) if s.success() => println!("=== {label}: ok ==="),
+                        Ok(s) => {
+                            println!("=== {label}: exited {} ===", s.code().unwrap_or(-1));
+                            failed.push(label.clone());
+                        }
+                        Err(e) => {
+                            println!("=== {label}: {e} ===");
+                            failed.push(label.clone());
+                        }
+                    }
+                }
+                // A NON-EMPTY FAILURE LIST IS THE RESULT, not an error: the hosts that did update
+                // still did, and naming the ones that did not is the whole point of the row.
+                Ok(std::process::ExitStatus::from_raw(
+                    i32::try_from(failed.len()).unwrap_or(1) << 8,
+                ))
+            }),
+        );
+        app.status = match outcome {
+            Ok(Ok(s)) if s.success() => format!("updated {total} host(s)"),
+            Ok(Ok(s)) => format!(
+                "{} of {total} host(s) failed to update — see the output above",
+                s.code().unwrap_or(-1)
+            ),
+            Ok(Err(e)) | Err(e) => format!("host updates failed: {e}"),
+        };
+        app.forget_agent_pane_fit();
     }
     if let Some(run) = app.pending_install.take() {
         let script = app.installer_path.clone();

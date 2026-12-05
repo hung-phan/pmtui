@@ -21,20 +21,14 @@ use super::spawning::{
 use crate::*;
 
 impl App {
-    /// RETIRE EVERY FINISHED JOB. Called from `refresh` with the registry it just loaded, after the
-    /// request scan, because a job's row outlives its request's receipt going final: the receipt is
-    /// `Ready` (launched and running) while the work happens, and this is what writes what became of
-    /// it.
+    /// RETIRE EVERY FINISHED JOB, from the registry `refresh` just loaded and after the request
+    /// scan: a row outlives its receipt going final (`Ready` while the work runs).
     ///
-    /// Completion is a FACT here, never an inference: a job is finished when its tmux session is gone,
-    /// and what it achieved is read from what the harness left — the tee'd `job.log`, codex's `-o`
-    /// file, and the exit code `spawn_step`'s wrapper lands in `job.done`. Nothing polls for idleness
-    /// (this codebase's own scar: the status glyph means working, not alive) and nothing depends on the
-    /// agent having remembered a final step.
+    /// Completion is a FACT, never an inference: the tmux session is gone. What it achieved is read
+    /// from `job.log`, codex's `-o` file and the exit code in `job.done`.
     ///
-    /// `done` retires the row. Every other outcome KEEPS it, inert, so an outcome nobody has seen
-    /// cannot be swept away — Claude Code holds a failed subagent's row for the same reason, and
-    /// agent-deck archives rather than deletes.
+    /// `done` retires the row; every other outcome KEEPS it, inert, so nothing sweeps away an
+    /// outcome nobody has seen.
     pub(crate) fn retire_finished_jobs(&mut self, reg: &Registry) {
         // ONE SWEEP AT A TIME. `remove_project` ends in `refresh`, which calls this again: five
         // children finishing together re-entered this four levels deep, and each outer level then
@@ -367,84 +361,30 @@ impl App {
         }
     }
 
-    /// Answer a spawned child's parent when a HUMAN removes the row with `d`: the child was stopped
-    /// deliberately, so its receipt goes `cancelled`.
-    ///
-    /// Without this a parent polls `ready` for a child that no longer exists — the one way this
-    /// feature could leave an agent waiting forever. A no-op for a job whose own outcome is already
-    /// recorded; a SESSION's `ready` is replaced, because for that form `ready` only ever meant "it
-    /// is up" and it no longer is.
-    pub(crate) fn cancel_child_receipt(&mut self, row: &ProjectEntry) {
-        self.write_cancel_receipt(
-            row,
-            &format!("{} was stopped and removed by a human", row.id),
-        );
-    }
-
     /// Write a spawned child's `cancelled` receipt, `reason` naming who stopped it. Shared by the
-    /// human's `d` and the parent's cancel marker, so both routes leave the same record.
-    ///
-    /// ANY SPAWNED CHILD, job or session. The `is_job` guard here was correct while every brokered
-    /// row was a job, and became the defect the moment `--session` shipped: the removal path's own
-    /// comment says an agent would otherwise poll `ready` for a child that no longer exists, and
-    /// that is exactly what a closed session did. Its receipt is a permanent tombstone, so
-    /// `spawn --status` reported it `ready` for good while `message --list` correctly showed it
-    /// gone — one child, two answers, which is the drift `SessionSummary` exists to prevent
-    /// elsewhere.
-    ///
-    /// A SESSION'S `ready` IS NOT OVERWRITTEN WHILE IT LIVES, and nothing here can: the terminal
-    /// check below returns early for a job's real outcome, and only a row that is being removed
-    /// reaches this at all. `ready` was the answer the parent already got, with exit 0; this
-    /// replaces it once the session is gone, which is the honest later answer to the same
-    /// question.
+    /// human's `d` and the parent's cancel marker. ANY spawned child, job or session — see
+    /// docs/decisions.md, "`d` writes the cancel receipt for a session too".
     fn write_cancel_receipt(&mut self, row: &ProjectEntry, reason: &str) {
-        let Some(launch) = row.launch.as_ref() else {
+        // DELEGATED, so `d`, the parent's cancel marker and `pmtui session --remove` all leave
+        // the SAME record. The body moved to `session_ops` when the removal core was extracted;
+        // a copy here would be two receipts that could disagree about one child.
+        let Ok(reg) = Registry::load(&self.registry_path) else {
             return;
         };
-        let Some(dir) = self.parent_requests_dir(row) else {
-            return;
-        };
-        if spawn::read_receipt(&dir, &launch.request_id)
-            .ok()
-            .flatten()
-            .is_some_and(|found| found.state.is_job_terminal())
+        if let Err(why) = crate::session_ops::write_cancel_receipt(&reg, row, reason)
+            && !why.is_empty()
         {
-            return;
-        }
-        let receipt = SpawnReceipt {
-            schema_version: spawn::RECEIPT_SCHEMA_VERSION,
-            request_id: launch.request_id.clone(),
-            state: ReceiptState::Cancelled,
-            claimed_by: Some(format!("pid:{}", std::process::id())),
-            session: Some(receipt_session(row)),
-            launch_state: Some(launch.state),
-            error: Some(SpawnError {
-                code: ErrorCode::JobFailed,
-                message: reason.to_string(),
-            }),
-            next_action: None,
-            // The row's own launch record, which is where the staged kind lives.
-            kind: launch.kind,
-            args_hash: Some(launch.args_hash.clone()),
-            result: None,
-            work: None,
-            updated_at: SystemClock.now(),
-        };
-        if let Err(error) = spawn::write_receipt(&dir, &receipt) {
-            self.log_line(&format!(
-                "spawn: could not record {}'s cancellation ({error:#})",
-                row.id
-            ));
+            self.log_line(&format!("spawn: {why}"));
         }
     }
 
     /// The `spawn-requests/` directory of `row`'s parent, or `None` when that parent is no longer in
     /// the session list.
     fn parent_requests_dir(&self, row: &ProjectEntry) -> Option<PathBuf> {
-        let parent = row.spawned_by.as_deref()?;
+        // DELEGATED to `session_ops`, which the removal core also uses, so the dashboard and
+        // `pmtui session --remove` resolve a parent's request directory the same way.
         let reg = Registry::load(&self.registry_path).ok()?;
-        let entry = reg.projects.iter().find(|p| p.id == parent)?;
-        Some(spawn::requests_dir(&entry_state_paths(entry).state_dir()))
+        crate::session_ops::parent_requests_dir(&reg, row)
     }
 
     /// Mark a finished job's row paused, so nothing tries to drive what is already over. Best effort:
@@ -459,3 +399,7 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/spawn_harvest_guards.rs"]
+mod guard_tests;

@@ -141,6 +141,7 @@ mod pane_dialog_answering;
 mod path_complete;
 mod pmd;
 mod preview;
+mod remote_gates;
 mod rename;
 mod rows;
 mod seed;
@@ -258,11 +259,11 @@ fn scripted_frame<T: Clone>(frames: Option<&Vec<T>>, index: usize) -> Option<T> 
 /// every capture — that is how a test proves pmtui captures the SELECTED row's
 /// `pmloop-…` session and nothing else.
 #[derive(Clone, Default)]
-struct FakePane(std::sync::Arc<PaneInner>);
+pub(crate) struct FakePane(std::sync::Arc<PaneInner>);
 
 impl FakePane {
     /// A driver reporting `session` ALIVE with `tail` on its pane.
-    fn live(session: &str, tail: &str) -> Self {
+    pub(crate) fn live(session: &str, tail: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
             alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
             tails: [(session.to_string(), tail.to_string())]
@@ -276,7 +277,7 @@ impl FakePane {
         Self::live(session, "   \n \n")
     }
     /// A driver reporting `session` alive with `tail`, and a HUMAN attached to it.
-    fn live_attached(session: &str, tail: &str) -> Self {
+    pub(crate) fn live_attached(session: &str, tail: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
             alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
             tails: [(session.to_string(), tail.to_string())]
@@ -300,7 +301,7 @@ impl FakePane {
     }
     /// A driver reporting `session` alive with `tail`, whose `send_keys` fails with `why` — for
     /// telling one send failure from another.
-    fn live_send_fails_with(session: &str, tail: &str, why: &str) -> Self {
+    pub(crate) fn live_send_fails_with(session: &str, tail: &str, why: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
             alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
             tails: [(session.to_string(), tail.to_string())]
@@ -373,7 +374,7 @@ impl FakePane {
     fn codex_probes(&self) -> Vec<String> {
         self.0.codex_probes.lock().unwrap().clone()
     }
-    fn terminated(&self) -> Vec<String> {
+    pub(crate) fn terminated(&self) -> Vec<String> {
         self.0.terminated.lock().unwrap().clone()
     }
     /// Every session passed to `request_stop` (SIGTERM), in call order.
@@ -651,6 +652,7 @@ pub(crate) fn wait_until_free(lock: &std::path::Path) {
 fn view(id: &str, posture: Posture, stops: Vec<Stop>) -> ProjectView {
     ProjectView {
         id: id.into(),
+        host: None,
         display_name: None,
         work_summary: None,
         project_name: None,
@@ -696,7 +698,7 @@ fn view(id: &str, posture: Posture, stops: Vec<Stop>) -> ProjectView {
 /// An App with no live tmux anywhere: the preview seam is a [`FakePane`] that
 /// reports every session dead, so no test ever shells out to tmux from `render`
 /// (and the log falls through to the step-log/placeholder paths).
-fn app_with(projects: Vec<ProjectView>, mode: UiMode) -> App {
+pub(crate) fn app_with(projects: Vec<ProjectView>, mode: UiMode) -> App {
     app_with_driver(projects, mode, Box::new(FakePane::default()))
 }
 
@@ -704,6 +706,9 @@ fn app_with(projects: Vec<ProjectView>, mode: UiMode) -> App {
 /// inject a canned/failing capture through.
 fn app_with_driver(projects: Vec<ProjectView>, mode: UiMode, agent_tmux: Box<dyn Driver>) -> App {
     App {
+        pending_remote_attach: None,
+        pending_remote_update: None,
+        remote: Default::default(),
         registry_path: PathBuf::from("/nonexistent"),
         socket: "pm-test".into(),
         projects,
@@ -1144,6 +1149,9 @@ fn creating_loop_app(
     form.goal = goal.into();
     form.cadence_s = cadence_s;
     App {
+        pending_remote_attach: None,
+        pending_remote_update: None,
+        remote: Default::default(),
         registry_path: reg_path.to_path_buf(),
         socket: "pm-test".into(),
         // No preview is drawn behind the create form; a dead-everything fake

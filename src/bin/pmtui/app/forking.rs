@@ -64,6 +64,9 @@ impl App {
     /// status before [`App::run_pending_fork`] blocks the dashboard on the child's identity. A
     /// refusal the row alone decides is reported now instead.
     pub(crate) fn request_fork(&mut self, return_to_board: bool) {
+        if self.refuse_if_remote("forking a conversation") {
+            return;
+        }
         let Some(view) = self.selected_view() else {
             self.status = "no session selected".into();
             return;
@@ -243,8 +246,7 @@ impl App {
                 .or_else(|| intent_title(&brief))
                 .or_else(|| source.initial_prompt.as_deref().and_then(intent_title)),
             forked_from: Some(source.id.clone()),
-            // Lineage survives the fork, so forking a child cannot escape the parent's depth rule
-            // or its child cap (checked above).
+            // Lineage survives the fork: a fork of a child stays under the same parent.
             spawned_by: source.spawned_by.clone(),
             launch: None,
             conversation_id: None,

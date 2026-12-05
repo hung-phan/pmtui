@@ -7,17 +7,13 @@
 /// caller falls back to the static note rather than paying for an opinion.
 pub(super) const MAX_CONSULT_OPTIONS: usize = 12;
 
-/// Total bytes of DATA (the goal + the question + the options) the harness will paste
-/// into a consult prompt. The marker file is written by the worker, so its size is
-/// worker-controlled; without a cap a single report could inflate every consult.
+/// Total bytes of DATA (the goal + the question + the options) the harness will paste into a
+/// consult prompt. The marker file is worker-written, so its size is worker-controlled.
 ///
-/// The GOAL counts too, and that is not a detail. `brief.md` is unbounded — a human
-/// pastes a design doc into it and every consult in the session carries it — so a goal
-/// left out of this budget silently spends `--max-budget-usd` instead, which surfaces as
-/// three `Capability` escalations and a latch: the supervisor "failing" for a reason
-/// nothing in the escalation text mentions. Counted here, an over-budget consult instead
-/// degrades to the static note, which is the same outcome the latch reaches but without
-/// the three escalations and without spending anything.
+/// The GOAL counts too, and must: `brief.md` is unbounded, so a goal left out of this budget spends
+/// `--max-budget-usd` instead, which surfaces as three `Capability` escalations and a latch for a
+/// reason nothing in the escalation text mentions. Counted here, an over-budget consult degrades to
+/// the static note instead, spending nothing.
 pub(super) const MAX_CONSULT_DATA_BYTES: usize = 8 * 1024;
 
 /// Bytes of the session GOAL a single consult may carry, out of
@@ -35,11 +31,8 @@ pub(super) const MAX_SITUATION_BYTES: usize = 2 * 1024;
 
 /// Clamp a session goal to [`MAX_GOAL_BYTES`] for use as [`Consult::goal`].
 ///
-/// Truncation is ANNOUNCED rather than silent: a supervisor reading a goal that was cut
-/// mid-sentence would otherwise be judging against a mandate the human did not write, and
-/// "the goal does not determine this" is exactly the answer it should give when it cannot
-/// see the whole goal. Cuts on a char boundary (the brief is human prose, so multi-byte
-/// codepoints are ordinary) — never a panicking byte slice.
+/// Truncation is ANNOUNCED, never silent: a supervisor reading a goal cut mid-sentence would be
+/// judging against a mandate the human did not write. Cuts on a char boundary.
 pub fn clamp_goal(goal: &str) -> String {
     if goal.len() <= MAX_GOAL_BYTES {
         return goal.to_string();
@@ -160,15 +153,11 @@ impl Consult {
         }
     }
 
-    /// Whether this decision is even worth consulting about. `false` ⇒ the caller uses
-    /// the static note instead of spawning: there is nothing to ask (a blank question
-    /// with no options), too many options for "pick one" to be low-stakes, or more
-    /// pasted text than belongs in a prompt.
+    /// Whether this decision is worth consulting about. `false` ⇒ the caller uses the static note
+    /// instead of spawning: nothing to ask, too many options for "pick one" to be low-stakes, or
+    /// more pasted text than belongs in a prompt.
     ///
-    /// The byte budget spans the GOAL as well as the worker's question and options — see
-    /// [`MAX_CONSULT_DATA_BYTES`] for why leaving the goal out spent `--max-budget-usd`
-    /// instead. Callers are expected to have passed the goal through [`clamp_goal`]
-    /// first, so this bound is normally reached only by a genuinely enormous marker.
+    /// The budget spans the GOAL too — see [`MAX_CONSULT_DATA_BYTES`].
     pub fn is_consultable(&self) -> bool {
         if self.question.trim().is_empty() && self.options.is_empty() {
             return false;

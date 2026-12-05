@@ -314,44 +314,8 @@ impl App {
             ),
             None => format!("created {id} ({})", tier_name(tier)),
         };
-        // pmd is the ONLY thing that runs that heartbeat, so a create that does not
-        // ensure a daemon hands back a session nothing drives — which is why "autopilot
-        // at create" used to do nothing until pmtui was restarted while "autopilot via
-        // `m`" worked. Same ensure `cycle_tier` does, so both routes to autopilot behave
-        // identically.
-        //
-        // Gated on the mode AND the tier. This REVERSES the call m12 made here, and the
-        // reversal is the point: m12 gated on `pmd_drives(mode)` alone, reasoning that
-        // "`config.autonomy` is read in the whole engine at exactly ONE site
-        // (`policy::decide_kind`) while the sweep's only skip is `Mode::Interactive`, so a
-        // STANDARD agent-loop row is exactly as undriven without a daemon as an Autopilot
-        // one — a tier gate would leave the identical bug for Standard." That reasoning
-        // was true then and is FALSE now: m15's `daemon::pmd_drives_row` makes a Standard
-        // agent-loop row undriven BY DESIGN, so starting a daemon for one would be a
-        // daemon nothing asked for, contradicting the copy that just told the human they
-        // drive this session themselves. Autopilot remains the one thing that means "let
-        // pmd drive this", and it is still the ONLY thing that starts a daemon here —
-        // matching `cycle_tier` (which only ensures on the landing-on-Autopilot arm) and
-        // `ensure_daemon_for_enabled_autopilot` (which filters on Autopilot).
-        //
-        // `pmd_drives(mode)` is kept as the second half rather than dropped: it is always
-        // true on this path today (every create is `Mode::AgentLoop`), and routing through
-        // it keeps the rule right if another mode ever becomes creatable here.
-        //
-        // The daemon fragment goes FIRST, and the engine label is gone, because
-        // `keybar_line` caps a transient status at a THIRD of the bar and `truncate`s the
-        // tail: at ~120 columns that budget is ~39, so the old
-        // "created loop <id> (claude, autopilot, cadence 300s); daemon started" lost the
-        // daemon clause exactly when the human most needed it — the whole complaint here
-        // was not being able to tell whether anything was running. Order by information
-        // value instead: "created <id>" is the predictable half (they just pressed Enter
-        // on a create form, and the row shows engine/tier), the daemon state is the half
-        // they cannot otherwise see. A persistent `pmd up`/`pmd DOWN` indicator is the
-        // durable answer and is a separate slice; this only stops the transient message
-        // from lying by omission.
-        //
-        // The OFF branch says who drives instead, for the same reason: nothing else on
-        // screen tells a human that the row they just made is theirs to run.
+        // Only Autopilot starts a daemon, and the daemon clause leads: `keybar_line` truncates
+        // the status tail. See docs/decisions.md, "A create landing on Autopilot ensures a daemon".
         self.status = if pmd_drives(mode) && tier == Tier::Autopilot {
             format!("{}; {created}", self.ensure_daemon())
         } else {
@@ -403,26 +367,15 @@ impl App {
         }
     }
 
-    /// Launch a brand-new STANDARD session's agent immediately, detached, so the row the human
-    /// just made is a row that is RUNNING.
-    ///
-    /// This is exactly what Enter's create-and-chat arm has always done — mint the conversation id,
-    /// seed it into the registry so pmd adopts it if autopilot is turned on later, and launch
-    /// `claude --session-id <u>` in the session's own `pmchat-` tmux session — minus the attach.
-    /// Enter then RE-attaches it (`request_attach` routes a live chat session to
-    /// [`EnterAction::Chat`]), and `s` types into it (`App::resolve_send_pane`).
+    /// Launch a brand-new STANDARD session's agent immediately, detached.
     ///
     /// Deliberately the CHAT posture (`build_chat_create`), not the daemon's
-    /// [`agent_manager::worker::build_loop_command`]. The daemon's form adds
-    /// `--permission-mode auto` because nobody is watching it; a Standard session is one a human
-    /// drives, and launching it unattended would silently stop it asking before it writes — a
-    /// safety change nobody asked for. Keeping the two postures on two tmux NAMES is also what
-    /// lets the existing chat interlock arbitrate if autopilot is turned on while this is still up.
+    /// [`agent_manager::worker::build_loop_command`]: the daemon's form adds
+    /// `--permission-mode auto` because nobody is watching, and a Standard session is one a human
+    /// drives.
     ///
-    /// Ordering: LAUNCH, then seed. A seed written for a session that failed to launch is the
-    /// poison case — pmd would later `--resume` a conversation that was never created, and the
-    /// de-poison self-heal was dropped in the persistent-session pivot — so the seed is only
-    /// written once there is a live process to justify it.
+    /// Ordering: LAUNCH, then seed. A seed written for a launch that failed makes pmd `--resume` a
+    /// conversation that was never created, and the de-poison self-heal is gone.
     fn start_standard_now(
         &mut self,
         id: &str,
@@ -512,18 +465,8 @@ impl App {
     /// Start the interactive session of a row NOTHING WILL DRIVE, on `existing`'s conversation when
     /// there is one and a freshly minted id when there is not.
     ///
-    /// The `existing` split is the whole reason this is one function: `--session-id` CREATES a
-    /// conversation and `--resume` CONTINUES one, so a restart that minted would silently abandon the
-    /// conversation the human has been working in, and a create that resumed would fail on an id no
-    /// engine has ever seen.
-    ///
-    /// WHY pmtui launches at all, rather than leaving it to the daemon: `pmd_drives_row` is false for
-    /// a Standard agent-loop row by design (m15), so on those rows pmd will never launch anything. `r`
-    /// and Enter-after-pause both used to hand the relaunch to pmd and return, which on a Standard row
-    /// meant the agent stayed dead and the pane stayed empty — user: *"when i press r to restart, or
-    /// enter after press p to pause. The main panel doesn't render the session immediate … it should
-    /// start the session and render it immediately"*. On a DRIVEN row pmd does launch it (measured at
-    /// ~0.5s after the flip), so these callers only reach here when nothing else will.
+    /// One function because `--session-id` CREATES and `--resume` CONTINUES: minting on a restart
+    /// abandons the human's conversation, and resuming on a create fails on an id no engine knows.
     pub(crate) fn start_undriven_session(
         &mut self,
         id: &str,
