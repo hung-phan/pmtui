@@ -504,7 +504,7 @@ fn the_paste_refusal_names_only_keys_the_dashboard_binds() {
         .split([',', ' '])
         .filter(|key| !key.is_empty() && *key != "or")
         .collect();
-    assert_eq!(keys, ["/", "R", "g", "i", "s"], "{:?}", app.status);
+    assert_eq!(keys, ["/", "R", "c", "g", "i", "s"], "{:?}", app.status);
     for key in keys {
         assert!(
             BINDINGS

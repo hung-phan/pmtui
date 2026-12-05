@@ -918,6 +918,11 @@ pub(crate) fn handle_paste(app: &mut App, raw: &str) {
         UiMode::EditingGoal { input, .. } => input.insert_str(&text),
         UiMode::EditingDirective { input, .. } => input.insert_str(&text),
         UiMode::Renaming { input, .. } => input.insert_str(&text),
+        // EVERY `Field`-BACKED MODE BELONGS IN THIS MATCH. A mode added without an arm here falls
+        // to the catch-all and tells the human to "open a field first" while their field is open —
+        // which is what both of these did until a human tried to paste an ssh target.
+        UiMode::AddingHost { input } => input.insert_str(&text),
+        UiMode::EditingCadence { input, .. } => input.insert_str(&text),
         UiMode::Sending { input, .. } => input.insert_str(&text),
         UiMode::Switching { query, cursor, .. } => {
             query.insert_str(&text);
@@ -933,7 +938,7 @@ pub(crate) fn handle_paste(app: &mut App, raw: &str) {
         }
         _ => {
             let n = text.chars().count();
-            app.status = format!("pasted {n} chars — open a field first (/, R, g, i or s)");
+            app.status = format!("pasted {n} chars — open a field first (/, R, c, g, i or s)");
         }
     }
 }

@@ -185,3 +185,24 @@ fn a_host_round_trips_with_and_without_a_custom_ssh() {
     assert!(text.contains("/usr/local/bin/ssh"), "{text}");
     assert_eq!(serde_json::from_str::<RemoteHost>(&text).unwrap(), custom);
 }
+
+/// THE TARGET IS WHATEVER SSH ACCEPTS, passed as one argv element exactly as typed — `user@host`,
+/// a bare host, or an `ssh://` url. Nothing here parses it: a user, a port or an alias from
+/// `~/.ssh/config` is ssh's business, not this module's.
+#[test]
+fn a_target_reaches_ssh_verbatim() {
+    for target in [
+        "devbox",
+        "me@dev-dsk.example.com",
+        "ssh://me@dev-dsk.example.com:2222",
+    ] {
+        let argv = RemoteHost::new(target).list_argv();
+        assert!(
+            argv.iter().any(|w| w == target),
+            "{target} is one argv word: {argv:?}"
+        );
+        // And it is the DESTINATION, directly before the `--` that ends ssh's own options.
+        let at = argv.iter().position(|w| w == target).unwrap();
+        assert_eq!(argv[at + 1], "--", "{argv:?}");
+    }
+}

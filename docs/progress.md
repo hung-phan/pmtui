@@ -26,6 +26,35 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-05 — v0.3.0 released; the add-host field could not take a paste
+
+**What changed**
+- `handle_paste` gained arms for `UiMode::AddingHost` and `UiMode::EditingCadence`. Both fell to
+  the catch-all, so pasting into an open field printed "open a field first" and typed nothing.
+- `src/bin/pmtui/tests/keys.rs` drives a paste into every `Field`-backed overlay, so the next mode
+  added without an arm fails a test rather than a human.
+- `src/remote/tests/host.rs` holds that an ssh target reaches ssh as one argv word, verbatim —
+  `user@host`, a bare host and an `ssh://` url alike. Nothing in `src/remote/` parses a target.
+
+**Why** — reported by the user the first time they added a host: *"i try to copy and paste but it
+doesn't seem to work"*. Adding a mode and forgetting the paste match is the same class of defect as
+the two dead submit branches in the entry below: the key handler was wired and one other dispatch
+was not.
+
+**Evidence** — released v0.3.0 (run `47553245545`): tag gate, four build legs with their tarball
+smoke tests, and the publish all green; `install.sh --check` answers `latest=v0.3.0`. After the
+paste fix: lib 1239/0, bin 1261/0, integration 16/0, clippy 0.
+
+**Follow-ups** — `tests/takeover.rs` is FLAKY under full parallel load: two different tests failed
+once each in this session (`takeover_files_report_path_and_cleanup_errors_without_weakening_the_lock`
+and `startup_handoff_rechecks_a_naturally_released_lock_before_force`) and both passed on rerun and
+in isolation. The takeover tests serialize against each other with a mutex, so it is not
+cross-takeover interference. The lead not yet followed: under `cfg(test)` `HANDOFF_TRIES` and
+`FORCE_TRIES` are 2, so `acquire_with_retry` gets a 50 ms budget and these tests are timing
+sensitive in a way the production constants (100 and 60) are not.
+
+---
+
 ## 2026-12-05 — CI's own race found a listing parser that dropped a host's rows
 
 **What changed**
