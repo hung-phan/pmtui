@@ -440,3 +440,36 @@ fn a_seeded_preview_is_served_without_a_fetch() {
         Some("> seeded transcript")
     );
 }
+
+/// FORGETTING A HOST takes its rows AND its snapshot: re-adding it must not show what it last
+/// said as current, because a stale row reads as a live session.
+#[test]
+fn forgetting_a_host_drops_its_last_answer_too() {
+    let mut fleet = RemoteFleet::spawn(vec![]);
+    fleet.seed_for_test("h.invalid", "/r", parse_listing(LISTING).unwrap());
+    assert_eq!(fleet.snapshot("h.invalid").sessions.len(), 1);
+
+    fleet.forget("h.invalid");
+    let snap = fleet.snapshot("h.invalid");
+    assert!(snap.sessions.is_empty(), "its rows went");
+    assert!(!snap.probed, "and it reads as never asked, not as empty");
+    assert_eq!(snap.trouble(std::time::Instant::now()), Some("connecting"));
+}
+
+/// A HOST'S LABEL IS WHAT THE ROWS SHOW, and a frame reads the host out of the FLEET — so the
+/// preferences alone are not enough to rename one.
+#[test]
+fn relabelling_a_host_changes_what_the_rows_show() {
+    let mut fleet = RemoteFleet::spawn(vec![RemoteHost::new("h.invalid")]);
+    assert_eq!(fleet.hosts()[0].display(), "h.invalid");
+
+    fleet.relabel("h.invalid", Some("devbox".into()));
+    assert_eq!(fleet.hosts()[0].display(), "devbox");
+
+    fleet.relabel("h.invalid", None);
+    assert_eq!(fleet.hosts()[0].display(), "h.invalid", "cleared");
+
+    // An ssh target the fleet does not have is a no-op, not a panic.
+    fleet.relabel("nobody.invalid", Some("x".into()));
+    assert_eq!(fleet.hosts().len(), 1);
+}

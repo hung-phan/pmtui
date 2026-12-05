@@ -589,3 +589,98 @@ fn a_request_directory_needs_a_parent_that_is_still_listed() {
         "with the parent listed, the directory resolves"
     );
 }
+
+// ---- answering a decision, which is the verb a remote dashboard delegates --------------
+
+use agent_manager::job::{self, AgentLoopState, JobRun};
+use agent_manager::pmstate;
+
+/// A session parked on one open question.
+fn blocked(root: &std::path::Path, id: &str, stop: &str) -> ProjectPaths {
+    let paths = ProjectPaths::for_session(root, id);
+    let mut ledger =
+        AgentLoopState::fresh(agent_manager::registry::Engine::Claude, Some(300), 1000);
+    ledger.run = JobRun::Blocked {
+        stop_ids: vec![stop.to_string()],
+        since: 1000,
+    };
+    let mut open = crate::tests::open_stop(stop, pmstate::StopKind::Ambiguity);
+    open.question = Some("which path?".into());
+    open.options = vec!["left".into(), "right".into()];
+    ledger.open_stops = vec![open];
+    job::save(&paths, &ledger).unwrap();
+    paths
+}
+
+/// THE ANSWER REACHES `answers.json`, which is the file the scheduler reads to resume the loop —
+/// not the ledger, which the worker owns.
+#[test]
+fn an_answer_is_appended_for_the_scheduler() {
+    let (_d, _reg, root) = fixture();
+    let paths = blocked(&root, "alpha", "stop-1");
+    assert_eq!(
+        super::answer(&root, "alpha", "stop-1", "left").unwrap(),
+        Done::Changed
+    );
+    let answers: Vec<agent_manager::state::Answer> =
+        agent_manager::state::read_json(&paths.answers()).unwrap();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].stop_id, "stop-1");
+    assert_eq!(answers[0].answer, "left");
+    assert_eq!(answers[0].answered_by, "user", "a human, not the harness");
+}
+
+/// A QUESTION THIS HOST HAS ALREADY SETTLED is TERMINAL: a stale overlay on another machine must
+/// not be able to answer it twice, and asking again cannot make it open.
+#[test]
+fn answering_a_question_that_is_not_open_is_terminal() {
+    let (_d, _reg, root) = fixture();
+    blocked(&root, "alpha", "stop-1");
+    let why = super::answer(&root, "alpha", "stop-other", "left").expect_err("refused");
+    assert!(!why.is_retryable());
+    assert!(
+        why.message().contains("not an open question"),
+        "{}",
+        why.message()
+    );
+}
+
+/// An EMPTY answer is refused rather than written: the scheduler would resume on nothing.
+#[test]
+fn an_empty_answer_is_refused() {
+    let (_d, _reg, root) = fixture();
+    blocked(&root, "alpha", "stop-1");
+    for text in ["", "   ", "\n"] {
+        let why = super::answer(&root, "alpha", "stop-1", text).expect_err("refused");
+        assert!(!why.is_retryable());
+        assert!(
+            why.message().contains("cannot be empty"),
+            "{}",
+            why.message()
+        );
+    }
+}
+
+/// A session with NO LEDGER has no open question, and a CORRUPT one is reported rather than read
+/// as empty — the same split every verb here keeps.
+#[test]
+fn an_unreadable_ledger_is_reported_not_read_as_empty() {
+    let (_d, _reg, root) = fixture();
+    let why = super::answer(&root, "alpha", "stop-1", "left").expect_err("no ledger, no question");
+    assert!(
+        why.message().contains("not an open question"),
+        "{}",
+        why.message()
+    );
+
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    std::fs::write(paths.pmstate(), "{not json").unwrap();
+    let why = super::answer(&root, "alpha", "stop-1", "left").expect_err("refused");
+    assert!(!why.is_retryable());
+    assert!(
+        why.message().contains("could not read"),
+        "{}",
+        why.message()
+    );
+}

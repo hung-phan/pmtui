@@ -1036,3 +1036,137 @@ fn an_empty_host_list_says_how_to_add_one() {
     assert!(screen.contains("no hosts yet"), "{screen}");
     assert!(screen.contains("press a to add one"), "{screen}");
 }
+
+/// EVERY FIELD'S WORDS. One mode and one renderer serve add, retarget and relabel, so the TITLE
+/// is what tells a human which they opened — a seeded field under the wrong title reads as the
+/// wrong action.
+#[test]
+fn each_host_field_says_which_one_it_is() {
+    use crate::mode::HostEdit;
+    use crate::render::host_field_words;
+    use agent_manager::remote::RemoteHost;
+
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    let mut host = RemoteHost::new("box.invalid");
+    host.label = Some("devbox".into());
+    app.settings.hosts = vec![host];
+
+    let (title, placeholder, hint) = host_field_words(&app, HostEdit::New);
+    assert!(title.contains("Add"), "{title}");
+    assert!(placeholder.contains("ssh target"), "{placeholder}");
+    assert!(hint.contains("user@host"), "{hint}");
+
+    let (title, placeholder, _) = host_field_words(&app, HostEdit::Target(0));
+    assert!(title.contains("ssh target"), "{title}");
+    assert!(
+        placeholder.contains("box.invalid"),
+        "names what it replaces: {placeholder}"
+    );
+
+    let (title, placeholder, hint) = host_field_words(&app, HostEdit::Label(0));
+    assert!(title.contains("Label"), "{title}");
+    assert!(placeholder.contains("box.invalid"), "{placeholder}");
+    assert!(hint.contains("empty clears it"), "{hint}");
+
+    // An index the list no longer has is EMPTY WORDS, never a panic: the list can be edited
+    // while a field is up.
+    for edit in [HostEdit::Target(9), HostEdit::Label(9)] {
+        let (title, _, _) = host_field_words(&app, edit);
+        assert!(!title.is_empty(), "{edit:?} still has a title");
+    }
+}
+
+/// A REFUSED EDIT CHANGES NOTHING, and says so. Each arm restores what it touched when the save
+/// fails, because a host that polls but was not persisted vanishes on restart with no reason.
+#[test]
+fn a_host_edit_that_cannot_be_saved_changes_nothing() {
+    use agent_manager::remote::{RemoteFleet, RemoteHost};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    app.settings_path = dir.path().join("pmtui.json");
+    app.settings.hosts = vec![RemoteHost::new("box.invalid")];
+    app.remote = RemoteFleet::spawn(app.settings.hosts.clone());
+
+    // A path under a FILE, so no write here can succeed.
+    let blocker = dir.path().join("not-a-dir");
+    std::fs::write(&blocker, "x").unwrap();
+    app.settings_path = blocker.join("pmtui.json");
+    app.begin_hosts();
+
+    handle_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        input.insert_str("devbox");
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("could not save"), "{:?}", app.status);
+    assert_eq!(app.settings.hosts[0].label, None, "the label was restored");
+
+    handle_key(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        for _ in 0..11 {
+            input.backspace();
+        }
+        input.insert_str("other.invalid");
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("could not save"), "{:?}", app.status);
+    assert_eq!(
+        app.settings.hosts[0].ssh, "box.invalid",
+        "the target was restored"
+    );
+
+    handle_key(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
+    assert!(app.status.contains("could not save"), "{:?}", app.status);
+    assert_eq!(app.settings.hosts.len(), 1, "the host was put back");
+    assert_eq!(app.remote.hosts().len(), 1, "and is still polled");
+}
+
+/// AN EDIT THAT CHANGES NOTHING says so rather than writing the file again, and a target that is
+/// already another host's is refused rather than duplicated.
+#[test]
+fn a_host_edit_is_idempotent_and_refuses_a_duplicate() {
+    use agent_manager::remote::{RemoteFleet, RemoteHost};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    app.settings_path = dir.path().join("pmtui.json");
+    let mut first = RemoteHost::new("one.invalid");
+    first.label = Some("one".into());
+    app.settings.hosts = vec![first, RemoteHost::new("two.invalid")];
+    app.remote = RemoteFleet::spawn(app.settings.hosts.clone());
+    app.begin_hosts();
+
+    // The same label again.
+    handle_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("unchanged"), "{:?}", app.status);
+
+    // The same target again.
+    handle_key(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("unchanged"), "{:?}", app.status);
+
+    // An EMPTY target is refused: a host without one is not reachable.
+    handle_key(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        for _ in 0..11 {
+            input.backspace();
+        }
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("needs a target"), "{:?}", app.status);
+    assert_eq!(app.settings.hosts[0].ssh, "one.invalid");
+
+    // The OTHER host's target is refused rather than duplicated.
+    handle_key(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        for _ in 0..11 {
+            input.backspace();
+        }
+        input.insert_str("two.invalid");
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("already a host"), "{:?}", app.status);
+    assert_eq!(app.settings.hosts[0].ssh, "one.invalid");
+}

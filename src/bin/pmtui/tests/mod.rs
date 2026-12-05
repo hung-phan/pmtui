@@ -1424,7 +1424,7 @@ fn tier_on_disk(root: &Path, id: &str) -> Tier {
 
 /// A minimal awaiting-reply [`pmstate::OpenStop`] of `kind` (id `stop-1` by
 /// default), matching the daemon.rs / job_engine.rs Blocked fixtures.
-fn open_stop(id: &str, kind: pmstate::StopKind) -> pmstate::OpenStop {
+pub(crate) fn open_stop(id: &str, kind: pmstate::StopKind) -> pmstate::OpenStop {
     pmstate::OpenStop {
         id: id.into(),
         kind,

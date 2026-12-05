@@ -542,3 +542,38 @@ fn a_remote_pane_dialog_still_needs_an_attach() {
     assert!(matches!(app.mode, UiMode::Normal), "{:?}", app.mode);
     assert!(app.status.contains("attach"), "{:?}", app.status);
 }
+
+/// A TYPED ANSWER THAT RESOLVES TO NOTHING reopens on the SAME decision rather than dropping to
+/// the dashboard: the human meant to answer, and making them press `s` again to be told the same
+/// thing is a dead end wearing a status line.
+#[test]
+fn an_unanswerable_remote_submit_reopens_the_same_decision() {
+    let doc = needy_listing().replace(r#"["yes, ship it","no, wait"]"#, "[]");
+    let s = parse_listing(&doc).unwrap().remove(0);
+    let mut v = remote_view("devbox", &s);
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+
+    press_s(&mut app);
+    assert!(matches!(app.mode, UiMode::Answering { .. }));
+    // No options to highlight and nothing typed: there is no answer to send.
+    app.submit_answer();
+    assert!(
+        matches!(app.mode, UiMode::Answering { .. }),
+        "still on the decision: {:?}",
+        app.mode
+    );
+    assert!(app.status.contains("type an answer"), "{:?}", app.status);
+}
+
+/// A DECISION THAT WENT WHILE THE OVERLAY WAS UP wrote nothing, and says so.
+#[test]
+fn a_remote_decision_answered_elsewhere_is_reported() {
+    let (mut app, _d) = needy_app();
+    press_s(&mut app);
+    // The far host settled it, so the next poll's row has no stops.
+    app.projects[0].stops.clear();
+    app.submit_answer();
+    assert!(app.status.contains("already answered"), "{:?}", app.status);
+}
