@@ -201,16 +201,27 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   `has_clients` asks tmux for `#{client_pid}` and counts only clients whose spawner is alive
   (`src/tmux/orphan_client.rs`). A stale client is LEFT ALONE, never detached, and every unknown (an
   unreadable ppid) counts as a human.
-- A remote row's WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c` and `s` are DELEGATED to that
-  host's own `pmtui session`; only `r` (needs a `Driver`/`Pmd` there) and `v` (reads a local ledger)
-  refuse, and the refusal names the host. The gate is `ProjectView::host`, read in the ACTION and
+- A remote row's WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c` and `s` — both of `s`'s
+  branches, the message AND the answer — are DELEGATED to that host's own `pmtui session`; only
+  `r` (needs a `Driver`/`Pmd` there) and `v` (reads a local ledger) refuse, and the refusal names
+  the host. A decision only the PANE can take refuses too, on `Stop::needs_attach`. The gate is `ProjectView::host`, read in the ACTION and
   never in the key handler, because every verb is reachable by key, pointer and keybar chip — and a
   missed gate lets `Enter` LAUNCH A LOCAL session under the remote row's id. Every gate site has a
   test in `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.
-- A PROMPT IS LOCAL, the write is delegated. `begin_send` and `begin_cadence_edit` must build their
-  state WITHOUT the local registry for a remote row — it is not in it, so the shared path answers
-  "gone from the list" and the delegating submit below never runs. That was the bug; see
-  `docs/decisions.md`.
+- A PROMPT IS LOCAL, the write is delegated. `begin_send`, `begin_cadence_edit` and `begin_answer`
+  must build their state WITHOUT the local registry or ledger for a remote row — neither is on
+  this machine, so the shared path answers "gone from the list" and the delegating submit below
+  never runs. Three bugs of exactly that shape have shipped; see `docs/decisions.md`.
+- EVERY LOCAL GATE SITS BELOW THE REMOTE ARM. `plan_send` asks THIS machine's driver, so a remote
+  target must return before it — and before the chat lock, which reads a root that is not this
+  machine's. The far `pmtui session` runs the same `send_decision` under the far `input.lock`.
+- AN ATTACH HANDS THE SIZE BACK FIRST, remote as well as local: `attach_argv` sets
+  `window-size latest` before `attach-session`, because the far pmtui's preview fit left that
+  window on `window-size manual`. Measured at 100x150 against a 160x45 client.
+- A REMOTE CAPTURE PASSES `-e`, like `capture_tail_styled`, or the transcript renders flat.
+- `Stop::needs_attach` is DISPLAY-ONLY and the one field on that struct no file writer sets. It is
+  filled from `OpenStop::requires_attach` — the ONE predicate for "only the pane can settle this",
+  so the dashboard, the projection and the listing cannot drift into three answers.
 - No machine declares a project done. The human closes the session.
 
 ### Trust boundaries
@@ -408,7 +419,7 @@ own pmtui does the write under its own lease.
 ```bash
 pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socket <name>]
 #   --pause | --resume | --rename <name> | --tier standard|autopilot | --cadence <secs|30m>
-#   --message <text> | --remove --yes
+#   --message <text> | --answer <text> --stop <id> | --remove --yes
 ```
 
 | Code | Meaning |
@@ -431,6 +442,10 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
   injected dependencies is the App method with extra steps.
 - `--remove` is DESTRUCTIVE and needs `--yes`: over ssh there is nobody to ask. It reports
   `changed: false` when a dirty worktree kept the session's state — the row still went.
+- `--answer` takes the stop id as `--stop`, which is not a verb of its own and may be given on
+  either side of it. The TEXT arrives already resolved: only the caller knows whether the human
+  meant what they typed or the option they highlighted, so `resolve_answer` runs there and this
+  side only checks the stop is still open in the ledger.
 - The two PANE-TOUCHING verbs (`--message`, `--remove`) take their driver from
   `SessionDeps::driver`, built from `--socket`. Never construct a `TmuxDriver` in the arm: that
   makes the arm reachable only with a real tmux server, which the coverage gate cannot see.

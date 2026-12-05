@@ -246,6 +246,10 @@ fn agent_loop_stops(open_stops: &[OpenStop]) -> Vec<state::Stop> {
                 StopStatus::AwaitingReply => "awaiting_reply".to_string(),
                 StopStatus::Held => "held".to_string(),
             },
+            // The one thing the display shape cannot re-derive: `pane_dialog` is not projected,
+            // so without this a reader of the projection alone would offer to answer a dialog
+            // only the pane can take.
+            needs_attach: s.requires_attach(),
         })
         .collect()
 }

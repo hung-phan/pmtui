@@ -41,6 +41,7 @@ fn open_stops_for_display(open_stops: &[OpenStop], ids: &[String]) -> Vec<Stop> 
                 StopStatus::AwaitingReply => "awaiting_reply".to_string(),
                 StopStatus::Held => "held".to_string(),
             },
+            needs_attach: s.requires_attach(),
         })
         .collect()
 }

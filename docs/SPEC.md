@@ -751,20 +751,32 @@ These controls work on a remote row:
   row;
 - pause, resume, rename, the autonomy dial, the check-in interval and remove are each performed by
   the host that owns the row;
-- a message is typed into the pane by that host, through the same gate as a local message; and
-- the preview shows the pane of that agent. The first frame says that it is loading, because the
-  read is in the background.
+- a message is typed into the pane by that host, through the same gate as a local message;
+- an open decision is answered. The list of sessions carries each question and its options, so the
+  dashboard shows what is asked and the person selects an answer. That host writes the answer; and
+- the preview shows the pane of that agent, in the colours of that agent. The first frame says that
+  it is loading, because the read is in the background.
+
+An attach gives the window to the terminal of the person. The product MUST set the size of the
+window before it attaches, because the dashboard on that host makes the window the size of its own
+preview.
 
 These controls refuse, and the refusal names the host and the way in:
 
-- restart, because it needs a driver and a terminal on that host; and
-- the decision log, because the log is local and an empty list would look authoritative.
+- restart, because it needs a driver and a terminal on that host;
+- the decision log, because the log is local and an empty list would look authoritative; and
+- a decision that needs keys in the pane. Only an attach can answer one, and the dashboard on that
+  host refuses the same decisions.
 
 A host too old for the one-change command is told apart from a host that cannot be reached. The
 product reads the ANSWER, not the words of an error: an answer from a current host names the
 command it performed. A host that does not name it needs an update.
 
-The Settings view adds a host and updates every host. An update runs the installer on each host in
+The Settings view holds the list of hosts. The person adds a host, changes its target, gives it a
+label, and removes it. A label is what the rows show. An empty label shows the target again. The
+list states, for each host, whether it answers and how many sessions it gave.
+
+The Settings view also updates every host. An update runs the installer on each host in
 turn, on the terminal of the person, because these are the machines of other people and a readable
 log of what each one did is worth more than finishing sooner. A host that fails to update is named,
 and the hosts that did update still did.

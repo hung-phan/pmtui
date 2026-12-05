@@ -682,6 +682,8 @@ fn startup_force_prompt_and_recheck_errors_do_not_start_a_rival() {
         &mut |_, _, _| unreachable!("failed recheck must not force"),
     )
     .unwrap_err();
-    assert!(error.to_string().contains("single-instance lock"));
+    // The recheck is a retrying WAIT, not a single claim (a lock freed in that window is already
+    // free, and forcing then kills a process that is gone), so its context names the wait.
+    assert!(error.to_string().contains("release its lock"), "{error:#}");
     drop(recheck_owner);
 }

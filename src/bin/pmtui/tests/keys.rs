@@ -187,7 +187,7 @@ fn every_field_backed_overlay_accepts_a_paste() {
     // The add-host field, reached from Settings — the one that was broken.
     app.begin_add_host();
     handle_paste(&mut app, "me@dev-dsk.example.com");
-    let UiMode::AddingHost { input } = &app.mode else {
+    let UiMode::EditingHost { input, .. } = &app.mode else {
         unreachable!("{:?}", app.mode)
     };
     assert_eq!(input.as_str(), "me@dev-dsk.example.com");

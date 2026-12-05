@@ -26,6 +26,39 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-05 — What 0.3.0 shipped broken: the attach, the colour, the decision, the host list
+
+**What changed** — five defects the user found in the first hour of real use, plus the host
+surface the feature needed and did not have.
+
+- `RemoteHost::attach_argv` sets `window-size latest` before attaching. The far pmtui's preview fit
+  left that window on `window-size manual`, so an attach landed on ITS size, not the terminal's.
+- `capture_argv` passes `-e`, so the remote preview keeps the agent's own colours.
+- `SessionSummary` carries `stops`, so a needy remote row shows the question and its options and
+  `s` answers it, through a new `pmtui session --answer <text> --stop <id>`. `state::Stop` gained
+  the display-only `needs_attach`, filled from the new `OpenStop::requires_attach`.
+- `plan_send` returns before the LOCAL probe and the chat lock for a remote target, and `deliver`
+  returns the host's own words so the local receipt stops overwriting them.
+- `UiMode::Hosts` — the host list: `a` add, `e` target, `r` label, `d` remove, Esc back. One
+  one-line field serves all three edits, so no form was earned.
+- `confirmed_dashboard_takeover`'s recheck retries before forcing (see `docs/decisions.md`).
+
+**Why** — every item was reported, not found by a test. The attach one is the sharpest: AGENTS.md
+already stated "every attach path calls `set_window_size_auto` FIRST" and the remote path was
+written without it.
+
+**Evidence** — the attach measured on the real devbox before (100x150, `window-size=manual`,
+against a 160x45 client) and after (150x41, `latest`, composer visible). The host list driven live
+under tmux: add, label, retarget and remove each persisted to `pmtui.json`. The takeover race:
+three failures in about six full-suite runs before, ten consecutive green after. Suites: lib
+1239/0, bin 1269/0, integration 16/0, clippy 0.
+
+**Follow-ups** — `r` (restart) and `f` (fork) still refuse on a remote row. The dev desktop runs a
+branch build with a `v0.2.6` marker, so its installer thinks it is current and `Host updates`
+skips it.
+
+---
+
 ## 2026-12-05 — v0.3.0 released; the add-host field could not take a paste
 
 **What changed**

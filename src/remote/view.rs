@@ -41,7 +41,7 @@ pub fn remote_view(host: &str, s: &SessionSummary) -> ProjectView {
         next_action: s.next_action.clone(),
         step_id: 0,
         last_activity: s.last_activity,
-        stops: Vec::new(),
+        stops: s.stops.clone(),
         oldest_stop_since: None,
         cadence_s: s.cadence_s,
         mode: s.mode,
@@ -52,6 +52,8 @@ pub fn remote_view(host: &str, s: &SessionSummary) -> ProjectView {
 
         // The local working set, left empty (see the module doc). Enumerated rather than
         // defaulted so a new field fails HERE, where someone must decide if a remote row knows it.
+        // `stops` is NOT here: the listing carries the questions themselves, so the preview can
+        // show what is being asked and `s` can answer it.
         autopilot_events: Vec::new(),
         turn_trace: Vec::new(),
         decision_digest: DecisionCounters::default(),

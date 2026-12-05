@@ -265,3 +265,127 @@ pub(crate) fn render_directive_field(f: &mut Frame, area: Rect, id: &str, input:
         "writes directive.md \u{b7} empty keeps it \u{b7} ^X^R rescinds",
     );
 }
+
+/// The three host fields' words. One mode and one renderer serve all three, so the TITLE is what
+/// tells a human which they opened — and a seeded field with the wrong title reads as the wrong
+/// action.
+pub(crate) fn host_field_words(app: &App, edit: HostEdit) -> (String, String, String) {
+    match edit {
+        HostEdit::New => (
+            "Add a remote host".into(),
+            "an ssh target, or a Host alias from ~/.ssh/config".into(),
+            "user@host works; the port and ControlPersist belong in ~/.ssh/config".into(),
+        ),
+        HostEdit::Target(n) => {
+            let was = app
+                .settings
+                .hosts
+                .get(n)
+                .map(|h| h.ssh.clone())
+                .unwrap_or_default();
+            (
+                "Change this host's ssh target".into(),
+                format!("was {was}"),
+                "its sessions reappear within a few seconds".into(),
+            )
+        }
+        HostEdit::Label(n) => {
+            let host = app.settings.hosts.get(n);
+            let target = host.map(|h| h.ssh.clone()).unwrap_or_default();
+            (
+                "Label this host".into(),
+                format!("what the rows show instead of {target}"),
+                "empty clears it, and the rows show the target again".into(),
+            )
+        }
+    }
+}
+
+/// Columns the host list gives the STATE word. An ssh failure's last line is the longest thing
+/// that lands here, and it is the fact the list is read for, so it gets its budget first.
+const STATE_W: usize = 22;
+
+/// A target below this is not worth showing, so a very narrow overlay clips the state instead.
+const MIN_TARGET_W: usize = 12;
+
+/// THE HOST LIST: what is configured, what it is called, and whether it is answering.
+///
+/// The trouble word comes from the fleet, not from a probe here — the same last-answer reading
+/// the top bar uses, so the two cannot disagree about a host in the same frame.
+pub(crate) fn render_hosts(f: &mut Frame, app: &App, area: Rect, cursor: usize) {
+    let hosts = &app.settings.hosts;
+    let inner = draw_overlay_frame(
+        f,
+        area,
+        76,
+        overlay_h(hosts.len().max(1).saturating_add(2)),
+        "Remote hosts",
+        agent_manager::theme::accent(),
+        "a add \u{b7} e target \u{b7} r label \u{b7} d remove \u{b7} esc back",
+    );
+    let width = usize::from(inner.width);
+    if hosts.is_empty() {
+        f.render_widget(
+            Paragraph::new(Text::from(vec![
+                Line::styled(
+                    truncate("no hosts yet", width),
+                    Style::default().fg(agent_manager::theme::text()),
+                ),
+                Line::raw(""),
+                Line::styled(
+                    truncate("press a to add one by its ssh target", width),
+                    attention::text_dim(),
+                ),
+            ])),
+            inner,
+        );
+        return;
+    }
+    // The LABEL column is sized to the longest label, so the targets line up — a ragged second
+    // column is what made the one-line value in Settings unreadable at a glance.
+    let label_w = hosts
+        .iter()
+        .map(|h| text_cols(h.display()))
+        .max()
+        .unwrap_or(0)
+        .min(24);
+    let now = std::time::Instant::now();
+    let lines: Vec<Line> = hosts
+        .iter()
+        .enumerate()
+        .map(|(n, host)| {
+            let here = n == cursor;
+            let snapshot = app.remote.snapshot(&host.ssh);
+            // The COUNT when it is answering, the trouble word when it is not. Both are facts
+            // about the last poll; neither is a probe.
+            let state = match snapshot.trouble(now) {
+                Some(trouble) => trouble.to_string(),
+                None => match snapshot.sessions.len() {
+                    1 => "1 session".to_string(),
+                    n => format!("{n} sessions"),
+                },
+            };
+            // THREE COLUMNS, each with its own budget. Letting the target take what was left and
+            // the state take the remainder put an ssh error into the target's columns and pushed
+            // the state off the row — the one fact a human opened this list to read.
+            let state_w = STATE_W.min(width / 3);
+            let target_w = width
+                .saturating_sub(label_w + state_w + 4)
+                .max(MIN_TARGET_W);
+            let text = format!(
+                "{} {:<label_w$} {:<target_w$} {}",
+                if here { "\u{25b8}" } else { " " },
+                truncate(host.display(), label_w),
+                truncate(&host.ssh, target_w),
+                truncate(&state, state_w),
+            );
+            let style = if here {
+                attention::selection()
+            } else {
+                Style::default().fg(agent_manager::theme::text())
+            };
+            Line::styled(truncate(&text, width), style)
+        })
+        .collect();
+    f.render_widget(Paragraph::new(Text::from(lines)), inner);
+}

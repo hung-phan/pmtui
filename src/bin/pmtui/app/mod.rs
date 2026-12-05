@@ -681,7 +681,7 @@ impl App {
             // so as a no-op beats an `unreachable!` that a future variant could reach for real.
             crate::settings::SettingKind::Theme => {}
             crate::settings::SettingKind::RemoteUpdates => self.request_remote_updates(),
-            crate::settings::SettingKind::Hosts => self.begin_add_host(),
+            crate::settings::SettingKind::Hosts => self.begin_hosts(),
             crate::settings::SettingKind::Updates => match crate::update::next(&self.update_status)
             {
                 crate::update::Next::Check => self.request_check(),

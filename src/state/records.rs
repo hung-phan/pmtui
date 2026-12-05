@@ -181,6 +181,13 @@ pub struct Stop {
     pub context_ref: Option<String>,
     #[serde(default = "default_stop_status")]
     pub status: String,
+    /// DISPLAY-ONLY, and the one field here that no writer of a file sets: a decision that needs
+    /// keys pressed IN the pane, so only an attach can settle it. Derived from the ledger's
+    /// `OpenStop::requires_attach` where this projection is built, and carried on the published
+    /// listing so a dashboard on another machine can refuse the same ones the local one does —
+    /// the ledger it would otherwise have to read is not on that machine.
+    #[serde(default)]
+    pub needs_attach: bool,
 }
 fn default_stop_status() -> String {
     "awaiting_reply".to_string()

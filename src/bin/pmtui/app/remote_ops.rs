@@ -213,31 +213,131 @@ pub(crate) fn parse_remote_result(stdout: &str) -> Option<String> {
 }
 
 impl App {
-    /// `Settings → Remote hosts` → Enter: open a one-line field for an ssh target.
+    /// `Settings → Remote hosts` → Enter: open the host LIST.
+    pub(crate) fn begin_hosts(&mut self) {
+        self.mode = UiMode::Hosts { cursor: 0 };
+    }
+
+    /// `↑`/`↓` in the host list. Clamped, and a no-op on an empty list.
+    pub(crate) fn hosts_move(&mut self, delta: isize) {
+        let len = self.settings.hosts.len();
+        if let UiMode::Hosts { cursor } = &mut self.mode
+            && len > 0
+        {
+            let next = (*cursor as isize + delta).clamp(0, len as isize - 1);
+            *cursor = next as usize;
+        }
+    }
+
+    /// The host the list's cursor is on.
+    fn hosts_cursor(&self) -> Option<usize> {
+        match self.mode {
+            UiMode::Hosts { cursor } if cursor < self.settings.hosts.len() => Some(cursor),
+            _ => None,
+        }
+    }
+
+    /// `a` in the host list: a one-line field for a new ssh target.
     pub(crate) fn begin_add_host(&mut self) {
-        self.mode = UiMode::AddingHost {
+        self.mode = UiMode::EditingHost {
             input: crate::input::Field::new(),
+            edit: crate::mode::HostEdit::New,
         };
     }
 
-    /// Save the typed target and start polling it immediately, via `RemoteFleet::add`.
-    pub(crate) fn submit_add_host(&mut self) {
-        let UiMode::AddingHost { input } = &self.mode else {
+    /// `e` in the host list: the same field, SEEDED with the target it replaces — a typo is
+    /// fixed by editing it, not by retyping a hostname.
+    pub(crate) fn begin_edit_host_target(&mut self) {
+        let Some(n) = self.hosts_cursor() else {
+            self.status = "e changes a host's ssh target (no host is selected)".into();
             return;
         };
-        let target = input.as_str().trim().to_string();
-        self.mode = UiMode::Normal;
+        let mut input = crate::input::Field::new();
+        input.insert_str(&self.settings.hosts[n].ssh);
+        self.mode = UiMode::EditingHost {
+            input,
+            edit: crate::mode::HostEdit::Target(n),
+        };
+    }
+
+    /// `r` in the host list: the label, which is what the rows show. An EMPTY label clears it,
+    /// and the host falls back to its target — the same rule a session's name follows.
+    pub(crate) fn begin_edit_host_label(&mut self) {
+        let Some(n) = self.hosts_cursor() else {
+            self.status = "r labels a host (no host is selected)".into();
+            return;
+        };
+        let mut input = crate::input::Field::new();
+        if let Some(label) = self.settings.hosts[n].label.clone() {
+            input.insert_str(&label);
+        }
+        self.mode = UiMode::EditingHost {
+            input,
+            edit: crate::mode::HostEdit::Label(n),
+        };
+    }
+
+    /// `d` in the host list: drop the host. NOT CONFIRMED, deliberately — nothing of the human's
+    /// is destroyed (a host entry is one line of `pmtui.json`, and the sessions are that
+    /// machine's), so a prompt would cost more than the mistake. Its rows leave on the next frame.
+    pub(crate) fn remove_host(&mut self) {
+        let Some(n) = self.hosts_cursor() else {
+            self.status = "d removes a host (no host is selected)".into();
+            return;
+        };
+        let gone = self.settings.hosts[n].clone();
+        self.settings.hosts.remove(n);
+        if let Err(e) = crate::settings::save(&self.settings_path, &self.settings) {
+            self.settings.hosts.insert(n, gone);
+            self.status = format!("could not save: {e:#}");
+            return;
+        }
+        // The POLL THREAD for that host outlives this: it owns one host and nothing stops it.
+        // Dropping it from the fleet is what takes its rows off the list, and the thread then
+        // writes to a snapshot nothing reads. A thread per removed host until exit is the price
+        // of `RemoteFleet::add` not respawning the fleet; `hosts` is hand-sized, so it is cheap.
+        self.remote.forget(&gone.ssh);
+        self.hosts_move(-1);
+        self.status = format!("removed {}", gone.display());
+    }
+
+    /// Save whichever host field was open, and go back to the list.
+    ///
+    /// SAVE FIRST, THEN POLL. The write is the part that can fail, and a host that polls but was
+    /// not persisted would vanish on restart with no explanation — so every arm here restores
+    /// what it changed when the save refuses.
+    pub(crate) fn submit_host_edit(&mut self) {
+        let UiMode::EditingHost { input, edit } = &self.mode else {
+            return;
+        };
+        let (typed, edit) = (input.as_str().trim().to_string(), *edit);
+        // Back to the LIST, not the dashboard: the human came from it and usually has another
+        // host to fix.
+        let cursor = match edit {
+            crate::mode::HostEdit::New => self.settings.hosts.len(),
+            crate::mode::HostEdit::Target(n) | crate::mode::HostEdit::Label(n) => n,
+        };
+        self.mode = UiMode::Hosts { cursor };
+        match edit {
+            crate::mode::HostEdit::New => self.add_host(&typed),
+            crate::mode::HostEdit::Target(n) => self.retarget_host(n, &typed),
+            crate::mode::HostEdit::Label(n) => self.relabel_host(n, &typed),
+        }
+    }
+
+    fn add_host(&mut self, target: &str) {
         if target.is_empty() {
+            self.mode = UiMode::Hosts {
+                cursor: self.settings.hosts.len().saturating_sub(1),
+            };
             self.status = "nothing added (an empty target)".into();
             return;
         }
-        if self.remote.hosts().iter().any(|h| h.ssh == target) {
+        if self.settings.hosts.iter().any(|h| h.ssh == target) {
             self.status = format!("{target} is already a host");
             return;
         }
-        let host = agent_manager::remote::RemoteHost::new(&target);
-        // Persist first: the save is the part that can fail, and a host that polls but was not
-        // saved would vanish on restart with no explanation.
+        let host = agent_manager::remote::RemoteHost::new(target);
         self.settings.hosts.push(host.clone());
         if let Err(e) = crate::settings::save(&self.settings_path, &self.settings) {
             self.settings.hosts.pop();
@@ -246,6 +346,63 @@ impl App {
         }
         self.remote.add(host);
         self.status = format!("added {target} — its sessions appear within a few seconds");
+    }
+
+    /// A NEW TARGET IS A NEW HOST to the fleet: the old poll thread is keyed by its ssh string,
+    /// so the change is a forget plus an add rather than a field write.
+    fn retarget_host(&mut self, n: usize, target: &str) {
+        let Some(old) = self.settings.hosts.get(n).cloned() else {
+            return;
+        };
+        if target.is_empty() {
+            self.status = "a host needs a target — nothing changed".into();
+            return;
+        }
+        if target == old.ssh {
+            self.status = format!("{target} unchanged");
+            return;
+        }
+        if self.settings.hosts.iter().any(|h| h.ssh == target) {
+            self.status = format!("{target} is already a host");
+            return;
+        }
+        let mut host = old.clone();
+        host.ssh = target.to_string();
+        self.settings.hosts[n] = host.clone();
+        if let Err(e) = crate::settings::save(&self.settings_path, &self.settings) {
+            self.settings.hosts[n] = old;
+            self.status = format!("could not save {target}: {e:#}");
+            return;
+        }
+        self.remote.forget(&old.ssh);
+        self.remote.add(host);
+        self.status = format!("{} is now {target}", old.display());
+    }
+
+    /// An EMPTY label clears it, and the host falls back to its target.
+    fn relabel_host(&mut self, n: usize, label: &str) {
+        let Some(old) = self.settings.hosts.get(n).cloned() else {
+            return;
+        };
+        let mut host = old.clone();
+        host.label = (!label.is_empty()).then(|| label.to_string());
+        if host.label == old.label {
+            self.status = format!("{} unchanged", old.display());
+            return;
+        }
+        self.settings.hosts[n] = host.clone();
+        if let Err(e) = crate::settings::save(&self.settings_path, &self.settings) {
+            self.settings.hosts[n] = old;
+            self.status = format!("could not save: {e:#}");
+            return;
+        }
+        // The label is what the ROWS show, so the fleet's own copy has to change too — a frame
+        // reads the host out of the fleet, not out of the preferences.
+        self.remote.relabel(&host.ssh, host.label.clone());
+        self.status = match &host.label {
+            Some(label) => format!("{} is now shown as {label}", host.ssh),
+            None => format!("{} shows its target again", host.ssh),
+        };
     }
 }
 
