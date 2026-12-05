@@ -61,30 +61,16 @@ impl ProjectView {
             None => (Posture::Fresh, Vec::new(), String::new()),
         };
 
-        // AUTOPILOT-OFF HONESTY. With the tier at `Standard` the daemon skips this
-        // session's WHOLE tick by design (`daemon::pmd_drives_row`), so a marker the
-        // agent wrote while off is never folded into the ledger — the ledger stays `Idle`
-        // with no open stops, and the row drew an idle glyph (and the header tallied an
-        // idle session) for an agent that was actually blocked and waiting on a human.
+        // AUTOPILOT-OFF HONESTY. With the tier at `Standard` pmd skips this session's WHOLE tick
+        // (`daemon::pmd_drives_row`), so a marker the agent wrote is never folded into the ledger
+        // and the row drew an idle glyph for an agent that was blocked. So read the agent's own
+        // report directly — a pure file read, which keeps this module read-only over state. NOT a
+        // re-opening of the daemon's tick: autopilot off means the harness does not touch the
+        // session, and this only changes what the dashboard says.
         //
-        // So consult the agent's own machine report DIRECTLY. A pure file read, which is
-        // what keeps this module READ-ONLY over state: only `pmd` writes `state.json`,
-        // and nothing here writes anything. The preview does exactly this read one
-        // function away (`pmtui::render_preview` via `job_engine::parse_report`).
-        //
-        // Deliberately NOT a re-opening of the daemon's tick for an OFF row: that gate is
-        // a whole-tick `return`, and the ruling is that autopilot off means the harness
-        // does not touch the session. This only changes what the DASHBOARD says.
-        //
-        // Gated on the ledger having NO open stops: a real open stop already drives the
-        // posture through `agent_loop_posture` (including the stuck-kind burn), and the
-        // marker must never soften or override it.
-        //
-        // `stops` is left EMPTY on purpose, and that is the point of the whole gate.
-        // Nothing here becomes ANSWERABLE — folding a marker into open stops is `pmd`'s
-        // job, and with autopilot off `pmd` would never deliver the answer. Only the
-        // glyph, the header tally, and the message pmtui's answer key (`s`) can give become
-        // honest; no answer is offered that would evaporate.
+        // Gated on NO open stops: a real one already drives the posture. `stops` stays EMPTY on
+        // purpose, so nothing becomes ANSWERABLE — folding a marker into open stops is pmd's job,
+        // and with autopilot off pmd would never deliver the answer.
         if tier == Some(Tier::Standard)
             && stops.is_empty()
             && let Ok(Some(report)) =
@@ -117,6 +103,9 @@ impl ProjectView {
 
         ProjectView {
             id: id.to_string(),
+            // This reader walks the LOCAL state directory, so a row it builds is local by
+            // construction. A remote row is built from a listing instead, never from here.
+            host: None,
             display_name: None,
             work_summary: None,
             project_name: None,
@@ -312,18 +301,10 @@ fn agent_loop_next_action(
                 return "waiting for the agent to report".to_string();
             }
             let secs = (until - now).max(0);
-            // A COUNTDOWN THAT NEVER RESETS THROUGH ZERO. The last `BUSY_RECHECK_S` of any
-            // monitoring park is `drive`'s confirmation/recheck brake: when it expires the
-            // daemon re-reads the pane and, if it is still confirming — the first of two
-            // consecutive Idle observations, a transcript still changing between captures,
-            // or a Busy/awaiting-report pane — re-parks ANOTHER short recheck and sends
-            // NOTHING. The old text counted this window down to `0s` and then visibly reset
-            // to 5s, which the user read as a broken timer: *"when the timer countdown to 0s
-            // on autopilot, it doesn't send immediately. it resets to 5 or 10s then it sends
-            // another one. This sets false expectation."* So the tail window shows the
-            // honest state instead of promising a send at a zero the drive path structurally
-            // withholds. `awaiting_report` (masked above) is the one recheck that has its own
-            // clearer wording; every other one lands here.
+            // A COUNTDOWN THAT NEVER RESETS THROUGH ZERO. The last `BUSY_RECHECK_S` of a monitoring
+            // park is `drive`'s recheck brake: when it expires the daemon re-reads the pane and, if
+            // still confirming, re-parks ANOTHER short recheck and sends NOTHING. The old text
+            // counted this window to 0s and visibly reset, which read as a broken timer.
             if secs <= crate::job_engine::BUSY_RECHECK_S {
                 return "monitoring · confirming…".to_string();
             }

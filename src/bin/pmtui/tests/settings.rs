@@ -54,6 +54,7 @@ fn preferences_default_when_absent_round_trip_when_written_and_report_when_broke
 
     let mine = Settings {
         theme: "tokyo-night".into(),
+        hosts: Vec::new(),
     };
     save(&path, &mine).expect("write");
     assert_eq!(load(&path).expect("read back"), mine);
@@ -146,7 +147,20 @@ fn a_setting_row_names_its_value_and_offers_the_rest() {
     // The NAMES rather than the count: adding a setting should be a deliberate edit here, and a
     // bare number says nothing about which one arrived.
     let names: Vec<&str> = SettingKind::ALL.iter().map(|kind| kind.name()).collect();
-    assert_eq!(names, vec!["Theme", "Updates"]);
+    assert_eq!(
+        names,
+        vec!["Theme", "Updates", "Host updates", "Remote hosts"]
+    );
+    // An ACTING row offers nothing to pick: both update rows do the one thing their state leaves,
+    // so a dropdown over either would be a list of one. `Host updates` is the fleet twin of
+    // `Updates` and must keep that shape rather than growing a list of hosts to choose between.
+    for kind in [
+        SettingKind::Updates,
+        SettingKind::RemoteUpdates,
+        SettingKind::Hosts,
+    ] {
+        assert_eq!(kind.gesture(), crate::settings::Gesture::Act, "{kind:?}");
+    }
     for kind in SettingKind::ALL {
         assert!(!kind.summary().is_empty(), "{kind:?} needs a summary");
     }
@@ -268,10 +282,18 @@ fn the_same_keys_move_whichever_cursor_is_live() {
     handle_key(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
     assert_eq!(cursors(&app), (1, None));
     let last_setting = SettingKind::ALL.len() - 1;
-    for key in [KeyCode::Char('j'), KeyCode::End, KeyCode::PageDown] {
+    // `j` moves ONE row; `End`/`PageDown` jump to the last. Asserted separately because lumping
+    // them together only passed while there happened to be three settings, where one `j` from row
+    // 1 already was the last — so adding a fourth broke a test that was really checking clamping.
+    handle_key(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert_eq!(cursors(&app), (2, None), "j moves one row");
+    for key in [KeyCode::End, KeyCode::PageDown] {
         handle_key(&mut app, key, KeyModifiers::NONE);
         assert_eq!(cursors(&app), (last_setting, None), "{key:?}");
     }
+    // And `j` at the last row CLAMPS rather than wrapping or running off.
+    handle_key(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert_eq!(cursors(&app), (last_setting, None), "j clamps at the end");
     // Back to Theme, whose dropdown the rest of this test drives.
     handle_key(&mut app, KeyCode::Home, KeyModifiers::NONE);
     assert_eq!(cursors(&app), (0, None));
@@ -740,4 +762,36 @@ fn a_tiny_terminal_says_so_instead_of_drawing_settings() {
     let mut terminal = Terminal::new(TestBackend::new(MIN_W, MIN_H)).unwrap();
     terminal.draw(|frame| render(frame, &app)).unwrap();
     assert!(screen_text(&terminal).contains("SETTINGS"));
+}
+
+/// THE SHAPE A HUMAN HAND-EDITS. `hosts` is the one setting with no UI, so this file IS its
+/// interface: a typo here is the whole feature silently not existing, which is exactly what it
+/// looked like the first time it was tried against a real host.
+#[test]
+fn hand_written_hosts_parse_with_their_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("registry.json");
+    let path = settings_path(&registry);
+    std::fs::write(
+        &path,
+        r#"{"theme":"catppuccin-mocha",
+            "hosts":[{"ssh":"devbox.example.com","label":"devbox"}]}"#,
+    )
+    .unwrap();
+    let s = load(&path).expect("a hand-written hosts list parses");
+    assert_eq!(s.hosts.len(), 1, "the host survived the load");
+    assert_eq!(s.hosts[0].ssh, "devbox.example.com");
+    assert_eq!(s.hosts[0].display(), "devbox");
+    // The two fields a human will not write get stock values, not empty strings.
+    assert_eq!(s.hosts[0].socket, agent_manager::remote::DEFAULT_SOCKET);
+    assert_eq!(s.hosts[0].bin, agent_manager::remote::DEFAULT_BIN);
+}
+
+/// A settings file with NO hosts key is a local-only dashboard, not an error.
+#[test]
+fn no_hosts_key_is_a_local_only_dashboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings_path(&dir.path().join("registry.json"));
+    std::fs::write(&path, r#"{"theme":"catppuccin-mocha"}"#).unwrap();
+    assert!(load(&path).expect("parses").hosts.is_empty());
 }

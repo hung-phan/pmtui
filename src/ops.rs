@@ -1,19 +1,13 @@
-//! The idempotency journal (spec §9): external mutations — branch, push,
-//! draft-CR, publish, merge — must happen *at most once*, even across a crash.
+//! The idempotency journal (spec §9): external mutations — branch, push, draft-CR, publish,
+//! merge — must happen AT MOST ONCE, even across a crash.
 //!
-//! The anchor is a deterministic, INJECTIVE [`op_key`]: the caller derives the
-//! same key for the same intent every time, and two *distinct* intents can
-//! never collide onto one key (a collision would let two different external
-//! actions dedupe to a single record — a correctness hole). Before the network
-//! call the caller records a `Pending` [`Operation`] via [`begin`]; a crash
-//! mid-flight leaves that `Pending` record behind, so a retry [`find`]s it and
-//! reconciles against its status instead of re-firing. On return the caller
-//! [`complete`]s or [`fail`]s the record. Transitions are monotonic: `Completed`
-//! is absorbing (never regresses), while `Failed` is retryable and a successful
-//! retry completes it.
+//! The anchor is an INJECTIVE [`op_key`]: two distinct intents must never collide onto one key,
+//! because that would let two different external actions dedupe to a single record. The caller
+//! [`begin`]s a `Pending` record before the network call, so a crash mid-flight leaves it behind
+//! for a retry to [`find`] and reconcile against instead of re-firing, then [`complete`]s or
+//! [`fail`]s it. `Completed` is absorbing; `Failed` is retryable.
 //!
-//! Pure logic over the already-shipped `pmstate::{Operation, OpStatus}`: no I/O,
-//! no time source beyond the `now` the caller passes in.
+//! Pure: no I/O, and no time source beyond the `now` the caller passes in.
 
 use crate::clock::Epoch;
 use crate::pmstate::{OpStatus, Operation};
@@ -35,18 +29,12 @@ pub enum BeginOutcome {
     RetryAfterFailed,
 }
 
-/// Percent-encode the four bytes that would otherwise let two distinct inputs
-/// collide once concatenated into a key: `%` (the escape byte itself), `:` (the
-/// kind/parts delimiter), `+` (the parts delimiter), and space. Each is
-/// replaced by `%` followed by its two upper-hex ASCII code. All four are
-/// single-byte ASCII, so they never occur inside a multi-byte UTF-8 char — every
-/// other char (including non-ASCII) passes through verbatim.
+/// Percent-encode the four bytes that would otherwise let two distinct inputs collide once
+/// concatenated into a key: `%` (the escape byte), `:` (kind/parts delimiter), `+` (parts
+/// delimiter) and space. All four are single-byte ASCII, so they never occur inside a multi-byte
+/// UTF-8 char and everything else passes through verbatim.
 ///
-/// Escaping `%` itself is what makes this a *reversible* (hence injective) map:
-/// a `%` in the output can only begin an escape, so the original string is
-/// uniquely recoverable. We never actually decode — equality of keys is all the
-/// journal needs — but reversibility is the proof that no two distinct strings
-/// share an encoding.
+/// Escaping `%` is what makes the map reversible, which is the proof that it is injective.
 fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -61,20 +49,13 @@ fn encode(s: &str) -> String {
     out
 }
 
-/// Build the journal key for an external action. `kind` names the action
-/// (`"draft-cr"`, `"push"`, …) and `parts` are the identifying operands
-/// (slice id, branch, …); by contract at least one part is supplied.
+/// Build the journal key for an external action: `encode(kind) + ":" + parts.map(encode).join("+")`.
+/// `kind` names the action (`"draft-cr"`, `"push"`, …) and `parts` are its identifying operands;
+/// by contract at least one part is supplied.
 ///
-/// Scheme: `encode(kind) + ":" + parts.map(encode).join("+")`. Because
-/// [`encode`] escapes `:` and `+`, the sole unescaped `:` always separates the
-/// kind from the parts blob and the unescaped `+`s always separate the parts —
-/// so both the kind and the exact list of parts are uniquely recoverable, and
-/// the map from `(kind, parts)` to key is injective. Distinct external intents
-/// therefore never dedupe onto one journal record.
-///
-/// Examples: `op_key("draft-cr", &["auth+api", "slice-1"])` →
-/// `"draft-cr:auth%2Bapi+slice-1"`; `op_key("k", &["a+b"])` (→ `"k:a%2Bb"`) and
-/// `op_key("k", &["a", "b"])` (→ `"k:a+b"`) stay distinct.
+/// Because [`encode`] escapes `:` and `+`, the sole unescaped `:` always separates kind from parts
+/// and the unescaped `+`s always separate the parts — so `(kind, parts)` is uniquely recoverable
+/// and distinct external intents can never dedupe onto one record.
 pub fn op_key(kind: &str, parts: &[&str]) -> String {
     // Enforce the ≥1-part contract: with no parts, `op_key(k, &[])` and
     // `op_key(k, &[""])` both collapse to `"k:"` — the sole way to break
@@ -98,12 +79,9 @@ pub fn find<'a>(ops: &'a [Operation], key: &str) -> Option<&'a Operation> {
     ops.iter().find(|op| op.key == key)
 }
 
-/// Reserve the operation for `key`, or report the existing record's disposition
-/// without duplicating it. With no prior record a fresh `Pending` [`Operation`]
-/// is pushed and [`Fresh`](BeginOutcome::Fresh) returned (the caller then runs
-/// the external action); an existing record maps to its status
-/// (`Pending`→`AlreadyPending`, `Completed`→`AlreadyCompleted`,
-/// `Failed`→`RetryAfterFailed`) and is left untouched.
+/// Reserve the operation for `key`, or report the existing record's disposition without
+/// duplicating it. An existing record is left UNTOUCHED; only a fresh key pushes a `Pending`
+/// [`Operation`], and only [`BeginOutcome::Fresh`]/[`RetryAfterFailed`](BeginOutcome::RetryAfterFailed) mean "run the action".
 pub fn begin(ops: &mut Vec<Operation>, id: &str, key: &str, now: Epoch) -> BeginOutcome {
     if let Some(existing) = find(ops, key) {
         return match existing.status {
@@ -125,8 +103,7 @@ pub fn begin(ops: &mut Vec<Operation>, id: &str, key: &str, now: Epoch) -> Begin
 /// transition occurred. `Completed` is absorbing: a `Pending` or (retried)
 /// `Failed` record flips to `Completed` (→ `true`), while a record already
 /// `Completed` is a no-op success (→ `false`). A missing key is `false`.
-// `&mut Vec` (not `&mut [_]`) to keep the journal mutators uniform with `begin`,
-// which must own a `Vec` to push; callers pass `&mut state.operations` either way.
+// `&mut Vec` rather than `&mut [_]` keeps the mutators uniform with `begin`, which must push.
 #[allow(clippy::ptr_arg)]
 pub fn complete(ops: &mut Vec<Operation>, key: &str) -> bool {
     match ops.iter_mut().find(|op| op.key == key) {
@@ -142,8 +119,7 @@ pub fn complete(ops: &mut Vec<Operation>, key: &str) -> bool {
 /// occurred. Only a `Pending` record flips to `Failed` (→ `true`); a `Completed`
 /// record must NOT regress (left `Completed`, → `false`) and an already-`Failed`
 /// record is a no-op (→ `false`). A missing key is `false`.
-// `&mut Vec` (not `&mut [_]`) to keep the journal mutators uniform with `begin`,
-// which must own a `Vec` to push; callers pass `&mut state.operations` either way.
+// `&mut Vec` rather than `&mut [_]` keeps the mutators uniform with `begin`, which must push.
 #[allow(clippy::ptr_arg)]
 pub fn fail(ops: &mut Vec<Operation>, key: &str) -> bool {
     match ops.iter_mut().find(|op| op.key == key) {

@@ -15,7 +15,7 @@ pub const CHAT_LAUNCH_GRACE_S: i64 = 30;
 /// Version-tolerant attach marker shared by pmtui and pmd.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMarker {
-    /// Diagnostics only now (no longer the liveness key).
+    /// Diagnostics only; not the liveness key.
     pub pid: u32,
     /// Launch epoch — anchors the LAUNCH-GRACE check only.
     pub since: Epoch,

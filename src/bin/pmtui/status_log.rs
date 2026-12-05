@@ -1,16 +1,9 @@
 //! The status log, on disk.
 //!
-//! The dashboard used to keep a bounded in-memory log and draw it in a ` STATUS ` pane under the
-//! session list. That pane spent rows the list wanted, could not appear at all below `WIDE_W`
-//! columns, dropped everything past the newest twenty lines, and was gone the moment pmtui exited.
-//! The human asked for *"a better way to view the log itself"* and chose a file over a pane, so the
-//! commentary now goes somewhere that keeps all of it, survives the session, and can be read with
-//! the tool already built for reading logs: `tail -f`.
+//! A file, read with `tail -f`, so the commentary outlives the session.
 //!
-//! BEST EFFORT BY DESIGN. Every failure here is swallowed: the dashboard must draw whether or not a
-//! line landed, the line the human is looking at is on the keybar regardless, and a commentary entry
-//! is not worth an error of its own. That is stated loudly because silence about a write failure is
-//! only defensible when it is deliberate.
+//! BEST EFFORT BY DESIGN: every failure here is swallowed. The dashboard must draw whether or not a
+//! line landed, and the line is on the keybar regardless.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -20,12 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The log's name inside the dashboard's own directory.
 const LOG_FILE: &str = "pmtui.log";
 
-/// Where the status log lives for the dashboard that owns `registry`: beside the registry itself.
-///
-/// DERIVED from the registry rather than a fixed absolute path, because a scratch registry under
-/// `/tmp` must get a scratch log next to it — otherwise every test run and every throwaway dashboard
-/// would append to the human's real log. In production the registry is `~/.config/pmd/registry.json`,
-/// so this is `~/.config/pmd/pmtui.log`.
+/// Where the status log lives for the dashboard that owns `registry`: beside the registry, so a
+/// scratch registry under `/tmp` gets a scratch log and tests never append to the human's.
 pub(crate) fn log_path(registry: &Path) -> PathBuf {
     match registry.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.join(LOG_FILE),
@@ -34,16 +23,12 @@ pub(crate) fn log_path(registry: &Path) -> PathBuf {
     }
 }
 
-/// The size at which the log ROTATES. A dashboard left running for months would otherwise append into
-/// the human's config directory forever.
-///
-/// One MiB is about fifteen thousand status lines, far more history than anyone reads back in one
-/// sitting.
+/// The size at which the log ROTATES; ~15k status lines. Without it a long-running dashboard appends
+/// into the human's config directory forever.
 pub(crate) const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
-/// How many log files are kept AT MOST, the live one included: `pmtui.log`, `pmtui.log.1`,
-/// `pmtui.log.2`. Older generations are deleted as they fall off the end, which is what bounds the
-/// footprint at [`MAX_LOG_BYTES`] × this — about 3 MiB — however long pmtui runs.
+/// How many log files are kept AT MOST, the live one included. Older generations are deleted as they
+/// fall off the end, which bounds the footprint at [`MAX_LOG_BYTES`] x this (~3 MiB).
 pub(crate) const MAX_LOG_FILES: usize = 3;
 
 /// The `n`th rotated generation beside the live log: `1` is `pmtui.log.1`, and `0` is the live file
@@ -57,13 +42,8 @@ pub(crate) fn generation_path(path: &Path, n: usize) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Rotate once the live log has reached [`MAX_LOG_BYTES`]: the oldest generation is DELETED, the rest
-/// shift down one, and the live file becomes `.1` so the next append starts a fresh one.
-///
-/// By rename rather than by trimming in place: a rename is atomic and O(1) whatever the file's size,
-/// so a reader never sees a half-rewritten log, and the generation that just rolled off the live file
-/// is still there to read. Deleting the oldest is the half that makes the cap a cap — `.3`, `.4`, …
-/// accumulating forever is the thing rotation is supposed to prevent.
+/// Rotate once the live log reaches [`MAX_LOG_BYTES`]: delete the oldest generation, shift the rest
+/// down, rename the live file to `.1`. By rename, so a reader never sees a half-rewritten log.
 fn rotate_if_full(path: &Path) {
     let Ok(meta) = fs::metadata(path) else {
         return; // absent or unreadable: nothing to rotate, and the append below meets the real error
@@ -106,9 +86,8 @@ fn unix_seconds() -> u64 {
 
 /// `secs` since the epoch as `YYYY-MM-DDTHH:MM:SSZ`.
 ///
-/// Hand-rolled rather than pulling in a date crate: one timestamp format does not justify a
-/// dependency in a build that runs `cargo audit` and `--locked`, and the civil-calendar conversion
-/// below is a published algorithm pinned by tests (the epoch, a leap day, a century non-leap year).
+/// Hand-rolled rather than a date dependency. The civil-calendar conversion below is a published
+/// algorithm pinned by tests (the epoch, a leap day, a century non-leap year).
 pub(crate) fn iso8601_utc(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let time_of_day = secs % 86_400;

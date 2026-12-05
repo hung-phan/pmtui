@@ -1,26 +1,14 @@
 //! The one READABLE projection of a session, for everything outside the dashboard's own frame.
+//! `ProjectView` is the TUI's working set (34 fields, handles to detached work); serializing it
+//! would make the internal model a public contract.
 //!
-//! WHY A PROJECTION AND NOT `ProjectView`: that struct is the TUI's working set — 34 fields
-//! including `step_id`, `turn_trace`, `decider_runs`, the parked-advice queue and `stops` with
-//! their internals. Serializing it would make the dashboard's internal model a public contract
-//! that can never change, and would hand a peer agent handles to detached work. So this is a
-//! deliberately small read of it.
+//! ONE TYPE, ONE CONSTRUCTOR ([`SessionSummary::of`]): `message --list` built its own `Peer` by
+//! hand and took `display_name` RAW while the dashboard normalized it — one field, two answers.
 //!
-//! WHY ONE TYPE AND ONE CONSTRUCTOR: the alternative is already shipped and already wrong.
-//! `message --list` built its own `Peer` by hand and took `display_name` RAW
-//! (`message_cli.rs`), while the dashboard passes the same field through
-//! `registry::normalize_display_name` — so two surfaces disagreed about the one state-ish field
-//! that document carried. Every field added by hand to a second surface is another of those.
-//! [`SessionSummary::of`] is therefore the only way to make one.
-//!
-//! WHAT `working` MEANS, precisely, because this is the field a caller will misread. Its source is
-//! the agent's own turn-end signal FILE, written by the engine's hook — not a screen scrape — and
-//! `ProjectView::read_agent_loop` forces it to `None` on a Standard row, where pmd never nudges
-//! and "mid-turn toward the next nudge" has no meaning. The dashboard then REFINES it by merging a
-//! pane observation over the hook's answer (`merge_activity`), using cross-tick state to confirm
-//! idle. That refinement needs a live driver and two ticks, so a one-shot read cannot have it:
-//! `None` here means NOT KNOWN, never "idle". A caller that treats `null` as idle will report a
-//! working agent as finished, which is the oldest bug in this product.
+//! `working` comes from the agent's own turn-end signal FILE, not a screen scrape, and is forced
+//! `None` on a Standard row. The dashboard REFINES it with a pane observation (`merge_activity`),
+//! which needs a live driver and two ticks — so from a one-shot read `None` means NOT KNOWN,
+//! never idle. A caller that reads `null` as idle reports a working agent as finished.
 
 use serde::{Deserialize, Serialize};
 
@@ -64,7 +52,14 @@ pub struct SessionSummary {
     /// Whether a human decision is open. The ONE field a coordinator should branch on.
     pub needs_you: bool,
     /// The dashboard's short hint for what happens next. Prose for a human, never a contract.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    ///
+    /// `default` IS LOAD-BEARING, not tidiness: `skip_serializing_if` omits this field whenever
+    /// the hint is empty, and without a default the document THIS TYPE PRINTS cannot be read
+    /// back — one session with no hint made the whole listing unparseable. Every other skipped
+    /// field here is an `Option`, which serde already treats as optional on the way in; a
+    /// `String` is not, so it is the one that needed saying. Found by the first consumer to
+    /// deserialize a real `message --list --json`, against a fleet of ten sessions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub next_action: String,
     /// How long the OLDEST open decision has been waiting. Absent when nothing is waiting.
     #[serde(skip_serializing_if = "Option::is_none")]

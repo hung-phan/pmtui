@@ -111,15 +111,11 @@ fn runtime_lock_root_from(
     temp_dir.join("agent-manager-locks")
 }
 
-/// `<registry-dir>/pmtui-<socket>.lock` — the DASHBOARD's single-instance lock, held for
-/// pmtui's whole life so a second dashboard on the same `(registry, socket)` refuses to
-/// start rather than racing the first over registry edits and stepping on its sessions.
+/// `<registry-dir>/pmtui-<socket>.lock` — the DASHBOARD's single-instance lock, held for pmtui's
+/// whole life so a second dashboard on the same `(registry, socket)` refuses to start.
 ///
-/// A SEPARATE file from [`daemon_lock_path`] (`pmd-<socket>.lock`) on purpose: pmtui and the
-/// `pmd` it spawns share a socket and must both run, so they cannot share one lock. Same
-/// `(registry, socket)` scoping, so "one dashboard per project" means exactly what "one pmd
-/// per project" already does. The OS drops the flock on exit/crash, so a stale lock never
-/// blocks the next launch.
+/// A SEPARATE file from [`daemon_lock_path`] on purpose: pmtui and the `pmd` it spawns share a
+/// socket and must both run, so they cannot share one lock.
 pub fn pmtui_lock_path(registry: &Path, socket: &str) -> std::path::PathBuf {
     registry_socket_lock_path(registry, "pmtui", socket)
 }
@@ -137,6 +133,18 @@ pub fn pmtui_takeover_path(registry: &Path, socket: &str) -> std::path::PathBuf 
 pub fn spawn_broker_lock_path(registry: &Path) -> std::path::PathBuf {
     let mut name = registry.as_os_str().to_os_string();
     name.push(".spawn-broker.lock");
+    std::path::PathBuf::from(name)
+}
+
+/// `<registry>.write.lock`: held only across ONE read-modify-write of the registry file.
+///
+/// Keyed by the registry ALONE because the FILE is what is protected — two dashboards on one
+/// registry under different sockets must contend for it, which is exactly the case the
+/// per-`(registry, socket)` singleton misses. Beside the registry file, so every spelling of its
+/// path names one lock. Why a THIRD registry lock is needed: [`crate::registry::Registry::update`].
+pub fn registry_write_lock_path(registry: &Path) -> std::path::PathBuf {
+    let mut name = registry.as_os_str().to_os_string();
+    name.push(".write.lock");
     std::path::PathBuf::from(name)
 }
 
@@ -171,17 +179,11 @@ pub(crate) fn lock_outcome(result: rustix::io::Result<()>) -> io::Result<bool> {
 
 /// [`try_acquire`], retried a few times before concluding somebody else owns the lock.
 ///
-/// This exists because **a contended attempt is not proof of a live owner.** `flock` has
-/// no peek, so every liveness probe in this codebase tests the lock by TAKING it and
-/// releasing it microseconds later — [`is_held`] (which pmtui's status bar now runs every
-/// few seconds for as long as the dashboard is open) and `pmtui::ensure_daemon` (acquire,
-/// drop, spawn). A single-shot `try_acquire` landing inside one of those windows makes a
-/// perfectly healthy `pmd` exit as "already running", leaving the human in front of a
-/// session that nothing drives — the exact symptom this whole change set is about.
-///
-/// A retry cannot weaken the singleton: a REAL owner holds the lock for its entire life,
-/// so it wins every attempt and this still returns `Ok(None)`. Only a transient µs-scale
-/// probe is filtered out, which is precisely the false positive.
+/// A CONTENDED ATTEMPT IS NOT PROOF OF A LIVE OWNER. `flock` has no peek, so every liveness probe
+/// here tests a lock by TAKING it and releasing it microseconds later ([`is_held`], which pmtui's
+/// status bar runs every few seconds; `pmtui::ensure_daemon`, which acquires, drops, then spawns).
+/// A single-shot attempt landing in one of those windows makes a healthy `pmd` exit as "already
+/// running". A retry cannot weaken the singleton: a real owner holds the lock for its whole life.
 pub fn acquire_with_retry(
     lock_path: &Path,
     tries: u32,
@@ -198,44 +200,25 @@ pub fn acquire_with_retry(
 }
 
 /// Is somebody holding the lock at `path` RIGHT NOW? A read-only liveness probe:
-/// - `Ok(None)` — the file does not exist, so nobody has ever taken this lock here
-///   (for the daemon singleton: no `pmd` has run for this `(registry, socket)`).
+/// - `Ok(None)` — the file does not exist, so nobody has ever taken this lock here.
 /// - `Ok(Some(true))` — a live process holds it.
 /// - `Ok(Some(false))` — the file exists but the lock is FREE (the holder exited).
-/// - `Err(_)` — the probe itself failed (permissions, `ENOTDIR`, …). Callers MUST NOT
-///   read an error as "held": the honest answer is "unknown".
+/// - `Err(_)` — the probe itself failed. Callers MUST NOT read an error as "held".
 ///
-/// **MUST NOT create the file.** [`try_acquire`] opens with `create(true)`, and pmtui's
-/// tests use "the singleton lock file exists" as the observable proof that an
-/// `ensure_daemon` ran (`submit_create_on_autopilot_rejects_missing_goal`,
-/// `cycle_tier_from_autopilot_to_standard_leaves_daemon_untouched`, …). A probe that
-/// created the file would silently invalidate every one of them, so this opens the
-/// EXISTING file read-only and reports `Ok(None)` when there is none.
+/// MUST NOT create the file. Several pmtui tests use "the singleton lock file exists" as the
+/// observable proof that an `ensure_daemon` ran, so a probe that created it would invalidate them
+/// silently.
 ///
-/// RESIDUAL RACE (deliberate, documented): flock has no "peek" — the only way to learn
-/// that a lock is free is to take it. So a free lock is held by this probe for the
-/// microseconds between `flock` and `Unlock`, and a `pmd` whose own startup
-/// `try_acquire` lands inside that window would see `WOULDBLOCK` and exit as
-/// "already running". The window is ~µs against a probe that runs at most every few
-/// seconds, and it is the same window `ensure_daemon` has always opened (it acquires
-/// the lock, drops it, then spawns), so this adds no new KIND of failure. Keeping the
-/// hold as short as possible is one mitigation; the real one is on the OTHER side —
-/// `pmd`'s startup goes through [`acquire_with_retry`], so a probe-contended attempt no
-/// longer makes a healthy daemon refuse to start.
-///
-/// (`fcntl(F_GETLK)` IS a true peek and `rustix` exposes it, but it is a different lock
-/// namespace: on Linux `flock(2)` and `fcntl(2)` record locks are independent, so
-/// `F_GETLK` cannot see this lock at all. Using it would mean migrating the whole lease
-/// protocol across both binaries — rejected as far more risk than the race it removes.)
+/// RESIDUAL RACE (deliberate): flock has no peek, so a free lock is held by this probe for the
+/// µs between `flock` and `Unlock`. Mitigated on the OTHER side, by [`acquire_with_retry`].
+/// `fcntl(F_GETLK)` IS a true peek but a DIFFERENT lock namespace — it cannot see an `flock`.
 pub fn is_held(path: &Path) -> io::Result<Option<bool>> {
-    // Read-only, `create(false)` by omission: an absent lock file stays absent.
     let file = match OpenOptions::new().read(true).open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    // Taking it proves it was FREE: release IMMEDIATELY (dropping `file` would too, but being
-    // explicit keeps the hold as short as the code can make it).
+    // Taking it proves it was FREE: release at once, to keep the probe's own hold minimal.
     lock_outcome(flock(&file, FlockOperation::NonBlockingLockExclusive)).map(|taken| {
         if taken {
             let _ = flock(&file, FlockOperation::Unlock);

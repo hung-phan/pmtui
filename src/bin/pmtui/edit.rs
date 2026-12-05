@@ -27,20 +27,15 @@ pub(crate) fn goal_is_empty(brief: &Path) -> bool {
 /// accidental blank line or two); the interior body — paragraph breaks, `#` headings,
 /// anything — is preserved exactly.
 ///
-/// User: *"when i press Ctrl+e to edit goal, you always mention # comment will be ignored but i
-/// don't want that. it should be a simple text editor. the goal should have all the string user
-/// wants to put in"*. So this no longer strips `#`-comment lines (it used to, `git commit`-style);
-/// an empty/whitespace buffer still means "keep the current goal" via the `is_empty` check in
-/// [`crate::edit_brief`]. Pure, so the parse is unit-tested directly without spawning an editor.
+/// `#` lines are CONTENT, not guidance — this is a plain text editor, so nothing is stripped.
+/// An empty/whitespace buffer means "keep the current goal" (the `is_empty` check in
+/// [`crate::edit_brief`]).
 pub(crate) fn brief_from_editor_buffer(raw: &str) -> String {
     raw.trim().to_string()
 }
 
-/// Seed text for the brief editor buffer: JUST the current goal (with a trailing newline when
-/// non-empty), and nothing else. No `#`-comment guidance — this is a plain text editor now (see
-/// [`brief_from_editor_buffer`]), so anything seeded here would come back as part of the goal.
-/// An empty goal seeds an empty buffer; the field/overlay is where the "empty save keeps it" rule
-/// is explained, not the buffer.
+/// Seed for the brief editor buffer: JUST the current goal, with a trailing newline when non-empty.
+/// No `#`-comment guidance — it would come back as part of the goal.
 pub(crate) fn brief_editor_seed(goal: &str) -> String {
     let goal = goal.trim_end();
     if goal.is_empty() {
@@ -75,10 +70,6 @@ pub(crate) enum GoalEdit {
 /// Comparison ignores surrounding whitespace, so re-saving an untouched buffer (whose
 /// trailing newline the editor may have normalized) is correctly reported as
 /// `Unchanged` and leaves the file alone. Writes NOTHING but `brief.md`.
-///
-/// This is the pure, file-only half of the `g` affordance, split out from the
-/// editor-driving `edit_brief` (which owns the tty and so cannot be unit-tested) so
-/// read → compare → atomic-write is covered directly.
 pub(crate) fn apply_goal_edit(brief: &Path, new_goal: &str) -> Result<GoalEdit> {
     let current = std::fs::read_to_string(brief).unwrap_or_default();
     if current.trim() == new_goal.trim() {
@@ -91,21 +82,14 @@ pub(crate) fn apply_goal_edit(brief: &Path, new_goal: &str) -> Result<GoalEdit> 
     })
 }
 
-/// Turn the raw contents of the DIRECTIVE editor buffer into the directive text — the same
-/// PLAIN, keep-everything parse [`brief_from_editor_buffer`] applies to a goal (a `#` line is
-/// content now, not guidance). A distinct NAME so the two editor surfaces can diverge later
-/// without a shared-parser surprise, but ONE implementation today. An empty/whitespace buffer
-/// still KEEPS the current directive (via the `is_empty` check in [`crate::edit_directive`]);
-/// rescinding is the inline field's deliberate `^X`, never an emptied editor.
+/// The same keep-everything parse [`brief_from_editor_buffer`] applies to a goal. A distinct NAME so
+/// the two surfaces can diverge later; ONE implementation today.
 pub(crate) fn directive_from_editor_buffer(raw: &str) -> String {
     brief_from_editor_buffer(raw)
 }
 
-/// Seed text for the directive editor buffer: JUST the current directive (with a trailing
-/// newline when non-empty), and nothing else — a plain text editor like the goal's (see
-/// [`directive_from_editor_buffer`]). No `#`-comment guidance: it would round-trip back into the
-/// directive. What a directive IS (a RESTRICTIVE-only rule), that an empty save KEEPS it, and
-/// that `^X` rescinds are all explained on the inline directive overlay, not in this buffer.
+/// Seed for the directive editor buffer, like the goal's: no `#`-comment guidance, because it would
+/// round-trip back into the directive.
 pub(crate) fn directive_editor_seed(directive: &str) -> String {
     brief_editor_seed(directive)
 }
@@ -122,15 +106,9 @@ pub(crate) enum DirectiveEdit {
     Unchanged,
 }
 
-/// Apply an edited directive to a live session's `directive.md`, mirroring [`apply_goal_edit`]
-/// exactly: compare against disk and, only if it actually differs, replace the file ATOMICALLY
-/// (temp in the same dir + rename), so the decider's fresh `read_to_string(..).unwrap_or_default()`
-/// at consult time can never observe a half-written directive. Writes NOTHING but `directive.md`
-/// — never the ledger (pmtui is never a ledger writer).
-///
-/// An empty `new_directive` is a legitimate write ("" replaces the old text) — but the inline
-/// field never calls this with an empty buffer (an empty save KEEPS the current directive), so
-/// this is only reached with real content; clearing is [`rescind_directive`]'s job.
+/// Apply an edited directive, mirroring [`apply_goal_edit`]: compare against disk, and only on a
+/// real difference replace the file ATOMICALLY, so the decider's fresh read never sees a half-written
+/// directive. Writes NOTHING but `directive.md`. Clearing is [`rescind_directive`]'s job.
 pub(crate) fn apply_directive_edit(directive: &Path, new_directive: &str) -> Result<DirectiveEdit> {
     let current = std::fs::read_to_string(directive).unwrap_or_default();
     if current.trim() == new_directive.trim() {
@@ -143,14 +121,9 @@ pub(crate) fn apply_directive_edit(directive: &Path, new_directive: &str) -> Res
     })
 }
 
-/// Rescind the standing directive: REMOVE `directive.md` so the decider's fresh read yields
-/// empty and the DIRECTIVE fence is omitted downstream (`ProjectPaths::directive` — "empty/absent
-/// ⇒ no directive"). The deliberate, explicit clear the inline field's `^X` invokes — NOT what an
-/// empty save does (that keeps the current directive, the anti-wipe guard the goal shares).
-///
-/// Returns whether a non-empty directive was actually present, so the caller can say "rescinded"
-/// versus "nothing to rescind". An already-absent file is a clean no-op (rescinding twice is not
-/// an error). Removes NOTHING but `directive.md`.
+/// Rescind the standing directive: REMOVE `directive.md`, so the decider's fresh read yields empty
+/// and the DIRECTIVE fence is omitted. Deliberate and explicit — an empty SAVE keeps the directive.
+/// Returns whether a non-empty one was present; an absent file is a clean no-op.
 pub(crate) fn rescind_directive(directive: &Path) -> Result<bool> {
     let had = std::fs::read_to_string(directive)
         .map(|s| !s.trim().is_empty())
@@ -163,16 +136,12 @@ pub(crate) fn rescind_directive(directive: &Path) -> Result<bool> {
     }
 }
 
-/// Parse a human-written cadence into seconds: `600`, `600s`, `10m`, `1h`, `1h30m`,
-/// `2h15m30s`. Case- and space-insensitive. `Err` carries a message for the status line.
+/// Parse a human-written cadence into seconds: `600`, `600s`, `10m`, `1h30m`, `2h15m30s`. Case- and
+/// space-insensitive; a bare number is SECONDS, matching the on-disk field and the form's label.
+/// `Err` carries a message for the status line.
 ///
-/// A bare number is SECONDS, matching the on-disk field and the create form's own label, so
-/// the same digits mean the same thing wherever a human types them.
-///
-/// Returns the raw total; CLAMPING is the caller's job and happens in exactly one place
-/// ([`apply_cadence_edit`]) so the human and agent routes share one bound. Rejecting rather
-/// than clamping here would also be wrong for the message: "10x too fast, using the minimum"
-/// is more useful than "invalid".
+/// Returns the RAW total — clamping happens in exactly one place ([`apply_cadence_edit`]) so the
+/// human and agent routes share one bound.
 pub(crate) fn parse_cadence(input: &str) -> Result<u64, String> {
     let s: String = input.chars().filter(|c| !c.is_whitespace()).collect();
     let s = s.to_ascii_lowercase();
@@ -223,39 +192,11 @@ pub(crate) enum CadenceEdit {
     Written { secs: u64, clamped: bool },
 }
 
-/// Clear BOTH things that make pmd wait, so the next sweep drives this session.
-///
-/// THE BUG THIS CLOSES, reported three times across three milestones: *"I start with a standard, and
-/// later i swap to autopilot. The pmd doesn't send any request to my claude/codex"*, *"changing the
-/// cadence needs to cancel current check in and start again … i update it to 1m and it doesn't take
-/// effect"*, and — after m41 released only the first brake — *"when i switch to autopilot mode, pmd
-/// doesn't drive it immediately"*.
-///
-/// There are TWO independent brakes:
-///
-/// 1. **The park.** `JobRun::Monitoring { until }` makes `JobScheduler::tick` return early until that
-///    instant, and an agent may have asked to nap an hour (`next_check_s`). Re-arming `until` to `at`
-///    is what makes pmd LOOK at the row. `at` is `now` for "start driving NOW".
-///
-/// 2. **The awaiting-report watermark.** pmd's `nudged_at_report_generation` says "I nudged at
-///    this accepted report generation and the agent has not reported since", which `job_engine`
-///    reads as *the agent is
-///    still working* — correctly, since it exists to honour *"i don't want autopilot to kick in and
-///    queue a prompt"*. But it re-parks through `busy_recheck`, which only gives up after
-///    `DEFAULT_STALL_BUSY_S` (1800s). So a session nudged during an EARLIER autopilot stint, switched
-///    to Standard before it answered, then switched back, is held for half an hour by a nudge that
-///    cannot be answered any more. Releasing brake 1 alone just made pmd look sooner and re-park.
-///
-/// So turning autopilot on CLEARS the watermark: pmd was not driving this row, so an outstanding
-/// nudge is stale by construction. The protection it provided degrades to what guarded this before it
-/// existed — `tmux::classify_pane` plus two consecutive Idle observations — and that is the right
-/// trade here, because the human has just explicitly asked for a row nobody was driving to be driven.
-/// A CADENCE change deliberately does NOT do this (see [`apply_cadence_edit`], which re-times its own
-/// park): a new interval is not permission to interrupt work already in flight.
-///
-/// Only a `Monitoring` RUN is re-armed — `Blocked` is a session waiting on a human and must keep
-/// waiting, `Running` has a wake in flight, `Idle` is already due — but the watermark is cleared
-/// whatever the run state, because none of those states make a stale nudge answerable.
+/// Clear BOTH things that make pmd wait, so the next sweep drives this session: the
+/// `Monitoring { until }` park AND the `nudged_at_report_generation` watermark. Clearing only the
+/// park makes pmd look sooner and re-park for `DEFAULT_STALL_BUSY_S` (1800s). Only a `Monitoring`
+/// run is re-armed; the watermark is cleared whatever the run state. A cadence change deliberately
+/// does NOT clear the watermark (see [`apply_cadence_edit`]).
 ///
 /// pmtui requests the wake through `control.json`; pmd remains the sole ledger writer.
 pub(crate) fn start_driving_now(paths: &ProjectPaths) -> Result<()> {

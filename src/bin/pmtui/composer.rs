@@ -1,18 +1,8 @@
 //! The PROSE buffer behind the Message, goal and directive fields: a terminal-grade text editor,
 //! borrowed rather than written.
 //!
-//! The dashboard's other text surfaces are one-line [`crate::Field`]s — a caret and a `String`,
-//! which is all a cadence, a rename or a switcher query is. These three are different in kind: each
-//! is prose an agent or the decider will act on, each wants paragraphs, and the human types it with
-//! the fingers they use in a shell. User: *"turn the Message component to rich editing like the
-//! terminal. So navigation would work with Alt+f/b, etc, Ctrl+J will do new line etc"*, then:
-//! *"remember to use the library instead of writing anything yourself"*, then, once it worked:
-//! *"if the editor is good, we can apply it to other places for goal and directive as well"*.
-//!
-//! For the goal and the directive that is more than comfort. Both back a FILE (`brief.md`,
-//! `directive.md`) that may hold several lines, and a one-line field could not show one — so those
-//! fields used to open EMPTY above a read-only preview, and editing what was already there meant
-//! escalating to `$EDITOR`. A real buffer opens on the file itself.
+//! The dashboard's other text surfaces are one-line [`crate::Field`]s. These three are prose an
+//! agent or the decider acts on, each backs a multi-line file or message, and each wants paragraphs.
 //!
 //! So the buffer is [`ratatui_textarea::TextArea`], and this module is a SEAM, not an editor: it owns
 //! which library call each key means, the theme the widget draws in, and the `String` the send path
@@ -22,15 +12,9 @@
 //!
 //! # Why the keys are not simply `TextArea::input`
 //!
-//! The library's own map is readline's, and it is what we want — except for two keys that belong to
-//! the surface: `Enter` SUBMITS (it does not open a line — send the message, save the goal, save the
-//! directive) and `Esc` leaves. Those are intercepted here and everything else is handed to the
-//! library. A newline therefore needs a chord,
-//! and three are accepted because terminals disagree about what they can report: `Ctrl+J` always
-//! arrives (crossterm decodes `0x0A` as `Char('j')+CONTROL`), `Alt+Enter` arrives nearly everywhere,
-//! and `Shift+Enter` arrives only where the terminal implements the kitty protocol — measured under
-//! tmux, where it collapses to a bare `Enter`. Binding all three means the feature never depends on a
-//! terminal capability we cannot detect for the human.
+//! Two keys belong to the surface: `Enter` SUBMITS and `Esc` leaves. Everything else goes to the
+//! library. A newline therefore needs a chord, and three are bound because `Shift+Enter` collapses
+//! to a bare `Enter` under tmux and `Alt+Enter` is not universal; `Ctrl+J` always arrives.
 
 use crate::*;
 use ratatui::crossterm::event::KeyEvent;
@@ -40,12 +24,7 @@ use ratatui_textarea::{CursorMove, Input, TextArea};
 /// what [`Composer::seeded`] takes. Each names the newline chord, the single key a human cannot guess
 /// in a field where Enter submits.
 ///
-/// The BACKGROUND is deliberately not here. `TextArea` inherits the cells it draws over, so the
-/// dashboard's canvas and an overlay's raised card each reach the buffer from the pane or `Block`
-/// already painted under it (measured, not assumed: `theming::every_view_paints_every_cell_from_the_theme`
-/// and `overlays::an_overlay_is_a_bordered_card_with_a_title_chip` read the cells). A `raised` flag
-/// here passed both tests with and without it — state that has to be kept correct at every
-/// construction for no observable effect is state that drifts, so it is gone.
+/// No background: `TextArea` inherits the cells painted under it, so the pane or card supplies one.
 pub(crate) type Placeholder = &'static str;
 
 /// The `s` composer: prose for an agent.
@@ -81,18 +60,14 @@ pub(crate) enum Edit {
 /// The Message buffer: a `TextArea` plus the two bits of state the dashboard adds to it.
 #[derive(Clone, Debug)]
 pub(crate) struct Composer {
-    /// BOXED, because `TextArea` is a large struct and this lives in a [`crate::UiMode`] variant: an
-    /// enum sized by its biggest arm would make every mode that big. The indirection is the composer's
-    /// own business, so no caller spells it.
+    /// BOXED: `TextArea` is large and this lives in a [`crate::UiMode`] variant, which would size
+    /// every mode by it.
     area: Box<TextArea<'static>>,
     /// What this field says when it is empty — see [`Placeholder`].
     placeholder: Placeholder,
     /// `^X` was the last key, so the next one completes a prefix chord.
     ///
-    /// `^X^E` is bash's own `edit-and-execute-command`, which is why the human asked for it: *"for the
-    /// current Ctrl+e to edit, we can make it more universal like Ctrl+x and Ctrl+e to use vim to
-    /// edit"*. It also frees bare `^E` to be readline's end-of-line, which is what a terminal-grade
-    /// editor has to mean by it.
+    /// `^X^E` is bash's own `edit-and-execute-command`, which leaves bare `^E` free for end-of-line.
     pending_prefix: bool,
 }
 
@@ -227,13 +202,7 @@ impl Composer {
             let c = c.to_ascii_lowercase();
             return match c {
                 'e' => Edit::Editor,
-                // `^X^D` EMPTIES THE BUFFER, and it belongs here rather than to a surface for the
-                // same reason `^X^E` does: every prose buffer can be emptied, so a per-field copy
-                // would be three copies of one library call. Through `select_all` + `cut`, which is
-                // the library's own documented idiom and is why the clear is RECOVERABLE two ways —
-                // `cut` records history (`^u` undoes it) and fills the yank buffer (`^y` pastes it
-                // back). A clear that could not be taken back would be the one key in a composer
-                // that can lose typing.
+                // `select_all` + `cut`, so the clear is recoverable: `^u` undoes it, `^y` pastes it back.
                 'd' => {
                     self.area.select_all();
                     self.area.cut();

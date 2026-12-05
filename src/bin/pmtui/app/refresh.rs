@@ -65,19 +65,11 @@ pub(super) fn confirmed_idle_activity(
 }
 
 impl App {
-    /// Everything the dashboard does AFTER one frame's input, in one place: the idle-tick refresh,
-    /// the armed first-chat, and the status log.
+    /// Everything the dashboard does AFTER one frame's input: the idle-tick refresh, the armed
+    /// first-chat, and the status log.
     ///
-    /// A named step rather than three statements at the bottom of `run`'s loop, because the loop body
-    /// is the one part of this binary a test cannot reach — it needs a terminal and an event source.
-    /// Feeding the log was written into that loop first and NOTHING failed when it was left out: every
-    /// test called `record_status` itself, so the log worked in the tests and stayed empty in the app.
-    /// That is the same shape as the m41 half-fix (a test proving a mechanism works is not a test
-    /// proving the symptom is gone), so the bookkeeping moved to where it can be asserted.
-    ///
-    /// `handled_key` = this frame consumed input, which SUPPRESSES the refresh: `refresh` shells
-    /// `tmux has-session` per project, and doing that per keystroke is the subprocess storm the loop
-    /// has always avoided. State-changing actions refresh themselves.
+    /// `handled_key` SUPPRESSES the refresh: it shells `tmux has-session` per project, so doing it
+    /// per keystroke is a subprocess storm. State-changing actions refresh themselves.
     pub(crate) fn after_input(&mut self, handled_key: bool) {
         if !handled_key
             && self.dashboard_owner_nonce.as_deref().is_some_and(|nonce| {
@@ -117,7 +109,10 @@ impl App {
         //
         // The same hazard was always there under the posture sort (a row that starts working
         // moves), just rarer — the sections made it happen on every pause.
-        let keep = self.selected_view().map(|v| v.id.clone());
+        // HOST AND id, not id alone. Two hosts can hold a session with the same id (an id is
+        // unique within one registry, and a remote row brings its own registry's), so following
+        // the id alone could land the cursor on a different machine's session after a re-sort.
+        let keep = self.selected_view().map(|v| (v.host.clone(), v.id.clone()));
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
         if self.is_spawn_broker() {
             self.discover_spawn_requests(&reg);
@@ -159,15 +154,10 @@ impl App {
                 // lineage a hand-edited row carries (`start_refusal` names it the same way).
                 v.spawn_staged = p.is_staged_spawn();
                 v.job = p.is_job();
-                // WHAT THERE IS TO APPLY. Read from the job's own worktree, so a row that committed
-                // offers `a` and one that did not does not. A chat row never has either.
-                //
-                // `committed_tip`, NOT `collect`: this frame reads the commit and the branch and
-                // nothing else, while `collect` also runs a `git diff` and a `git status` that walks
-                // the whole working tree for a `dirty` flag thrown away two lines later. That was
-                // three git processes per job row, twice a second, for as long as the row existed —
-                // and rows that ended badly stay for a human, so it never stopped. The branch needs
-                // no git at all: it is on the registry row the worktree was built from.
+                // WHAT THERE IS TO APPLY, read from the job's own worktree. `committed_tip`, NOT
+                // `collect`: `collect` also runs a `git diff` and a whole-tree `git status` for a
+                // `dirty` flag thrown away two lines later — three git processes per job row,
+                // twice a second, for as long as the row existed. The branch needs no git at all.
                 if v.job {
                     let worktree = super::job_worktree(p);
                     v.job_commit = worktree
@@ -209,19 +199,12 @@ impl App {
                         driver.is_alive(&supervisor).unwrap_or(false)
                             && !driver.pane_dead(&supervisor).unwrap_or(true)
                     });
-                    // WORKING vs IDLE — the ● vs ○ split. The turn signal tells an
-                    // Autopilot row whether its LAST pmd-nudged turn finished, but the same
-                    // persistent terminal can start a later human/self-driven turn without a
-                    // new baseline. Therefore a live Busy pane always overrides stale
-                    // `Some(false)`. In the other direction the hook remains authoritative:
-                    // an outstanding turn (`Some(true)`) is never softened by an
-                    // Idle-looking frame, because Claude can draw its bare prompt mid-stream.
-                    //
-                    // An Idle pane is trusted only after two byte-stable captures. For
-                    // Standard/unknown rows this supplies the whole answer; for Autopilot it
-                    // confirms idle only when the hook did not already prove a turn is active.
-                    // A capture error on an otherwise-live pane stays working rather than
-                    // preserving a stale completed-turn/idle value.
+                    // WORKING vs IDLE — the ● vs ○ split. The hook is authoritative UPWARD (an
+                    // outstanding turn is never softened by an Idle frame: claude draws its bare
+                    // prompt mid-stream) and a live Busy pane overrides a stale completed-turn
+                    // baseline, because the same terminal can start a turn pmd never nudged. An
+                    // Idle pane is trusted only after two byte-stable captures, and a capture
+                    // error on a live pane stays working.
                     let hook_working = v.agent_working;
                     v.agent_working = match &live_pane {
                         None => {
@@ -258,22 +241,10 @@ impl App {
                             }
                         },
                     };
-                    // A FROZEN LEDGER DOES NOT OUTRANK A WORKING AGENT. On a row pmd does not
-                    // drive, the ledger and the needs-you marker are a snapshot from whenever
-                    // autopilot last ran: nothing advances them, so a question the human already
-                    // answered in the terminal keeps `needs you` on the row — and on the board
-                    // column, and in the header's call-to-action count — with an agent visibly
-                    // working inside it (user: *"if my session is on autopilot before but now it is
-                    // off, when it is working, it still displays under needs you instead of
-                    // working"*).
-                    //
-                    // The pane is the newer evidence and the glyph means WORKING, so a confirmed
-                    // working pane takes the posture. `Some(true)` already implies a live pane: a
-                    // missing one reads `Some(false)` through `merge_activity`.
-                    //
-                    // The STOP STAYS in `v.stops`. The question is still unanswered and `s` is
-                    // still how a human answers it; what goes is only the claim that the harness is
-                    // waiting on them while their agent works.
+                    // A FROZEN LEDGER DOES NOT OUTRANK A WORKING AGENT: on an undriven row
+                    // nothing advances the ledger or the needs-you marker, so a question already
+                    // settled in the terminal would keep `needs you` on a visibly working row.
+                    // The STOP STAYS in `v.stops` — only the claim changes.
                     if !agent_manager::daemon::pmd_drives_row(v.mode, v.tier)
                         && v.posture.needs_attention()
                         && v.agent_working == Some(true)
@@ -306,6 +277,23 @@ impl App {
                 v
             })
             .collect();
+        // OTHER HOSTS' SESSIONS, appended BEFORE the sort so urgency groups them by the same
+        // rule as local ones: a remote row that needs a human belongs at the top of NEEDS YOU,
+        // not in a section of its own below everything local. A host the poll cannot currently
+        // reach keeps the rows it last saw (they go stale, they do not vanish — a row that
+        // disappeared on a dropped connection would read as a session that ended).
+        //
+        // This reads only the LAST ANSWER a poll thread left behind, never ssh: one handshake is
+        // longer than the whole frame.
+        for host in self.remote.hosts() {
+            let snapshot = self.remote.snapshot(&host.ssh);
+            views.extend(
+                snapshot
+                    .sessions
+                    .iter()
+                    .map(|s| agent_manager::remote::view::remote_view(host.display(), s)),
+            );
+        }
         views.sort_by(row_order);
         // THEN THE TREE, within each group only: a parent is followed by its own children, which is
         // the order both the list and `j`/`k` read. Urgency still decides the groups.
@@ -319,9 +307,17 @@ impl App {
         // old id means the selected SESSION changed even if its numeric index did not.
         let next = keep
             .as_ref()
-            .and_then(|id| self.projects.iter().position(|view| view.id == *id))
+            .and_then(|(host, id)| {
+                self.projects
+                    .iter()
+                    .position(|view| view.id == *id && view.host == *host)
+            })
             .unwrap_or_else(|| self.selected.min(self.projects.len().saturating_sub(1)));
-        let changed = keep.as_deref() != self.projects.get(next).map(|view| view.id.as_str());
+        let changed = keep
+            != self
+                .projects
+                .get(next)
+                .map(|view| (view.host.clone(), view.id.clone()));
         self.selected = next;
         if changed {
             self.reset_selection_context();
@@ -434,21 +430,13 @@ impl App {
         self.armed_drains_left = None;
     }
 
-    /// One "still waiting" drain tick of an armed auto-open. Two independent give-up
-    /// paths, checked in this order:
+    /// One "still waiting" drain tick of an armed auto-open. Two give-up paths, in this order:
     ///
-    /// 1. **pmd is observed DOWN** — for BOTH engines, bounded or not. This closes the
-    ///    hole the drain bound alone cannot: `DaemonEnsure::Started` is optimistic by
-    ///    construction (`spawn()` succeeded; nothing confirms the child took the
-    ///    singleton flock), so a pmd that dies during boot leaves a CODEX arm — which is
-    ///    unbounded on purpose, since codex captures its conversation id only after a wake
-    ///    COMPLETES — waiting forever behind "autopilot is starting the agent". A liveness
-    ///    OBSERVATION is a better instrument than a timeout here: it reports the actual
-    ///    cause instead of inferring it from elapsed time, and it cannot false-trigger on
-    ///    a merely slow wake.
-    /// 2. the existing per-engine drain bound ([`App::armed_drains_left`]), unchanged.
-    ///
-    /// A no-op for an unbounded arm whose daemon looks fine.
+    /// 1. **pmd observed DOWN**, for BOTH engines, bounded or not. `DaemonEnsure::Started` is
+    ///    optimistic (nothing confirms the child took the singleton flock), so a pmd that dies
+    ///    during boot would otherwise leave an unbounded codex arm waiting for ever. Liveness
+    ///    rather than a timeout, because it cannot false-trigger on a merely slow wake.
+    /// 2. the per-engine drain bound ([`App::armed_drains_left`]).
     pub(crate) fn tick_armed_bound(&mut self, id: &str) {
         // Same CACHED sample the status bar renders (one probe path, so the screen and
         // this decision can never disagree), and the streak advances at most once per

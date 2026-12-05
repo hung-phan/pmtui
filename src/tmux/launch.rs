@@ -22,11 +22,9 @@ pub const ENV_STATE_DIR: &str = "PMTUI_STATE_DIR";
 pub const ENV_BIN: &str = "PMTUI_BIN";
 /// The environment variable naming the session list this dashboard owns.
 ///
-/// THE ONE THING A MANAGED SESSION COULD NOT FIND. `pmtui message` needs a registry — an id only
-/// becomes a project root through one, and a tmux session name merely hashes that root — so without
-/// this it fell back to the default path. MEASURED: a child in a scratch dashboard listed the
-/// developer's real sessions, because that default was the only answer it had. One dashboard owns
-/// one registry/socket pair, so the session can simply be told which one it is in.
+/// `pmtui message` resolves a peer id to a project root through a registry, and a tmux session name
+/// merely hashes that root — so without this a child in a scratch dashboard listed the developer's
+/// real sessions from the default path.
 pub const ENV_REGISTRY: &str = "PMTUI_REGISTRY";
 
 /// Who a managed terminal belongs to, handed to the agent inside it through its environment.

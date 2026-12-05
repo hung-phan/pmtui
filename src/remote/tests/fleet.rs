@@ -1,0 +1,286 @@
+//! What the dashboard is allowed to believe about a host it cannot currently see.
+
+use std::time::{Duration, Instant};
+
+use crate::remote::fleet::{HostSnapshot, STALE_AFTER, parse_document, parse_listing, short_error};
+use crate::remote::{RemoteFleet, RemoteHost};
+
+/// The real document `pmtui message --list --json` prints, trimmed to the fields a row needs.
+const LISTING: &str = r#"{
+  "registry": "/home/me/.config/pmd/registry.json",
+  "sessions": [
+    {"id":"alpha","root":"/w/alpha","engine":"claude","job":false,"enabled":true,
+     "mode":"agent_loop","state":"needs you","needs_you":true,"next_action":"you drive it",
+     "working_confirmed":false,"attached":false,"live":true,"self":false}
+  ]
+}"#;
+
+#[test]
+fn a_real_listing_parses_to_its_sessions() {
+    let sessions = parse_listing(LISTING).expect("the shipped document shape parses");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "alpha");
+    assert!(sessions[0].needs_you);
+}
+
+/// A host with no sessions is a valid answer, not a parse failure.
+#[test]
+fn an_empty_fleet_is_an_answer() {
+    assert_eq!(
+        parse_listing(r#"{"registry":"/r","sessions":[]}"#),
+        Some(vec![])
+    );
+}
+
+/// Anything that is not that document is NOT an empty fleet: reporting "no sessions" for an ssh
+/// banner or an error page would erase every row the host actually has.
+#[test]
+fn junk_is_not_an_empty_fleet() {
+    assert!(parse_listing("ssh: could not resolve hostname").is_none());
+    assert!(parse_listing("").is_none());
+    assert!(
+        parse_listing("{}").is_some(),
+        "a document with no sessions key is an empty fleet"
+    );
+}
+
+/// BEFORE THE FIRST ANSWER the host says "connecting" — never "no sessions", which is a claim.
+#[test]
+fn an_unprobed_host_is_connecting() {
+    let s = HostSnapshot::default();
+    assert_eq!(s.trouble(Instant::now()), Some("connecting"));
+    assert!(s.sessions.is_empty());
+}
+
+/// A FAILURE KEEPS THE LAST KNOWN SESSIONS. A shut laptop has not ended its sessions, and a row
+/// that vanished on a dropped connection would read as a session that finished.
+#[test]
+fn a_failure_keeps_the_rows_it_last_saw() {
+    let s = HostSnapshot {
+        sessions: parse_listing(LISTING).unwrap(),
+        error: Some("connection refused".into()),
+        registry: Some("/r".into()),
+        fetched: Some(Instant::now()),
+        probed: true,
+    };
+    assert_eq!(s.sessions.len(), 1, "rows survive the failure");
+    assert_eq!(s.trouble(Instant::now()), Some("connection refused"));
+}
+
+/// A good reading is not flagged, and one older than the window is.
+#[test]
+fn staleness_is_measured_from_the_last_good_reading() {
+    let fresh = HostSnapshot {
+        probed: true,
+        fetched: Some(Instant::now()),
+        ..Default::default()
+    };
+    assert_eq!(fresh.trouble(Instant::now()), None);
+
+    let now = Instant::now();
+    let old = HostSnapshot {
+        probed: true,
+        fetched: now.checked_sub(STALE_AFTER + Duration::from_secs(1)),
+        ..Default::default()
+    };
+    assert_eq!(old.trouble(now), Some("stale"));
+}
+
+/// An error outranks staleness: the reason beats the symptom.
+#[test]
+fn a_named_failure_outranks_stale() {
+    let now = Instant::now();
+    let s = HostSnapshot {
+        probed: true,
+        fetched: now.checked_sub(STALE_AFTER + Duration::from_secs(1)),
+        error: Some("permission denied".into()),
+        ..Default::default()
+    };
+    assert_eq!(s.trouble(now), Some("permission denied"));
+}
+
+/// ssh's useful line is its LAST one: this machine prints a post-quantum warning first, and
+/// reporting that as the reason would hide every real failure behind one irrelevant notice.
+#[test]
+fn the_last_stderr_line_is_the_reason() {
+    let stderr = "** WARNING: connection is not using a post-quantum key exchange algorithm.\n\
+                  ** This session may be vulnerable to \"store now, decrypt later\" attacks.\n\
+                  ssh: connect to host devbox port 22: Operation timed out\n";
+    assert_eq!(
+        short_error(stderr),
+        "connect to host devbox port 22: Operation timed out"
+    );
+}
+
+#[test]
+fn an_empty_stderr_still_names_something() {
+    assert_eq!(short_error(""), "unreachable");
+    assert_eq!(short_error("\n  \n"), "unreachable");
+}
+
+#[test]
+fn a_long_reason_is_truncated_for_a_sidebar() {
+    let out = short_error(&"x".repeat(200));
+    assert_eq!(out.chars().count(), 60);
+    assert!(out.ends_with('…'));
+}
+
+/// NO HOSTS, NO THREADS, NO COST. A purely local dashboard must not pay for this feature.
+#[test]
+fn an_empty_fleet_starts_nothing() {
+    let fleet = RemoteFleet::spawn(vec![]);
+    assert!(fleet.is_empty());
+    assert!(fleet.hosts().is_empty());
+    // An unknown host reads as unprobed rather than panicking.
+    assert!(!fleet.snapshot("nobody").probed);
+}
+
+/// A configured host is listed in the human's own order and starts out unprobed.
+#[test]
+fn a_configured_host_is_known_before_it_answers() {
+    let fleet = RemoteFleet::spawn(vec![RemoteHost::new(
+        "a-host-that-does-not-resolve.invalid",
+    )]);
+    assert_eq!(fleet.hosts().len(), 1);
+    let snap = fleet.snapshot("a-host-that-does-not-resolve.invalid");
+    assert!(snap.sessions.is_empty());
+}
+
+/// A REAL host, run by hand when diagnosing. Ignored: it needs ssh and a configured box.
+#[test]
+#[ignore]
+fn real_host_fetch_reports_what_happened() {
+    let host = RemoteHost::new(
+        std::env::var("PM_REMOTE_HOST").expect("set PM_REMOTE_HOST to an ssh target"),
+    );
+    match crate::remote::fleet::fetch(&host) {
+        Ok(sessions) => {
+            println!("OK: {} sessions", sessions.len());
+            for s in &sessions {
+                println!("  {} [{}] {}", s.id, s.state, s.root);
+            }
+        }
+        Err(e) => println!("ERR: {e}"),
+    }
+}
+
+/// THE CENTRAL ASSUMPTION of the remote feature, checked against a real host: a session's tmux
+/// name is COMPUTED locally from the id and root a listing already carries, so an attach needs
+/// nothing new on the far side. Read-only — `has-session` only asks.
+#[test]
+#[ignore]
+fn computed_session_names_exist_on_the_real_host() {
+    let target = std::env::var("PM_REMOTE_HOST").expect("set PM_REMOTE_HOST");
+    let host = RemoteHost::new(&target);
+    let sessions = crate::remote::fleet::fetch(&host).expect("a listing");
+    assert!(!sessions.is_empty(), "nothing to check");
+    for s in &sessions {
+        let name = crate::tmux::session_name(&s.id, std::path::Path::new(&s.root));
+        let argv = host.has_session_argv(&name);
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output()
+            .expect("ssh runs");
+        println!(
+            "{:<22} {:<34} live={} has-session={}",
+            s.id,
+            name,
+            s.live,
+            out.status.success()
+        );
+        // A session the listing calls LIVE must exist under the computed name. That is the
+        // inference an attach depends on; a dead row proves nothing either way.
+        if s.live {
+            assert!(
+                out.status.success(),
+                "{}: computed name {name} is not on {target}",
+                s.id
+            );
+        }
+    }
+}
+
+/// A HOST THAT CANNOT BE REACHED yields an error rather than an empty fleet, and the error is one
+/// readable line. `.invalid` is reserved by RFC 2606 so it can never resolve, which makes this a
+/// real `ssh` failure with no network dependency.
+#[test]
+fn an_unreachable_host_errors_rather_than_reporting_no_sessions() {
+    let host = RemoteHost::new("a-host-that-cannot-exist.invalid");
+    let e = crate::remote::fleet::fetch(&host).expect_err("cannot be reached");
+    assert!(!e.is_empty(), "the failure is named");
+    assert!(e.lines().count() == 1, "one line, fit for a row: {e:?}");
+}
+
+/// `fetch_document` reports the same failure, and never invents a registry path.
+#[test]
+fn an_unreachable_host_names_no_registry() {
+    let host = RemoteHost::new("a-host-that-cannot-exist.invalid");
+    assert!(crate::remote::fleet::fetch_document(&host).is_err());
+}
+
+/// THE PREVIEW NEVER BLOCKS. The first call returns `None` and starts a background fetch; it must
+/// not wait for ssh, because `refresh` runs several times a second.
+#[test]
+fn a_preview_returns_immediately_and_keeps_nothing_on_failure() {
+    let host = RemoteHost::new("a-host-that-cannot-exist.invalid");
+    let fleet = RemoteFleet::spawn(vec![host.clone()]);
+
+    let started = std::time::Instant::now();
+    assert_eq!(fleet.preview(&host, "pm-a-1"), None, "nothing cached yet");
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(200),
+        "it waited for ssh: {:?}",
+        started.elapsed()
+    );
+
+    // A second call while the first is in flight must not return a value either, and must not
+    // spawn a second fetch — the in-flight guard is what stops a thread per frame.
+    assert_eq!(fleet.preview(&host, "pm-a-1"), None);
+
+    // After the fetch fails there is still no text: a pane that could not be read is not blank.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(fleet.preview(&host, "pm-a-1"), None);
+}
+
+/// Two panes on one host are cached independently, so selecting a second row cannot show the
+/// first one's transcript.
+#[test]
+fn previews_are_keyed_per_pane() {
+    let host = RemoteHost::new("another-host-that-cannot-exist.invalid");
+    let fleet = RemoteFleet::spawn(vec![host.clone()]);
+    assert_eq!(fleet.preview(&host, "pm-a-1"), None);
+    assert_eq!(fleet.preview(&host, "pm-b-2"), None);
+}
+
+/// An UNKNOWN host reads as unprobed rather than panicking, which is what a frame drawn between
+/// a host being configured and its first poll depends on.
+#[test]
+fn an_unknown_hosts_snapshot_is_empty() {
+    let fleet = RemoteFleet::spawn(vec![]);
+    let snap = fleet.snapshot("never-configured");
+    assert!(!snap.probed);
+    assert!(snap.sessions.is_empty());
+    assert_eq!(snap.registry, None);
+}
+
+/// `add` starts polling a host the fleet did not have, which is what makes the Settings row work
+/// without a restart.
+#[test]
+fn add_grows_the_fleet() {
+    let mut fleet = RemoteFleet::spawn(vec![]);
+    assert!(fleet.is_empty());
+    fleet.add(RemoteHost::new("late-host.invalid"));
+    assert_eq!(fleet.hosts().len(), 1);
+    assert_eq!(fleet.hosts()[0].display(), "late-host.invalid");
+}
+
+/// The far registry path a listing reports is kept, because a delegated verb must name it.
+#[test]
+fn the_reported_registry_is_carried() {
+    let (registry, sessions) = parse_document(LISTING).expect("parses");
+    assert_eq!(
+        registry.as_deref(),
+        Some("/home/me/.config/pmd/registry.json")
+    );
+    assert_eq!(sessions.len(), 1);
+}

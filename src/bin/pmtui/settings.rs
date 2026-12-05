@@ -1,12 +1,7 @@
 //! The dashboard's own preferences: `pmtui.json`, beside the registry it belongs to.
 //!
-//! Separate from `.project-state/*/config.json`, which is PER SESSION and describes a project's
-//! autonomy. A theme is a property of the human looking at the screen, not of any one session, so
-//! storing it per session would write the same answer a dozen times and let rows disagree about it.
-//!
-//! Beside the REGISTRY rather than at a fixed absolute path, for the reason the status log is: a
-//! scratch `--registry` under `/tmp` gets its own preferences, so a test or a throwaway dashboard
-//! cannot rewrite the human's.
+//! Beside the REGISTRY rather than at a fixed path, so a scratch `--registry` under `/tmp` gets its
+//! own preferences and cannot rewrite the human's. Per-human, unlike the per-session `config.json`.
 
 use std::path::{Path, PathBuf};
 
@@ -35,12 +30,21 @@ pub(crate) fn settings_path(registry: &Path) -> PathBuf {
 pub(crate) struct Settings {
     /// The opaline theme id, e.g. `catppuccin-mocha`.
     pub(crate) theme: String,
+    /// Other dashboards to show sessions from, read over ssh.
+    ///
+    /// HAND-EDITED, and deliberately not a Settings row: a `SettingKind` is one value plus one
+    /// `Gesture`, and a host is four fields of free text. An editor for it would be a form, which
+    /// is a whole surface to earn — whereas the ssh target itself belongs in `~/.ssh/config`
+    /// anyway, where `ControlPersist` and the port and the user already live. Empty by default,
+    /// so a local-only dashboard starts no threads and opens no connections.
+    pub(crate) hosts: Vec<agent_manager::remote::RemoteHost>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: agent_manager::theme::DEFAULT_THEME.to_string(),
+            hosts: Vec::new(),
         }
     }
 }
@@ -61,22 +65,33 @@ pub(crate) fn save(path: &Path, settings: &Settings) -> Result<()> {
 
 /// One thing the Settings view can change.
 ///
-/// The view is a TABLE of settings, each with a dropdown, rather than one setting's list filling the
-/// screen — user: *"we may have many settings in the future, so can you make a drop down instead"*.
-/// Adding the next setting is a variant here, two arms below, one branch in `App::setting_row` and one
-/// in `App::commit_setting`. Neither the renderer nor the key handler grows.
+/// A TABLE of settings, each with a dropdown. Adding one is a variant here plus one arm in
+/// `App::setting_row` and one in `App::commit_setting`; neither the renderer nor the key handler grows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingKind {
     /// The dashboard's colours.
     Theme,
     /// The version this dashboard runs, and whether a newer release exists.
     ///
-    /// The ODD ONE OUT, deliberately: its dropdown offers ACTIONS (check, update) rather than
-    /// values to store, so `commit_setting` runs them and nothing lands in `pmtui.json`. It earns
-    /// the exception by needing no new key and no new renderer branch — the row's value column is
-    /// the answer to "am I behind?", and the existing Enter-opens-then-Enter-picks flow is already
-    /// the right gesture for "do this now". A whole screen for one line of text would be worse.
+    /// The ODD ONE OUT: its gesture runs ACTIONS rather than storing a value, so nothing lands in
+    /// `pmtui.json` — an action written there would run at every start.
     Updates,
+    /// The pmtui on every CONFIGURED REMOTE HOST, and one keypress to bring them all current.
+    ///
+    /// `Act`, not `Pick`, for the reason the gesture exists: there is nothing to choose between.
+    /// Updating one host and not another is how a fleet ends up with two versions of a wire
+    /// contract, which is the failure this row exists to prevent — the remote lifecycle verbs
+    /// only exist on a new enough build, so a half-updated fleet is a dashboard where the same
+    /// key works on one host and not the next.
+    ///
+    /// NO MODAL CONFIRM, deliberately: it runs an installer on other machines, and what it gets
+    /// instead is the REAL TERMINAL (every host's output on screen, `Ctrl+C` stops it) plus
+    /// `--if-newer`, which makes an already-current host a no-op.
+    RemoteUpdates,
+    /// The remote hosts whose sessions appear in this dashboard.
+    ///
+    /// `Act` opens a one-line field to add one. REMOVING is still a `pmtui.json` edit.
+    Hosts,
 }
 
 /// What `Enter` on a settings row does.
@@ -96,18 +111,26 @@ impl SettingKind {
     pub(crate) fn gesture(self) -> Gesture {
         match self {
             Self::Theme => Gesture::Pick,
-            Self::Updates => Gesture::Act,
+            Self::Updates | Self::RemoteUpdates | Self::Hosts => Gesture::Act,
         }
     }
 
     /// Every setting, in the order the view lists them.
-    pub(crate) const ALL: [Self; 2] = [Self::Theme, Self::Updates];
+    ///
+    /// APPEND, never insert: the Settings cursor is an INDEX into this array, and several tests
+    /// (and a human's muscle memory) reach a row by pressing Down a fixed number of times.
+    /// Putting `Hosts` second shifted `Updates` and broke five of them. It also reads better
+    /// here, next to `Host updates`, which is the row it feeds.
+    pub(crate) const ALL: [Self; 4] =
+        [Self::Theme, Self::Updates, Self::RemoteUpdates, Self::Hosts];
 
     /// The setting's name — the row's first column.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Theme => "Theme",
             Self::Updates => "Updates",
+            Self::RemoteUpdates => "Host updates",
+            Self::Hosts => "Remote hosts",
         }
     }
 
@@ -116,6 +139,8 @@ impl SettingKind {
         match self {
             Self::Theme => "every colour the dashboard draws",
             Self::Updates => "the version this dashboard runs",
+            Self::RemoteUpdates => "the pmtui every remote host runs",
+            Self::Hosts => "sessions from other machines",
         }
     }
 }

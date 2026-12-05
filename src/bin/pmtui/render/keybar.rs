@@ -1,8 +1,6 @@
-//! The adaptive bottom bar. It is adaptive twice over: by CONTEXT, offering only the
-//! [`BINDINGS`] rows that apply to the selected row, and by WIDTH, shedding chips by
-//! rank and then their labels until what is left fits. The fitting arithmetic lives
-//! beside the bar it serves, because a chip whose measured width disagrees with its
-//! drawn width is a bar that overflows.
+//! The adaptive bottom bar: by CONTEXT it offers only the [`BINDINGS`] rows that apply to the
+//! selected row, by WIDTH it sheds chips by rank then their labels until what is left fits. The
+//! arithmetic lives here because a measured width that disagrees with the drawn one overflows.
 
 use crate::*;
 
@@ -15,13 +13,10 @@ pub(crate) const KEYBAR_STATUS_GAP: &str = "   ";
 /// clipped to `"r…"` is noise, not feedback.
 pub(crate) const KEYBAR_STATUS_MIN: usize = 6;
 
-/// Keybar width tiers, in terminal COLUMNS.
-///
-/// At/above [`KEYBAR_LABELS_W`] chips carry `key + label` (today's bar). From
-/// [`KEYBAR_KEYS_W`] up to it they are KEY-ONLY badges, which is what buys the room to
-/// keep every applicable key on screen in a tmux split. Below [`KEYBAR_KEYS_W`] the bar
-/// shrinks to the honest minimum — the `?` help hint and `q` — because a clipped bar
-/// that silently hides its right-hand half is worse than a short one that admits it.
+/// Keybar width tiers, in terminal COLUMNS. At/above [`KEYBAR_LABELS_W`] chips carry `key + label`;
+/// from [`KEYBAR_KEYS_W`] up to it they are KEY-ONLY badges, which buys the room to keep every
+/// applicable key on screen in a tmux split. Below that the bar shrinks to `?` and `q` — a clipped
+/// bar that silently hides its right-hand half is worse than a short one that admits it.
 pub(crate) const KEYBAR_LABELS_W: u16 = 100;
 
 pub(crate) const KEYBAR_KEYS_W: u16 = 50;
@@ -63,13 +58,10 @@ pub(crate) fn chips_cols(chips: &[Chip], labels: bool) -> usize {
         + chips.iter().map(|c| chip_cols(c, labels)).sum::<usize>()
 }
 
-/// Shed the least important chips — highest `rank` first, right-most on a tie — until
-/// the bar fits `budget` columns. DISPLAY order is untouched.
-///
-/// Rank 0 (`?` and `q`) is shed LAST, so the way to see the full key list and the way
-/// out survive wherever they can: at pmtui's [`MIN_W`] of 24 columns `? Help · q Quit`
-/// still fits. Below that the bar is allowed to empty out rather than overflow — a
-/// 4-column bar has nothing honest to say anyway.
+/// Shed the least important chips — highest `rank` first, right-most on a tie — until the bar fits
+/// `budget`. DISPLAY order is untouched. Rank 0 (`?` and `q`) sheds LAST, so the way to see the full
+/// list and the way out survive: at pmtui's [`MIN_W`] of 24 columns `? Help · q Quit` still fits.
+/// Below that the bar empties out rather than overflowing.
 pub(crate) fn fit_chips(mut chips: Vec<Chip>, labels: bool, budget: usize) -> Vec<Chip> {
     while chips_cols(&chips, labels) > budget {
         let Some(i) = chips
@@ -87,19 +79,10 @@ pub(crate) fn fit_chips(mut chips: Vec<Chip>, labels: bool, budget: usize) -> Ve
 
 /// The context-sensitive chip label for a binding.
 ///
-/// `m` is a 2-value TOGGLE, so its chip names what the press will DO to the SELECTED row
-/// rather than the dial's name: a bare "Mode" reads as "press m for autopilot ON", which is
-/// actively misleading on a row that is already on Autopilot. The ARROW is what carries the
-/// direction — `Mode \u{2192} standard` is a press with a destination, not a state readout,
-/// which is the whole distinction the old "Autopilot off" label had to spell out in words.
-/// With no readable tier we can't know the direction, so fall back to the bare noun.
-///
-/// `Enter` gets the same treatment for the same reason: on a PAUSED row it resumes rather
-/// than attaching, and a bar reading `Enter Attach` in front of a row whose agent this UI
-/// just killed describes something that cannot happen. Both `p` and `Enter` then name the
-/// same one-key undo, which is the pair the human is looking for.
-///
-/// Every other binding uses the table's label verbatim.
+/// `m` and `Enter` both name what the press will DO to the SELECTED row rather than the dial's name:
+/// a bare "Mode" reads as "press m for autopilot ON" on a row already on Autopilot, and `Enter
+/// Attach` in front of a paused row describes something that cannot happen. With no readable tier
+/// the direction is unknown, so fall back to the bare noun.
 pub(crate) fn chip_label(b: &Binding, sel: Option<&ProjectView>) -> &'static str {
     if b.scope != Scope::Normal {
         return b.label;
@@ -116,8 +99,7 @@ pub(crate) fn chip_label(b: &Binding, sel: Option<&ProjectView>) -> &'static str
     }
 }
 
-/// The [`Scope::Normal`] chips that APPLY to the current selection — see
-/// [`Applies`]. Everything filtered out here stays discoverable through `?`.
+/// Does `binding` apply to the current selection — see [`Applies`].
 fn binding_applies(app: &App, binding: &Binding) -> bool {
     let sel = app.selected_view();
     match binding.applies {
@@ -168,12 +150,9 @@ pub(crate) fn normal_chips(app: &App) -> Vec<Chip> {
 
 /// The chips for a non-Normal mode: every [`BINDINGS`] row in that mode's scope.
 ///
-/// `confirming` is the pending [`Confirmable`] when the mode is [`UiMode::Confirming`],
-/// because ONE overlay serves two different destructive actions and its `y` chip has to
-/// name the one actually in front of the human. Caught on a real render: the restart
-/// confirm first drew with a bar reading `y Remove`, which is the worst possible lie for
-/// this overlay — the human is one keystroke from an irreversible action and the bar names
-/// the wrong one. `chip_label` does the same job for `m` in Normal mode.
+/// `confirming` is the pending [`Confirmable`], because ONE overlay serves two destructive actions
+/// and its `y` chip must name the one in front of the human — it once drew `y Remove` over a restart
+/// confirm. `chip_label` does the same job for `m` in Normal mode.
 pub(crate) fn scope_chips(
     app: &App,
     scope: Scope,
@@ -190,12 +169,9 @@ pub(crate) fn scope_chips(
             label: match (b.key, confirming) {
                 ("y", Some(Confirmable::Restart)) => "Restart",
                 ("y", Some(Confirmable::Remove)) => "Delete",
-                // The goal field reached from `m` does something `Save` does not describe: it
-                // hands pmd the wheel. Same rule as the `y` chips above and `chip_label`'s `m` —
-                // the bar names what the press will DO, and this is the one press in the UI where
-                // getting that wrong starts an autonomous drive the human did not ask for.
-                // Both prompts in `m`'s chain relabel the same two keys, so the condition is the
-                // SCOPE-agnostic "this field turns autopilot on" rather than one arm per scope.
+                // The goal field reached from `m` hands pmd the wheel, which `Save` does not describe
+                // — the one press in the UI where getting that wrong starts a drive nobody asked for.
+                // Both prompts in `m`'s chain relabel the same two keys, so the condition is scope-agnostic.
                 ("Enter", _) if goal_turns_on_autopilot => "Autopilot ON",
                 ("Esc", _) if goal_turns_on_autopilot => "Stay Standard",
                 ("^E", _) if create_uses_message => "Edit message",
@@ -224,11 +200,9 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
     } else {
         text_cols(&app.status) + text_cols(KEYBAR_STATUS_GAP)
     };
-    // HALF the bar, not a third. The third was set when a ` STATUS ` pane below the list could show
-    // the line in full and wrap it; that pane is gone (the log is a file now), so this row is the only
-    // place a status is ever read and it gets the larger share. The chips still win the remainder,
-    // because a truncated status is recoverable — the whole line is in the log file — while a missing
-    // `?` is not.
+    // HALF the bar for the status, not a third: the ` STATUS ` pane that could show it in full is
+    // gone, so this row is the only place a status is read. The chips still win the remainder — a
+    // truncated status is recoverable from the log file, a missing `?` is not.
     let reserved = want.min(full / 2);
     let budget = full.saturating_sub(reserved);
     let (chips, labels) = match &app.mode {
@@ -262,7 +236,9 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
                 UiMode::EditingDirective { .. } => Scope::Directive,
                 UiMode::EditingCadence { .. } => Scope::Cadence,
                 UiMode::Sending { .. } => Scope::Send,
-                UiMode::Renaming { .. } => Scope::Rename,
+                // The same one-line-field scope as Rename: Enter saves, Esc cancels. A scope of
+                // its own would publish the identical two chips under a second name.
+                UiMode::Renaming { .. } | UiMode::AddingHost { .. } => Scope::Rename,
                 UiMode::Switching { .. } => Scope::Switcher,
                 UiMode::Board => Scope::Board,
                 // An open dropdown has its own keys, and the keybar says which: a row's `Enter`
@@ -298,9 +274,7 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
                     UiMode::Creating(ref form) if form.tier == Tier::Standard
                 ),
             );
-            // A SETTINGS ROW WHOSE `Enter` ACTS names the act. "Change" is a value's word, and this
-            // row has no value to change — it does the one thing its state leaves to do, so the
-            // keybar has to be the one surface that says which.
+            // A SETTINGS ROW WHOSE `Enter` ACTS names the act: "Change" is a value's word.
             if let UiMode::Settings { cursor, .. } = &app.mode
                 && scope == Scope::Settings
                 && let Some(kind) = crate::settings::SettingKind::ALL.get(*cursor).copied()
@@ -313,6 +287,15 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
                             crate::update::Next::FixInstaller => "Repair the installer",
                         }
                     }
+                    // With no host configured it says so rather than offering a run that touches nothing.
+                    crate::settings::SettingKind::RemoteUpdates => {
+                        if app.remote.is_empty() {
+                            "No hosts to update"
+                        } else {
+                            "Update every host"
+                        }
+                    }
+                    crate::settings::SettingKind::Hosts => "Add a host",
                     crate::settings::SettingKind::Theme => "Change",
                 };
                 for chip in chips.iter_mut().filter(|chip| chip.key == "Enter") {
@@ -394,13 +377,9 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
 
 /// The bottom keybar as one clipped-proof [`Line`], so a test can measure it.
 ///
-/// ADAPTIVE in two independent ways. By WIDTH: the three tiers around
-/// [`KEYBAR_LABELS_W`]/[`KEYBAR_KEYS_W`], plus a final [`fit_chips`] pass that
-/// guarantees the line fits `width` whatever the tier decided. By CONTEXT: in Normal
-/// mode only the actions that apply to the selected row are offered (see [`Applies`]).
-/// Anything dropped is still listed by the `?` overlay — that is what makes dropping
-/// honest rather than lossy.
-/// (see `render`), which also hands the chips back the third of the bar the status used to reserve.
+/// ADAPTIVE twice: by WIDTH, the tiers around [`KEYBAR_LABELS_W`]/[`KEYBAR_KEYS_W`] plus a final
+/// [`fit_chips`] pass that guarantees the line fits; by CONTEXT, Normal mode offers only what
+/// applies to the selected row (see [`Applies`]). Anything dropped is still listed by `?`.
 pub(crate) fn keybar_line(app: &App, width: u16) -> Line<'static> {
     let Some(KeybarLayout {
         chips,
@@ -439,10 +418,7 @@ pub(crate) fn keybar_line(app: &App, width: u16) -> Line<'static> {
             .saturating_sub(text_cols(KEYBAR_STATUS_GAP));
         if room >= KEYBAR_STATUS_MIN {
             spans.push(Span::raw(KEYBAR_STATUS_GAP));
-            // A FAILURE IS NOT GREEN. Every status was drawn green, which painted
-            // "send failed: no such session" in the colour of success — and `s` reports
-            // the driver's error verbatim, so this is the first status that routinely
-            // says something went wrong.
+            // A FAILURE IS NOT GREEN — see [`status_is_failure`] for the two phrasings it matches.
             let failed = status_is_failure(&app.status);
             spans.push(Span::styled(
                 truncate(&app.status, room),
@@ -463,10 +439,9 @@ pub(crate) fn keybar_line(app: &App, width: u16) -> Line<'static> {
 /// [`keybar_line`]), rendered as reversed key chips with dim labels, plus the
 /// transient `app.status` (green) when it fits.
 pub(crate) fn render_keybar(f: &mut Frame, app: &App, area: Rect) {
-    // The bar is the final layer. Clear its entire row first so a compact modal's
-    // border cannot remain visible between or after the active chips — then paint the theme's own pair
-    // back, because `Clear` leaves the TERMINAL's default one and this row is mostly gaps between
-    // chips. Without it the keybar was a stripe of the terminal's background across a themed screen.
+    // The bar is the final layer: clear its whole row so a compact modal's border cannot remain
+    // between chips, then paint the theme's pair back — `Clear` leaves the TERMINAL's default one,
+    // and this row is mostly gaps, so without it the keybar was a stripe of the wrong background.
     f.render_widget(Clear, area);
     f.render_widget(Block::default().style(attention::canvas()), area);
     f.render_widget(Paragraph::new(keybar_line(app, area.width)), area);

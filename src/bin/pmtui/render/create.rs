@@ -1,20 +1,8 @@
-//! The `n` create-a-session overlay: a SINGLE-COLUMN card sized like every other modal — the shared
-//! overlay width policy (`s` send / `g` edit): width 72, growing toward ~45% of the screen, capped
-//! at [`OVERLAY_MAX_W`]. (It used to bypass that cap at ~80%; a compact card reads better.) Each field is one
-//! labelled row (three advanced rows the Autonomy dial hides); the two MODEL rows (Worker Model, Decider
-//! Model) are `\u{2190}\u{2192}` stepper rows whose summary is `< label >` of the stored value.
-//! When a model row is FOCUSED it expands INLINE below its summary — indented to [`VALUE_COL`] so it
-//! sits under the value it opens — into that field's whole catalog (`(default)` then the engine's
-//! models) with the current value (the one `\u{2190}\u{2192}` steps) marked `\u{25cf}` (bold) and
-//! windowed to [`MODEL_LIST_VIEWPORT`] (4 rows) with a real scrollbar down the list's right edge on
-//! overflow, its thumb tracking the current `\u{25cf}` over the whole catalog. A dim full-width rule
-//! splits "the session" (Engine/Model/Directory) from "how it's driven" (Autonomy + the autopilot
-//! rows). The height is FIXED, independent of which field is focused: one row of top air, the shown
-//! fields (each ONE row), the group divider, a reserved [`MODEL_LIST_VIEWPORT`] the focused model
-//! field's inline list FILLS (scrolling within it) rather than growing the card, and the two borders
-//! — clamped into the terminal. Focusing a model field never resizes the window. Every row is
-//! TRUNCATED into its width budget (no `.wrap()`, like the `s` send overlay), so a long value can
-//! never wrap and shove the fixed-height card's bottom rows off screen.
+//! The `n` create-a-session overlay: a single-column card at the shared overlay width (72, growing
+//! toward ~45%, capped at [`OVERLAY_MAX_W`]). Each field is ONE labelled row; the two MODEL rows and
+//! the Directory row expand INLINE into a reserved [`MODEL_LIST_VIEWPORT`] instead of growing the
+//! card, so focusing a field never resizes the window. Every row is TRUNCATED into its width budget
+//! (no `.wrap()`), so the fixed height stays exact.
 
 use crate::*;
 use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
@@ -182,14 +170,9 @@ fn render_create_inner(
         }
         Line::from(spans)
     };
-    // A model field (Worker Model / Decider Model): a ←→ stepper row that, when FOCUSED, expands into
-    // an inline list of ALL its selections below the summary. The summary is `< (default) >` or
-    // `< label >` (stored value looked up in its catalog, raw-value fallback). Each list row is
-    // `● `(the stored value's row — the `(default)` row when None) / `○ ` then the label, the `●` row
-    // drawn bold; windowed to MODEL_LIST_VIEWPORT keeping the `●` visible. When focused it returns
-    // `Some((win, current, list_len))` so the caller can draw a scrollbar over the list on overflow
-    // (the overflow cue — there is no `… N more` line). There is no separate cursor — ←→ move the
-    // stored value, so `●` IS the current.
+    // A model field: a `←→` stepper row that, when FOCUSED, expands into its whole catalog below the
+    // summary, windowed to MODEL_LIST_VIEWPORT with the `●` kept visible. Returns the window span so
+    // the caller can draw a scrollbar. No separate cursor — `←→` move the stored value, so `●` IS it.
     let model_rows = |idx: usize,
                       label: &str,
                       choices: &[ModelInfo],

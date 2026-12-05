@@ -112,26 +112,14 @@ fn format_duration_hms(total_seconds: i64) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}")
 }
 
-/// Which of the FOUR glanceable buckets a project falls into — the SAME partition
-/// [`counts`] uses, so the list glyphs and the header counts can never disagree.
+/// Which of the FOUR glanceable buckets a project falls into — the SAME partition [`counts`] uses,
+/// so the list glyphs and the header counts can never disagree.
 /// `0` = needs-you/waiting, `1` = running/live, `2` = idle/done, `3` = stuck.
-///
-/// `Stuck` is its OWN bucket rather than a red flavour of needs-you, and that is the
-/// whole point: it used to be counted as needs-you in the header while the row drew it
-/// in a different colour, so the header's `◐ N need-you` silently included rows that
-/// were not asking a question at all. One partition, one glyph per bucket, both surfaces.
 pub(crate) fn status_category(v: &ProjectView) -> u8 {
     if !v.enabled {
-        // A PAUSED row is doing nothing, so it counts as idle and draws the dim `○`. Found by
-        // rendering the sectioned list: a session paused mid-`working` kept the green `●` and was
-        // still tallied under `● N running` in the header — the row said "paused" beside a glyph
-        // that said "live", and the header claimed a process that had been killed.
-        //
-        // The consequence for the OTHER counter is deliberate too: a paused row holding an open
-        // stop no longer adds to `◐ N need you`. That number is a call to action about what is
-        // live, and the human is the one who stopped this session. The ROW still says
-        // `paused !!` (`attention::level_active` keeps the badge), so the unanswered question is
-        // visible where it belongs — on the row, not in a count that would ask them to act.
+        // A PAUSED row is doing nothing: idle bucket, dim `○`. Deliberately it also stops adding to
+        // `◐ N need you` — that count is a call to action about what is live. The ROW still says
+        // `paused !!`, so an unanswered question stays visible where it belongs.
         return 2;
     }
     if v.posture == Posture::Stuck {
@@ -140,51 +128,28 @@ pub(crate) fn status_category(v: &ProjectView) -> u8 {
     } else if v.posture.needs_attention() {
         0
     } else if v.tier == Some(Tier::Standard) {
-        // A STANDARD agent-loop session is HUMAN-driven: pmd never nudges it
-        // (`daemon::pmd_drives_row(AgentLoop, Standard) == false`), so it never advances
-        // this session's ledger. Its posture is therefore a FROZEN snapshot, stale in BOTH
-        // directions — `Fresh`/idle for a never-driven session a human is actively working
-        // in, or a leftover `Monitoring`/`Running` after an Autopilot→Standard flip that pmd
-        // will never touch again. Bucketing on that posture read a live session as idle and a
-        // dead one as running (user: *"when i use standard, the status on the top bar doesn't
-        // really reflect correctly"*).
-        //
-        // The bucket is a claim about ACTIVITY, not mere liveness (user: *"when my claude is idle,
-        // the top bar still says running"*): `●` running means the agent is WORKING right now, `○`
-        // idle means it is alive but sitting at its prompt (or nothing is up). `refresh` classifies
-        // the live conversation pane's CONTENT (the same `classify_pane` + `idle_fingerprint`
-        // stability gate pmd uses for a driven row) into `agent_working`:
-        //   - dead pane (`!session_live`)                 ⇒ idle `○`;
-        //   - working, or a first-tick/unclassified live pane (`agent_working != Some(false)`) ⇒ `●`;
-        //   - confirmed idle-at-prompt (`Some(false)`)    ⇒ idle `○`.
-        // This supersedes m74/m75's `if session_live { 1 } else { 2 }`, which conflated "a pane
-        // exists" with "the agent is working" and so painted an idle claude green. A blocked ask
-        // still wins ABOVE via `needs_attention()` (the autopilot-off honesty gate forces
-        // `NeedsYou`), so this only decides the working-vs-idle split for a row that isn't asking.
+        // A STANDARD agent-loop row is HUMAN-driven: pmd never nudges it, so it never advances
+        // this session's ledger and `v.posture` is a FROZEN snapshot — stale in BOTH directions.
+        // Bucket on observed activity instead: a dead pane or a confirmed idle-at-prompt is idle,
+        // a working or not-yet-classified live pane is running. `refresh` classifies the pane's
+        // CONTENT into `agent_working` using the same stability gate pmd uses for a driven row.
+        // A blocked ask already won above via `needs_attention()`.
         if !v.session_live || v.agent_working == Some(false) {
             2
         } else {
             1
         }
     } else if v.posture == Posture::Monitoring && v.agent_working == Some(false) {
-        // A DRIVEN session that has finished its nudged turn and is idle at its prompt,
-        // WAITING for the next nudge (per the live turn-end signal — see
-        // `ProjectView::agent_working`). It is genuinely idle RIGHT NOW (`○`), which is what
-        // the user asked to see — *"after the claude finish and wait for … update the
-        // status"*. It flips back to running (`●`) the moment the next turn starts.
+        // A DRIVEN session idle at its prompt between nudges is genuinely idle right now (`○`), per
+        // the live turn-end signal; it flips back to `●` when the next turn starts.
         2
     } else if matches!(
         v.posture,
         Posture::Running | Posture::Working | Posture::Monitoring
     ) {
-        // `Monitoring` = an autopilot session pmd is actively DRIVING — the persistent
-        // `claude`/`codex` alive and the daemon due to nudge it again. While its agent is
-        // mid-turn (`agent_working == Some(true)`), or the turn-end hook isn't wired so we
-        // can't tell (`None`), it is LIVE (green `●`), not idle/done (`○`). It used to fall
-        // to the `else` idle bucket, and because a persistent agent-loop session is NEVER
-        // `Running` (that variant is vestigial ephemeral back-compat), a driven session could
-        // never land in the running bucket at all — every autopilot session read as
-        // `0 running, 1 idle` while its agent was really working (user-reported).
+        // `Monitoring` = an autopilot session pmd is actively DRIVING. A persistent agent-loop
+        // session is NEVER `Running` (that variant is vestigial), so this arm is what puts a driven
+        // session in the running bucket at all.
         1
     } else {
         2
@@ -195,17 +160,9 @@ pub(crate) fn status_is_working(v: &ProjectView) -> bool {
     status_category(v) == 1
 }
 
-/// The agent-deck status vocabulary: a colored glyph per bucket. `●` green =
-/// running/live, `◐` yellow = needs-you/waiting, `○` dim gray = idle/done, `✕` red =
-/// stuck. Used by both the top counts and the list rows so they read as one system.
-///
-/// Every bucket has its own SHAPE, not just its own colour. `Stuck` and needs-you both
-/// drew `◐` and were distinguished by hue alone, which is no distinction at all for a
-/// colour-blind reader or on a terminal theme that flattens red and yellow — and "the
-/// agent is wedged" is not the same call to action as "the agent asked you something".
-/// The glyph carries the meaning; the colour only reinforces it.
-/// The table itself lives in `attention` — one module a reviewer can read to see the
-/// whole palette — and this stays as the name both surfaces already call.
+/// The status vocabulary: one colored glyph per bucket, used by both the top counts and the list
+/// rows. Every bucket has its own SHAPE, not just its own hue — hue alone is no distinction for a
+/// colour-blind reader or a theme that flattens red and yellow. The table itself lives in `attention`.
 pub(crate) fn category_glyph(cat: u8) -> (&'static str, Color) {
     attention::bucket_glyph(cat)
 }
@@ -226,10 +183,8 @@ pub(crate) fn truncate(s: &str, n: usize) -> String {
     if text_cols(s) <= n {
         return s.to_string();
     }
-    // A ZERO BUDGET TAKES NOTHING, not an ellipsis. The `…` is one column wide, so returning it
-    // here made every caller one column wider than the budget it asked for — measured on the
-    // session row, whose name field reaches zero on an absurdly narrow pane and then pushed the
-    // line past its own border.
+    // A ZERO BUDGET TAKES NOTHING, not an ellipsis: the `…` is one column wide, so returning it
+    // would make every caller one column wider than the budget it asked for.
     if n == 0 {
         return String::new();
     }
@@ -247,13 +202,9 @@ pub(crate) fn truncate(s: &str, n: usize) -> String {
     format!("{t}…")
 }
 
-/// [`truncate`] from the OTHER end: `s` cut to at most `n` terminal columns, beginning with `…`
-/// when anything was dropped.
-///
-/// For a PATH. Two candidate directories share their parent and differ in their last segment, so
-/// cutting the tail hides the only part worth reading; cutting the head is what every file dialog
-/// and shell prompt does. Walks grapheme clusters from the right, measured as ratatui's buffer
-/// draws them, so a wide glyph is never split.
+/// [`truncate`] from the OTHER end, for a PATH: two candidate directories share their parent and
+/// differ in their last segment, so cutting the tail hides the only part worth reading. Walks
+/// grapheme clusters from the right, so a wide glyph is never split.
 pub(crate) fn truncate_left(s: &str, n: usize) -> String {
     if text_cols(s) <= n {
         return s.to_string();
@@ -283,15 +234,10 @@ pub(crate) fn pad_cols(s: &str, n: usize) -> String {
     out
 }
 
-/// The one-row text-input line every overlay draws: a `> ` prompt, the field's text, and a
-/// visible caret at the cursor — a reversed cell over a character, or a trailing `_` at the
-/// end. Windowed by [`Field::caret_view`] so the caret stays on screen however long the text
-/// runs; `cols` is the column budget for the text-and-caret AFTER the two-column prompt.
-///
-/// Shared by all five text overlays (answer, goal, directive, cadence, send) for the reason
-/// the old `caret_tail` was: ONE scroll-and-caret rule for five identical-looking inputs, so a
-/// fix or a regression can only ever happen in one place. It replaces `caret_tail`, which only
-/// ever pinned the caret to the END — the reason `Left`/`Right`/`Home`/`End` did nothing.
+/// The one-row text-input line every overlay draws: a `> ` prompt, the field's text, and a visible
+/// caret — a reversed cell, or a trailing `_` at the end. Windowed by [`Field::caret_view`] so the
+/// caret stays on screen; `cols` is the budget AFTER the two-column prompt.
+/// Shared by all five text overlays, so the scroll-and-caret rule exists in exactly one place.
 pub(crate) fn input_line(field: &Field, cols: usize) -> Line<'static> {
     let view = field.caret_view(cols);
     let base = Style::default().fg(agent_manager::theme::soft());
@@ -307,12 +253,8 @@ pub(crate) fn input_line(field: &Field, cols: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The create-form Goal row's single-line display value. Empty → a hint that
-/// advertises inline typing and the editor; a one-line goal → the text with an
-/// inline cursor (unchanged quick one-liner behavior); a multi-line goal (pasted
-/// or editor-composed) → the first non-empty line, truncated, plus a
-/// `(+N more lines)` count. Never returns an embedded newline, so a long/multi-line
-/// brief can't break the one-line field row.
+/// The create-form Goal row's single-line value: a hint when empty, the text plus an inline cursor
+/// for one line, else the first non-empty line plus `(+N more lines)`. NEVER returns a newline.
 pub(crate) fn goal_field_display(goal: &str) -> String {
     if goal.is_empty() {
         return "(required → type inline, or Ctrl+E to edit in $EDITOR)".to_string();
@@ -330,13 +272,9 @@ pub(crate) fn goal_field_display(goal: &str) -> String {
     format!("{} (+{extra} more lines)", truncate(first, 48))
 }
 
-/// A compact relative age, never wider than 3 columns: `12s`, `5m`, `3h`, `6d`, `9w`,
-/// `2y`. The unit ladder (not a `99d+` clamp) is what keeps it both narrow and exact —
-/// the row has 3 columns to spend and an under-reported age would be a quiet lie about
-/// how stale a session is.
-///
-/// `None` (nothing has ever run) reads `—`. A FUTURE timestamp — clock skew, or a ledger
-/// written by another host — floors at `0s` rather than rendering a negative age.
+/// A compact relative age, never wider than 3 columns: `12s`, `5m`, `3h`, `6d`, `9w`, `2y`. The unit
+/// ladder rather than a `99d+` clamp, so a stale session is never under-reported in 3 columns.
+/// `None` reads `—`; a FUTURE timestamp (clock skew, another host's ledger) floors at `0s`.
 pub(crate) fn age_label(last: Option<Epoch>, now: Epoch) -> String {
     const MIN: i64 = 60;
     const HOUR: i64 = 60 * MIN;
@@ -363,14 +301,9 @@ pub(crate) fn age_label(last: Option<Epoch>, now: Epoch) -> String {
     }
 }
 
-/// The machine's local UTC offset in SECONDS, determined ONCE per process and cached.
+/// The machine's local UTC offset in SECONDS, read ONCE per process and cached.
 ///
-/// Dependency-free on purpose (this crate carries no time/tz crate — see `Cargo.toml`):
-/// `date +%z` is the one thing that already knows the local zone, and shelling out is the
-/// codebase's idiom over taking a dependency. Read once (the `OnceLock`), so it costs one
-/// `date` spawn on the first render that needs it and nothing thereafter; a DST change
-/// mid-session is therefore not tracked, which is acceptable for a glanceable timestamp.
-/// Falls back to UTC (`0`) if `date` is unavailable or its output is unparseable.
+/// Dependency-free (`date +%z`), so a DST change mid-session is NOT tracked. Falls back to UTC.
 fn local_utc_offset_secs() -> i64 {
     static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *OFFSET.get_or_init(|| {
@@ -398,11 +331,8 @@ fn parse_utc_offset(z: &str) -> Option<i64> {
     Some(sign * (hh * 3600 + mm * 60))
 }
 
-/// Format an [`Epoch`] as a FIXED local `HH:MM:SS` wall-clock time. Unlike [`age_label`],
-/// this does not change between renders — it is WHEN the event happened, not how long ago,
-/// so a feed of past decisions reads as a timestamped log rather than a set of counters
-/// ticking upward. Pure split ([`fmt_clock`]) so the formatting is unit-tested without the
-/// machine's zone.
+/// Format an [`Epoch`] as a FIXED local `HH:MM:SS` — WHEN it happened, not how long ago, so a feed
+/// of past decisions reads as a log rather than counters ticking upward.
 pub(crate) fn clock_label(at: Epoch) -> String {
     fmt_clock(at, local_utc_offset_secs())
 }
@@ -420,14 +350,8 @@ pub(crate) fn tier_name(t: Tier) -> &'static str {
     }
 }
 
-/// The plain-language descriptor for each Autonomy level — the create form's one dial,
-/// and the only place with room to say what each level actually DOES.
-///
-/// Standard's old wording ("collaborative (asks about important decisions)") described
-/// only `policy::decide_kind`'s half of the tier and was misleading about the rest: on a
-/// `Mode::AgentLoop` row Standard means pmd does not drive the session at all
-/// (`daemon::pmd_drives_row`), so there is nothing running to ask you anything. Say who
-/// holds the wheel instead — that is the difference the dial actually makes.
+/// The plain-language descriptor for each Autonomy level — say who holds the wheel, since on an
+/// agent-loop row Standard means pmd never drives the session at all.
 pub(crate) fn autonomy_descriptor(t: Tier) -> &'static str {
     match t {
         Tier::Standard => "you drive it (pmd never types into it)",
@@ -435,12 +359,8 @@ pub(crate) fn autonomy_descriptor(t: Tier) -> &'static str {
     }
 }
 
-/// Display width of `s` in terminal COLUMNS, measured the way ratatui draws it.
-///
-/// The dashboard's own chrome (ASCII plus `↑ ↓ ← → · /` and the status glyphs) is one
-/// column per char, but session display names are user text: a CJK or emoji label takes
-/// two cells per glyph, and a char count let it overflow its row. [`keybar_line`] still
-/// keeps one column of slack: erring toward dropping a chip early beats overflowing the bar.
+/// Display width of `s` in terminal COLUMNS, measured the way ratatui draws it — session display
+/// names are user text, and a CJK or emoji label takes two cells per glyph.
 pub(crate) fn text_cols(s: &str) -> usize {
     UnicodeWidthStr::width(s)
 }

@@ -14,12 +14,21 @@ impl App {
     /// from disk (so a concurrent edit isn't clobbered), sets the id, and saves —
     /// pmtui NEVER writes `state.json`.
     pub(crate) fn seed_registry_conversation_id(&mut self, id: &str, cid: &str) -> Result<()> {
-        let mut reg = Registry::load(&self.registry_path).unwrap_or_default();
-        let Some(p) = reg.projects.iter_mut().find(|p| p.id == id) else {
+        // Through `Registry::update`: it holds the write lease, so the re-read this function's doc
+        // promises actually excludes a concurrent writer instead of merely being later than one.
+        // `unwrap_or_default` + `save` was the hand-rolled shape — a lost update, and on a corrupt
+        // registry it blanked every row and then made that permanent.
+        let mut found = false;
+        Registry::update(&self.registry_path, |reg| {
+            if let Some(p) = reg.projects.iter_mut().find(|p| p.id == id) {
+                p.conversation_id = Some(cid.to_string());
+                found = true;
+            }
+        })?;
+        if !found {
             anyhow::bail!("{id} is gone from the list");
-        };
-        p.conversation_id = Some(cid.to_string());
-        reg.save(&self.registry_path)
+        }
+        Ok(())
     }
 
     /// Enter on the selected `Mode::AgentLoop` row: attach-to-WATCH the daemon-owned
@@ -36,6 +45,18 @@ impl App {
             self.status = "Enter attaches a session (nothing is selected)".into();
             return;
         };
+        // A REMOTE ROW GOES OVER SSH, and this must be decided BEFORE the local registry is
+        // read: a remote session is not in it, so every branch below would mistake it for a row
+        // that vanished — and worse, the launch path reads "no local tmux session by that name"
+        // as permission to START one, which would create a local session wearing another
+        // machine's id.
+        if self
+            .selected_view()
+            .is_some_and(super::remote_ops::is_remote)
+        {
+            self.attach_remote();
+            return;
+        }
         let id = v.id.clone();
         let mode = v.mode;
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
@@ -194,21 +215,11 @@ impl App {
                         format!("chatting with {id} — Ctrl+q returns; /exit ends the chat");
                 }
                 EnterAction::WaitingFirstWake => {
-                    // No conversation exists yet — so WHO should create it? That is a
-                    // question about intent, and intent is the TIER. Route on it FIRST,
-                    // before any lease probe (see `first_enter_route` for the deadlock this
-                    // removes).
+                    // No conversation exists yet, so WHO creates it is a question about intent,
+                    // and intent is the TIER — routed on before any lease probe (see
+                    // `first_enter_route` for the deadlock that removes). On AUTOPILOT the ensure
+                    // is a PRECONDITION of the arm: pmd's `ensure_session` does the whole job.
                     if first_enter_route(tier) == FirstEnterRoute::EnsureDaemonThenArm {
-                        // AUTOPILOT: pmd owns this conversation. Ensure a daemon, and arm
-                        // ONLY if one is actually up — the ensure is a PRECONDITION of the
-                        // arm, not a race with it. No lease probe, no `mint_uuid_v4`, no
-                        // `seed_registry_conversation_id`, no launcher: pmd's
-                        // `ensure_session` performs the whole conversation-id + `pmloop-`
-                        // launch + ledger save (ledger writes are the daemon's alone), and
-                        // the idle drain attaches what comes up. No launcher is ADDED here;
-                        // both fresh-`pmchat-` launch sites (this Enter's `CreateAndChat`
-                        // and the arm's old chat fallback) become unreachable from the
-                        // autopilot route.
                         match autopilot_first_enter(&id, &self.ensure_daemon()) {
                             AutopilotFirstEnter::Arm(status) => {
                                 self.pending_first_chat = Some(id.clone());

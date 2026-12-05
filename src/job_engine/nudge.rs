@@ -1,10 +1,7 @@
-//! The heartbeat nudge: WHEN one is due and WHAT it types. The cadence dial lives
-//! here rather than in a module of its own because a cadence in this harness means
-//! exactly one thing — the interval between two of these keystrokes — so its bounds,
-//! its human spelling and the way an agent's own proposal is adopted belong beside
-//! the send. So does `append_context`: `pending_context` is the ONE carrier a nudge
-//! delivers, and the rule that nothing already parked there may be dropped is only
-//! keepable if the appender and the consumer are read together.
+//! The heartbeat nudge: when one is due and what it types. The cadence dial lives here
+//! because a cadence means exactly one thing — the interval between two of these keystrokes.
+//! So does `append_context`: `pending_context` is the ONE carrier a nudge delivers, and the
+//! rule that nothing parked there may be dropped is only keepable if both are read together.
 
 use std::path::Path;
 use std::time::Duration;
@@ -20,19 +17,10 @@ use crate::tmux::Driver;
 
 use super::{JobScheduler, JobTick};
 
-/// Bounds on any cadence the harness will accept, from the agent
-/// ([`crate::job::WakeReport::cadence_s`]) or from a human (pmtui's `c`). Both clamp to
-/// these, so the two routes cannot disagree about what is sane.
-///
-/// The floor is a MINUTE because the nudge is a keystroke into a live agent, and the
-/// harness already spends up to one `BUSY_RECHECK_S` per tick deciding whether the pane is
-/// idle: under a minute the "cadence" stops being a rhythm and becomes a nudge storm
-/// against a session that is trying to work.
-///
-/// The ceiling is a DAY because past that the session is not on a cadence any more, it is
-/// parked — and there is already a precise tool for that (`JobRun::Monitoring{until}` via
-/// `next_check_s`). A dial that can be set to a value indistinguishable from "off", while
-/// the dashboard still reads "autopilot on", would be the same lie as a broken tier.
+/// Bounds on any cadence the harness accepts, from the agent or from a human, so the two
+/// routes cannot disagree about what is sane. The floor is a MINUTE because under that the
+/// nudge is a storm against a session trying to work; the ceiling is a DAY because past that
+/// the session is parked, and `JobRun::Monitoring{until}` is the precise tool for parking.
 pub const CADENCE_MIN_S: u64 = 60;
 pub const CADENCE_MAX_S: u64 = 86_400;
 
@@ -63,19 +51,11 @@ pub fn human_cadence(secs: u64) -> String {
 pub const DEFAULT_CADENCE_S: u64 = 300;
 
 impl JobScheduler {
-    /// Adopt an agent-proposed base cadence onto `next`, clamped, returning a human-facing
-    /// note when the effective value actually CHANGED (and `None` otherwise, so an agent
-    /// that repeats the same proposal every wake does not spam the dashboard line).
-    ///
-    /// Clamping rather than rejecting is deliberate: a proposal outside the bounds is a
-    /// judgement call about pacing, not corrupt input, and the useful response to "wake me
-    /// every 5 seconds" is "no, every minute" rather than silently ignoring the agent and
-    /// leaving it to wonder. The note names the value that was ADOPTED, so a clamped
-    /// proposal reads honestly on the dashboard.
-    ///
-    /// Comparison is against the EFFECTIVE cadence (`unwrap_or(DEFAULT_CADENCE_S)`), not the
-    /// raw `Option`: a ledger with no `cadence_s` is already running at the default, so an
-    /// agent proposing exactly the default has changed nothing and must not claim it did.
+    /// Adopt an agent-proposed base cadence onto `next`, clamped, returning a human-facing note
+    /// only when the EFFECTIVE cadence changed — compared against `unwrap_or(DEFAULT_CADENCE_S)`,
+    /// so an agent proposing exactly the default cannot claim it changed anything. Clamping
+    /// rather than rejecting: a proposal outside the bounds is a judgement call about pacing,
+    /// not corrupt input, and the note names the value ADOPTED so a clamp reads honestly.
     pub(super) fn adopt_cadence(
         next: &mut AgentLoopState,
         proposed: Option<u64>,
@@ -110,29 +90,14 @@ impl JobScheduler {
         ))
     }
 
-    /// Type ONE nudge into the live session and park on the cadence. The wake budget
-    /// runs FIRST (a nudge counts as a wake): at `max_wakes` the loop ESCALATES via
-    /// `park_stuck` instead of nudging forever. (The wall-clock budget is NOT checked
-    /// here — see [`JobScheduler::budget_backstop`], which bounds every driven tick,
-    /// including the ones that never reach a send.)
+    /// Type ONE nudge into the live session and park on the cadence. The wake budget runs
+    /// FIRST (a nudge is a wake); the wall-clock budget is not checked here — see
+    /// [`JobScheduler::budget_backstop`], which bounds every driven tick.
     ///
-    /// The nudge text comes from [`Self::compose_nudge`], which feeds `loop_nudge_prompt` the
-    /// goal on disk plus the agent's own `pending_context`/`last_status`/`last_plan`, the
-    /// WHITELISTED "Since last wake" signal flags ([`Self::since_last_wake`]: the elapsed bucket,
-    /// whether a human answer just arrived, and D's stale-plan streak), and the skill-availability
-    /// trigger ([`Self::worker_skill_available`], which picks the lean skill-available branch over
-    /// the compact path-reference degrade). The firewall is deliberate: ONLY those whitelisted
-    /// signal flags cross the seam — no raw counter, marker watermark, events-feed entry,
-    /// situation text or decision summary enters the bytes. `pending_context` is the ONE carrier
-    /// for anything that must reach the agent (a human answer, an auto-approval note), so the
-    /// payload is always on DISK before this is called and cannot be lost by a failed send. On
-    /// send: consume `pending_context` exactly once, clear open stops, bump `wakes`, park
-    /// `Monitoring{now+cadence}`.
-    ///
-    /// A transient `send_keys` error re-parks a short recheck and consumes NOTHING — and
-    /// because the re-parked `base` still carries `pending_context`, "nothing" now really
-    /// is nothing: the answer is preserved for the retry. The machine-checkable invariant
-    /// is `pending_context` may be cleared ONLY by a tick that actually delivered it.
+    /// The text comes from [`Self::compose_nudge`]. `pending_context` is the ONE carrier for
+    /// anything that must reach the agent, so the payload is always on DISK before this runs.
+    /// The machine-checkable invariant: `pending_context` may be cleared ONLY by a tick that
+    /// actually delivered it, so a transient `send_keys` error consumes genuinely nothing.
     pub(super) fn nudge(
         &mut self,
         driver: &dyn Driver,
@@ -174,20 +139,14 @@ impl JobScheduler {
             return Ok(JobTick::Monitoring { until });
         }
         // The last look before typing reads styles too, so a person's draft in the box is Busy.
+        // It exists because it happens INSIDE `input.lock`: the pane can change while this
+        // sender waits for the lock.
         //
-        // TWO CAPTURES, AND BOTH EARN THEIR KEEP. An audit called this a wasted round-trip — the plain
-        // capture is thrown away whenever the answer is Idle — and reordering it so the styled gate
-        // goes first does save one. It was tried and reverted: the saving is one `capture-pane` per
-        // nudge, and nudges run on a cadence of minutes, while the cost is a transient-error arm no
-        // test can reach (`drive` captured this same pane plainly moments ago, so a fake cannot make
-        // the second call fail without failing the first). The alternative — fingerprinting
-        // `unstyled()` of the styled capture — is worse: `pane_progress_recheck` compares that
-        // fingerprint with later PLAIN captures, and text rebuilt from a styled capture need not match
-        // byte for byte, so a spurious difference reads as progress and resets the stall clock that
-        // escalates a wedged session.
-        //
-        // This whole re-read exists because it happens INSIDE `input.lock`: the pane can change while
-        // this sender waits for the lock, which is the race the recheck above is also for.
+        // TWO CAPTURES, both load-bearing. Reordering so the styled gate goes first saves one
+        // round-trip per nudge (minutes apart) at the cost of a transient-error arm no test can
+        // reach. Fingerprinting `unstyled()` of the styled capture is worse: `pane_progress_recheck`
+        // compares that against later PLAIN captures, and a spurious difference reads as progress
+        // and resets the stall clock that escalates a wedged session.
         match driver.capture_tail(&session, 40) {
             Ok(_)
                 if crate::tmux::styled_activity(driver, &session, 40)
@@ -375,25 +334,17 @@ impl<'a> LoopNudgePromptInput<'a> {
     }
 }
 
-/// The harness-owned NUDGE typed into the persistent session each cadence tick (Milestone E).
+/// The harness-owned NUDGE typed into the persistent session each cadence tick.
 ///
-/// The stable loop protocol — the WakeReport schema and the operating bullets — now lives in the
-/// `agent-manager-worker` skill (`skills/agent-manager-worker/SKILL.md`), NOT here. This function
-/// emits only: the GOAL, an UNCONDITIONAL skill-trigger (so the agent re-invokes the skill after
-/// an in-REPL compaction pmd cannot see), the M86 verbatim echo of the agent's own status/plan,
-/// the NON-NEGOTIABLE FLOOR (comms ownership: the harness is your channel to the human — marker →
-/// dashboard → answer; plus does-not-decide-done — kept on EVERY path so a skill-less worker is
-/// never left without it), the marker
-/// path, and a deterministic "Since last wake" block of FIXED lines toggled by `since`. When
-/// `skill_available` is false (a native install failed) a compact inline fallback keeps the
-/// reporting contract usable. NO tier parameter:
-/// `ConfirmDone` is a kind-forced-`Hard` stop, so [`crate::policy::decide_kind`] handles it the
-/// same on both tiers.
+/// The stable loop protocol — the WakeReport schema and the operating bullets — lives in the
+/// `agent-manager-worker` skill, not here. This emits the GOAL, an UNCONDITIONAL skill trigger
+/// (so the agent re-invokes the skill after an in-REPL compaction pmd cannot see), a verbatim
+/// echo of the agent's own status/plan, the non-negotiable floor on EVERY path, the marker
+/// path, and a "Since last wake" block of FIXED lines toggled by `since`.
 ///
-/// FIREWALL: a pure function of AGENT-authored inputs (`brief` on disk, `extra`/`last_status`/
-/// `last_plan`) plus the WHITELISTED `since` flags and the structural `marker_path`. No raw
-/// counter, ledger prose, `situation` text or decision summary may reach it — pinned by
-/// `the_nudge_is_a_pure_function_of_agent_authored_inputs`.
+/// FIREWALL: pure over AGENT-authored inputs plus the whitelisted `since` flags and the
+/// structural `marker_path`. No raw counter, ledger prose, situation text or decision summary
+/// may reach it — pinned by `the_nudge_is_a_pure_function_of_agent_authored_inputs`.
 // Test-only convenience wrapper for the Claude-default fixtures. Production scheduling and the
 // LLM judge call the engine-aware renderer below so Codex never inherits Claude syntax.
 #[cfg(test)]
@@ -537,11 +488,6 @@ pub fn loop_nudge_prompt_for_engine(input: LoopNudgePromptInput<'_>, engine: Eng
          write the checkpoint plus a monitoring marker, end the turn, and reconcile on the next \
          wake."
             .to_string()
-        // The codex line that used to close this block — "on your FIRST marker also include a
-        // `conversation_id`" — is GONE. It asked the worker to declare its own identity because
-        // nothing else could learn it; codex's turn hook now reports that id as a fact and pmd
-        // ignores a worker-authored one. Keeping the instruction would ask an agent for something
-        // discarded on arrival, which is how a prompt and a policy start disagreeing.
     };
 
     // The deterministic "Since last wake" block: a FIXED line per whitelisted signal, and the
@@ -550,15 +496,10 @@ pub fn loop_nudge_prompt_for_engine(input: LoopNudgePromptInput<'_>, engine: Eng
     // elapsed bucket ("you've been on this a little while — keep making steady progress") added no
     // actionable signal, so it is gone; the block now appears only when there is real news.
     let mut signals: Vec<&str> = Vec::new();
-    // A decision or answer waiting in Pending context (below) is the most action-relevant thing
-    // this wake — surface it whether it came from a HUMAN answer (`answer_arrived`) OR a daemon
-    // auto-approval / supervisor decision. Both land in `extra`/pending_context, but only a human
-    // answer sets `answer_arrived`, so an auto-resolved decision used to render at the very bottom
-    // with NO "handle this first" pointer. Gate on the context being PRESENT, not on
-    // `answer_arrived` (which now only picks the wording) — this also stops the "(below)" pointer
-    // from ever dangling when there is nothing below. Firewall-safe: `extra` is already a
-    // whitelisted nudge input (it renders the Pending section); keying a pointer off its presence
-    // adds no ledger/counter bytes.
+    // Gate on the context being PRESENT, not on `answer_arrived` (which now only picks the
+    // wording): a daemon auto-approval or supervisor decision also lands in `extra`, and used
+    // to render at the very bottom with no "handle this first" pointer. This also stops the
+    // "(below)" pointer dangling when there is nothing below.
     if !extra.trim().is_empty() {
         signals.push(if since.answer_arrived {
             // EXACT string S-E2 asserts.
@@ -605,15 +546,10 @@ pub fn loop_nudge_prompt_for_engine(input: LoopNudgePromptInput<'_>, engine: Eng
     s
 }
 
-/// Append `addition` to any UNDELIVERED `pending_context` instead of replacing it.
-///
-/// The m18 invariant, factored out so every writer of the carrier obeys it: assigning
-/// over `pending_context` DROPS whatever was parked there and not yet delivered. A human
-/// answer can sit undelivered across an escalation (the pane was dead when the harness
-/// tried to type it), and an auto-approval or a supervisor decision can then arrive on top
-/// of it — all of them are things somebody said, so all of them must survive. Growth is
-/// self-limiting: every addition needs a fresh human answer or a fresh marker bump, and
-/// the first delivered nudge consumes the whole payload at once.
+/// Append `addition` to any UNDELIVERED `pending_context` instead of replacing it, factored
+/// out so every writer of the carrier obeys it: assigning over it DROPS whatever was parked
+/// and not yet delivered, and all of it is something somebody said. Growth is self-limiting —
+/// each addition needs a fresh answer or marker bump, and one nudge consumes the whole payload.
 pub(super) fn append_context(existing: Option<String>, addition: String) -> String {
     match existing {
         Some(prev) if !prev.trim().is_empty() => {

@@ -76,21 +76,10 @@ impl App {
         }
     }
 
-    /// Point `t.session` at the pane that currently HOLDS this conversation.
-    ///
-    /// THE BUG THIS CLOSES: *"when i try to send, it displays this 'a chat holds this session —
-    /// type it there' but the chat is idle"*. `s` always aimed at the daemon's `pmloop-` pane, but
-    /// on a Standard row Enter creates the conversation in a `pmchat-` pane, and that pane STAYS
-    /// ALIVE after Ctrl+q — that is the survive/re-attach model, not a leak. `chat_lock::is_active`
-    /// defers on any live chat session ("ALIVE => defer, full stop. No age cap, no reap"), so `s`
-    /// refused forever and pointed the human at a pane nobody was sitting in.
-    ///
-    /// The interlock was right that two writers on one conversation is a hazard; it was aiming at
-    /// the wrong pane. So: the loop pane wins when it is up (pmd owns it), else a live chat pane
-    /// holds the conversation and gets the bytes. Mirrors `preview_log_source`, which already picks
-    /// between these two panes for the preview. A human ATTACHED to whichever pane we land on is
-    /// still refused by `send_decision` — that guard is about not mangling a half-typed draft, and
-    /// it is unchanged.
+    /// Point `t.session` at the pane that currently HOLDS this conversation: the loop pane when it
+    /// is up (pmd owns it), else a live chat pane, which survives Ctrl+q by design. Mirrors
+    /// `preview_log_source`. A human ATTACHED to whichever pane we land on is still refused by
+    /// `send_decision`.
     fn resolve_send_pane(&self, t: &mut SendTarget) {
         if !t.agent_loop {
             return;
@@ -129,18 +118,13 @@ impl App {
         {
             return SendPlan::Refuse("stop open — cancel, then press s to answer it".into());
         }
-        // The attach-intent marker closes the brief mark-before-client window and
-        // self-clears after its grace period. Refuse direct input while that window
-        // is active so a send cannot race an attach.
+        // The attach-intent marker closes the mark-before-client window and self-clears. Only
+        // reachable now when a marker is active but its session is not yet alive, i.e. a REPL is
+        // starting on this conversation, so typing into the loop pane would race a launch.
         //
         // Deliberately NOT the driver lease: pmd acquires `driver.lock` once and holds it
         // for the runner's whole life, so gating on it would make `s` refuse exactly when
         // autopilot is ON. A reviewer will propose it; this is why not.
-        // Only reachable now when a chat MARKER is active but its session is not yet alive —
-        // `resolve_send_pane` has already redirected us into any live chat pane. That leaves exactly
-        // one case: the mark-before-launch window, where a REPL is starting on this conversation.
-        // Typing into the loop pane then would race a launch, so it still refuses — but it says what
-        // is actually true instead of pointing at an idle pane.
         if t.agent_loop && !t.in_chat {
             let paths = ProjectPaths::for_session(&t.root, &t.id);
             if chat_lock::is_active(&paths, SystemClock.now()) {
@@ -182,21 +166,18 @@ impl App {
 
     /// Write the bytes. The ONE place `s` touches a pane.
     ///
-    /// Claims the chat interlock, waits out any nudge already in flight (see
-    /// [`SEND_QUIESCE_MS`]), sends, and releases the interlock on EVERY exit path —
-    /// success, failure, or an empty payload — so a marker can never leak from here.
-    ///
-    /// C1 ("one conversation, one writer") is not in play: `s` launches nothing and
-    /// resumes nothing. It writes bytes to the pty of the single already-running process,
-    /// so there is still exactly one agent, one transcript, one appender, and the human's
-    /// text becomes one ordinary user turn. The sharper form: if `s` violated C1 then so
-    /// would `JobScheduler::nudge`, which is the identical `send_keys` on the identical
-    /// pane, and so would `attach_loop`, where a human types into that pane with no
-    /// marker at all. `s` writes NO ledger and NO `answers.json`.
+    /// Not a C1 ("one conversation, one writer") violation: this launches and resumes nothing, it
+    /// writes to the pty of the one already-running process. `s` writes no ledger and no
+    /// `answers.json`. The `input.lock` and the final pane recheck are `send::write_to_pane`'s.
     pub(crate) fn deliver(&mut self, t: &SendTarget, text: &str) -> Result<()> {
-        // NOT when we are typing into the chat pane itself: that pane's own liveness is already
-        // what makes pmd defer, and claiming/releasing the marker here would CLEAR the real chat's
-        // marker on the way out — turning a send into a way to unpark the poll under a live REPL.
+        // A REMOTE TARGET IS DELIVERED BY ITS OWN HOST, through that host's `pmtui message --to`.
+        // Not typed from here: the pane is on another machine, and the remote command takes that
+        // host's `input.lock` and runs that host's own pane gate — so a message can still never
+        // type over an attached human or interleave with a pmd nudge.
+        if let Some(reply) = self.deliver_remote(t, text)? {
+            self.status = reply;
+            return Ok(());
+        }
         send::write_to_pane(&*self.agent_tmux, t, text)
     }
 

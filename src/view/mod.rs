@@ -41,12 +41,6 @@ impl Posture {
         }
     }
 
-    // There was a `Posture::icon()` here with a SEVENTH glyph vocabulary (`⏸` for
-    // needs-you, `✗` for stuck) and zero call sites anywhere in `src/` or `tests/`.
-    // The glyphs the dashboard actually draws are the four-bucket partition in
-    // `attention::bucket_glyph`, and a second unused table beside the real one is
-    // exactly how two surfaces come to disagree. Deleted rather than kept "for later".
-
     /// Sort key: attention-needing first, in-flight next, terminal last.
     pub fn sort_rank(self) -> u8 {
         match self {
@@ -60,12 +54,37 @@ impl Posture {
     pub fn needs_attention(self) -> bool {
         matches!(self, Posture::NeedsYou | Posture::Stuck)
     }
+
+    /// The exact inverse of [`Posture::label`], for reading a posture back off a remote listing.
+    /// A round-trip test over every variant keeps the two from drifting. `None` for a word this
+    /// build does not know — a NEWER remote pmtui — reported as unknown rather than guessed,
+    /// because guessing `Fresh` for `needs you` would hide the row a human must see.
+    pub fn from_label(label: &str) -> Option<Posture> {
+        match label {
+            "fresh" => Some(Posture::Fresh),
+            "working" => Some(Posture::Working),
+            "monitoring" => Some(Posture::Monitoring),
+            "needs you" => Some(Posture::NeedsYou),
+            "running" => Some(Posture::Running),
+            "stuck" => Some(Posture::Stuck),
+            "done" => Some(Posture::Done),
+            _ => None,
+        }
+    }
 }
 
 /// Everything the TUI shows for one project.
 #[derive(Debug, Clone)]
 pub struct ProjectView {
     pub id: String,
+    /// The REMOTE host this session lives on, as it is shown on screen; `None` means local.
+    ///
+    /// A FIELD ON THE VIEW rather than a lookup beside it, because `refresh` runs
+    /// `sort_by(row_order)` and then `arrange_lineage` — any parallel vec keyed by row index is
+    /// reordered out from under itself, and a row that drew another host's name would be worse
+    /// than no host at all. It is also the one gate every remote refusal reads: a remote row has
+    /// no local `pmd`, no local state directory and no pane this process may type into.
+    pub host: Option<String>,
     /// Optional human-readable label from the registry. Runtime actions still use [`Self::id`].
     pub display_name: Option<String>,
     /// Human-owned task title or fallback intent shown by the Task view.
@@ -112,7 +131,6 @@ pub struct ProjectView {
     /// out. Nothing anywhere said a decision had been waiting three hours, and `!!`
     /// looked identical for one stop and for five.
     pub oldest_stop_since: Option<Epoch>,
-    /// The run mode (from the registry, set by the caller) — always [`Mode::AgentLoop`].
     /// The heartbeat the ledger carries, for the row's state line. `None` means the ledger did not
     /// name one, which the row reads as the harness default exactly as the preview head does —
     /// `job_engine::DEFAULT_CADENCE_S` — and shows only for a row something drives, because a
@@ -130,17 +148,10 @@ pub struct ProjectView {
     /// Whether a human client is attached or in the short attach-intent window.
     /// pmd defers input while this is true and resumes automatically on detach.
     pub human_attached: bool,
-    /// Whether this agent-loop session's agent is actively WORKING right now (`Some(true)`) or
-    /// alive-but-idle at its prompt (`Some(false)`); `None` when it can't be told (⇒ the display
-    /// treats a live row as running). It has two sources, one per tier, both meaning the same thing.
-    /// DRIVEN (Autopilot, `run == Monitoring`): mid-turn vs finished-and-waiting-for-the-next-nudge,
-    /// derived in [`ProjectView::read_agent_loop`] by comparing the live `turn_signal` file size to
-    /// the ledger's `turn_count_at_nudge` baseline (M73); `None` when the turn-end hook isn't wired.
-    /// STANDARD (human-driven): pmd never classifies its pane, so pmtui `refresh` does — it captures
-    /// the live conversation pane and runs `classify_pane` behind the same two-observation
-    /// `idle_fingerprint` stability gate the daemon uses, writing `Some(true)` for a busy/streaming
-    /// pane and `Some(false)` only for a byte-stable idle prompt (M76). `status_category` reads it so
-    /// an agent-loop row shows `●` while working and `○` while genuinely idle at its prompt — both tiers.
+    /// Whether this session's agent is WORKING (`Some(true)`) or idle at its prompt
+    /// (`Some(false)`); `None` when it cannot be told, which the display treats as running.
+    /// Autopilot: the live `turn_signal` size against the ledger's `turn_count_at_nudge`.
+    /// Standard: pmtui `refresh` classifies the pane behind the same two-observation stability gate.
     pub agent_working: Option<bool>,
     /// The most recent autopilot decisions `pmd` recorded on this session's ledger — the
     /// AUTOPILOT feed the preview renders so a driven row shows WHAT the daemon did

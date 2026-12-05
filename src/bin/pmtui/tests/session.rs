@@ -674,7 +674,10 @@ fn production_editor_wrappers_spawn_the_selected_editor() {
 
     let mut send_handoff = RecordingHandoff::default();
     assert_eq!(
-        edit_send_message(&mut send_handoff, "draft", "/bin/true")
+        // `true` RESOLVED ON PATH, not an absolute path: it is `/bin/true` on Linux and
+        // `/usr/bin/true` on darwin, and hard-coding either makes this test platform-specific for
+        // a reason unrelated to what it checks (that the handoff suspends and restores).
+        edit_send_message(&mut send_handoff, "draft", "true")
             .unwrap()
             .as_deref(),
         Some("draft")
@@ -683,7 +686,7 @@ fn production_editor_wrappers_spawn_the_selected_editor() {
 
     let mut directive_handoff = RecordingHandoff::default();
     assert_eq!(
-        edit_directive(&mut directive_handoff, "keep this", "/bin/true")
+        edit_directive(&mut directive_handoff, "keep this", "true")
             .unwrap()
             .as_deref(),
         Some("keep this")
@@ -692,7 +695,7 @@ fn production_editor_wrappers_spawn_the_selected_editor() {
 
     let mut brief_handoff = RecordingHandoff::default();
     assert_eq!(
-        edit_brief(&mut brief_handoff, "ship it", "/bin/true")
+        edit_brief(&mut brief_handoff, "ship it", "true")
             .unwrap()
             .as_deref(),
         Some("ship it")
@@ -808,7 +811,7 @@ fn terminal_request_drain_handles_every_request_type() {
     });
 
     let mut handoff = RecordingHandoff::default();
-    drain_terminal_requests(&mut app, &mut handoff, "/bin/true");
+    drain_terminal_requests(&mut app, &mut handoff, "true");
 
     assert_eq!(
         handoff.events,

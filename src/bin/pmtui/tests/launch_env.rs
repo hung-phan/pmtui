@@ -59,8 +59,14 @@ fn managed_env_names_the_session_its_state_dir_and_this_pmtui() {
 fn a_standard_create_launches_its_terminal_with_the_new_sessions_identity() {
     for engine in [Engine::Claude, Engine::Codex] {
         let dir = tempfile::tempdir().unwrap();
-        let reg_path = dir.path().join("registry.json");
-        let project = dir.path().join("project");
+        // CANONICALIZED ROOT. On darwin `/var` is a symlink to `/private/var`, so the path the
+        // production code canonicalizes differs from the raw tempdir path these assertions are
+        // built from, and the comparison failed for a reason that had nothing to do with the
+        // launch environment. Canonicalizing here makes both sides name the same directory on
+        // every platform.
+        let root = dir.path().canonicalize().unwrap();
+        let reg_path = root.join("registry.json");
+        let project = root.join("project");
         std::fs::create_dir_all(&project).unwrap();
         let mut app = creating_loop_app(&reg_path, &project, engine, Tier::Standard, "goal", 300);
         let pane = FakePane::default();
@@ -122,8 +128,14 @@ fn enter_queues_every_chat_launch_with_the_sessions_identity() {
     // conversation (`CreateChatReq`), Codex opens a fresh chat (`ChatReq`).
     for engine in [Engine::Claude, Engine::Codex] {
         let dir = tempfile::tempdir().unwrap();
-        let reg_path = dir.path().join("registry.json");
-        let project = dir.path().join("project");
+        // CANONICALIZED ROOT. On darwin `/var` is a symlink to `/private/var`, so the path the
+        // production code canonicalizes differs from the raw tempdir path these assertions are
+        // built from, and the comparison failed for a reason that had nothing to do with the
+        // launch environment. Canonicalizing here makes both sides name the same directory on
+        // every platform.
+        let root = dir.path().canonicalize().unwrap();
+        let reg_path = root.join("registry.json");
+        let project = root.join("project");
         std::fs::create_dir_all(&project).unwrap();
         let mut app =
             creating_loop_app(&reg_path, &project, engine, Tier::Standard, "message", 300);

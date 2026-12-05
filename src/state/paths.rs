@@ -175,31 +175,16 @@ impl ProjectPaths {
     pub fn input_lock(&self) -> PathBuf {
         self.daemon_dir().join("input.lock")
     }
-    /// Per-session TURN-COMPLETE signal (`{daemon_dir}/turn-complete`), APPENDED to (one
-    /// byte per completed turn) by the launched engine's turn-end hook — claude's `Stop`
-    /// hook, codex's `notify` on `agent-turn-complete` (both injected in
-    /// `worker::build_loop_command`). The daemon never writes it; it reads the file's SIZE
-    /// as a monotonic count of completed turns and compares it against the count at its last
-    /// nudge to know the agent has gone idle (a definitive signal the pane heuristic cannot
-    /// give mid-stream). ABSENT ⇒ the hook never fired (old build / misconfig / not-yet-run)
-    /// ⇒ the daemon falls back to the `idle_fingerprint` content-stability gate. Per-session
-    /// (under `daemon_dir()`) so folder-sharing sessions never collide.
+    /// Per-session TURN-COMPLETE signal, APPENDED to (one byte per completed turn) by the engine's
+    /// turn-end hook — claude's `Stop`, codex's `notify`, both injected in
+    /// `worker::build_loop_command`. The daemon only reads its SIZE. ABSENT ⇒ the hook never fired
+    /// ⇒ the daemon falls back to the `idle_fingerprint` content-stability gate.
     pub fn turn_signal(&self) -> PathBuf {
         self.daemon_dir().join("turn-complete")
     }
     /// The conversation id codex ASSIGNED this session, written by the same `notify` hook that
-    /// appends [`Self::turn_signal`] — its `agent-turn-complete` payload carries `thread_id`.
-    ///
-    /// Codex has no caller-chosen id, so this is the only portable way to learn one. The
-    /// alternative, in the fork path, reads the live process's open rollout file out of `/proc`:
-    /// Linux-only, and racing codex's own startup. A hook payload is a vendor-stated fact instead.
-    ///
-    /// ENGINE-WRITTEN, like `needs-you.json` — both pmd (into its ledger) and pmtui (into the
-    /// registry it owns) only ever READ it. One bare UUIDv7, replaced atomically, so a reader sees
-    /// either the previous id or the new one and never a half-written name. It appears only after
-    /// the session's FIRST completed turn, which is the price of asking the engine rather than
-    /// guessing from its open files. SIBLING of `turn_signal` in this same directory, which is
-    /// what lets the hook builder derive one path from the other.
+    /// appends [`Self::turn_signal`]. ENGINE-WRITTEN: pmd and pmtui only READ it. One bare UUID,
+    /// replaced atomically, and present only after the session's FIRST completed turn.
     pub fn codex_conversation_id(&self) -> PathBuf {
         self.daemon_dir().join("conversation-id")
     }

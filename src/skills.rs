@@ -11,12 +11,11 @@ use crate::registry::Engine;
 use crate::state::ProjectPaths;
 use crate::tmux::ManagedEnv;
 
-/// The worker loop protocol Milestone E moves OUT of the per-wake nudge and into the canonical
-/// project skill auto-discovered by either engine.
+/// The worker loop protocol, as a canonical project skill both engines auto-discover.
 pub const WORKER_SKILL_MD: &str = include_str!("../skills/agent-manager-worker/SKILL.md");
 
-/// The supervisor-consult reasoning protocol (Milestone E, Task 5). Appended to the consult's
-/// `--system-prompt` because the consult runs `--bare` (no skill auto-discovery).
+/// The supervisor-consult reasoning protocol. Appended to the consult's `--system-prompt`,
+/// because the consult runs `--bare` and so discovers no skills.
 pub const DECIDER_SKILL_MD: &str = include_str!("../skills/agent-manager-decider/SKILL.md");
 
 /// The worker skill name the nudge triggers by.
@@ -26,16 +25,13 @@ pub const WORKER_SKILL_NAME: &str = "agent-manager-worker";
 /// Claude reaches the same directory through [`CLAUDE_WORKER_SKILL_LINK_REL_PATH`].
 pub const WORKER_SKILL_REL_PATH: &str = ".agents/skills/agent-manager-worker/SKILL.md";
 
-/// Codex's canonical repository skill path.
+/// Identical to [`WORKER_SKILL_REL_PATH`]; the two engines share this path.
 pub const CODEX_WORKER_SKILL_REL_PATH: &str = ".agents/skills/agent-manager-worker/SKILL.md";
 
-/// Claude's project skills directory relative to the project root.
 pub const CLAUDE_SKILLS_REL_PATH: &str = ".claude/skills";
 
-/// Claude's project-skill directory alias relative to the project root.
 pub const CLAUDE_WORKER_SKILL_LINK_REL_PATH: &str = ".claude/skills/agent-manager-worker";
 
-/// Relative target from `.claude/skills/` to the canonical skill directory.
 pub const CLAUDE_WORKER_SKILL_LINK_TARGET: &str = "../../.agents/skills/agent-manager-worker";
 
 /// The procedure an agent inside a managed session follows to hand independent work to a new
@@ -49,17 +45,13 @@ pub const SPAWN_SKILL_NAME: &str = "pmtui-spawn";
 /// The canonical spawn SKILL.md path relative to a project root, shared by Claude and Codex.
 pub const SPAWN_SKILL_REL_PATH: &str = ".agents/skills/pmtui-spawn/SKILL.md";
 
-/// Claude's spawn-skill directory alias relative to the project root.
 pub const CLAUDE_SPAWN_SKILL_LINK_REL_PATH: &str = ".claude/skills/pmtui-spawn";
 
-/// Relative target from `.claude/skills/` to the canonical spawn skill directory.
 pub const CLAUDE_SPAWN_SKILL_LINK_TARGET: &str = "../../.agents/skills/pmtui-spawn";
 
-/// The procedure an agent inside a managed session follows to reach ANOTHER session's agent
-/// through `"$PMTUI_BIN" message`. Shipped alongside the spawn skill by whatever launches the
-/// terminal, and for the same reason: a command no agent is told about does not exist. The two
-/// are deliberately separate skills — a spawned child is a job that reports and exits, while a
-/// peer has its own goal and may never answer.
+/// The procedure an agent follows to reach ANOTHER session's agent through
+/// `"$PMTUI_BIN" message`. Shipped alongside the spawn skill, and for the same reason: a command
+/// no agent is told about does not exist.
 pub const MESSAGE_SKILL_MD: &str = include_str!("../skills/pmtui-message/SKILL.md");
 
 /// The message skill's name, and its directory under `.agents/skills/` and `.claude/skills/`.
@@ -68,15 +60,12 @@ pub const MESSAGE_SKILL_NAME: &str = "pmtui-message";
 /// The canonical message SKILL.md path relative to a project root, shared by Claude and Codex.
 pub const MESSAGE_SKILL_REL_PATH: &str = ".agents/skills/pmtui-message/SKILL.md";
 
-/// Claude's message-skill directory alias relative to the project root.
 pub const CLAUDE_MESSAGE_SKILL_LINK_REL_PATH: &str = ".claude/skills/pmtui-message";
 
-/// Relative target from `.claude/skills/` to the canonical message skill directory.
 pub const CLAUDE_MESSAGE_SKILL_LINK_TARGET: &str = "../../.agents/skills/pmtui-message";
 
-/// The standing loop that turns `pmtui spawn` into a queue a session runs over many wakes. The
-/// worker skill owns the heartbeat and the spawn skill owns one dispatch; nothing joined them, so
-/// a session had no account of how to be a coordinator. Ships under the same gate as the others.
+/// The standing loop that turns `pmtui spawn` into a queue a session runs over many wakes: the
+/// worker skill owns the heartbeat, the spawn skill owns one dispatch. Same gate as the others.
 pub const COORDINATOR_SKILL_MD: &str = include_str!("../skills/agent-manager-coordinator/SKILL.md");
 
 /// The coordinator skill's name, and its directory under `.agents/skills/` and `.claude/skills/`.
@@ -102,10 +91,7 @@ fn claude_skill_link_is_current(paths: &ProjectPaths, name: &str) -> bool {
         .is_ok_and(|target| target == claude_skill_link_target(name))
 }
 
-/// Ensure Claude discovers the canonical worker skill without maintaining a second copy.
-///
-/// pmd owns the exact `agent-manager-worker` skill path and replaces any previous file, directory,
-/// or stale link there. Parent Claude configuration and sibling skills are never modified.
+/// [`ensure_claude_skill_link`] for the worker skill.
 pub fn ensure_claude_worker_skill_link(paths: &ProjectPaths) -> io::Result<()> {
     ensure_claude_skill_link(paths, WORKER_SKILL_NAME)
 }
@@ -224,7 +210,6 @@ fn install_skill(
     rel_path: &str,
     body: &str,
 ) -> anyhow::Result<()> {
-    // Creates `.agents/skills/<name>/` as needed; the temp+rename never tears the file.
     crate::state::write_text_atomic(&paths.root.join(rel_path), body)?;
     if engine == Engine::Claude {
         ensure_claude_skill_link(paths, name)?;
@@ -249,8 +234,7 @@ pub fn install_spawn_skill_for_launch(
     }
     let paths = ProjectPaths::new(root);
     install_spawn_skill(&paths, engine)?;
-    // All three run `"$PMTUI_BIN"`, so they ship together under the same gate. A failure in any is
-    // non-fatal to the launch, and `?` here still reports the first one.
+    // All three run `"$PMTUI_BIN"`, so they ship together under the same gate.
     install_message_skill(&paths, engine)?;
     install_coordinator_skill(&paths, engine)
 }

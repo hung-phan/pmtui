@@ -16,32 +16,50 @@ pub(crate) fn render_rename_field(
     current: Option<&str>,
     input: &Field,
 ) {
+    render_one_line_field(
+        f,
+        area,
+        &format!("Rename \u{b7} {}", truncate(id, 24)),
+        "enter save \u{b7} empty restores id \u{b7} esc cancel",
+        &format!("current: {}", current.unwrap_or(id)),
+        "display only; runtime id and terminal stay unchanged",
+        input,
+    )
+}
+
+/// One line of text in an overlay: a title, the key line, a dim context line above the field and
+/// a dim note below it.
+///
+/// Shared because the rename and the add-a-host prompts are the SAME overlay with different
+/// words. Reusing `render_rename_field` itself was tried and looked wrong on screen: the host
+/// prompt read "Rename · a remote host" and "current: ssh target…", which describes neither the
+/// action nor the value.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_one_line_field(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    keys: &str,
+    context: &str,
+    note: &str,
+    input: &Field,
+) {
     let inner = draw_overlay_frame(
         f,
         area,
         64,
         overlay_h(5),
-        &format!("Rename \u{b7} {}", truncate(id, 24)),
+        title,
         agent_manager::theme::accent(),
-        "enter save \u{b7} empty restores id \u{b7} esc cancel",
+        keys,
     );
     let width = usize::from(inner.width);
-    let current = current.unwrap_or(id);
     let body = Text::from(vec![
-        Line::styled(
-            truncate(&format!("current: {current}"), width),
-            attention::text_dim(),
-        ),
+        Line::styled(truncate(context, width), attention::text_dim()),
         Line::raw(""),
         input_line(input, width.saturating_sub(3)),
         Line::raw(""),
-        Line::styled(
-            truncate(
-                "display only; runtime id and terminal stay unchanged",
-                width,
-            ),
-            attention::text_dim(),
-        ),
+        Line::styled(truncate(note, width), attention::text_dim()),
     ]);
     f.render_widget(Paragraph::new(body), inner);
 }

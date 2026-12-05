@@ -1,0 +1,389 @@
+//! The lifecycle actions as functions — one implementation behind the dashboard's keys and
+//! `pmtui session`.
+//!
+//! A remote row's actions write files on the host that owns it, and one pmtui owns a registry, so
+//! that host's own pmtui performs them. Each action therefore needs a form with no `UiMode`, no
+//! `self.status` and no selected row.
+//!
+//! Only the ACTION lives here. The dashboard keeps its guards, confirmations and refresh; the CLI
+//! keeps its parsing and exit codes. `describe` is shared so a status line and a JSON `detail`
+//! cannot drift into two vocabularies.
+
+use std::path::Path;
+
+use agent_manager::registry::{Registry, UpdateError};
+use agent_manager::state::{self, ProjectPaths, Tier};
+
+/// `AlreadyThere` is a SUCCESS: it is the outcome the caller asked for, and failing on it would
+/// make every retry an error.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Done {
+    /// The files changed.
+    Changed,
+    /// The files already said this. Nothing was written.
+    AlreadyThere,
+}
+
+/// Split by whether asking again could help: that split IS the exit-code contract (3 vs 1) and
+/// must not be re-derived from prose.
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    /// Ask again under the same arguments: a write lease was contended and nothing was written.
+    Retryable(String),
+    /// Retrying cannot help: no such row, a job row, a corrupt registry, a missing goal.
+    Terminal(String),
+}
+
+impl Refusal {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Retryable(m) | Self::Terminal(m) => m,
+        }
+    }
+
+    pub(crate) fn is_retryable(&self) -> bool {
+        matches!(self, Self::Retryable(_))
+    }
+}
+
+/// Carried into the right family by the VARIANT, never the text.
+fn refuse(e: UpdateError) -> Refusal {
+    if e.is_retryable() {
+        Refusal::Retryable(e.to_string())
+    } else {
+        Refusal::Terminal(e.to_string())
+    }
+}
+
+/// The row must exist and be a session, never a job.
+///
+/// A job reports a result and exits, so it will never accept a lifecycle change — a retryable
+/// answer would invite a caller to poll forever.
+fn require_session(reg: &Registry, id: &str) -> Result<(), Refusal> {
+    match reg.projects.iter().find(|p| p.id == id) {
+        None => Err(Refusal::Terminal(format!("{id} is gone from the list"))),
+        Some(p) if p.is_job() => Err(Refusal::Terminal(format!(
+            "{id} is a child job, not a session — ask about it with `pmtui spawn --status`"
+        ))),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Never `unwrap_or_default`: a corrupt registry would read as empty and the next write would
+/// make that permanent, losing every row rather than the one being acted on.
+fn read(path: &Path) -> Result<Registry, Refusal> {
+    Registry::load(path).map_err(|e| Refusal::Terminal(format!("could not read the list: {e:#}")))
+}
+
+/// `enabled` — the switch that stops pmd. Only the REGISTRY half of `p`: the dial-off and the
+/// pane kill stay with the caller that has a `Driver`.
+pub(crate) fn set_enabled(path: &Path, id: &str, enabled: bool) -> Result<Done, Refusal> {
+    let reg = read(path)?;
+    require_session(&reg, id)?;
+    if reg
+        .projects
+        .iter()
+        .find(|p| p.id == id)
+        .is_some_and(|p| p.enabled == enabled)
+    {
+        return Ok(Done::AlreadyThere);
+    }
+    Registry::try_update(path, |reg| {
+        if let Some(p) = reg.projects.iter_mut().find(|p| p.id == id) {
+            p.enabled = enabled;
+        }
+    })
+    .map_err(refuse)?;
+    Ok(Done::Changed)
+}
+
+/// Through the registry's own normaliser, so the CLI cannot store a name the dashboard rejects.
+/// An empty name CLEARS the label, and the row falls back to its id.
+pub(crate) fn rename(path: &Path, id: &str, name: &str) -> Result<Done, Refusal> {
+    let reg = read(path)?;
+    require_session(&reg, id)?;
+    let normalized = agent_manager::registry::normalize_display_name(name)
+        .map_err(|e| Refusal::Terminal(format!("{name:?} is not a usable name: {e}")))?;
+    if reg
+        .projects
+        .iter()
+        .find(|p| p.id == id)
+        .is_some_and(|p| p.display_name == normalized)
+    {
+        return Ok(Done::AlreadyThere);
+    }
+    Registry::try_update(path, |reg| {
+        if let Some(p) = reg.projects.iter_mut().find(|p| p.id == id) {
+            p.display_name = normalized.clone();
+        }
+    })
+    .map_err(refuse)?;
+    Ok(Done::Changed)
+}
+
+/// The autonomy dial, in the per-session `config.json` the daemon reads — not the registry,
+/// which would give the daemon a second answer. The goal check belongs to the callers.
+pub(crate) fn set_tier(root: &Path, id: &str, tier: Tier) -> Result<Done, Refusal> {
+    let paths = ProjectPaths::for_session(root, id);
+    let config = paths.config();
+    // `read_config` is the reader the daemon and the dashboard both use, so a config written by
+    // another tool is tolerated here exactly as it is there. `Config` has no `Default` on purpose:
+    // every field is serde-defaulted, and the tier's default direction is a safety property.
+    // A MISSING config.json is a session that has never had its dial touched, not an error — and
+    // a fresh remote row is exactly that. Every `Config` field is `#[serde(default)]`, so `{}` IS
+    // the all-defaults config; that is the honest "nothing written yet" value and it is why this
+    // does not need a `Default` impl. A PRESENT-but-corrupt file still refuses, because
+    // overwriting it would silently reset the human's dial.
+    let mut cfg = if config.exists() {
+        state::read_json::<agent_manager::state::Config>(&config)
+            .map_err(|e| Refusal::Terminal(format!("could not read {}: {e:#}", config.display())))?
+    } else {
+        serde_json::from_str::<agent_manager::state::Config>("{}")
+            .map_err(|e| Refusal::Terminal(format!("default config: {e}")))?
+    };
+    if cfg.autonomy == tier {
+        return Ok(Done::AlreadyThere);
+    }
+    cfg.autonomy = tier;
+    state::write_json_atomic(&config, &cfg)
+        .map_err(|e| Refusal::Terminal(format!("could not write {}: {e:#}", config.display())))?;
+    Ok(Done::Changed)
+}
+
+/// Delegates to `edit::apply_cadence_edit`, which owns the clamp. A second clamp here is how a
+/// human and an agent come to disagree about a legal cadence.
+pub(crate) fn set_cadence(
+    root: &Path,
+    reg_path: &Path,
+    id: &str,
+    seconds: u64,
+) -> Result<Done, Refusal> {
+    let paths = ProjectPaths::for_session(root, id);
+    match crate::edit::apply_cadence_edit(&paths, reg_path, id, seconds) {
+        Ok(crate::edit::CadenceEdit::Unchanged(_)) => Ok(Done::AlreadyThere),
+        Ok(_) => Ok(Done::Changed),
+        Err(e) => Err(Refusal::Terminal(format!(
+            "could not set the cadence: {e:#}"
+        ))),
+    }
+}
+
+/// ONE vocabulary for both surfaces: the status line and the JSON `detail`.
+pub(crate) fn describe(id: &str, what: &str, done: &Done) -> String {
+    match done {
+        Done::Changed => format!("{id}: {what}"),
+        Done::AlreadyThere => format!("{id} was already {what}"),
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/session_ops.rs"]
+mod tests;
+
+/// What a removal did, and what it declined to do.
+#[derive(Debug, Default)]
+pub(crate) struct Removed {
+    /// A worktree that would not prune, a receipt that would not write. None stop the removal.
+    pub(crate) warnings: Vec<String>,
+    /// The session's own state subtree was kept because its worktree held uncommitted work.
+    pub(crate) state_kept: bool,
+}
+
+/// Close a session for good: end its terminal, answer its parent, drop its row, delete its state.
+///
+/// Shared by `d` and `pmtui session --remove`; the caller keeps the confirmation and the status.
+///
+/// THE ORDER IS LOAD-BEARING: the terminal dies first, the parent's receipt is written while the
+/// row still exists to describe it, and the row is dropped LAST under the write lease so a row
+/// another writer added meanwhile survives.
+///
+/// A worktree that refuses to prune KEEPS the session's state: that work exists nowhere else.
+pub(crate) fn remove(
+    reg_path: &Path,
+    id: &str,
+    session: &str,
+    driver: &dyn agent_manager::tmux::Driver,
+) -> Result<Removed, Refusal> {
+    // THE TERMINAL DIES FIRST, AND UNCONDITIONALLY — before the row is even looked up. A row that
+    // has already left the registry can still have a LIVE pane (removed out of band, or a
+    // registry rewritten under it), and `d` is the only thing that would ever reap it. Looking the
+    // row up first and returning early left that terminal running, which a test caught.
+    //
+    // The caller's name is used rather than one derived from the row, because when the row is
+    // gone there is nothing to derive from. For a row that exists the two agree: both are
+    // `session_name(id, root)`.
+    let _ = driver.terminate(session);
+
+    let reg = read(reg_path)?;
+    let Some(row) = reg.projects.iter().find(|p| p.id == id).cloned() else {
+        return Err(Refusal::Terminal(format!("{id} is gone from the list")));
+    };
+    let mut out = Removed::default();
+
+    // THE PARENT IS ANSWERED BEFORE THE ROW GOES, whichever form the child was. Otherwise an
+    // agent polls `ready` for a child that no longer exists.
+    if let Err(e) = write_cancel_receipt(
+        &reg,
+        &row,
+        &format!("{} was stopped and removed by a human", row.id),
+    ) {
+        out.warnings.push(e);
+    }
+
+    // The resume marker must go, or a NEW session created later at the same path would find it
+    // and resume this deleted conversation instead of starting fresh.
+    let _ = std::fs::remove_file(ProjectPaths::new(&row.root).session());
+    if row.mode == agent_manager::registry::Mode::AgentLoop {
+        agent_manager::chat_lock::clear(&ProjectPaths::for_session(&row.root, id));
+    }
+
+    // THE WORKTREE GOES THROUGH GIT, and only when it holds nothing but commits: `git worktree
+    // remove` is what makes the repository forget it. A dirty one REFUSES, and then the state
+    // purge is skipped too. The branch stays either way — a commit's last home is not ours to drop.
+    if let Some(worktree) = crate::app::job_worktree(&row)
+        && let Err(error) = agent_manager::worktree::prune(&row.root, &worktree)
+    {
+        out.state_kept = true;
+        out.warnings.push(format!(
+            "{id}'s worktree is kept on {} ({error:#})",
+            worktree.branch
+        ));
+    }
+    if !out.state_kept
+        && let Err(error) =
+            agent_manager::state::purge_session_state(&ProjectPaths::for_session(&row.root, id))
+    {
+        out.warnings
+            .push(format!("could not clear {id}'s state ({error:#})"));
+    }
+    if !out.state_kept {
+        tidy_empty_state_dirs(&row.root);
+    }
+
+    // LAST, and locked: `retain` inside the closure, so the drop is decided against the registry
+    // as it is NOW rather than against the snapshot read above.
+    Registry::try_update(reg_path, |reg| reg.projects.retain(|p| p.id != id)).map_err(refuse)?;
+    Ok(out)
+}
+
+/// A spawned child's `cancelled` receipt, for a job or a session alike. `Ok(())` when there was
+/// nothing to write.
+pub(crate) fn write_cancel_receipt(
+    reg: &Registry,
+    row: &agent_manager::registry::ProjectEntry,
+    reason: &str,
+) -> Result<(), String> {
+    use agent_manager::spawn::{self, ReceiptState, SpawnReceipt};
+    let Some(launch) = row.launch.as_ref() else {
+        return Ok(());
+    };
+    let Some(parent) = row.spawned_by.as_deref() else {
+        return Ok(());
+    };
+    let Some(entry) = reg.projects.iter().find(|p| p.id == parent) else {
+        return Ok(());
+    };
+    let dir = parent_requests_dir(reg, row).ok_or_else(String::new)?;
+    let _ = entry;
+    // A job's RECORDED outcome is never overwritten: it is the durable answer the parent already
+    // has. Only a session's `ready`, which is not terminal, is replaced.
+    if spawn::read_receipt(&dir, &launch.request_id)
+        .ok()
+        .flatten()
+        .is_some_and(|found| found.state.is_job_terminal())
+    {
+        return Ok(());
+    }
+    let receipt = SpawnReceipt {
+        schema_version: spawn::RECEIPT_SCHEMA_VERSION,
+        request_id: launch.request_id.clone(),
+        state: ReceiptState::Cancelled,
+        claimed_by: Some(format!("pid:{}", std::process::id())),
+        session: Some(crate::app::spawning::receipt_session(row)),
+        launch_state: Some(launch.state),
+        error: Some(agent_manager::spawn::SpawnError {
+            code: agent_manager::spawn::ErrorCode::JobFailed,
+            message: reason.to_string(),
+        }),
+        next_action: None,
+        kind: launch.kind,
+        args_hash: Some(launch.args_hash.clone()),
+        result: None,
+        work: None,
+        updated_at: agent_manager::clock::Clock::now(&agent_manager::clock::SystemClock),
+    };
+    spawn::write_receipt(&dir, &receipt)
+        .map_err(|e| format!("could not record {}'s cancellation ({e:#})", row.id))
+}
+
+/// `remove_dir`, never `remove_dir_all`: a non-empty directory REFUSES, which is how a sibling
+/// session and the project ledger keep the folder alive without this knowing what they are.
+fn tidy_empty_state_dirs(root: &Path) {
+    let state = root.join(agent_manager::state::STATE_DIR);
+    let _ = std::fs::remove_dir(state.join("sessions"));
+    let _ = std::fs::remove_dir(state);
+}
+
+/// Type one message into the session's pane, through the same gate as the dashboard's `s`.
+///
+/// NOT `pmtui message`: that is the agent-to-agent path and demands `PMTUI_SESSION`, wrapping the
+/// text in a sender envelope and charging a hop. A human's `s` has no sender to name.
+///
+/// The gate is unchanged — `send_decision` over a real probe, then `write_to_pane` holding
+/// `input.lock`. The checks simply run where the pane is.
+pub(crate) fn send_message(
+    reg_path: &Path,
+    id: &str,
+    text: &str,
+    driver: &dyn agent_manager::tmux::Driver,
+) -> Result<Done, Refusal> {
+    let reg = read(reg_path)?;
+    require_session(&reg, id)?;
+    let row = reg
+        .projects
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| Refusal::Terminal(format!("{id} is gone from the list")))?;
+
+    let target = crate::send::SendTarget {
+        id: row.id.clone(),
+        root: row.root.clone(),
+        session: agent_manager::tmux::session_name(&row.id, &row.root),
+        agent_loop: row.mode == agent_manager::registry::Mode::AgentLoop,
+        driven: agent_manager::daemon::pmd_drives_row(row.mode, None),
+        in_chat: false,
+        engine: row.engine,
+    };
+    // THE PANE DECIDES. A refusal here is RETRYABLE — a human may detach, a dialog may be
+    // answered, a draft may be cleared — except a failed submit proof, where the bytes are in the
+    // box and only a person can clear them.
+    let receipt = match crate::send::send_decision(&target, &crate::send::probe(driver, &target)) {
+        crate::send::SendPlan::Refuse(why) => return Err(Refusal::Retryable(why)),
+        crate::send::SendPlan::Send(receipt) => receipt,
+    };
+    crate::send::write_to_pane(driver, &target, text).map_err(|e| {
+        let text = format!("{e:#}");
+        if text.contains(agent_manager::tmux::SUBMIT_UNPROVEN) {
+            Refusal::Terminal(text)
+        } else {
+            Refusal::Retryable(text)
+        }
+    })?;
+    // The gate's own receipt is the words the dashboard shows; the CLI reports through `describe`
+    // instead, so both surfaces still get one vocabulary.
+    let _ = receipt;
+    Ok(Done::Changed)
+}
+
+/// The row's PARENT's `spawn-requests/`, derived from the registry alone so the dashboard and
+/// this core resolve it identically.
+pub(crate) fn parent_requests_dir(
+    reg: &Registry,
+    row: &agent_manager::registry::ProjectEntry,
+) -> Option<std::path::PathBuf> {
+    let parent = row.spawned_by.as_deref()?;
+    let entry = reg.projects.iter().find(|p| p.id == parent)?;
+    Some(agent_manager::spawn::requests_dir(
+        &crate::seed::entry_state_paths(entry).state_dir(),
+    ))
+}

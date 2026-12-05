@@ -1,16 +1,11 @@
-//! tmux Driver: how the daemon spawns a coordinator step in its own detached
-//! tmux session, checks liveness, captures a diagnostic tail, and reaps it.
-//! The real impl shells out to `tmux`; `fake::FakeDriver` backs unit tests (not a doc
-//! link: `fake` is `#[cfg(test)]`, so it does not exist in a `cargo doc` build).
+//! tmux Driver: how the daemon spawns a coordinator step in its own detached tmux session, checks
+//! liveness, captures a diagnostic tail, and reaps it. `real` shells out to `tmux`; `fake` is the
+//! in-memory double the unit tests drive (not a doc link: it is `#[cfg(test)]`).
 //!
-//! One seam per file: `driver` is the trait and the types that cross it, `real`
-//! shells out to the `tmux` binary, `fake` is the in-memory double the unit tests
-//! drive, `launch` is the typed vocabulary of an interactive launch (its managed
-//! env, outcome and error), `activity` and `dialog` are the pure pane-text heuristics, `send_gate`
-//! is what pmtui's `s` key reads beyond them (a draft in the box, a blocking banner), `send_text`
-//! sanitizes a nudge before it is typed, and `session_names` derives the
-//! per-family session names. Every item is re-exported here, so every
-//! `tmux::<Item>` path outside this module keeps resolving.
+//! One seam per file: `driver` is the trait, `launch` the typed vocabulary of an interactive
+//! launch, `activity` and `dialog` the pure pane-text heuristics, `send_gate` what pmtui's `s`
+//! reads beyond them, `send_text` the nudge sanitizer, `session_names` the per-family names. Every
+//! item is re-exported here, so every `tmux::<Item>` path outside this module keeps resolving.
 
 mod activity;
 mod codex;
@@ -18,6 +13,7 @@ mod dialog;
 mod dialog_keys;
 mod driver;
 mod launch;
+mod orphan_client;
 mod real;
 mod send_gate;
 mod send_text;
@@ -46,7 +42,9 @@ pub use launch::{
 };
 pub use real::{LAUNCH_COMMAND_MAX_BYTES, SUBMIT_UNPROVEN, TmuxDriver, launch_command};
 // POSIX shell escaping, shared with `worker::launch`'s turn-hook builder so a project
-// root with a shell metacharacter can't malform the hook command.
+// root with a shell metacharacter can't malform the hook command — and with
+// `crate::remote`, where it is what keeps an ssh command's words from re-splitting on the
+// far side. ONE quoter: two would eventually disagree about a quote.
 pub(crate) use real::shq;
 pub use send_gate::{
     classify_pane_styled, claude_draft_in_box, codex_draft_in_box, feedback_survey,

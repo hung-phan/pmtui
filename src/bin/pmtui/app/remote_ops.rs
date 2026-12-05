@@ -1,0 +1,291 @@
+//! What the dashboard does to a session on ANOTHER host, and what it still refuses.
+//!
+//! THE GATE IS ON THE ACTION, NOT THE KEY: every verb is reachable by keybinding, pointer and
+//! keybar chip, and all three must land in the same handler. Guarding keys alone would leave
+//! `Enter` able to LAUNCH A LOCAL SESSION under the remote row's id, since the launch path reads
+//! a missing local tmux session as "start it".
+//!
+//! Most verbs are DELEGATED to the owning host's `pmtui session`. `restart`, `fork` and `v`
+//! still refuse: the first two need a `Driver`/`Pmd` or the spawn broker there, and `v` reads a
+//! local ledger that is empty for a remote row — an authoritative-looking empty list.
+
+use agent_manager::view::ProjectView;
+
+use crate::*;
+
+impl App {
+    /// Refuse an action that belongs to the owning host. `true` when it refused.
+    ///
+    /// Call BEFORE the action reads the local registry: a remote row is not in it, so the next
+    /// error would be the misleading "<id> is gone from the list". Nothing selected is not
+    /// refused here — each verb has its own, better, nothing-selected message.
+    pub(crate) fn refuse_if_remote(&mut self, what: &str) -> bool {
+        let Some(message) = self.selected_view().and_then(|v| refusal(v, what)) else {
+            return false;
+        };
+        self.status = message;
+        true
+    }
+}
+
+/// Why this action cannot run here, or `None` for a local row.
+pub(crate) fn refusal(view: &ProjectView, what: &str) -> Option<String> {
+    let host = view.host.as_deref()?;
+    Some(format!(
+        "{what} belongs to {host} — press Enter to open {} there, \
+         or run pmtui on {host}",
+        view.label()
+    ))
+}
+
+/// Whether this row lives on another machine.
+pub(crate) fn is_remote(view: &ProjectView) -> bool {
+    view.host.is_some()
+}
+
+/// Drained by the run loop with the real terminal.
+pub(crate) struct RemoteAttach {
+    /// What to call the session in the status line afterwards.
+    pub(crate) label: String,
+    /// The ssh command, already built and quoted by `remote::host`.
+    pub(crate) argv: Vec<String>,
+}
+
+impl App {
+    /// `Enter` on a remote row: queue a real ssh attach.
+    ///
+    /// The tmux name is COMPUTED (`session_name` is pure and the listing carries both inputs), so
+    /// nothing new is needed on the far side.
+    pub(crate) fn attach_remote(&mut self) {
+        let Some(view) = self.selected_view() else {
+            return;
+        };
+        let (Some(host_label), id, label) =
+            (view.host.clone(), view.id.clone(), view.label().to_string())
+        else {
+            return;
+        };
+        // The root is needed for the name hash and only the listing has it; the row carries just
+        // the basename, so it comes from the snapshot rather than being reconstructed.
+        let Some((host, root)) = self.remote_session_root(&host_label, &id) else {
+            self.status = format!("{label}: {host_label} has not answered yet");
+            return;
+        };
+        let session = agent_manager::tmux::session_name(&id, std::path::Path::new(&root));
+        self.pending_remote_attach = Some(RemoteAttach {
+            label,
+            argv: host.attach_argv(&session),
+        });
+    }
+
+    /// The configured host and the session's remote project root, from the last poll.
+    fn remote_session_root(
+        &self,
+        host_label: &str,
+        id: &str,
+    ) -> Option<(agent_manager::remote::RemoteHost, String)> {
+        let host = self
+            .remote
+            .hosts()
+            .iter()
+            .find(|h| h.display() == host_label)?
+            .clone();
+        let root = self
+            .remote
+            .snapshot(&host.ssh)
+            .sessions
+            .into_iter()
+            .find(|s| s.id == id)?
+            .root;
+        Some((host, root))
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/remote_ops.rs"]
+mod tests;
+
+/// Every configured host's pmtui, brought to the latest release.
+pub(crate) struct RemoteUpdate {
+    /// Each host's display label paired with the ssh command that updates it.
+    pub(crate) runs: Vec<(String, Vec<String>)>,
+}
+
+impl App {
+    /// Queue one installer run per host. Queued because the installer needs the real tty, which
+    /// only the run loop hands over. Sequential: interleaved output from four machines is
+    /// unreadable, and these are other people's boxes.
+    pub(crate) fn request_remote_updates(&mut self) {
+        if self.remote.is_empty() {
+            self.status = "no remote hosts configured — add one to pmtui.json".into();
+            return;
+        }
+        let url = crate::app::updates::repair_source(self);
+        let runs = self
+            .remote
+            .hosts()
+            .iter()
+            .map(|h| (h.display().to_string(), h.update_argv(&url)))
+            .collect();
+        self.pending_remote_update = Some(RemoteUpdate { runs });
+    }
+}
+
+impl App {
+    /// Delegate one lifecycle verb to the host that owns the row. `true` when it was remote.
+    ///
+    /// Run INLINE: one round trip is ~300ms and this answers a keypress, so pausing briefly is
+    /// honest feedback. The poll is threaded because it runs unbidden; this does not.
+    pub(crate) fn delegate_if_remote(&mut self, verb: &[&str]) -> bool {
+        let Some(view) = self.selected_view() else {
+            return false;
+        };
+        let Some(host_label) = view.host.clone() else {
+            return false;
+        };
+        let (id, label) = (view.id.clone(), view.label().to_string());
+
+        let Some(host) = self
+            .remote
+            .hosts()
+            .iter()
+            .find(|h| h.display() == host_label)
+            .cloned()
+        else {
+            self.status = format!("{label}: {host_label} is no longer configured");
+            return true;
+        };
+        // The far host's own registry path: without it, a host on a non-default registry would
+        // have the verb applied to the wrong fleet.
+        let snapshot = self.remote.snapshot(&host.ssh);
+        let Some(registry) = snapshot.registry else {
+            self.status = format!("{label}: {host_label} has not answered yet");
+            return true;
+        };
+
+        let argv = host.session_argv(&id, &registry, verb);
+        let run = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output();
+        self.status = match run {
+            Err(e) => format!("{label}: could not reach {host_label} ({e})"),
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                match parse_remote_result(&stdout) {
+                    Some(detail) => detail,
+                    // No `command: "session"` ⇒ that pmtui predates this surface. Told apart by
+                    // the CONTRACT, never the wording: a new build's usage error also exits 2.
+                    None => format!(
+                        "{label}: {host_label} needs a pmtui update \
+                         (Settings → Host updates), or could not be reached"
+                    ),
+                }
+            }
+        };
+        // The row is LEFT ALONE until the next poll. Dropping the reading to force a re-read was
+        // reverted: it made every row from that host vanish for seconds, which reads as a session
+        // that ended.
+        true
+    }
+}
+
+/// The `detail` line from a `pmtui session --json` document. `None` when the output is not one,
+/// which is how an older remote is recognised.
+pub(crate) fn parse_remote_result(stdout: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        command: String,
+        detail: String,
+    }
+    let doc: Doc = serde_json::from_str(stdout.trim()).ok()?;
+    (doc.command == "session").then_some(doc.detail)
+}
+
+impl App {
+    /// `Settings → Remote hosts` → Enter: open a one-line field for an ssh target.
+    pub(crate) fn begin_add_host(&mut self) {
+        self.mode = UiMode::AddingHost {
+            input: crate::input::Field::new(),
+        };
+    }
+
+    /// Save the typed target and start polling it immediately, via `RemoteFleet::add`.
+    pub(crate) fn submit_add_host(&mut self) {
+        let UiMode::AddingHost { input } = &self.mode else {
+            return;
+        };
+        let target = input.as_str().trim().to_string();
+        self.mode = UiMode::Normal;
+        if target.is_empty() {
+            self.status = "nothing added (an empty target)".into();
+            return;
+        }
+        if self.remote.hosts().iter().any(|h| h.ssh == target) {
+            self.status = format!("{target} is already a host");
+            return;
+        }
+        let host = agent_manager::remote::RemoteHost::new(&target);
+        // Persist first: the save is the part that can fail, and a host that polls but was not
+        // saved would vanish on restart with no explanation.
+        self.settings.hosts.push(host.clone());
+        if let Err(e) = crate::settings::save(&self.settings_path, &self.settings) {
+            self.settings.hosts.pop();
+            self.status = format!("could not save {target}: {e:#}");
+            return;
+        }
+        self.remote.add(host);
+        self.status = format!("added {target} — its sessions appear within a few seconds");
+    }
+}
+
+impl App {
+    /// Hand a message to the host that owns the pane. `Ok(None)` for a local target, which the
+    /// caller then writes itself.
+    ///
+    /// The far pane's gate is the authority, and its exit code is carried through so a refusal
+    /// never reads as a success.
+    pub(crate) fn deliver_remote(
+        &mut self,
+        t: &crate::send::SendTarget,
+        text: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(view) = self.projects.iter().find(|v| v.id == t.id) else {
+            return Ok(None);
+        };
+        let Some(host_label) = view.host.clone() else {
+            return Ok(None);
+        };
+        let Some(host) = self
+            .remote
+            .hosts()
+            .iter()
+            .find(|h| h.display() == host_label)
+            .cloned()
+        else {
+            anyhow::bail!("{host_label} is no longer configured");
+        };
+        let Some(registry) = self.remote.snapshot(&host.ssh).registry else {
+            anyhow::bail!("{host_label} has not answered yet");
+        };
+        let argv = host.session_argv(&t.id, &registry, &["--message", text]);
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output()
+            .map_err(|e| anyhow::anyhow!("could not reach {host_label}: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // Exit code first: saying "sent" for a refused send is the one outcome that must never
+        // happen here.
+        match (out.status.code(), parse_remote_result(&stdout)) {
+            (Some(0), detail) => {
+                Ok(Some(detail.unwrap_or_else(|| {
+                    format!("delivered to {} on {host_label}", t.id)
+                })))
+            }
+            (_, Some(detail)) => anyhow::bail!("{host_label}: {detail}"),
+            (_, None) => anyhow::bail!(
+                "{host_label} needs a pmtui update (Settings \u{2192} Host updates), \
+                 or could not be reached"
+            ),
+        }
+    }
+}

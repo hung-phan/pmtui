@@ -24,6 +24,7 @@ pub mod ops;
 pub mod pmstate;
 pub mod policy;
 pub mod registry;
+pub mod remote;
 pub mod selfexec;
 pub mod skills;
 pub mod spawn;

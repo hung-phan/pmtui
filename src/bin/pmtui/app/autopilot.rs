@@ -7,21 +7,25 @@
 use crate::*;
 
 impl App {
-    /// `m`: flip the selected session's autonomy. `Tier` has exactly two values, so
-    /// this single key IS the autopilot switch, and since m15 it is the ONLY on/off
-    /// switch a human needs: Autopilot = the harness drives this session (pmd nudges it
-    /// on its cadence), Standard = YOU drive it (pmd will not type into it at all — see
-    /// `agent_manager::daemon::pmd_drives_row`). Landing on Autopilot also ensures a
-    /// daemon exists to act on it.
+    /// `m`: flip the selected session's autonomy — Autopilot = pmd drives this session, Standard =
+    /// the human does (`agent_manager::daemon::pmd_drives_row`). Landing on Autopilot also ensures
+    /// a daemon.
     ///
-    /// `p` (pause) is the other half of this pair, and it is why the Autopilot arm below also
-    /// RE-ENABLES a paused row. `p` clears `registry.enabled` and turns the dial off, and the sweep
-    /// returns on a disabled row before it ever reads the tier — so writing Autopilot alone would
-    /// report "→ Autopilot" over a session pmd still skips entirely. That is the exact class of
-    /// defect this key already shipped once (the pre-m15 chip that said "Autopilot off" and stopped
-    /// nothing), and the user's spec closes it from the other side: *"only when i press m again,
-    /// then it start again"* — `m` has to be sufficient by itself.
+    /// The Autopilot arm RE-ENABLES a paused row too: pmd's sweep returns on a disabled row before
+    /// it reads the tier, so writing the tier alone would report "→ Autopilot" over a skipped row.
     pub(crate) fn cycle_tier(&mut self) {
+        // The dial lives in the far host's own `config.json`, so the far host writes it. Standard
+        // and Autopilot are both reachable: the verb is derived from what the row says NOW.
+        if let Some(v) = self.selected_view().filter(|v| v.host.is_some()) {
+            let want = agent_manager::view::next_tier(v.tier.unwrap_or(Tier::Standard));
+            let word = match want {
+                Tier::Autopilot => "autopilot",
+                Tier::Standard => "standard",
+            };
+            if self.delegate_if_remote(&["--tier", word]) {
+                return;
+            }
+        }
         let Some(id) = self.selected_view().map(|v| v.id.clone()) else {
             self.status = "m switches a session's mode (nothing is selected)".into();
             return;
@@ -93,15 +97,10 @@ impl App {
                 c.autonomy = next;
                 match state::write_json_atomic(&cfg_path, &c) {
                     Ok(()) => {
-                        // `Tier` IS the 2-value autopilot switch, so landing on
-                        // Autopilot means "autopilot ON" and we make sure a daemon
-                        // exists to drive it.
-                        //
-                        // This only helps from the OFF side. `next_tier` is a pure
-                        // flip, so a session ALREADY on Autopilot lands on Standard
-                        // here — no single `m` press can revive a dead pmd under a
-                        // session that is on Autopilot right now. Recovering THAT is
-                        // startup's job; see `ensure_daemon_for_enabled_autopilot`.
+                        // Landing on Autopilot means "pmd drives it", so make sure a daemon
+                        // exists. `next_tier` is a pure flip, so this only fires from the OFF
+                        // side; recovering a dead pmd under an already-Autopilot row is
+                        // `ensure_daemon_for_enabled_autopilot`'s job at startup.
                         self.status = match (c.autonomy, pmd_drives(mode)) {
                             // The daemon fragment stays close to the front on purpose:
                             // `keybar_line` truncates the TAIL, and "is anything actually
@@ -421,21 +420,6 @@ impl App {
         self.status = "model selection cancelled".into();
     }
 
-    /// `m` on its way INTO Autopilot: ask for the goal first, seeded with the one on disk.
-    ///
-    /// User: *"When they switch from standard to autopilot, we need to pop up and ask them to
-    /// enter a goal … when we turn it on again, it needs to ask the new goal and put the old goal
-    /// there so people can update."*
-    ///
-    /// It ALWAYS asks — this replaced a gate that only refused when the brief was EMPTY. The
-    /// reason the unconditional prompt is better is not politeness: the brief is the entire input
-    /// to every nudge autopilot will send, a session that has been running by hand for an hour has
-    /// almost certainly moved past whatever it said, and the moment of handing over the wheel is
-    /// the one moment the human is thinking about where it should go. A gate that fires only on
-    /// empty lets a STALE mandate through silently, which is the failure that actually happens.
-    ///
-    /// Nothing is written here — not the goal, not the tier. `submit_goal_edit` does both, so
-    /// `Esc` leaves the session exactly as it was.
     /// Explain when an attached human temporarily delays pmd input.
     fn attachment_note_for_autopilot(&self, id: &str, root: &Path) -> String {
         let session = session_name(id, root);
@@ -446,6 +430,9 @@ impl App {
         }
     }
 
+    /// `m` on its way INTO Autopilot: ask for the goal first. ALWAYS asks, rather than only on an
+    /// empty brief — a stale mandate is the failure that actually happens. Nothing is written here;
+    /// `submit_goal_edit` does the goal and the tier, so `Esc` leaves the session as it was.
     pub(crate) fn begin_autopilot_goal(&mut self) {
         let Some((id, brief, current)) = self.selected_brief("m turns autopilot on") else {
             return;
@@ -529,6 +516,8 @@ impl App {
     /// `job_engine` actually consults, so a session whose cadence was already re-timed by its
     /// own agent must show the rhythm it is really on.
     pub(crate) fn begin_cadence_edit(&mut self) {
+        // The cadence prompt is local; only the WRITE is delegated, so a remote row keeps the same
+        // editing experience. Handled in `submit_cadence_edit`.
         let Some(v) = self.selected_view() else {
             self.status = "c sets how often pmd nudges a session (nothing is selected)".into();
             return;
@@ -674,6 +663,19 @@ impl App {
                 return;
             }
         };
+        // PARSED HERE, WRITTEN THERE: a remote row's `control.json` belongs to the far host, so
+        // the delegated verb carries the seconds this field already validated. Parsing locally
+        // keeps the overlay's mistyped-unit behaviour identical for both kinds of row, and the
+        // far side clamps to the same bounds because it runs the same `apply_cadence_edit`.
+        if self.selected_view().is_some_and(|v| v.host.is_some()) {
+            let secs = want.to_string();
+            if self.delegate_if_remote(&["--cadence", &secs]) {
+                self.mode = UiMode::Normal;
+                self.refresh();
+                self.finish_board_action();
+                return;
+            }
+        }
         self.mode = UiMode::Normal;
         let paths = ProjectPaths::for_session(&root, &id);
         let outcome = apply_cadence_edit(&paths, &self.registry_path, &id, want);

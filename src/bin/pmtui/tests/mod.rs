@@ -651,6 +651,7 @@ pub(crate) fn wait_until_free(lock: &std::path::Path) {
 fn view(id: &str, posture: Posture, stops: Vec<Stop>) -> ProjectView {
     ProjectView {
         id: id.into(),
+        host: None,
         display_name: None,
         work_summary: None,
         project_name: None,
@@ -696,7 +697,7 @@ fn view(id: &str, posture: Posture, stops: Vec<Stop>) -> ProjectView {
 /// An App with no live tmux anywhere: the preview seam is a [`FakePane`] that
 /// reports every session dead, so no test ever shells out to tmux from `render`
 /// (and the log falls through to the step-log/placeholder paths).
-fn app_with(projects: Vec<ProjectView>, mode: UiMode) -> App {
+pub(crate) fn app_with(projects: Vec<ProjectView>, mode: UiMode) -> App {
     app_with_driver(projects, mode, Box::new(FakePane::default()))
 }
 
@@ -704,6 +705,9 @@ fn app_with(projects: Vec<ProjectView>, mode: UiMode) -> App {
 /// inject a canned/failing capture through.
 fn app_with_driver(projects: Vec<ProjectView>, mode: UiMode, agent_tmux: Box<dyn Driver>) -> App {
     App {
+        pending_remote_attach: None,
+        pending_remote_update: None,
+        remote: Default::default(),
         registry_path: PathBuf::from("/nonexistent"),
         socket: "pm-test".into(),
         projects,
@@ -1144,6 +1148,9 @@ fn creating_loop_app(
     form.goal = goal.into();
     form.cadence_s = cadence_s;
     App {
+        pending_remote_attach: None,
+        pending_remote_update: None,
+        remote: Default::default(),
         registry_path: reg_path.to_path_buf(),
         socket: "pm-test".into(),
         // No preview is drawn behind the create form; a dead-everything fake

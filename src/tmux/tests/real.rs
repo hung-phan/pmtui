@@ -537,7 +537,10 @@ show-environment)
       if [ -f {late} ] && [ ! -f {late}.seen ]; then : >{late}.seen; exit 1; fi
       if [ -f {pane_path} ]; then printf 'PATH=%s\n' "$(cat {pane_path})"; else printf 'PATH=%s\n' "$PATH"; fi ;;
   esac ;;
-list-clients) [ "$fail" = clients ] && exit 1; case "$*" in *attached*) echo client;; esac ;;
+# has_clients asks for the client_pid format, so a client is a PID now. $PPID is this test
+# process: alive, and with a live parent of its own, which is what makes it count as a present
+# human. A literal word here would not parse and so would read as nobody attached.
+list-clients) [ "$fail" = clients ] && exit 1; case "$*" in *attached*) echo $PPID;; esac ;;
 kill-session)
   case "$*" in
     *missing*) echo "can't find session" >&2; exit 1 ;;
@@ -656,10 +659,19 @@ fn request_stop_signals_the_panes_own_group_and_tolerates_a_missing_pane() {
     let fx = ScriptedTmux::new();
 
     // A process group of our own: signalled, and gone afterwards.
-    let mut child = Command::new("setsid")
-        .args(["sh", "-c", "sleep 30"])
-        .spawn()
-        .expect("spawn a scratch process group");
+    //
+    // `process_group(0)` rather than the `setsid` BINARY: darwin ships no `setsid`, so this test
+    // failed there for a reason that had nothing to do with what it checks. The syscall is in std
+    // on every unix and leaves the child leading its own group, which is exactly what
+    // `request_stop` must signal.
+    let mut child = {
+        use std::os::unix::process::CommandExt;
+        Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .process_group(0)
+            .spawn()
+            .expect("spawn a scratch process group")
+    };
     std::fs::write(&fx.own_pid, child.id().to_string()).unwrap();
     fx.driver.request_stop("ownpid").expect("signal our group");
     let reaped = (0..50).any(|_| {

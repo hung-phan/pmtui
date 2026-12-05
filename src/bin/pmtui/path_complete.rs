@@ -1,23 +1,16 @@
 //! Directory completion for the create form's Directory row.
 //!
-//! Answers two different questions about one typed path, because a human asks both at once:
+//! Answers two questions about one typed path:
 //!
-//! - **What would you finish this with?** — [`DirCompletion::tail`], the text to APPEND, never the
-//!   whole path, so the caller can draw it as a ghost after what was typed and accept it with one
-//!   `insert_str`.
-//! - **What is there?** — [`DirCompletion::options`], every directory the typed text could still
-//!   become, for the list under the row. When the text already names a directory this lists what is
-//!   INSIDE it, not that directory's own name back at you: the question is where you can go next.
+//! - [`DirCompletion::tail`] — the text to APPEND, never the whole path, so the caller draws it as a
+//!   ghost and accepts it with one `insert_str`.
+//! - [`DirCompletion::options`] — every directory the text could still become. Once the text names a
+//!   directory this lists what is INSIDE it: the question is where you can go next.
 //!
-//! DIRECTORIES ONLY. The field names a project root, so a file is never a candidate: offering one
-//! would complete to something the form must then reject.
-//!
-//! The rules are the ones a shell teaches, because this field is used by people who live in one:
-//! complete to the longest unambiguous prefix; append `/` on a unique match so the next keystroke
-//! descends; never surface a dotfile unless the fragment already starts with a dot.
-//!
-//! `$HOME` enters through ONE seam, [`complete_dir_in`], so the tilde rules are tested against a
-//! scratch home instead of the machine's — this crate's tests never mutate the environment.
+//! DIRECTORIES ONLY — the field names a project root, so a file would complete to something the form
+//! must then reject. Shell rules: longest unambiguous prefix, `/` on a unique match, no dotfiles
+//! unless the fragment starts with a dot. `$HOME` enters through ONE seam, [`complete_dir_in`], so
+//! the tilde rules are tested against a scratch home and never the machine's.
 
 use std::path::{Path, PathBuf};
 
@@ -27,28 +20,21 @@ use std::path::{Path, PathBuf};
 /// bound completion simply stops offering, rather than offering something misleading.
 const MAX_ENTRIES: usize = 2_048;
 
-/// How many candidates are KEPT for the list. The list is a hint, not a file manager: past this
-/// many the answer is "keep typing", and holding every name of a huge directory on every keystroke
-/// would be allocation churn nobody reads. The ghost is unaffected — it is computed from the
-/// fragment, not from this list.
+/// How many candidates are KEPT for the list — past this the answer is "keep typing". The ghost is
+/// unaffected: it comes from the fragment, not from this list.
 const MAX_OPTIONS: usize = 64;
 
 /// What the typed text could become: the one completion to append, and every candidate to show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DirCompletion {
-    /// The text to append, or `None` when there is nothing worth a key.
-    ///
-    /// `None` rather than an empty string for every "no": an empty tail and "no suggestion" render
-    /// identically but mean different things to the key handler, which must fall through to the
+    /// The text to append. `None`, not an empty string, so the key handler can fall through to the
     /// next field when there is nothing to accept.
     pub(crate) tail: Option<String>,
     /// The candidate directory names, sorted — `readdir` order is arbitrary, and a list in
     /// arbitrary order is harder to read than no list.
     pub(crate) options: Vec<String>,
-    /// The directory the candidates live in. Carried because the names alone cannot say what the
-    /// field would BECOME: `base.join(option)` is the whole path, which is what the list shows and
-    /// what picking one puts in the field. It is not always the parent of the typed fragment — once
-    /// the text names a directory, the candidates are inside it.
+    /// The directory the candidates live in; `base.join(option)` is the whole path the list shows
+    /// and picking one puts in the field. NOT always the typed fragment's parent — see `descend`.
     pub(crate) base: PathBuf,
 }
 

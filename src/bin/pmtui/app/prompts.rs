@@ -59,27 +59,11 @@ fn attach_for_dialog_status(id: &str) -> String {
 impl App {
     /// `s` on an open stop: open the answer overlay for the selected row's open stop.
     ///
-    /// REFUSES when nothing would deliver the answer. With autopilot OFF, pmd does not
-    /// drive an agent-loop row at all (`daemon::pmd_drives_row`), so nobody ever runs
-    /// `JobScheduler::on_blocked` — the one place an answer is picked up and typed into
-    /// the session. Accepting the answer anyway would write it to `answers.json`, report
-    /// "answered stop-…", and leave the agent waiting: the exact "it says it worked and
-    /// nothing happens" failure this milestone exists to remove. So say so instead, and
-    /// name the way that DOES work (Enter attaches the live session; the human answers
-    /// the agent directly, which is what "you drive it" means).
-    ///
-    /// A GUARD, no longer a path `s` takes. `message_route` sends an undriven row's open stop to the
-    /// ordinary composer now, so pressing `s` never lands in that refusal — asking a human to change
-    /// a session's autonomy before a key would work was the dead end that change removed. The check
-    /// stays because it is what makes writing `answers.json` here safe rather than incidentally safe.
-    ///
-    /// The deliverability check comes first so an undriven row that visibly needs the
-    /// human explains how to make progress instead of contradicting itself with "no question".
-    ///
-    /// Only `begin_answer` sets `UiMode::Answering`, and the selection cannot move while
-    /// that overlay is up (every `Char` there goes into the input). Submission still
-    /// re-reads the ledger because the daemon can move a pane dialog to `Held` while the
-    /// overlay is open.
+    /// Refuses when nothing would deliver the answer: with autopilot off nobody runs
+    /// `JobScheduler::on_blocked`, so `answers.json` would be written and never read. The
+    /// deliverability check runs BEFORE the emptiness check, or a row that visibly needs the human
+    /// answers with "no question". Submission re-reads the ledger: pmd can move a pane dialog to
+    /// `Held` while the overlay is up.
     pub(crate) fn begin_answer(&mut self) {
         self.answering_stop_id = None;
         let selected = self.selected_view().map(|view| {
@@ -207,11 +191,8 @@ impl App {
         //   2. otherwise typed marker-stop text wins ("none of these, do X instead");
         //   3. otherwise send the highlighted marker-stop option, verbatim;
         //   4. with no marker-stop option and nothing typed, REFUSE.
-        //
-        // (3) replaces a literal `"ok"`. That default was a real footgun on the exact screen
-        // the user was looking at: `a` then a reflex Enter on a `hard confirm_done` sent "ok"
-        // — approving a session's completion with a keystroke that looks like "open the
-        // field". A decision this size must be something the human actually said.
+        // (3) is never a literal "ok": a reflex Enter on a `hard confirm_done` must not approve a
+        // session's completion with a keystroke that looks like "open the field".
         let answer = match resolve_answer(input, choice, options, pane_dialog) {
             AnswerResolution::Answer(answer) => answer,
             AnswerResolution::NeedText => {
@@ -295,21 +276,9 @@ impl App {
         Some((id, brief, goal))
     }
 
-    /// `g` on a Normal-mode row: open the INLINE goal field for that session.
+    /// `g` on a Normal-mode row: open the inline goal field, seeded with `brief.md` as it stands.
     ///
-    /// The field is SINGLE-LINE, like the create form's Goal field, which is what makes it
-    /// a quick tweak rather than a second brief composer.
-    ///
-    /// A multi-line brief therefore opens the field EMPTY rather than seeded: pushing
-    /// and popping characters at the end of a five-line mandate is not editing it, and
-    /// since an empty save keeps the previous goal, opening empty cannot lose it. The
-    /// overlay says how many lines are on disk and points at `Ctrl+E`, which hands the
-    /// whole thing to `$EDITOR` — the only surface that can really edit it.
-    ///
-    /// There was a `request_goal_edit` here — the straight-to-`$EDITOR` half of a shifted
-    /// `g`/`G` pair. It is gone, not merely unbound: the ONE goal key opens the field, and
-    /// `^E` inside it reaches the editor through [`App::escalate_goal_edit`], so a second
-    /// entry point could only drift from it.
+    /// An empty save keeps the previous goal; `^X^E` hands the buffer to `$EDITOR`.
     pub(crate) fn begin_goal_edit(&mut self) {
         // AUTOPILOT-ONLY, matching the chip (`Applies::Autopilot`) and the create form, whose
         // shared intent row is Goal only on Autopilot (Standard uses it for the launch Message).
@@ -386,8 +355,7 @@ impl App {
         };
         // THE GOAL FIRST, then the flip, so pmd can never take a sweep between the two and nudge
         // with the mandate the human was in the middle of replacing. An empty save KEEPS what is
-        // on disk (a multi-line brief opens the field empty on purpose), so it is not a failure —
-        // on the autopilot path it means "the old goal still stands".
+        // on disk, so it is not a failure — on the autopilot path it means "the old goal stands".
         // EXACTLY ONE write attempt, whatever the status ends up saying: `apply_goal_edit` is not
         // idempotent bookkeeping, it is the file write.
         let mut write_failed = None;

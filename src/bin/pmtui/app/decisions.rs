@@ -12,6 +12,9 @@ impl App {
     /// context, so `v` never mixes the fleet's logs into one stream. Refuses with a status when
     /// nothing is selected.
     pub(crate) fn open_decisions(&mut self) {
+        if self.refuse_if_remote("the decision log") {
+            return;
+        }
         // Extract everything the mode needs while the immutable borrow is alive, so the watermark
         // write below is a clean, separate mutable borrow.
         let (id, n, queued, driven) = match self.selected_view() {

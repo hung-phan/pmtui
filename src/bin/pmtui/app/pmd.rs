@@ -59,19 +59,12 @@ impl App {
         self.daemon_down_streak.set(0);
     }
 
-    /// STARTUP recovery for "autopilot says ON but nothing is driving it".
+    /// STARTUP recovery for "autopilot says ON but nothing is driving it": `m` only starts a daemon
+    /// on the OFF→ON edge (the tier flip is a pure 2-value toggle), so a pmtui opened in front of a
+    /// dead pmd needed `m` pressed twice.
     ///
-    /// `m` can only start the daemon on the OFF→ON edge, which leaves a real hole:
-    /// pmtui opens, a session is already on Autopilot, and pmd is dead (crash, reboot,
-    /// `pkill`). Nothing runs, and because the tier flip is a pure 2-value toggle the
-    /// human has to press `m` TWICE (off, then on) to get a daemon back. Close that
-    /// once, at open: if ANY enabled session pmd drives already reads Autopilot, ensure
-    /// the daemon.
-    ///
-    /// Best-effort by construction, so it can never keep the dashboard from opening: a
-    /// missing or unparseable registry/config is skipped rather than raised,
-    /// `ensure_daemon` runs AT MOST ONCE however many sessions are on Autopilot, and
-    /// with nothing on Autopilot this is a silent no-op that leaves `status` alone and
+    /// Best-effort, so it can never keep the dashboard from opening: unreadable state is skipped,
+    /// `ensure_daemon` runs at most once, and with nothing on Autopilot it is a silent no-op that
     /// does not even create the daemon lock file.
     pub(crate) fn ensure_daemon_for_enabled_autopilot(&mut self) {
         let reg = Registry::load(&self.registry_path).unwrap_or_default();

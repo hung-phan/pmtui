@@ -16,25 +16,22 @@ use crate::clock::Epoch;
 use super::dialog_keys;
 use super::driver::{Driver, StepHandle};
 use super::launch::{LaunchError, LaunchOutcome, ManagedEnv};
+use super::orphan_client;
 
 const CODEX_DRAFT_MATCH_CHARS: usize = 32;
 
 /// Whether the bottom-most Codex composer still contains the payload we just sent, read from a
 /// styled (`capture-pane -e`) capture.
 ///
-/// Codex echoes submitted prompts with the same `›` lead, so presence alone is not enough. The
-/// live composer is the LAST such row: while pending it contains either Codex's collapsed-paste
-/// label or the payload; after submission it returns to a rotating placeholder, drawn dim where
-/// typed text is plain. A dim draft is therefore the placeholder, whatever its words.
+/// Codex echoes submitted prompts with the same `›` lead, so the LAST such row is the live
+/// composer; after submission it returns to a rotating placeholder, drawn dim where typed text is
+/// plain, so a dim draft is the placeholder whatever its words.
 ///
-/// A bracketed paste (`pasted`) may show only a line's leading part, so any payload line's prefix
-/// counts. A literal send is one line, which Codex wraps onto indented continuation rows when it
-/// is wider than the composer; the draft is those rows up to the blank row above the footer. It is
-/// pending only while that draft is the whole message, compared without whitespace because a wrap
-/// drops the space at a word break and breaks a long word with none. A prefix is not enough there:
-/// a message such as `Write tests` is a prefix of the placeholder `Write tests for @filename`,
-/// which on a capture without styles would read an accepted message as stuck and press Enter on an
-/// empty composer until the send failed.
+/// A bracketed paste may show only a line's leading part, so any payload line's PREFIX counts. A
+/// literal send is one line that codex wraps onto indented continuation rows, so there the draft
+/// must be the WHOLE message (compared without whitespace, since a wrap drops the space at a word
+/// break): a prefix would match the placeholder — `Write tests` is a prefix of `Write tests for
+/// @filename` — and press Enter on an empty composer until the send failed.
 pub(super) fn codex_draft_visible(capture: &str, text: &str, pasted: bool) -> bool {
     let lines = crate::ansi::styled_lines(capture);
     let rows: Vec<String> = lines
@@ -96,26 +93,21 @@ pub(crate) fn shq(s: &str) -> String {
     out
 }
 
-/// The largest shell command one interactive launch may hand `tmux new-session`, in bytes
-/// after shell quoting.
+/// The largest shell command one interactive launch may hand `tmux new-session`, in bytes after
+/// shell quoting.
 ///
-/// The tmux client sends a command's whole argument list to the server as ONE message, capped
-/// by tmux's 16 KiB `MAX_IMSGSIZE` less the message header. Measured on tmux 3.6a: a
-/// `new-session` whose shell command was 16,300 bytes launched, and 16,330 bytes failed with
-/// "failed to send command" (larger ones print "command too long"). That same message also
-/// carries the session name, the working directory, the size flags and the managed session env
-/// (`-e` pairs naming the session id, its state directory and pmtui), so 12 KiB leaves about
-/// 4 KiB for them: room for a working directory a kilobyte or so deep, since the state
-/// directory repeats it.
+/// tmux sends a command's whole argument list to the server as ONE message, capped by its 16 KiB
+/// `MAX_IMSGSIZE` less the header: measured on tmux 3.6a, 16,300 bytes launched and 16,330 failed.
+/// That message also carries the session name, cwd, size flags and the `-e` env pairs, so 12 KiB
+/// leaves about 4 KiB for them.
 pub const LAUNCH_COMMAND_MAX_BYTES: usize = 12 * 1024;
 
 /// How [`Driver::send_keys`] says its submit proof failed: the text was pasted and every Enter it
-/// is allowed left it sitting in the composer.
+/// is allowed left it in the composer.
 ///
-/// A CONST because a caller must be able to tell this failure from every other one, and it is the
-/// one send error that is NOT transient. The bytes are in the box; another attempt cannot clear
-/// them, only a person can. `pmtui message` reads it to answer 1 rather than 3 — 3 means "ask again
-/// under the SAME arguments", which here is an invitation to loop forever.
+/// A CONST because this is the one send error that is NOT transient — the bytes are in the box and
+/// only a person can clear them — so a caller must be able to tell it from every other failure.
+/// `pmtui message` keys on it to answer 1 rather than 3.
 pub const SUBMIT_UNPROVEN: &str = "the composer still held the message";
 
 /// The shell command [`TmuxDriver`] runs for an interactive `argv`: every argument
@@ -124,18 +116,13 @@ pub fn launch_command(argv: &[String]) -> String {
     argv.iter().map(|a| shq(a)).collect::<Vec<_>>().join(" ")
 }
 
-/// The size a **detached** agent pane is created at (`new-session -x/-y`), so pmtui's
-/// preview shows a full-width claude/codex instead of tmux's 80x24 default. A detached
-/// session with no attached client uses tmux's `default-size`, and `capture-pane` returns
-/// exactly that — which is why the preview under-filled its panel. Tunable per run via
-/// `PM_AGENT_COLS` / `PM_AGENT_ROWS`; the default fills a wide/maximised terminal.
+/// The size a DETACHED agent pane is created at (`new-session -x/-y`): a detached session with no
+/// client uses tmux's `default-size` (80x24) and `capture-pane` returns exactly that, so the
+/// preview under-filled its panel. Tunable per run via `PM_AGENT_COLS`/`PM_AGENT_ROWS`.
 ///
-/// Deliberately NOT `window-size manual`: `-x/-y` sets only the INITIAL detached size, so a
-/// human who attaches (pmtui's `Enter`) still gets tmux's resize-to-my-terminal — verified
-/// `window-size` stays `latest`. The one trade-off is that the preview renders WITHOUT wrap
-/// (one capture line = one screen row), so a pane WIDER than the preview clips its right
-/// edge: lower `PM_AGENT_COLS` toward your preview width if claude looks cropped, raise it if
-/// it under-fills.
+/// Deliberately NOT `window-size manual`: `-x/-y` sets only the INITIAL detached size, so a human
+/// who attaches still gets tmux's resize-to-my-terminal. The preview renders without wrap, so a
+/// pane WIDER than the preview clips its right edge.
 /// The binary a launch argv actually runs: `argv[0]`, or, behind an `env` prefix (Claude launches
 /// as `env -u CLAUDECODE claude …`), the first word after its `-u NAME` and `NAME=VALUE`
 /// arguments. `env` is always on PATH, so checking it would never report a missing agent. An
@@ -158,15 +145,13 @@ pub(super) fn launched_binary(argv: &[String]) -> &str {
     first
 }
 
-/// Whether `bin` names an executable a pane could run, searching `path` when one is given and
-/// this process's own `PATH` otherwise. A walk rather than `sh -c 'command -v'`, because the
-/// search PATH and the PATH that finds `sh` are not the same PATH once the caller supplies one.
+/// Whether `bin` names an executable a pane could run, searching `path` when one is given and this
+/// process's own `PATH` otherwise. A walk rather than `sh -c 'command -v'`, because the search PATH
+/// and the PATH that finds `sh` are not the same PATH once the caller supplies one.
 ///
-/// FAIL-OPEN on an unreadable `PATH`, which is a CHANGE: this used to answer "not installed", and
-/// `launch_interactive` refuses a launch on that answer — so a `pmd` whose unit exported no `PATH`
-/// was told its agent was missing while `job_engine`'s identical probe, which fails open on purpose,
-/// kept consulting as though it were there. One question must not have two answers, and "I could not
-/// read PATH" is not evidence that a program is absent. The search itself is [`crate::which`].
+/// FAIL-OPEN on an unreadable `PATH`: "I could not read PATH" is not evidence that a program is
+/// absent, and answering "not installed" made `launch_interactive` refuse launches that
+/// `job_engine`'s identical probe (which fails open) went ahead with. One question, one answer.
 pub(super) fn resolves_on_path(bin: &str, path: Option<&str>) -> bool {
     let supplied = path.map(std::ffi::OsString::from);
     match supplied {
@@ -431,32 +416,17 @@ impl TmuxDriver {
 
 /// Tie the attach client's life to the pmtui that spawned it.
 ///
-/// THE BUG THIS CLOSES. [`TmuxDriver::attach_interactive`] runs this command as a CHILD and waits
-/// on it, so pmtui cannot exit NORMALLY while the attach lives. Abnormal death is the hole: on
-/// `SIGKILL` the child is reparented to init and keeps holding the tmux client, and every consumer
-/// of [`Driver::has_clients`] then reads that corpse as a present human —
-/// `JobScheduler::human_present` defers every tick so a driven row is never nudged again, and
-/// `send_decision` refuses `s` with "attached there — type it in that pane". Measured live on
-/// 2026-10-10: a row sat 47h past a 6h cadence behind an orphan whose PPID was 1, on a tty whose
-/// own shell was still alive, so the pty never closed and never hung the orphan up.
+/// [`TmuxDriver::attach_interactive`] waits on the attach as a CHILD, so pmtui cannot exit normally
+/// while it lives. Abnormal death is the hole: on `SIGKILL` the child is reparented to init and
+/// keeps holding the tmux client, and every [`Driver::has_clients`] reader then sees a human who is
+/// gone — pmd defers every tick and `s` refuses, both silently. `PR_SET_PDEATHSIG` makes the KERNEL
+/// deliver `SIGHUP` when the parent goes, the only agent that can act once pmtui is already gone.
 ///
-/// `PR_SET_PDEATHSIG` makes the KERNEL deliver `SIGHUP` the moment the parent goes, which is the
-/// only agent that can act when pmtui is already gone — no reaper, no timeout, and nothing that
-/// has to guess whether a client is "really" a human. Measured: the normal `Ctrl+q` detach is
-/// byte-identical with the signal armed (`[detached (from session …)]`, exit 0); an orphaned
-/// attach instead exits `[lost tty]` and releases the client; and the project terminal survives
-/// both, which is the thing this must never break.
-///
-/// The `getppid` recheck closes the fork-to-prctl race: pmtui can die in that window, and the
-/// signal only fires on a death that happens AFTER it is armed. An already-reparented child would
-/// exec into exactly the orphan this prevents, so it fails the exec instead — which
-/// `attach_interactive` surfaces as an attach error and the dashboard reports.
-///
-/// Both calls are raw syscalls and therefore async-signal-safe, which `pre_exec` requires: it runs
-/// in the forked child, where touching an allocator or a lock a thread held at fork would deadlock.
-///
-/// Linux only. FreeBSD's `procctl(PROC_PDEATHSIG_CTL)` is equivalent but untested here, and macOS
-/// has no mechanism at all, so a darwin build keeps the pre-existing behaviour.
+/// The `getppid` recheck closes the fork-to-prctl race: the signal fires only on a death AFTER it
+/// is armed, so an already-reparented child fails the exec instead of becoming the orphan this
+/// prevents. Both calls are raw syscalls, which `pre_exec` requires — it runs in the forked child,
+/// where touching an allocator or a lock held at fork would deadlock. Linux only; darwin keeps the
+/// pre-existing behaviour.
 #[cfg(target_os = "linux")]
 fn arm_parent_death(c: &mut Command) {
     use std::os::unix::process::CommandExt;
@@ -756,13 +726,9 @@ impl Driver for TmuxDriver {
         }
     }
 
-    /// Deliberately a FULL COPY of [`TmuxDriver::capture_tail`]'s body plus `-e`, rather
-    /// than both delegating to a shared helper: `capture_tail` is load-bearing for pane
-    /// classification (see the trait docs) and stays byte-for-byte untouched here, so
-    /// nobody reading a diff has to reason about whether the classifiers changed.
-    ///
-    /// Without `-e`, tmux strips EVERY escape sequence from the capture — which is why
-    /// the preview rendered flat white text.
+    /// A deliberate FULL COPY of [`TmuxDriver::capture_tail`]'s body plus `-e`, so the
+    /// classification-critical original stays byte-for-byte untouched. Without `-e` tmux strips
+    /// every escape sequence from the capture.
     fn capture_tail_styled(&self, session: &str, lines: usize) -> Result<String> {
         let out = self
             .base()
@@ -862,24 +828,12 @@ impl Driver for TmuxDriver {
     /// the silent-payload-loss bug that made a parked human answer disappear.
     fn send_keys(&self, session: &str, text: &str) -> Result<()> {
         let target = exact_pane(session);
-        // A pane left in COPY-MODE eats the nudge (see `Driver::pane_in_mode` for the
-        // measurements), and the paste path does it while still returning `Ok` — so leave
-        // the mode BEFORE either branch runs.
-        //
-        // Cancelling unattended is safe: the drive path defers entirely while a human is
-        // attached (`has_clients`), so a pane in a mode with NOBODY attached is leftover
-        // state from a scrollback someone detached out of, never a live scroll we would be
-        // yanking away from them.
-        //
-        // Best-effort in both directions, and deliberately so. A probe error is read as
-        // "not in a mode" (fail-safe, matching the trait default) rather than failing the
-        // nudge, and the cancel's OWN status is ignored: measured on tmux 3.6a, `-X cancel`
-        // against a pane that is not in a mode exits 1 with `not in a mode` and is
-        // otherwise harmless, which is not a send failure and must not be reported as one.
-        //
-        // Cost is one extra tmux call per NUDGE (not per sweep tick — `send_keys` only runs
-        // when the harness has already decided to type), plus the cancel itself in the rare
-        // leftover-mode case.
+        // A pane left in COPY-MODE eats the nudge while the paste path still returns `Ok` (see
+        // `Driver::pane_in_mode` for the measurements), so leave the mode BEFORE either branch
+        // runs. Cancelling unattended is safe: the drive path defers entirely while a human is
+        // attached, so a mode with nobody attached is leftover scrollback state. Both directions
+        // are best-effort — a probe error reads as "not in a mode", and the cancel's own status is
+        // ignored because `-X cancel` on a pane not in a mode exits 1 harmlessly.
         if self.pane_in_mode(session).unwrap_or(false) {
             let _ = self
                 .base()
@@ -996,23 +950,11 @@ impl Driver for TmuxDriver {
                 .status()
                 .context("run tmux send-keys (Enter)")
         };
-        // THE PROOF IS CODEX'S ALONE, and that is a MEASURED boundary rather than an oversight.
-        //
-        // Codex needs the second Enter: the first only confirms the paste, which is why this loop
-        // exists at all. Claude does not. Measured on 2.1.316 through a real pane, three ways — a
-        // 70-byte multiline paste, a 996-byte one, and a paste with no gap before the Enter at all
-        // (testing for a race, since the driver waits only 100-200ms) — every one submitted on ONE
-        // Enter, confirmed by the turn starting and the session's own cost counter moving.
-        //
-        // A recheck arm for claude was written here on the belief that its first Enter confirms the
-        // paste and strands the text in the box. Nothing reproduced it. It would have cost a 300ms
-        // guard on every nudge, held inside `input.lock`, plus a predicate that can fail a send
-        // that actually landed — two of its misreads shipped green past 1144 unit tests before the
-        // real-tmux suite caught them. Insurance against a disproved failure is a liability.
-        //
-        // `pane_refusal` still reads BOTH composers, because that is a different question: the bail
-        // below becomes exit 3 ("ask again under the SAME arguments") and a retry must not paste
-        // onto codex's stranded text.
+        // THE PROOF IS CODEX'S ALONE, measured: codex's first Enter only confirms the paste, so a
+        // second is needed; claude 2.1.316 submits on ONE Enter (checked three ways through a real
+        // pane). Do not add a claude recheck arm without a capture of claude stranding text in its
+        // box — see docs/decisions.md. `pane_refusal` still reads BOTH composers, because that is a
+        // different question: a retry must not paste onto codex's stranded text.
         let attempts = if codex { CODEX_SUBMIT_ATTEMPTS } else { 1 };
         for attempt in 0..attempts {
             let status = send_enter()?;
@@ -1089,11 +1031,22 @@ impl Driver for TmuxDriver {
             .arg("list-clients")
             .arg("-t")
             .arg(exact(session))
+            // The client's OWN pid, because a client is only evidence of a human while the
+            // process that attached it is alive. See `orphan_client` for what strands one.
+            .arg("-F")
+            .arg("#{client_pid}")
             .output()
             .context("run tmux list-clients")?;
         // Dead session / no server ⇒ non-zero ⇒ no clients. A live but detached session
-        // ⇒ success with EMPTY stdout ⇒ no clients. A client attached ⇒ non-empty stdout.
-        Ok(out.status.success() && !out.stdout.is_empty())
+        // ⇒ success with EMPTY stdout ⇒ no clients. A client attached ⇒ one pid per line,
+        // and an ORPHANED one is not a human.
+        if !out.status.success() {
+            return Ok(false);
+        }
+        Ok(orphan_client::any_live(
+            &String::from_utf8_lossy(&out.stdout),
+            orphan_client::ppid_via_ps,
+        ))
     }
 
     fn session_created(&self, session: &str) -> Result<Option<Epoch>> {
@@ -1121,20 +1074,13 @@ impl Driver for TmuxDriver {
             .ok())
     }
 
-    /// `#{pane_dead}` is `1` for a pane whose process exited under `remain-on-exit`, `0`
-    /// for a live one.
+    /// `#{pane_dead}` is `1` for a pane whose process exited under `remain-on-exit`.
     ///
-    /// ASSERTS ON OUTPUT, NEVER ON EXIT STATUS — the trap this project has already been
-    /// bitten by twice (see [`TmuxDriver::session_created`]): `display-message -p` exits
-    /// **0 printing NOTHING** for a target it cannot resolve. Keying off `status.success()`
-    /// would therefore read "no such pane" as a successful probe of an empty string. So the
-    /// ONLY thing that means dead here is a literal `1` on stdout; an empty print, junk, or
-    /// a non-zero exit are all "liveness UNKNOWN" ⇒ `false` ⇒ the caller behaves exactly as
-    /// it did before this probe existed (fail-safe: never escalate on a guess).
-    ///
-    /// Takes the PANE target form (`=name:`), like `capture-pane`/`send-keys` — see
-    /// [`exact_pane`]; the bare `=name` session anchor is the shape that silently printed
-    /// nothing.
+    /// ASSERTS ON OUTPUT, NEVER ON EXIT STATUS: `display-message -p` exits 0 printing NOTHING for a
+    /// target it cannot resolve, so `status.success()` would read "no such pane" as a successful
+    /// probe of an empty string. Only a literal `1` means dead; empty, junk or a non-zero exit are
+    /// all UNKNOWN ⇒ `false` ⇒ never escalate on a guess. Takes the PANE target form (`=name:`) —
+    /// the bare `=name` session anchor is the shape that silently printed nothing.
     fn pane_dead(&self, session: &str) -> Result<bool> {
         let out = self
             .base()
@@ -1148,17 +1094,11 @@ impl Driver for TmuxDriver {
         Ok(String::from_utf8_lossy(&out.stdout).trim() == "1")
     }
 
-    /// `#{pane_in_mode}` is `1` for a pane sitting in a tmux mode (copy-mode), `0` for
-    /// one at its normal prompt.
+    /// `#{pane_in_mode}` is `1` for a pane sitting in a tmux mode (copy-mode).
     ///
-    /// ASSERTS ON OUTPUT, NEVER ON EXIT STATUS, for exactly the reason spelled out on
-    /// [`TmuxDriver::pane_dead`] and [`TmuxDriver::session_created`]: `display-message
-    /// -p` exits **0 printing NOTHING** for a target it cannot resolve. Measured on
-    /// tmux 3.6a, all three cases at once — the PANE form `=name:` prints `0`/`1`, the
-    /// bare `=name` SESSION form prints nothing (exit 0), and a bogus `=nosuch:` also
-    /// prints nothing (exit 0). So the only thing that means "in a mode" is a literal
-    /// `1`; empty, junk or a non-zero exit are all "UNKNOWN" ⇒ `false` ⇒ the caller
-    /// behaves exactly as it did before this probe existed.
+    /// ASSERTS ON OUTPUT, NEVER ON EXIT STATUS, for the reason on [`TmuxDriver::pane_dead`].
+    /// Measured on tmux 3.6a: the PANE form `=name:` prints `0`/`1`, while both the bare `=name`
+    /// session form and a bogus `=nosuch:` print nothing and exit 0.
     fn pane_in_mode(&self, session: &str) -> Result<bool> {
         let out = self
             .base()

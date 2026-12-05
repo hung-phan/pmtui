@@ -249,15 +249,30 @@ fn opening_the_form_fills_the_list_before_any_key() {
 
 #[test]
 fn the_ghost_renders_after_the_caret_in_dim_above_the_candidate_list() {
-    let d = tempfile::tempdir().unwrap();
+    // A SHORT TEMP ROOT, under `/tmp` rather than the platform default. The create card is
+    // FIXED-WIDTH, so the typed path competes with the ghost for the Directory field: darwin's
+    // default tempdir is `/var/folders/<28 chars>/<28 chars>/T/.tmpXXXXXX`, which filled the
+    // field and truncated the suggestion away entirely — the test failed for the path's length,
+    // not for anything it checks. Widening the TERMINAL does not help, because the card does not
+    // grow with it. `/tmp` is short on both platforms.
+    let d = tempfile::Builder::new()
+        .prefix("pmghost")
+        .tempdir_in("/tmp")
+        .unwrap();
     for c in ["project-alpha", "project-beta"] {
         std::fs::create_dir_all(d.path().join(c)).unwrap();
     }
-    let mut app = dir_app(
-        &d.path().join("reg.json"),
-        &format!("{}/proj", d.path().display()),
-    );
-    let mut t = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let typed = format!("{}/proj", d.path().display());
+    let mut app = dir_app(&d.path().join("reg.json"), &typed);
+    // WIDE ENOUGH FOR THE PATH THIS PLATFORM GAVE US. A fixed 100 columns assumed a short
+    // tempdir: darwin's is `/var/folders/<20 chars>/<20 chars>/T/.tmpXXXXXX`, so the Directory
+    // row truncated and the ghost never reached the screen — the test failed for the path's
+    // length, not for anything it checks. The ghost's own rendering is what is under test, so the
+    // frame is sized to fit the input rather than the input trimmed to fit the frame.
+    let cols = u16::try_from(typed.chars().count() + 40)
+        .unwrap_or(u16::MAX)
+        .max(100);
+    let mut t = Terminal::new(TestBackend::new(cols, 30)).unwrap();
     let form = form_of(&mut app).clone();
     t.draw(|fr| render_create(fr, fr.area(), &form)).unwrap();
 
@@ -267,7 +282,8 @@ fn the_ghost_renders_after_the_caret_in_dim_above_the_candidate_list() {
         "the suggestion is drawn after what was typed:\n{text}"
     );
     // The suggestion's FIRST cell is the caret, so the caret stays visible ON the offer.
-    let ghost = styles_under_row(&t, "Directory", "ect-").expect("ghost");
+    let ghost = styles_under_row(&t, "Directory", "ect-")
+        .unwrap_or_else(|| panic!("the ghost was not drawn. screen:\n{}", screen_text(&t)));
     assert!(
         ghost[0].1.contains(Modifier::REVERSED),
         "the first ghost cell carries the caret: {ghost:?}"

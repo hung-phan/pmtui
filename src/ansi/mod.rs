@@ -1,86 +1,26 @@
-//! Turn a `tmux capture-pane -e` snapshot into styled ratatui [`Line`]s, so the
-//! dashboard's live-pane view shows the agent's OWN colours instead of flat white.
+//! Turn a `tmux capture-pane -e` snapshot into styled ratatui [`Line`]s. A FAITHFUL MIRROR: the
+//! agent's colours go out exactly as emitted — no normalisation, no theme of our own.
 //!
-//! A FAITHFUL MIRROR, deliberately: the agent's colours go out exactly as it emitted
-//! them. No normalisation, no theme remapping, no palette of our own — what the human
-//! sees here is what they would see attached to the pane.
+//! WHAT `-e` CONTAINS, measured over ~70 KB of real captures from `claude` v2.1.x and `codex`
+//! v0.14.x. Only SGR CSIs (3272 of 3272 observed), OSC 8 hyperlinks and ST occur. That is
+//! STRUCTURAL: `-e` serialises tmux's CELL GRID, so cursor moves and erases were already consumed
+//! while building it. Non-`m` finals are still parsed and skipped. OSC 8 is a tmux 3.4+ feature,
+//! not a claude quirk, so the wrapper is stripped and the link TEXT kept.
 //!
-//! ## Two decisions a reviewer will ask about
+//! Per engine: `claude` emits one attribute per SGR, closes bold with a full `0m` and never a
+//! selective `22m`, and uses only indexed colour — so `0m` HAS to reset fg, bg and every modifier
+//! or its bold runs never end. `codex` also emits compound SGR (`0;1m`), `3m` italic and truecolor.
 //!
-//! **This is the first place `ratatui` appears in the LIBRARY's public API** (it was a
-//! `pmtui`-only dependency before). Deliberate: `tests/integration/` cannot import a
-//! bin crate, and the acceptance test for this feature has to run the parser over bytes
-//! a REAL tmux produced. `ratatui` was already a normal dependency, so no new crate
-//! enters the tree. `stream_json` is the precedent by role: a pure presentation
-//! transform that the TUI calls and the tests can reach.
+//! STYLE CARRIES ACROSS LINES: `-e` is a DELTA STREAM over the whole capture, so a long coloured
+//! run emits its SGR on the first line and nothing on the wrapped continuations (measured: 125 of
+//! 2224 SGR-bearing lines ended with style still open). [`styled_lines`] therefore carries one
+//! style accumulator across row boundaries; a per-line-reset parser renders wrapped lines WHITE.
+//! Production panes are 80x24 (`launch_interactive` passes no `-x`/`-y`), so they wrap sooner than
+//! any 120-column probe.
 //!
-//! **"pmtui uses BASIC ANSI colours only" still holds.** That rule is about pmtui's OWN
-//! CHROME — its glyphs, chips and status bar stay in the 8 basic slots so the user's
-//! terminal theme wins. It never said pmtui may not ECHO an agent's colours, which are
-//! the agent's content, not our decoration. Nor is indexed SGR new on the wire:
-//! `Color::Red` already leaves pmtui as `ESC[38;5;1m` (ratatui → crossterm maps every
-//! named colour through the 256-colour form), so emitting `Color::Indexed`/`Color::Rgb`
-//! here adds no compatibility risk that day one did not already carry.
-//!
-//! ## What `capture-pane -e` actually contains
-//!
-//! Measured over ~70KB of real captures from `claude` v2.1.x and `codex` v0.14.x. Only
-//! three escape forms occur:
-//!
-//! 1. **CSI ending in `m` (SGR)** — and NOTHING else. Every one of 3272 observed CSIs
-//!    was an SGR: no cursor moves, no erases, no `?25l`. That is STRUCTURAL, not luck:
-//!    `-e` serialises tmux's CELL GRID, it does not replay the byte stream. tmux already
-//!    consumed every cursor move and erase while building the grid, so `H`/`A`/`K`/`J`
-//!    *cannot* come back out. Non-`m` finals are still parsed and skipped, because
-//!    "cannot happen" is a reason to not depend on it, not a reason to panic on it.
-//! 2. **OSC 8 hyperlinks** (always ST-terminated), wrapping filenames inside ordinary
-//!    tool and dialog rows — not just the welcome banner. This is a TMUX feature (3.4+
-//!    stores hyperlinks in the grid and re-emits them), so it is not a claude quirk and
-//!    `codex` having none today is state-dependent. Handled unconditionally: the wrapper
-//!    is stripped and the link TEXT kept, because leaving it in splatters
-//!    `file:///…` URLs across the pane — strictly worse than the white text we are fixing.
-//! 3. **ST (`ESC \`)** — only ever as the OSC 8 terminator.
-//!
-//! Per engine: `claude` emits one attribute per SGR (`fg`+`bg` is two adjacent escapes),
-//! closes bold with a full `0m` and never a selective `22m`, and uses `38;5;N`/`48;5;N`
-//! indexed colour with no truecolor, italic or underline. `codex` differs and is
-//! supported too: compound multi-parameter SGR (`0;1m`, `1;2m`), `3m` italic, and
-//! truecolor `38;2;R;G;B` on its status line. Because `claude` never emits a selective
-//! clear, **`0m` has to reset fg, bg AND every modifier** or its bold runs never end.
-//!
-//! ## The finding that shapes the parser: style carries ACROSS lines
-//!
-//! `-e` is a DELTA STREAM over the whole capture, not a self-contained run per line. A
-//! long coloured run emits its SGR on the first line and NOTHING on the wrapped
-//! continuation lines; the closing `39m` may land two lines later. Measured: 125 of 2224
-//! SGR-bearing lines ended with style still open. So [`styled_lines`] carries one style
-//! accumulator across line boundaries — a per-line-reset parser renders wrapped lines
-//! WHITE, which is exactly the bug this module exists to fix. It matters more in
-//! production than in any probe: `TmuxDriver::launch_interactive` creates panes with no
-//! `-x`/`-y`, so they are 80x24 and wrap sooner than the 120-column probes did.
-//!
-//! ## Guarantees
-//!
-//! PURE and TOTAL. No I/O and no environment sniffing — in particular colour depth is
-//! NOT probed (`available_color_count()` and friends), because that would make the
-//! output machine-dependent and the unit tests would assert different colours on
-//! different hosts. `Color::Indexed`/`Color::Rgb` go out as-is and crossterm plus the
-//! terminal do the downgrading. Nothing here panics: every adversarial input (a capture
-//! cut mid-escape, an unterminated OSC, `ESC[38;5;` with no index, `38;5;999`, `ESC[m`,
-//! a lone `ESC`, text that merely looks like an escape) degrades toward RENDERING THE
-//! TEXT and dropping only the malformed control bytes.
-//!
-//! Zero-copy: a [`Span`] holds a `Cow<'a, str>`, so every text run BORROWS the capture
-//! rather than copying it. `PreviewLog::Pane(String)` owns the capture and is matched by
-//! reference, so the borrow outlives the render.
-//!
-//! ## The map of this directory
-//!
-//! One file, because the parser is one state machine: the style accumulator carried
-//! across rows is shared by every stage, so there is no seam to split it on. `tests` is
-//! the only part that lives apart, and it is as long as the parser it pins — each case
-//! there is a shape a REAL `capture-pane -e` produced, so the file doubles as the record
-//! of what the two engines emit.
+//! PURE and TOTAL. Colour depth is never probed — that would make the output host-dependent — and
+//! every adversarial input degrades toward rendering the text. Zero-copy: each [`Span`] borrows
+//! the capture.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};

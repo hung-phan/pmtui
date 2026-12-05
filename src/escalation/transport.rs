@@ -1,22 +1,10 @@
-//! How an escalation leaves the process: the `Notifier` seam, the always-on stderr
-//! line, the best-effort notifications with the health bookkeeping that latches a
-//! broken transport off, and the fan-out that drives several at once. One unit
-//! because a transport's give-up rule only reads as safe next to the log line that
-//! keeps recording what it stopped delivering.
+//! How an escalation leaves the process: the `Notifier` seam, the always-on stderr line, and the
+//! fan-out. A notification joins one of TWO FAMILIES, decided by mechanism, not vendor:
 //!
-//! A NOTIFICATION HAS TWO FAMILIES, and which one a new transport joins is decided
-//! by its mechanism rather than by its vendor:
-//!
-//! - It RUNS A PROGRAM: [`ProgramNotifier`], where the transport is one [`Wire`]
-//!   arm naming an argv. Everything hard about it is shared, because it is the same
-//!   problem every time — any notifier program can block or hang, so each delivery
-//!   is a detached thread whose outcome latches the transport off instead of being
-//!   dropped. Adding one is an enum arm and a match arm.
-//! - It WRITES BYTES TO A TERMINAL: [`OscNotifier`]. No subprocess, so none of that
-//!   bookkeeping applies — a write either lands or it does not.
-//!
-//! [`Composite`] is the seam above both, so a future family that is neither (an
-//! HTTP webhook, say) is a third `Notifier` impl and changes nothing here.
+//! - It RUNS A PROGRAM: [`ProgramNotifier`], one [`Wire`] arm naming an argv. Any notifier program
+//!   can block, so each delivery is a detached thread whose outcome LATCHES the transport off.
+//! - It WRITES BYTES TO A TERMINAL: [`OscNotifier`]. A write lands or fails at once, so none of
+//!   that bookkeeping applies. [`Composite`] is the seam above both.
 
 use std::io::{IsTerminal, Write};
 use std::process::Command;
@@ -348,17 +336,10 @@ impl ProgramNotifier {
         }
         let mut cmd = Command::new(&self.bin);
         cmd.args(argv(self.wire, e));
-        // Fire-and-forget on a detached thread, which is why every program-based wire
-        // shares this code: each one can hang, for its own reason. `notify-send` makes
-        // a synchronous D-Bus call that can block for ~25s if the notification server
-        // is unresponsive; `cmux` talks to a per-attach TCP relay that keeps accepting
-        // connections but stops answering its auth challenge while the attach is down,
-        // measured timing out for 15s at a stretch. The daemon loop is single-threaded,
-        // so a blocking wait here would freeze scheduling for every project. The thread waits
-        // on (and thus reaps) the child so it never becomes a zombie, and — since
-        // a dropped result is how this transport used to fail silently — hands
-        // the outcome to `DeliveryHealth` instead of discarding it. `output()`
-        // captures stderr so the real cause can be named, not guessed.
+        // Fire-and-forget on a detached thread, which is why every program wire shares this code:
+        // each one can block — `notify-send` for ~25 s on a synchronous D-Bus call, `cmux` for ~15 s
+        // on its relay — and the daemon loop is single-threaded. The thread WAITS on the child (so
+        // it is reaped, never a zombie) and hands the outcome to `DeliveryHealth`.
         let health = Arc::clone(&self.health);
         let bin = self.bin.clone();
         Some(std::thread::spawn(move || {
@@ -375,18 +356,11 @@ impl Notifier for ProgramNotifier {
     }
 }
 
-/// One OSC 777 field, made safe to put inside the sequence.
-///
-/// A control byte would END the sequence early — `0x07` is its own terminator and
-/// `0x1b` starts another escape — and a `;` would shift every later field, so a
-/// title carrying one would push the body out of its slot. Both matter because this
-/// text is partly AGENT-AUTHORED: an escalation body is built from stop questions
-/// the worker wrote.
-///
-/// Deliberately NOT `advise::sanitize_control_bytes`, whose doc restricts it to
-/// harness-quoted worker text for a different reason. Two small rules that happen to
-/// strip overlapping bytes, each stated where it is enforced, beats one shared
-/// function whose contract has to cover both.
+/// One OSC 777 field, made safe to put inside the sequence. An escalation body is partly
+/// AGENT-AUTHORED (built from stop questions the worker wrote), and a control byte would END the
+/// sequence early — `0x07` is its own terminator, `0x1b` starts another escape — while a `;` would
+/// shift every later field out of its slot. Deliberately not `advise::sanitize_control_bytes`,
+/// whose contract covers a different case.
 fn osc_field(s: &str) -> String {
     let swapped: String = s
         .chars()
@@ -424,15 +398,9 @@ pub(super) fn osc777(e: &Escalation) -> String {
 
 /// A notification delivered by WRITING BYTES TO A TERMINAL, as OSC 777.
 ///
-/// The vendor-neutral transport: it names no product and needs no program on PATH,
-/// so any terminal that understands the sequence shows the notification and any
-/// terminal that does not discards it. That is also why it carries none of
-/// [`ProgramNotifier`]'s health bookkeeping — there is no subprocess to hang and no
-/// exit code to interpret, so a write either lands or returns an error at once.
-///
-/// It writes to STDERR, the same place [`LogNotifier`] writes, and only when that is
-/// a terminal. A redirected stderr is a log file, and OSC bytes in a log file are
-/// noise no one will ever see as a notification.
+/// Vendor-neutral: no program on PATH, so a terminal that understands the sequence shows it and one
+/// that does not discards it. No subprocess, so none of [`ProgramNotifier`]'s health bookkeeping.
+/// Writes to STDERR, and only when that is a terminal — a redirected stderr is a log file.
 pub struct OscNotifier {
     pub min_severity: Severity,
 }

@@ -1,0 +1,852 @@
+# Decisions
+
+> This is **not** `.project-state/decisions.md`. That file is a runtime per-session log pmd
+> writes (`src/state/paths.rs`). This one is the project's decision record, for humans and
+> agents reading the repo. Always spell it `docs/decisions.md`.
+
+## Charter
+
+What belongs here: one entry per durable engineering decision — **what** was chosen, the
+**evidence** that chose it (measurements, pane captures, version markers, counts), the
+**alternative rejected**, and the **consequence** a later change must respect. Entries are
+append-only. A superseded entry is answered by a new entry below it, never rewritten.
+
+What does not belong here:
+
+- **How to develop** — commands, verification gates, test placement, module map, gotchas you
+  need while editing: `AGENTS.md`.
+- **Product guarantees** — what the product promises, in MUST/MAY form, for behaviour a person
+  can observe: `docs/SPEC.md`. If an entry here reads as normative, the rule belongs there.
+- **A dated journal** — what happened in one work session: `docs/progress.md`.
+- **Per-feature design write-ups** — `docs/superpowers/specs/` already holds those. Link one;
+  do not restate it.
+
+Do not reproduce an exit-code table, a file schema, a key map or the verification command list
+here. Those have exactly one home each and a second copy drifts.
+
+Seeded 2026-12-04 from `AGENTS.md`'s narrative bullets and the long rationale comments in
+source. Where an entry has no date, the evidence predates this record; version markers
+(`v0.1.15`, `claude 2.1.316`) are the dating that exists.
+
+---
+
+## Registry and leases
+
+### Every registry mutation takes a write lease
+
+- **Decision** — all mutation goes through `Registry::update` (`src/registry.rs:303`), which
+  holds the `lease::registry_write_lock_path` lease (`src/lease.rs:159`), keyed by the registry
+  path alone. `load(path)?` runs before the closure and before `save`.
+- **Evidence** — `write_json_atomic` stops a torn file but not a lost update: load-mutate-save
+  means the second writer silently discards the first's row. Already reachable between the
+  dashboard and the spawn broker, and routine once a CLI mutates a watched registry. Measured
+  with 12 concurrent writers each adding its own row: WITHOUT the lease 10 of 12 survived (two
+  updates silently lost); with it, all 12. A budget of 100 × 20 ms was needed
+  because non-blocking flock with a fixed delay is unfair (~1 waiter per round) and 12 writers
+  blew a 200 ms budget.
+- **Rejected** — keying on `(registry, socket)`: the FILE is what is protected. Collapsing the
+  two lock failures into timeout-then-proceed: a contended lock (`Ok(None)`) must refuse,
+  while an unlockable path (`Err`, e.g. a read-only mount) proceeds unlocked, because a
+  dashboard that cannot pause a session is worse than an unlocked write.
+- **Consequence** — a corrupt registry can never be overwritten with an empty one, and an
+  action can fail for contention. Do not add a mutation path that bypasses `update`.
+
+### A published document must be readable by the type that printed it (2026-12-04)
+
+- **Decision** — every field of `SessionSummary` carrying `skip_serializing_if` also carries
+  `serde(default)` (`src/view/summary.rs`). Held by two round-trip tests over the EMPTY cases,
+  in `src/view/tests/summary.rs`.
+- **Evidence** — `next_action` had `skip_serializing_if = "String::is_empty"` and no default, so
+  `pmtui message --list --json` omitted the field for any session with no hint and then could not
+  parse its own output: serde answered `missing field next_action at line 54 column 5`. One
+  hintless session made the WHOLE listing unreadable, so a host contributed zero rows. Measured
+  against a real 10-session fleet. Every other skipped field is an `Option`, which serde already
+  treats as optional on the way in; a `String` is not, which is why this was the only one.
+- **Rejected** — fixing it in the reader (a tolerant local struct). The defect is in the
+  published surface: any consumer deserializing it was broken, not just this one.
+- **Consequence** — adding `skip_serializing_if` to a non-`Option` field without `default` is a
+  wire-breaking change. The round-trip tests assert the emptied shape, not the populated one,
+  because the populated case always worked.
+
+### A remote capture and a remote listing both fail by keeping what they had (2026-12-04)
+
+- **Decision** — `RemoteFleet::preview` caches a `capture-pane` per remote pane on a background
+  thread with an in-flight guard, and a FAILED capture keeps the previous text rather than
+  blanking the pane (`src/remote/fleet.rs`). The same rule the session listing already follows.
+- **Evidence** — ssh is 200–500ms and `refresh` runs several times a second, so a synchronous
+  capture would freeze the frame for longer than the frame lasts. Without the in-flight guard a
+  cache miss spawns a thread on every frame and the connections pile up faster than they finish.
+  Verified against a real host: devbox's live claude transcript renders in the Mac's preview pane.
+- **Rejected** — blanking a pane that could not be read. A pane that failed one capture has not
+  gone blank, and showing it empty reads as an agent that stopped printing.
+- **Consequence** — the first look at a remote row says "loading from the host…" and the
+  transcript appears a moment later. That is the same bargain the session poll makes.
+
+### A value flag must refuse a flag-shaped value (2026-12-04)
+
+- **Decision** — in `pmtui session`, a value that begins `--` is a MISSING value, not a value
+  (`src/bin/pmtui/session_cli.rs`).
+- **Evidence** — measured on a live registry: `--rename` followed by `--json` stored the literal
+  display name `"--json"` on the real dev-dsk, because the next token was taken on sight. An
+  empty name is still expressible (`--rename ''` is an empty string, not a `--` prefix), so
+  nothing legitimate is lost.
+- **Rejected** — accepting any next token, which is what the other surfaces' `VALUE_FLAGS` loops
+  do. They have the same latent hazard; this is the one that was observed causing a bad write.
+- **Consequence** — a caller cannot pass a value that begins with `--`. No current verb needs one.
+
+### Version skew is told by a contract field, never by error wording (2026-12-04)
+
+- **Decision** — every `pmtui session` result document carries `"command": "session"`, on EVERY
+  exit including a usage error (`src/bin/pmtui/session_cli.rs`). A caller that does not find it
+  concludes the host's pmtui predates the surface. The dashboard's reader is
+  `app::remote_ops::parse_remote_result`.
+- **Evidence** — measured against the installed 0.2.6: `pmtui session --pause --id foo` reaches
+  the DASHBOARD argument parser and answers `unknown argument "session"` with exit **2**. A new
+  build's own usage error is also exit 2, so the code alone cannot separate "this host needs an
+  update" from "I typed it wrong". There is also no `--version` to probe: `pmtui --version` is
+  itself an unknown argument. Confirmed live end to end — pressing `p` on a remote row backed by
+  the real dev-dsk renders "devbox needs a pmtui update (Settings → Host updates)".
+- **Rejected** — matching the error text. That is the mistake `install.sh --check` already paid
+  for, where telling an old installer apart by its phrasing told every pre-feature machine its
+  network was down. Also rejected: adding `--version`, which does not help against a host that
+  predates it.
+- **Consequence** — the field is load-bearing and may not be renamed or made conditional. A new
+  verb must keep printing it on its usage path, which is why the usage document is returned as an
+  Action and printed verbatim rather than through `spawn_cli::UsageError` (that wrapper prefixes
+  `pmtui: ` and appends a `see --help` line, which made the `--json` document unparseable).
+
+### A remote row's rows are never dropped to force a refresh (2026-12-04)
+
+- **Decision** — after a delegated lifecycle verb the dashboard leaves the host's snapshot alone
+  and waits for the next poll (≤ `POLL_INTERVAL`).
+- **Evidence** — an `invalidate()` that cleared the reading was built and reverted: on a live
+  dashboard it made all ten rows from that host disappear for five seconds, and the sessions pane
+  fell back to "press n to create a session".
+- **Rejected** — forcing an immediate re-poll. A row that vanishes reads as a session that
+  ended, which is the failure the keep-last-known rule exists to prevent; a few seconds of stale
+  state is the cheaper wrong.
+- **Consequence** — a delegated change appears on screen up to one poll interval late. That is
+  deliberate.
+
+### The lock liveness probe is read-only
+
+- **Decision** — `src/lease.rs:222` probes a lock without creating the lock file, and reports
+  "unknown" on error.
+- **Evidence** — several pmtui tests use the file's existence as proof that `ensure_daemon`
+  ran, so creating it breaks them.
+- **Rejected** — treating `Err` as "held". flock has no peek, so a free lock is briefly held by
+  the probe itself; pmd's startup retries cover that window.
+- **Consequence** — keep the hold minimal and never let the probe create state.
+
+---
+
+## Session state lifecycle
+
+### A session's state lives exactly as long as its row
+
+- **Decision** — removing a row purges only that session's `.project-state/sessions/<seg>/`.
+  The guard is in `purge_session_state` (`src/state/purge.rs:21`), not at the call site.
+- **Evidence** — measured on a real machine: a session removed with `d` left
+  `sessions/<seg>/` holding one `driver.json` with `exit_reason: failed`, because pmd's
+  reconcile aborts the pruned runner and `write_driver_end` (`src/job_engine/mod.rs:856`)
+  recreated the folder — `write_atomic` does `create_dir_all`. Nobody can ever read that fate:
+  the dashboard lists registry rows, so once the row is gone the subtree is unreachable.
+- **Rejected** — fixing it at the caller. That was done once, for job rows only, by skipping
+  them in `Daemon::reconcile`, which left every other removal path hitting it. The guard moved
+  onto the WRITE: `write_driver_end` returns when the state dir is absent. The `Running` handle
+  may still create it, because a relaunch writes the handle before the ledger and a crash
+  between the two must stay recoverable. Also rejected: `remove_dir_all` on the parents — a
+  non-empty directory REFUSING is what keeps a sibling session's state and the project ledger
+  alive without `tidy_empty_state_dirs` (`src/bin/pmtui/app/lifecycle.rs:595`) knowing what
+  any of it is.
+- **Consequence** — `d` confirms first and the confirmation NAMES what it deletes, because it
+  is the only warning. A failed purge never blocks the removal; a dirty worktree cancels it.
+  See `docs/SPEC.md` §9 "Lifecycle, Saved State and Failures".
+
+### `p` writes both switches
+
+- **Decision** — pause sets `enabled = false` AND `autonomy = Standard`
+  (`src/bin/pmtui/app/lifecycle.rs:9`), so it stops the driving and ends the agent, and nothing
+  restarts itself.
+- **Evidence** — clearing `enabled` alone leaves the process idling; killing the pane alone has
+  pmd relaunch it on the next sweep.
+- **Rejected** — preserving the tier across a pause. `Enter` brings the session back for the
+  HUMAN to drive; `m` is the only key that restarts the driving.
+- **Consequence** — a resumed session is Standard until a human says otherwise.
+
+---
+
+## tmux driver, pane input and classification
+
+### Pane input holds one lock; only codex needs a submit proof
+
+- **Decision** — every pmd or pmtui pane input owns `input.lock` across the final pane recheck,
+  the paste and Enter. ON CODEX ONLY, a second Enter is sent and the composer is read back as
+  proof. A failed proof is exit 1, keyed on `tmux::SUBMIT_UNPROVEN` (`src/tmux/real.rs`, re-
+  exported at `src/tmux/mod.rs:48`), never 3.
+- **Evidence** — claude 2.1.316 submits on ONE Enter, checked through a real pane three ways: a
+  70-byte multiline paste, a 996-byte paste, and a paste with no gap before the Enter (a race
+  test — the driver waits only 100–200 ms). Each was confirmed by the turn starting and the
+  cost counter moving. Codex's first Enter confirms the paste, so a second is needed.
+- **Rejected** — a claude recheck arm, built from reading the code rather than from a pane. It
+  was reverted: it bought a 300 ms guard per nudge INSIDE the lock plus a predicate that can
+  fail a send which actually landed. Do not re-add it without a capture of claude stranding
+  text in its box. Also rejected: classifying a failed proof as retryable — the bytes are in
+  the box and only a person can clear them, so 3 ("ask again under the SAME arguments") is a
+  loop with no exit. This is the ONE write failure in the 1 family; every other refusal from
+  the write path is transient by construction.
+- **Consequence** — `pmtui message` and the driver both key their classification on the const
+  the bail is built from, so a reword cannot quietly turn it back into a 3.
+
+### The pre-send "unsent text?" gate is engine-scoped
+
+- **Decision** — the pre-send gate asks "is ANY unsent text showing?" — a different question
+  from the submit proof, with no text to compare against — and asks it only of the row's own
+  engine. `SendTarget::engine` (`src/bin/pmtui/send.rs:21`) exists for that one reason.
+- **Evidence** — asked blind it BROKE sending on claude in v0.1.15. `is_codex_composer`
+  (`src/tmux/activity.rs:408`) matches any line beginning `›` that is not a numbered option,
+  anywhere in the 40-line window, so a blockquote or a quoted prompt in claude's own transcript
+  read as an unsent draft — and a transcript does not change, so the condition never cleared
+  and the human could not send at all.
+- **Rejected** — a structural answer for both engines, or failing closed on an unstyled
+  capture. Claude's box is found STRUCTURALLY (`claude_draft_in_box`,
+  `src/tmux/send_gate.rs:146`, between two rules); codex's is found by a GLYPH, which is only a
+  composer on a codex pane. On an unstyled capture the codex question answers "no draft" on
+  purpose: failing closed is a refusal on pane CONTENT, the pane does not change, and the
+  real-tmux dispatch acceptance (a stub agent printing a plain `› Ready`) was refused forever
+  while the unit suite stayed green. Only a styled capture can tell codex's dim placeholder
+  from typing, and production always passes one.
+- **Consequence** — a glyph predicate is engine-scoped or it is a false positive. The gate
+  exists because a refused send is retried under the same arguments, and a retry blind to
+  codex's stranded draft would paste onto it.
+
+### Codex's composer is found by its `›` lead, excluding numbered lines
+
+- **Decision** — `src/tmux/activity.rs:408`. Presence is the signal, never a count.
+- **Evidence** — codex ALWAYS carries a rotating placeholder, so no bare-prompt test can ever
+  fire on it. Codex also echoes submitted user turns with `›`, so counting occurrences means
+  nothing.
+- **Rejected** — admitting numbered lines. Codex marks a selected dialog choice with the same
+  `›`; without the exclusion, free text would be typed at a pane awaiting a digit.
+- **Consequence** — the predicate is only meaningful on a codex pane (see the gate above).
+
+### Human attach is tmux clients plus an intent marker, and an orphan is not a human
+
+- **Decision** — attach is detected by tmux clients plus a short-lived attach-intent marker.
+  The foreground `tmux attach-session` carries `arm_parent_death`
+  (`src/tmux/real.rs:462`), and `has_clients` (`src/tmux/real.rs:1087`) asks for
+  `#{client_pid}` and counts only clients whose spawner is still alive
+  (`src/tmux/orphan_client.rs`).
+- **Evidence** — a child orphaned by a SIGKILLed dashboard keeps holding the client, so every
+  `has_clients` reader saw a human who was gone: pmd deferred every tick and `s` refused, both
+  silently, which parked a live row 47 h past its cadence. Measured on both platforms three
+  levels deep: a dropped SSH connection hangs up the orphan everywhere, so only a death that
+  leaves the terminal alive strands a client. On macOS `ps -o ppid=` then reads 1.
+- **Rejected** — a reaper, or `detach-client`. `PR_SET_PDEATHSIG` has no darwin equivalent and
+  that arm of `arm_parent_death` is an empty stub, so the READ was corrected instead: one
+  change covers all eight callers (nudge gate, `s`, autopilot, forking, harvest,
+  `message_cli`, refresh) with no detach that could evict a human mid-keystroke.
+- **Consequence** — terminal liveness alone never means a human is present. A stale client is
+  LEFT ALONE. `PPID == 1` is the one guess: a deliberately orphaned attach (`nohup`, `setsid`,
+  `disown`) reads the same, judged rarer than a silently parked row. Every other unknown (an
+  unreadable ppid) counts as a human, failing safe.
+
+### Pane classification is conservative: unknown means Busy
+
+- **Decision** — `src/tmux/activity.rs:28`. Busy detection takes precedence; Idle fires only at
+  a confidently empty prompt and is position-independent.
+- **Evidence** — the real UI draws a multi-line statusline below the prompt, so the prompt is
+  never the last line, and the same bare `❯` is drawn while generating.
+- **Rejected** — treating an ambiguous capture as Idle.
+- **Consequence** — a nudge is never typed mid-response, at the cost of a slower wake.
+
+### The nudge gate fingerprints only the transcript above the prompt
+
+- **Decision** — `src/tmux/activity.rs:189`, so two captures can be compared for byte-stability.
+- **Evidence** — claude streams with no per-line busy marker and reads Idle for 13+ consecutive
+  frames, which is why the two-capture compare exists at all.
+- **Rejected** — including the footer. Its counters tick every second, so two captures would
+  never match and a genuinely idle session would never be nudged.
+- **Consequence** — the footer must stay excluded from the fingerprint.
+
+### A blocking dialog needs all three parts, scanned backwards
+
+- **Decision** — `src/tmux/dialog.rs:153`: a `?` line, a near-by numbered option block, and an
+  `Esc to cancel` footer, close together, scanned from the end.
+- **Evidence** — all three together are what keep ordinary prose out; a false dialog escalates
+  a healthy session. Scanning backwards gets the live dialog rather than an older one still on
+  screen.
+- **Rejected** — widening these rules to admit trust dialogs.
+- **Consequence** — trust dialogs are separate phrase-anchored exceptions.
+
+### Codex's startup trust dialog gets its own recogniser
+
+- **Decision** — `src/tmux/dialog.rs:397`, anchored on its literal question, with no footer
+  check.
+- **Evidence** — its `?` sits MID-LINE in a wrapped paragraph, which is exactly why the general
+  rule cannot see it, and no sandbox or approval flag skips the dialog.
+- **Rejected** — requiring a footer: the anchor is already dialog-only, and a reflowed footer
+  would only add a way to MISS it. Also rejected, as policy: auto-approving trust. Recognising
+  is all this does — a human makes the trust decision (`docs/SPEC.md` §7 "Who Decides, and
+  Safety").
+- **Consequence** — never auto-approve codex directory trust.
+
+### A confirmed-dead pane escalates a Capability stop
+
+- **Decision** — `src/job_engine/drive.rs:912` probes for a dead pane and escalates rather than
+  typing into a corpse.
+- **Evidence** — a dead pane misclassifies BOTH ways: `remain-on-exit` leaves a bare `❯` (reads
+  Idle, nudged forever), and an empty capture falls to Busy (a misleading "wedged" Stuck 30 min
+  later).
+- **Rejected** — kill-and-relaunch: `has-session` is TRUE for a corpse, so it cannot be the
+  test. `pane_dead` defaults to not-dead and an error reads the same, so it never escalates on
+  a guess.
+- **Consequence** — the escalation is the only exit; a human acts on it.
+
+---
+
+## Spawn, children and the broker
+
+### The broker is a lease-held per-frame state machine
+
+- **Decision** — `src/bin/pmtui/app/spawning.rs`: non-blocking, per-frame, and the write
+  ordering is what makes a double launch impossible.
+- **Evidence** — the ordering IS the invariant: a `claimed` receipt is written before any side
+  effect, `launch.state = attempted` is persisted before the launch, nothing launches from
+  `attempted`, and every registry write revalidates the row it changes.
+- **Rejected** — sleeping or polling anywhere in this path.
+- **Consequence** — exactly-once survives a crash at any point; do not reorder these writes.
+
+### No per-parent child cap; one global live-children ceiling
+
+- **Decision** — `spawn::MAX_LIVE_CHILDREN = 16` (`src/spawn/mod.rs:54`) is the only ceiling.
+  It counts live children plus the queued ones, globally, read from the previous frame's views.
+  Over it a request is left UNCLAIMED rather than refused: it stays durable, the caller reads
+  `queued` (exit 3), and it is claimed when a child exits.
+- **Evidence** — `MAX_CHILDREN_PER_PARENT = 5` counted ROWS, not running children: `children_of`
+  counted every row with that `spawned_by`, and `finish_job_row` keeps the row for a job that
+  failed, was cancelled, ended without a result, or finished with uncommitted work. Five such
+  corpses and the parent could never dispatch again, answered with `PlanRefusal::NotYet` — not
+  an error — so the agent waited for a slot that would never free, while the one code that
+  would have reached a human (`ErrorCode::ChildLimitReached`) had no constructor anywhere in
+  the tree. Separately measured: `MAX_UNFINISHED_PER_PARENT = 16` (`src/spawn/mod.rs:57`) is
+  not a ceiling — a job leaves `spawn.jobs` the moment it has LAUNCHED, so seventeen requests
+  produced seventeen running children in a single pass with an empty queue.
+- **Rejected** — the per-parent cap, `children_of`, `ErrorCode::ChildLimitReached` and
+  `nested_spawn_refused`, all deleted. A row-count cap cannot be made correct, because a corpse
+  holds a place. `nested_spawn_refused` let a coordinator delegate work but never delegate
+  COORDINATION, and it aimed at a child that cannot reach the command anyway: a JOB is given no
+  `ManagedEnv`, so it cannot name itself — a refusal by construction. Also rejected: a fresh
+  liveness probe per frame, which would double the tmux calls per refresh to sharpen a number
+  that only has to be approximately right.
+- **Consequence** — nothing bounds how deep children go; the remaining guards are the engine's
+  own rate limits and a human watching rows, so the dashboard says on screen that requests are
+  waiting. `MAX_UNFINISHED_PER_PARENT` paces concurrent LAUNCHES and caps nothing. Any future
+  ceiling must count LIVE children, never rows. Deferring is honest here only because a slot
+  genuinely frees.
+
+### `--session` asks for a teammate, and the request alone decides the kind
+
+- **Decision** — `--session` stages an interactive child with a `ManagedEnv`, carrying the
+  Message as a first turn with no job preamble, messageable at once and retired by nobody. A
+  row's `launch.kind` is written from `args.kind`; a request that names no kind asked for a JOB.
+- **Evidence** — the chat path was built in v1 and `launch_child` still had both arms; what
+  made the interactive one unreachable was `stage()` hard-coding `LaunchKind::Job`. So the flag
+  is the request reaching a decision the broker already knew how to make.
+- **Rejected** — making `LaunchKind`'s own default (`Chat`) the request default. Both defaults
+  are right and opposite: an old ROW was staged by v1, when every staged child was interactive,
+  while an old REQUEST came from a build whose only form was the job.
+- **Consequence** — `SpawnArgs` must keep SKIPPING the field on the wire for a job, so every
+  existing request hashes byte-identically — the hash is fixed at staging and matched on
+  recovery, so a field that changed those bytes would orphan a child staged by the previous
+  build. The receipt carries the kind, because it outlives the request file and is what a later
+  `--cancel` reads.
+
+### `answered` takes the launch kind, because `ready` means opposite things
+
+- **Decision** — `answered(state, kind)` (`src/bin/pmtui/spawn_cli.rs:636`): `ready` is exit 0
+  for a session and the 3 family for a job.
+- **Evidence** — for a job `ready` means "the run started", and treating a launch as an answer
+  is the single mistake the whole exit-code surface is shaped to prevent; the table used to
+  promise `ready` at 0 under the heading "the thing you asked for happened". For a session no
+  result is coming, so a 3 there would never end.
+- **Rejected** — one vocabulary for both forms. Also: `outcome_unknown` answers neither form
+  and stays out of the published tables, while keeping its `exit_code` arm because the match is
+  exhaustive over the enum.
+- **Consequence** — one test pins the predicate and the help text together; they are the pair
+  that drifted. The tables themselves live in `AGENTS.md`.
+
+### `d` writes the cancel receipt for a session too
+
+- **Decision** — `write_cancel_receipt` (`src/bin/pmtui/app/spawn_harvest.rs:400`) writes the
+  `cancelled` receipt for a job AND for a session.
+- **Evidence** — the `is_job` guard was correct while every brokered row was a job, and became
+  a defect the moment `--session` shipped: a closed session read `ready` in `spawn --status` for
+  good while `message --list` correctly showed it gone. One child, two answers — the drift
+  `SessionSummary` exists to prevent elsewhere.
+- **Rejected** — leaving `ready` standing. It was the answer the parent already had at exit 0,
+  so replacing it once the session is gone is the honest later answer to the same question.
+  Also rejected: letting a session be `--cancel`led — the harvest only considers job rows, so a
+  marker written for a session would be acted on by nobody and polled at 3 forever.
+- **Consequence** — a job's recorded terminal outcome is still never overwritten; the
+  terminal-state check owns that, not the form. Closing a session is the human's `d`.
+
+---
+
+## Agent-to-agent messaging
+
+### `pmtui message` delivers the send itself — there is no broker
+
+- **Decision** — the command delivers through the same `send_decision` gate and the same
+  `input.lock` as the dashboard's `s` (`src/bin/pmtui/message_cli.rs`), with no dashboard
+  running.
+- **Evidence** — spawn needs the dashboard because only the dashboard may turn a request into a
+  registry row. A message writes no ledger, no `answers.json` and no row, so there is nothing
+  for a broker to own.
+- **Rejected** — a mailbox, polling, or a blocking wait. A reply is just a send back; two
+  agents waiting on each other's turn is a deadlock nothing would clear.
+- **Consequence** — `--list` exits 0 whenever the registry could be read, and both forms print
+  their JSON document on a nonzero exit too: `spawn --status --json` and `message --list --json`
+  once exited 1 with a bare stderr line, so an agent that asked for JSON parsed an empty string
+  and learned nothing. The hop bound is six sends per `HOP_WINDOW_S = 600`
+  (`src/message.rs:22-24`), enforced in the SENDER's own state and never carried in the
+  envelope — a hop count an agent has to echo is reset by an agent that omits it.
+
+### Every `--list` field comes from `SessionSummary`'s one constructor
+
+- **Decision** — `SessionSummary::of` (`src/view/summary.rs:102`) is the single projection of a
+  session for every surface outside the dashboard's frame. Add a field there, never to the CLI.
+- **Evidence** — `--list` used to be seven hand-written fields, so an agent could address a peer
+  but not tell a working one from a blocked one, and a coordinator cannot coordinate on an
+  address book. The surface had already drifted: it printed `display_name` RAW while the
+  dashboard passed the same field through `normalize_display_name` — one field, two answers.
+- **Rejected** — promoting `reachable` into the state. A line answers two questions kept apart:
+  the state says what the peer is doing, the tags say whether its pane can take a message, and a
+  reachable peer can still be mid-turn. Also rejected: serializing `ProjectView`
+  (`src/view/mod.rs`) — it is the TUI's working set, with `step_id`, `turn_trace`, the
+  parked-advice queue and handles to detached work.
+- **Consequence** — `working` is a TRI-STATE read from the engine hook's turn-end signal FILE,
+  so a one-shot read gets the authoritative answer; `null` means NOT KNOWN and an agent is told
+  never to read it as idle. Pane confirmation is reported separately as `working_confirmed`.
+
+### A job is not a peer, and the CLI says so by id
+
+- **Decision** — `--list` omits job rows and `--to <job-id>` answers 1, never 3. The guard runs
+  BEFORE the hop ledger.
+- **Evidence** — the composer probe (`is_bare_prompt || is_codex_composer || claude_box`) was
+  asked engine-blind, and measured on a real pane a well-behaved `claude -p` leaves only its
+  result — but a running job that echoes a bare `>`/`❯`, or prints any `›`-led line that is not
+  a numbered option, read as sendable. `› Ready` is this repo's own stub fixture.
+- **Rejected** — letting the pane decide, and classifying the refusal as retryable: an agent
+  polling a job spent its whole hop budget learning nothing. Also rejected: marking a job in the
+  list the way `self` is marked — you need to know which row is you, whereas a job has no use in
+  a list of who you can talk to.
+- **Consequence** — a refused job send costs no hop budget. Ask about a job with
+  `spawn --status`.
+
+---
+
+## Remote fleet
+
+### A remote host's rows are read-only except attach and a delegated send
+
+- **Decision** — `src/remote/`: `host.rs` owns every command line and the quoting, `fleet.rs`
+  polls, `view.rs` turns a listing into a row. Pause, restart, remove, rename, the dial, the
+  cadence, `f` and `v` all REFUSE on a remote row and name the host. The gate is
+  `ProjectView::host` (`src/view/mod.rs:100`), read in the ACTION and never in the key handler,
+  because every verb is reachable by key, pointer and keybar chip.
+- **Evidence** — the far pmd is the sole writer of its own `state.json`, so reaching across ssh
+  to write `control.json` would put two processes on a one-writer file. It is cheap because
+  `session_name(id, root)` is pure and `message --list --json` already reports both, so no
+  remote file is read and no remote command is added — verified against a real host where the
+  computed `pm-prototypes-4ec0c3a9` answered `has-session`.
+- **Rejected** — an ssh-prefixed `TmuxDriver`: its thirty-odd methods each append their own
+  `Command::arg`s and ssh re-splits words on the far side, so a prefix corrupts any argument
+  containing a space — and `send-keys -l -- <agent prose>` makes that remote code execution, not
+  a quoting bug. Also rejected: ssh on the render path (one handshake outlasts a frame);
+  dropping a host's rows when it is unreachable (that reads as sessions that ended); and a
+  cadence fallback, which printed THIS machine's default as that host's heartbeat. `hosts` in
+  `pmtui.json` stays hand-edited, because a `SettingKind` is one value plus one `Gesture` and an
+  ssh target belongs in `~/.ssh/config` with its port, user and `ControlPersist`.
+- **Consequence** — one poll thread per host; a frame reads the last answer; an unreachable host
+  KEEPS its last rows. A remote row draws no cadence (`cadence_s` is always `None`). Enter
+  attaches via a real `ssh -t`. `docs/SPEC.md` §2 "Scope" previously excluded "a remote control
+  plane"; shipping this moves that line, and this entry is the reason it moved.
+
+---
+
+## Dashboard rendering
+
+### A session is three lines
+
+- **Decision** — identity line (glyph + name only, never shortened), state line, blank. The
+  state line is indented `ROW_DETAIL_INDENT = 4` (`src/bin/pmtui/render/rows.rs:45`) and carries
+  the state word, the `[A]`/`[S]` tag, the cadence, the engine, the `user` chip and the age
+  flush RIGHT.
+- **Evidence** — it used to be one line of four fixed fields. At the 52-column sidebar that row
+  stopped SIX columns short of the pane — a 36-column stamp floating in a 45-column field — so
+  the right edge was never reached and the ages did not line up to be compared, while a depth-2
+  child elided `autopilot-docs` to `autopilot-d…` with those columns sitting empty two fields to
+  its right.
+- **Rejected** — a band over one content line (it reads as a stripe with air on both sides) and
+  a band carrying into the gap (it touches the next session). Leaving the state line out of
+  `row_hits` was also wrong: a click on the half of the row carrying the state, cadence and age
+  selected nothing, which reads as a list that is not clickable rather than a line that is not a
+  row.
+- **Consequence** — only the age is admitted against the room left; the state word and the tier
+  tag are never shed, which gives the line a floor far under any sidebar the layout hands it.
+  The engine yields its columns to the age, because the age changes every tick and the engine
+  never does. The cadence is drawn only when `pmd_drives_row`, since a heartbeat on a Standard
+  row promises a wake nothing will send. The band and `row_hits` cover both content lines and
+  not the blank. `sessions_full_height` must agree item for item. Accepted cost: in the stacked
+  tier four sessions no longer fit at 24 rows and the list scrolls — an attention row and the
+  selection are still never scrolled out of sight.
+
+### No VERDICT row
+
+- **Decision** — there is no verdict row above the body; the `NEEDS YOU (n)` group is the only
+  place needy sessions are named.
+- **Evidence** — the row named which sessions need you on the theory that the status bar carries
+  only a count. The group inside the SESSIONS pane already lists exactly those sessions in the
+  same order, so the row restated its own neighbour, and with a single needy session the same
+  fact appeared three times: in the chip, the row and the group.
+- **Rejected** — keeping it for the names.
+- **Consequence** — the group ordering is load-bearing for discoverability.
+
+### The preview fits the agent's own terminal to the preview's TEXT width
+
+- **Decision** — `fit_agent_pane` (`src/bin/pmtui/app/mod.rs:547`) sizes the agent pane to
+  `preview_text_cols` (`src/bin/pmtui/render/preview/log.rs:274`), deduped per
+  `(row, cols, rows)`, so the agent wraps its own lines where the text ends.
+- **Evidence** — the renderer INSERTS a two-column gutter in front of each captured row, so
+  fitting to `inner_w` made every full-width row `inner_w + 2` and pushed its last two columns
+  past the border with no gap — which reads as a broken pane rather than a narrow one. Measured:
+  `resize_window` flips tmux to `window-size manual`, and a window resized to 70 stayed 70 under
+  a 180-column client.
+- **Rejected** — cutting lines as the mechanism. `clamp_line_cols`
+  (`src/bin/pmtui/render/preview/log.rs:290`) survives as a BACKSTOP only: a pane cannot be
+  resized while a human is attached (their client owns the size), so a 200-column row still
+  arrives for a 70-column region and is cut at the margin rather than at the rule.
+- **Consequence** — one function owns that number, because a row wrapped for one width and drawn
+  at another is the same overflow again. Every attach path calls `set_window_size_auto`
+  (`src/tmux/real.rs:693`) FIRST, and the run loop forgets the fit so the next frame re-fits.
+
+### Chrome colours come only from theme roles, and `selection_bg` is measured
+
+- **Decision** — add a ROLE in `src/theme.rs` rather than a colour at a render site.
+  `selection_bg` (`src/theme.rs:208`) takes `bg.active` when that stands further off `bg.base`
+  AND still carries `text.primary` at 4.5:1, else `bg.selection`.
+- **Evidence** — across the 39 shipped themes, `bg.selection` alone is a faint band in many
+  (1.06:1 against the page in `github-light`); `bg.active` is stronger in 24 but WEAKER in 15,
+  so taking it unconditionally dimmed `dracula`, `ayu-dark` and `night-owl`; and nine of those
+  24 put row text under the readable floor. Net: 18 stronger, 21 unchanged, none regressed.
+- **Rejected** — hue as the selection. An accent as the FILL leaves text at 1.24:1 in
+  `catppuccin-mocha`, and an accent as the TEXT on the band fails 4.5:1 in 9 of the first 12
+  themes measured: a terminal row has no border or elevation to lean on, and every accent in
+  these palettes is a foreground-weight colour.
+- **Consequence** — a test walks every theme. Severity is carried by glyph, word and badge as
+  well as hue. Repaint the theme's pair over any rect a widget `Clear`s, and read an agent's own
+  "default colour" as the theme's. No animated effects: a repaint happens because state changed.
+
+### Attention styles use `REVERSED`, never `.bg()`
+
+- **Decision** — one module (`src/attention.rs`) owns every attention glyph, word, badge and
+  style, and reaches backgrounds through `REVERSED` over the 16 named colours.
+- **Evidence** — the list's `highlight_style` is applied AFTER row spans, so an explicit
+  background flips to inverted text when the row is selected. And `REVERSED` buys area, not
+  contrast: Red measures 2.69:1 on Gruvbox.
+- **Rejected** — setting a background directly, and leaning on hue alone for severity.
+- **Consequence** — severity must also ride on the glyph, the word and the badge.
+
+### The preview mirrors the agent's own ANSI from a delta stream
+
+- **Decision** — `src/ansi/mod.rs` parses only SGR and OSC-8 out of `capture-pane -e`, purely,
+  with the style accumulator shared across rows.
+- **Evidence** — `-e` is a DELTA stream: style carries across line boundaries, so a per-line
+  reset renders wrapped lines white.
+- **Rejected** — colour-depth probing: tests would then differ per host.
+- **Consequence** — stay pure and never panic on a malformed escape.
+
+### The prose fields are a seam onto `ratatui-textarea`
+
+- **Decision** — `src/bin/pmtui/composer.rs` decides only which library call each key means.
+  Only `Enter` (submit) and `Esc` (leave) are intercepted; everything else goes to the library.
+- **Evidence** — that is what keeps motions, kills, wrapping and undo from being reimplemented.
+  `Shift+Enter` collapses to bare `Enter` under tmux, so three chords are bound for a newline.
+  `^X^D` clears through `select_all` + `cut`, the library's own idiom, which makes the clear
+  recoverable two ways — `cut` records history (`^u` undoes) and fills the yank buffer (`^y`
+  pastes it back).
+- **Rejected** — a per-field copy of the clear (every prose buffer can be emptied, so that is
+  three copies of one library call), and a clear that cannot be taken back — it would be the one
+  key in a composer that can lose typing.
+- **Consequence** — the clear chip carries the HIGHEST rank in its scope, so when the bar must
+  drop a KEY it goes before `Esc`, the only chip that says how to leave. But the WORDS go first
+  for every chip at once: `KEYBAR_LABELS_W = 100` (`src/bin/pmtui/render/keybar.rs:25`), so
+  under that width the bar is key-only and a fourth chip costs the composer its labels at 80
+  columns. An overlay's key line is SILENTLY dropped if it does not fit its frame — the
+  autopilot-goal variant reached 69 columns with `^X^D clear` and vanished whole — so adding a
+  chord means re-measuring it.
+
+### A create landing on Autopilot ensures a daemon, and says so first
+
+- **Decision** — `src/bin/pmtui/app/create.rs:317` gates the daemon on the mode AND the tier,
+  and the status message leads with the daemon clause.
+- **Evidence** — a Standard agent-loop row is undriven BY DESIGN (`pmd_drives_row`), so starting
+  a daemon there contradicts the copy telling the human they drive it. `keybar_line` truncates a
+  transient status to a third of the bar, so a trailing daemon fragment is the part that is lost.
+- **Rejected** — ensuring a daemon on any create.
+- **Consequence** — only Autopilot starts a daemon.
+
+---
+
+## Updates and self-exec
+
+### `install.sh` is the sole authority on versions
+
+- **Decision** — the `Updates` row runs `install.sh --check` and `--update --if-newer -y` and
+  never resolves a release itself. `src/bin/pmtui/update.rs` is pure and owns the readings;
+  `src/bin/pmtui/app/updates.rs` is the half that runs the installer.
+- **Evidence** — a second answer to "what is newest?" can disagree with the one that installs.
+  There are FOUR answers, not three: an installer older than `--check` exits 1 exactly like an
+  unreachable GitHub. Telling them apart by error wording shipped a bug — every machine
+  installed before this feature was told its network was down. Separately measured:
+  `--update --if-newer` returns "Already up to date" before `write_manifest`, whose self-copy is
+  skipped anyway because `${BASH_SOURCE[0]}` IS the stored script, so the installer cannot
+  repair itself.
+- **Rejected** — distinguishing by error text, which belongs to one release. The test is the
+  CONTRACT: an installer that answers prints both `current=` and `latest=`, so neither key means
+  the question was not understood. Also rejected: a reused download destination — `curl -f`
+  leaves the previous file behind, so a failed download could run an earlier one's script.
+- **Consequence** — "unreachable" is never "up to date", a tag that cannot be compared is a fact
+  and not a verdict, and the installer's marker is named only when it disagrees with `RUNNING`.
+  `refresh_self` runs FIRST in `do_update`, unconditionally; `Next::FixInstaller` fetches from
+  the installed script's own `REPO=` (so a fork stays a fork), sniffs it with
+  `looks_like_installer` (`src/bin/pmtui/update.rs:242` — an error page is a body too), and uses
+  a unique destination per fetch, deleted on failure. The installer is resolved through
+  `installer_in` (`src/bin/pmtui/app/updates.rs:34`) once into `App::installer_path`. A test
+  MUST override `App::repair_url` with a `file://` sentinel, not `None`: one that forgot fetched
+  and RAN the live installer against the machine running the suite.
+
+### A replaced binary is no use to a loaded process
+
+- **Decision** — `src/selfexec.rs` is the one place that knows this process's own binary was
+  replaced. A successful update re-execs pmtui (`relaunch`, `src/selfexec.rs:61`, carrying
+  `args_os`) with the terminal SUSPENDED. Every pmd watches its own executable (`replaced`,
+  `src/selfexec.rs:45`) and becomes the new one itself. pmtui never touches pmd.
+- **Evidence** — the installer `mv`s, so a rename — a `(dev, ino)` change — is the signal and no
+  half-written binary is observable. Exec'ing out of the old alternate screen leaves a screen
+  nothing will pop, so the new pmtui builds its own.
+- **Rejected** — pmtui restarting the daemons. One pmd owns one socket, so there is no single
+  process with authority over all of them, two mechanisms would race for the same singleton
+  lock, and each pmd self-refreshing is also what covers daemons this dashboard never started.
+- **Consequence** — pmd re-execs BETWEEN sweeps, never while it owns `input.lock` across a paste
+  and its Enter. A failed exec keeps it driving on the old image: supervised sessions outrank
+  the newest build. An exe that cannot be stat'ed is never "replaced", because a restart loop on
+  a permissions error is worse than a stale build. `relaunch_exe` is an injectable field for the
+  same reason `installer_path` is: a test that could exec the test binary would replace the
+  runner.
+
+---
+
+## Escalation
+
+### Two notification families, decided by mechanism; the dashboard emits OSC
+
+- **Decision** — `src/escalation/`: a notification either RUNS A PROGRAM (`ProgramNotifier`, one
+  `Wire` arm per argv) or WRITES BYTES TO A TERMINAL (`OscNotifier`). The program family shares
+  one body of delivery code; each delivery is a detached thread whose failure LATCHES that
+  transport off. OSC 777 (`src/escalation/transport.rs:417`) is emitted by pmtui
+  (`src/bin/pmtui/app/needy_notify.rs`, end of `refresh`).
+- **Evidence** — every notifier program can block, each for its own reason: `notify-send` on a
+  synchronous D-Bus call, `cmux` on a per-attach TCP relay that keeps accepting connections
+  while refusing to answer its auth challenge. The daemon loop is single-threaded. OSC 777 is
+  MEASURED against cmux: OSC 9 and OSC 99 emitted the same way produced nothing. It is
+  terminated by ST (`ESC \`) rather than BEL because the sequence that actually raised a
+  notification was typed by hand into a cmux tab and ended in ST — both terminators are valid
+  and most terminals take either, so this is a measured default over an untested one. The same
+  bytes written into another process's pts were silently dropped, and a tmux server between the
+  writer and the surface swallows the sequence (measured with `allow-passthrough on`, from an
+  agent pane).
+- **Rejected** — a PATH probe before registering a program transport: a program the machine does
+  not have is a spawn error, which is not transient, so the latch already warns once and then
+  costs nothing. pmd as the OSC emitter: a pmd this pmtui started has its stderr in `pmd.log`,
+  and an inherited terminal fd would corrupt the live frame. `DEFAULT_TRANSPORTS`
+  (`src/escalation/transport.rs:200`) as all of them: the integration suite launches the real
+  `pmd` binary, so on by default every test that drove a session to an escalation fired a real
+  notification into the developer's own terminal and spawned a `cmux` that can hang 15 s.
+  Opt-in costs one flag; a flag on every pmd launch site costs more and missing one is silent.
+  Also rejected: `advise::sanitize_control_bytes` for the escaping — its doc restricts it to
+  harness-quoted worker text for a different reason.
+- **Consequence** — transports are asked for by name (`pmd --notify log,cmux,osc`), and an
+  unknown name is a usage error naming itself, because a transport that was asked for and
+  silently skipped makes every missing notification look like that transport failing. The OSC
+  notifier writes its own stderr and only when that is a terminal. Notification is
+  edge-triggered and seeded silently in `App::new` (`refresh` runs several times a second), and
+  excludes `Stuck` — it can flap, and one notification per flap teaches the human to ignore all
+  of them — and paused rows, which are not loud on screen either. Agent-authored text is escaped
+  locally where it enters the sequence: `0x07` would terminate it early, `0x1b` would start
+  another, and `;` would shift the body out of its slot.
+
+---
+
+## Daemon and job engine
+
+### One persistent agent per session, nudged by a metronome
+
+- **Decision** — `src/job_engine/`: the agent is born once and nudged via `send_keys`; it is
+  never respawned per wake. Two decoupled clocks: the 500 ms liveness sweep and the ledger
+  cadence.
+- **Evidence** — the engine is split one file per concern for this reason.
+- **Rejected** — a machine `Done`. Done is human-only (`docs/SPEC.md` §7 "Who Decides, and
+  Safety").
+- **Consequence** — no machine declares a project done.
+
+### A report written before an answer was delivered is deferred
+
+- **Decision** — `src/job_engine/marker.rs:620`: if the newest of `{answered, nudged}` is an
+  answer, an answer is owed and undelivered, so the report is uninformed and is deferred.
+- **Evidence** — only a NUDGE tells the agent anything, so a report written before that nudge
+  cannot know about the answer.
+- **Rejected** — testing `pending_context` alone (a decider auto-approval is legitimately new),
+  and matching on question text — the agent rewords a re-raised decision. Also rejected:
+  dropping the report. `Ok(None)` defers it, and the nudge delivers it.
+- **Consequence** — deferred, never dropped.
+
+### Conversation anchoring resolves ledger id, adopted seed, or a fresh mint
+
+- **Decision** — `src/job_engine/session.rs:202`, with a one-shot resume-then-create fallback
+  for a dead seed.
+- **Evidence** — this is reached ONLY when the tmux session is not alive, which is what makes
+  "cid present AND `resume_unconfirmed`" prove the prior resume died.
+- **Rejected** — a repeatable create.
+- **Consequence** — clear the flag after that one create, or a live conversation gets
+  re-created.
+
+### Turning autopilot on clears both brakes
+
+- **Decision** — `src/bin/pmtui/edit.rs:226` re-arms the park and clears the awaiting-report
+  watermark, so the next sweep drives the row.
+- **Evidence** — two independent brakes exist, `Monitoring{until}` and
+  `nudged_at_report_generation`. Releasing only the park makes pmd look sooner and then re-park
+  for `DEFAULT_STALL_BUSY_S` (1800 s).
+- **Rejected** — clearing the watermark on a CADENCE change: a new interval is not permission to
+  interrupt work in flight.
+- **Consequence** — the two brakes must be cleared together, and only by the autopilot switch.
+
+### pmtui acts by writing files; spawning pmd is the one exception
+
+- **Decision** — `src/bin/pmtui/main.rs`: pmtui acts by writing `.project-state/` files, one
+  module per concern, and only Autopilot may spawn a detached pmd.
+- **Evidence** — `state.json` is pmd's ledger, and pmd is its sole writer.
+- **Rejected** — pmtui writing a ledger anywhere.
+- **Consequence** — `m` parks the driving and keeps the conversation; `p` puts the whole session
+  down.
+
+---
+
+## Worker launch and the codex identity
+
+### A job's argv is the one-shot shape, in Auto mode, with `PMTUI_*` unset
+
+- **Decision** — `src/worker/launch.rs:166`.
+- **Evidence** — `PermissionMode::Auto` is the only posture that works unattended: under
+  `acceptEdits` every Bash call is DENIED, so a job asked to build reports failure having run
+  nothing. A job's pane inherits the tmux server's env, which inherited the dashboard's, so
+  without the unset a job publishes spawn requests as the dashboard's session.
+- **Rejected** — reusing the managed-session environment.
+- **Consequence** — the argv must keep unsetting the managed-session variables.
+
+### The persistent REPL launches with no prompt, and splits create from resume
+
+- **Decision** — `src/worker/launch.rs:272`: Auto permission mode, with a create-vs-resume split
+  per engine.
+- **Evidence** — `--session-id` CREATES and ERRORS if the id exists, so a relaunch or an adopted
+  seed MUST use `--resume`. Without Auto mode the first tool call raises an in-pane dialog
+  nobody answers, which classifies Busy and ends as a bogus "wedged" Stuck.
+- **Rejected** — one launch shape for both cases.
+- **Consequence** — never create on a known id.
+
+### A consult gets its own argv
+
+- **Decision** — `src/worker/supervisor.rs:65`: a fully qualified model id, `--bare`, and a
+  shell `timeout`, rather than reusing the stream-json worker builder.
+- **Evidence** — `--model` must be a FULLY QUALIFIED id: a short or wrong one is ignored
+  SILENTLY and bills at the ambient model. There is no `--max-turns` on this CLI, so the clock
+  is the only always-applying bound. argv[0] is `env`, so a missing `claude` is exit 127, not a
+  spawn error.
+- **Rejected** — reusing the worker builder, and dismissing an exit 127 as "the spawn would have
+  failed" — that hides a real bug.
+- **Consequence** — the timeout is the bound; keep the model id qualified.
+
+### Codex reports its conversation id; the wire key is kebab-case
+
+- **Decision** — codex is told no conversation id. Its `notify` hook's `agent-turn-complete`
+  payload carries one, and the launch greps it into `ProjectPaths::codex_conversation_id`
+  (`src/worker/launch.rs:618`). `src/state/codex_identity.rs` owns the one UUID contract
+  (`UUID_ERE`, shared with the hook's `grep`).
+- **Evidence** — the legacy notify payload is re-serialized as `UserNotification` with
+  `rename_all = "kebab-case"`, so the key is `thread-id` — NOT the snake_case internal
+  `HookEventAfterAgent`. A fixture written from the wrong struct once pinned a pattern the real
+  hook could never match and shipped green.
+- **Rejected** — a worker-authored `conversation_id` on codex: it would outrank the engine and
+  could name another session's conversation. Also rejected: reading a running engine's own files
+  — `/proc` scraping is Linux-only and races the engine's startup.
+- **Consequence** — the writer and the reader share one regex so they cannot drift. The grep
+  matches a whole UUID layout and `head -n1` lands before the agent-controlled fields, and the
+  capture is sequenced with `;` so it can never break the turn byte. pmd reconciles the id on
+  EVERY tick, not only at relaunch, so a live session is never left with an empty ledger for a
+  claim to win. An id arrives only after the first completed turn, and one that does not parse
+  is "not known yet" — never an argument.
+
+### `checkpoint.json` bounds fail differently, and the agent is told which
+
+- **Decision** — over the whole-file limit the reload is refused. A single over-long list keeps
+  its oldest entries and names what went under `dropped`. An over-long ACTIVITY list is refused
+  outright.
+- **Evidence** — refusing the whole file cost a session its entire continuity for ONE item past
+  a list cap, while refusing files of 2 KB against a 64 KiB budget.
+- **Rejected** — dropping an activity silently: each activity is a handle to detached work, so
+  dropping one orphans a process.
+- **Consequence** — the stated caps and the enforced constants are held together by a test.
+
+---
+
+## The decider boundary
+
+### The LLM decider boundary is structural, not a prompt instruction
+
+- **Decision** — `src/advise/`: pure functions enforce the boundary. The verdict is an INDEX
+  into the harness's own options.
+- **Evidence** — an index makes hallucinated option text unrepresentable. Supervisor-authored
+  text is REJECTED on any control byte, while harness-quoted worker text is sanitized.
+- **Rejected** — a retry or a canned fallback: every failure returns `Err(Refusal)` and
+  escalates.
+- **Consequence** — `decide_kind` stays byte-pure (`Tier`, `StopKind`, `RiskClass` only), and
+  the worker nudge is derived only from agent-authored inputs and fixed protocol structure.
+
+---
+
+## Shipped skills
+
+### Three skills compose, none repeats another, and all are in STE100
+
+- **Decision** — `skills/` holds the shipped text, embedded by `src/skills.rs` and installed
+  into a project root at launch. `agent-manager-worker` is the heartbeat, `pmtui-spawn` is one
+  dispatch, `agent-manager-coordinator` is the standing loop. Every skill is written in
+  Simplified Technical English (ASD-STE100): one instruction per sentence, 20 words at most, no
+  metaphor, no em-dash aside; a technical name is kept and DEFINED on first use.
+- **Evidence** — the coordinator skill predates `--session`, so it told a coordinator that a
+  conversational part "is not ready to dispatch" — true only of a job, which cannot be asked
+  anything — and its collect step read `spawn --status` alone, where a session child sits at
+  `ready` for as long as it lives. In the JOB vocabulary that means "still running", so the loop
+  would have waited for a result that never comes: the one mistake the whole exit-code surface
+  is shaped to prevent. STE100 is not a style preference — the reader is an LLM reading a
+  procedure, and the files had drifted into 40-word sentences with stacked clauses.
+- **Rejected** — restating the spawn skill's outcome vocabulary in the coordinator (two copies
+  drift; a test asserts it does not). A word blocklist in the linter: that is judgement, and
+  judgement belongs in review, so `src/skills/tests/plain_language.rs` enforces only sentence
+  length and the em dash, across all six.
+- **Consequence** — the star topology survives as a stated DECISION rather than a fact: a job
+  could not be reached at all (no `ManagedEnv`), a session child can, and the reason to keep
+  results flowing through the hub is that nobody watches two children talking. When a rule's
+  wording changes, the test that pins it changes in the same commit.
