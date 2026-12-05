@@ -284,3 +284,132 @@ fn the_reported_registry_is_carried() {
     );
     assert_eq!(sessions.len(), 1);
 }
+
+/// A stub `ssh` printing `stdout` and exiting `code`, so the fetch and capture paths are
+/// reachable without a host. Same seam `ScriptedTmux` gives the tmux driver.
+fn stub(dir: &std::path::Path, name: &str, stdout: &str, code: i32) -> RemoteHost {
+    let path = dir.join(name);
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\ncat <<'STUBEOF'\n{stdout}\nSTUBEOF\nexit {code}\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: path.display().to_string(),
+    }
+}
+
+/// A HOST THAT ANSWERS: the listing is parsed and its registry path kept.
+#[test]
+fn a_fetch_parses_a_real_document() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(d.path(), "ssh-list", LISTING, 0);
+    let (registry, sessions) = crate::remote::fleet::fetch_document(&h).expect("answered");
+    assert_eq!(
+        registry.as_deref(),
+        Some("/home/me/.config/pmd/registry.json")
+    );
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(crate::remote::fleet::fetch(&h).unwrap().len(), 1);
+}
+
+/// A ZERO EXIT WITH JUNK is not an empty fleet — it is an unreadable listing, which must not
+/// erase the rows a host actually has.
+#[test]
+fn a_successful_exit_with_junk_is_unreadable_not_empty() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(d.path(), "ssh-junk", "not a document", 0);
+    let e = crate::remote::fleet::fetch(&h).expect_err("refused");
+    assert!(e.contains("unreadable"), "{e}");
+}
+
+/// A NONZERO EXIT reports the last stderr line, not the first — ssh's banner is not the reason.
+#[test]
+fn a_failed_fetch_names_the_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("ssh-fail");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\necho '** WARNING: a banner' >&2\necho 'ssh: connect failed' >&2\nexit 255\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let h = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: None,
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: path.display().to_string(),
+    };
+    let e = crate::remote::fleet::fetch(&h).expect_err("refused");
+    assert_eq!(
+        e, "connect failed",
+        "the LAST line, with the ssh: prefix off"
+    );
+}
+
+/// THE PREVIEW lands after its background fetch, and is then served from cache.
+#[test]
+fn a_preview_lands_and_is_then_cached() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(d.path(), "ssh-cap", "> agent transcript here", 0);
+    let fleet = RemoteFleet::spawn(vec![h.clone()]);
+
+    assert_eq!(
+        fleet.preview(&h, "pm-a-1"),
+        None,
+        "first look starts a fetch"
+    );
+    let mut got = None;
+    for _ in 0..40 {
+        if let Some(text) = fleet.preview(&h, "pm-a-1") {
+            got = Some(text);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let text = got.expect("the capture landed");
+    assert!(text.contains("agent transcript here"), "{text:?}");
+    // Served from cache now: still the same text, with no new fetch needed.
+    assert_eq!(fleet.preview(&h, "pm-a-1").as_deref(), Some(text.as_str()));
+}
+
+/// A capture that EXITS NONZERO leaves the previous text alone rather than blanking the pane.
+#[test]
+fn a_failed_capture_does_not_blank_the_pane() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(d.path(), "ssh-capfail", "", 1);
+    let fleet = RemoteFleet::spawn(vec![h.clone()]);
+    assert_eq!(fleet.preview(&h, "pm-a-1"), None);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert_eq!(fleet.preview(&h, "pm-a-1"), None, "no text invented");
+}
+
+/// `seed_for_test` is the seam the dashboard tests use; it must present as a probed host.
+#[test]
+fn a_seeded_snapshot_reads_as_answered() {
+    let fleet = RemoteFleet::spawn(vec![]);
+    fleet.seed_for_test(
+        "h.invalid",
+        "/r/registry.json",
+        parse_listing(LISTING).unwrap(),
+    );
+    let snap = fleet.snapshot("h.invalid");
+    assert!(snap.probed);
+    assert_eq!(snap.registry.as_deref(), Some("/r/registry.json"));
+    assert_eq!(snap.sessions.len(), 1);
+    assert_eq!(snap.trouble(std::time::Instant::now()), None);
+}

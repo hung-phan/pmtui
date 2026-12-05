@@ -86,6 +86,7 @@ fn a_hosts_own_socket_and_binary_are_used() {
         label: Some("box".into()),
         socket: "other".into(),
         bin: "/opt/bin/pmtui".into(),
+        ssh_bin: "ssh".into(),
     };
     assert!(
         h.list_argv()

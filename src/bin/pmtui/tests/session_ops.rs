@@ -245,3 +245,110 @@ fn the_cadence_is_clamped_once_and_is_idempotent() {
         Done::AlreadyThere
     );
 }
+
+// ---- the Driver-taking verbs, through the bin's own fake pane --------------------------
+
+use super::{Removed, remove, send_message};
+use crate::tests::FakePane;
+
+/// REMOVE ends the terminal, drops the row, and leaves a sibling alone.
+#[test]
+fn remove_ends_the_terminal_and_drops_only_its_own_row() {
+    let (_d, reg, root) = fixture();
+    // A sibling at the same root, which must survive.
+    Registry::update(&reg, |r| r.projects.push(row("keepme", &root))).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> idle");
+
+    let done: Removed = remove(&reg, "alpha", &session, &pane).expect("removed");
+    assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+    assert!(!done.state_kept);
+    assert_eq!(pane.terminated(), vec![session], "the pane was ended");
+    let left: Vec<String> = Registry::load(&reg)
+        .unwrap()
+        .projects
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(left, vec!["keepme".to_string()]);
+}
+
+/// THE TERMINAL IS ENDED EVEN FOR A ROW ALREADY GONE. A registry rewritten under us can leave a
+/// live pane that only `d` would ever reap, so the kill happens before the row lookup.
+#[test]
+fn remove_reaps_a_terminal_whose_row_has_already_left() {
+    let (_d, reg, _root) = fixture();
+    let pane = FakePane::live("pm-ghost-1", "> idle");
+    let why = remove(&reg, "ghost", "pm-ghost-1", &pane).expect_err("no such row");
+    assert!(!why.is_retryable());
+    assert_eq!(pane.terminated(), vec!["pm-ghost-1".to_string()]);
+}
+
+/// A corrupt registry refuses the removal, and the row is not dropped.
+#[test]
+fn remove_refuses_a_corrupt_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = dir.path().join("registry.json");
+    std::fs::write(&reg, "{not json").unwrap();
+    let pane = FakePane::default();
+    let why = remove(&reg, "alpha", "pm-alpha-1", &pane).expect_err("refused");
+    assert!(!why.is_retryable());
+    assert_eq!(std::fs::read_to_string(&reg).unwrap(), "{not json");
+}
+
+/// A MESSAGE goes through the pane gate and is written.
+#[test]
+fn send_message_writes_through_the_gate() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> ");
+    assert_eq!(
+        send_message(&reg, "alpha", "ship it", &pane).unwrap(),
+        Done::Changed
+    );
+}
+
+/// AN ATTACHED HUMAN REFUSES, and retryably — they may detach.
+#[test]
+fn send_message_refuses_while_a_human_is_attached() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live_attached(&session, "> ");
+    let why = send_message(&reg, "alpha", "ship it", &pane).expect_err("refused");
+    assert!(why.is_retryable(), "a human can detach: {}", why.message());
+}
+
+/// An unknown id is terminal for the send too, and nothing is typed anywhere.
+#[test]
+fn send_message_refuses_an_unknown_id() {
+    let (_d, reg, _root) = fixture();
+    let pane = FakePane::default();
+    let why = send_message(&reg, "ghost", "hi", &pane).expect_err("refused");
+    assert!(!why.is_retryable());
+}
+
+/// A job row is not messageable, for the reason `message --to <job-id>` answers 1.
+#[test]
+fn send_message_refuses_a_job_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let reg = dir.path().join("registry.json");
+    let mut r = Registry::default();
+    let mut job = row("kid", &root);
+    job.launch = Some(LaunchRecord {
+        request_id: "r1".into(),
+        args_hash: "h".into(),
+        state: LaunchState::Started,
+        outcome: None,
+        kind: LaunchKind::Job,
+        branch: None,
+        base_commit: None,
+    });
+    r.projects.push(job);
+    r.save(&reg).unwrap();
+    let pane = FakePane::default();
+    let why = send_message(&reg, "kid", "hi", &pane).expect_err("refused");
+    assert!(!why.is_retryable());
+    assert!(why.message().contains("job"), "{}", why.message());
+}

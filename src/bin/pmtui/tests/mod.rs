@@ -258,11 +258,11 @@ fn scripted_frame<T: Clone>(frames: Option<&Vec<T>>, index: usize) -> Option<T> 
 /// every capture — that is how a test proves pmtui captures the SELECTED row's
 /// `pmloop-…` session and nothing else.
 #[derive(Clone, Default)]
-struct FakePane(std::sync::Arc<PaneInner>);
+pub(crate) struct FakePane(std::sync::Arc<PaneInner>);
 
 impl FakePane {
     /// A driver reporting `session` ALIVE with `tail` on its pane.
-    fn live(session: &str, tail: &str) -> Self {
+    pub(crate) fn live(session: &str, tail: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
             alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
             tails: [(session.to_string(), tail.to_string())]
@@ -276,7 +276,7 @@ impl FakePane {
         Self::live(session, "   \n \n")
     }
     /// A driver reporting `session` alive with `tail`, and a HUMAN attached to it.
-    fn live_attached(session: &str, tail: &str) -> Self {
+    pub(crate) fn live_attached(session: &str, tail: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
             alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
             tails: [(session.to_string(), tail.to_string())]
@@ -373,7 +373,7 @@ impl FakePane {
     fn codex_probes(&self) -> Vec<String> {
         self.0.codex_probes.lock().unwrap().clone()
     }
-    fn terminated(&self) -> Vec<String> {
+    pub(crate) fn terminated(&self) -> Vec<String> {
         self.0.terminated.lock().unwrap().clone()
     }
     /// Every session passed to `request_stop` (SIGTERM), in call order.

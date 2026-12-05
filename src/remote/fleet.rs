@@ -176,6 +176,19 @@ impl RemoteFleet {
         slot.text.clone()
     }
 
+    /// Seed a host's snapshot as if a poll had answered, for tests that must get past the
+    /// "has not answered yet" guard without a reachable host.
+    #[cfg(any(test, debug_assertions))]
+    pub fn seed_for_test(&self, ssh: &str, registry: &str, sessions: Vec<SessionSummary>) {
+        if let Ok(mut map) = self.snapshots.lock() {
+            let slot = map.entry(ssh.to_string()).or_default();
+            slot.probed = true;
+            slot.registry = Some(registry.to_string());
+            slot.sessions = sessions;
+            slot.fetched = Some(Instant::now());
+        }
+    }
+
     /// The latest snapshot for one host.
     pub fn snapshot(&self, ssh: &str) -> HostSnapshot {
         self.snapshots

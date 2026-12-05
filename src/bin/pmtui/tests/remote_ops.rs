@@ -105,6 +105,7 @@ fn app_on_host(label: &str) -> crate::app::App {
         label: Some(label.to_string()),
         socket: "pmd".into(),
         bin: "pmtui".into(),
+        ssh_bin: "ssh".into(),
     }]);
     app
 }
@@ -234,4 +235,166 @@ fn updating_queues_one_run_per_host() {
         "the installer is idempotent: {:?}",
         queued.runs[0].1
     );
+}
+
+// ---- the ssh paths, driven through a stub ssh ------------------------------------------
+
+/// A stub `ssh` that ignores its arguments and prints `stdout`, exiting with `code`.
+///
+/// `RemoteHost::ssh_bin` exists for this: the same seam `ScriptedTmux` uses for `tmux`, so the
+/// delegation, the skew branch and the refusal arms are reachable with no host and no network.
+fn stub_ssh(dir: &std::path::Path, name: &str, stdout: &str, code: i32) -> String {
+    let path = dir.join(name);
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\ncat <<'STUBEOF'\n{stdout}\nSTUBEOF\nexit {code}\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path.display().to_string()
+}
+
+/// An App with one remote row whose host answers through `stub`, and whose snapshot already
+/// carries a registry path so the "has not answered yet" guard is past.
+fn app_with_answering_host(stub: &str, registry: &str) -> (crate::app::App, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = remote_view("devbox", &summary());
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub.to_string(),
+    };
+    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    // The sessions too: the attach path needs the far project ROOT to compute the tmux name.
+    app.remote
+        .seed_for_test(&host.ssh, registry, vec![summary()]);
+    (app, dir)
+}
+
+/// THE HAPPY PATH. A `done` document is reported as its own detail line.
+#[test]
+fn a_delegated_verb_reports_the_hosts_own_answer() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = stub_ssh(
+        d.path(),
+        "ssh-ok",
+        r#"{"command":"session","verb":"pause","id":"alpha","state":"done","changed":true,"detail":"alpha: paused"}"#,
+        0,
+    );
+    let (mut app, _k) = app_with_answering_host(&stub, "/home/me/.config/pmd/registry.json");
+    assert!(app.delegate_if_remote(&["--pause"]));
+    assert_eq!(app.status, "alpha: paused");
+}
+
+/// A REFUSAL IS NOT A SUCCESS. The far host's nonzero exit must surface, not read as done.
+#[test]
+fn a_delegated_verb_surfaces_a_refusal() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = stub_ssh(
+        d.path(),
+        "ssh-busy",
+        r#"{"command":"session","verb":"pause","id":"alpha","state":"busy","changed":false,"detail":"another process is writing"}"#,
+        3,
+    );
+    let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
+    assert!(app.delegate_if_remote(&["--pause"]));
+    assert!(
+        app.status.contains("another process is writing"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// AN OLD HOST is recognised by the absent `command` field, whatever it printed.
+#[test]
+fn an_old_host_is_told_to_update() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = stub_ssh(
+        d.path(),
+        "ssh-old",
+        "pmtui: unknown argument \"session\"",
+        2,
+    );
+    let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
+    assert!(app.delegate_if_remote(&["--pause"]));
+    assert!(
+        app.status.contains("needs a pmtui update"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// An ssh that cannot even run is reported as unreachable, not as a refusal.
+#[test]
+fn an_unrunnable_ssh_is_reported() {
+    let (mut app, _k) = app_with_answering_host("/definitely/not/an/ssh", "/r/registry.json");
+    assert!(app.delegate_if_remote(&["--pause"]));
+    assert!(app.status.contains("could not reach"), "{:?}", app.status);
+}
+
+/// `Enter` queues an ssh attach once the root is known, naming the computed tmux session.
+#[test]
+fn an_attach_is_queued_with_the_computed_session_name() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = stub_ssh(d.path(), "ssh-attach", "", 0);
+    let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
+    app.attach_remote();
+    let queued = app.pending_remote_attach.expect("queued");
+    assert_eq!(queued.label, "alpha");
+    let joined = queued.argv.join(" ");
+    assert!(joined.contains("attach-session"), "{joined}");
+    assert!(joined.contains("pm-alpha-"), "the computed name: {joined}");
+}
+
+/// A MESSAGE is delivered by the owning host, and a 0 exit reports its detail.
+#[test]
+fn a_remote_message_is_delivered_by_its_host() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = stub_ssh(
+        d.path(),
+        "ssh-msg",
+        r#"{"command":"session","verb":"message","id":"alpha","state":"done","changed":true,"detail":"alpha: sent"}"#,
+        0,
+    );
+    let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
+    let target = crate::send::SendTarget {
+        id: "alpha".into(),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    let reply = app
+        .deliver_remote(&target, "hello")
+        .expect("the stub answered")
+        .expect("a remote target");
+    assert_eq!(reply, "alpha: sent");
+}
+
+/// A LOCAL target returns `None`, so the caller writes to the pane itself.
+#[test]
+fn a_local_target_is_not_delegated() {
+    let mut v = remote_view("devbox", &summary());
+    v.host = None;
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let target = crate::send::SendTarget {
+        id: "alpha".into(),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    assert_eq!(app.deliver_remote(&target, "hi").unwrap(), None);
 }

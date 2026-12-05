@@ -38,6 +38,21 @@ pub struct RemoteHost {
     /// The remote `pmtui` binary.
     #[serde(default = "default_bin")]
     pub bin: String,
+    /// The ssh program itself. A field for the reason `TmuxDriver::tmux` is one: a test points it
+    /// at a stub and every command line here becomes reachable without a network or a host.
+    ///
+    /// `default` AND `skip_serializing_if` together — a non-`Option` with only the latter prints a
+    /// document it cannot read back, which is the `next_action` bug this repo already paid for.
+    #[serde(default = "default_ssh", skip_serializing_if = "is_default_ssh")]
+    pub ssh_bin: String,
+}
+
+fn default_ssh() -> String {
+    "ssh".to_string()
+}
+
+fn is_default_ssh(v: &str) -> bool {
+    v == "ssh"
 }
 
 fn default_socket() -> String {
@@ -56,6 +71,7 @@ impl RemoteHost {
             label: None,
             socket: default_socket(),
             bin: default_bin(),
+            ssh_bin: default_ssh(),
         }
     }
 
@@ -135,7 +151,7 @@ impl RemoteHost {
             shq(installer_url)
         );
         vec![
-            "ssh".to_string(),
+            self.ssh_bin.clone(),
             "-t".to_string(),
             self.ssh.clone(),
             "--".to_string(),
@@ -149,7 +165,7 @@ impl RemoteHost {
     /// with nobody watching, where a prompt would hang the dashboard.
     pub fn attach_argv(&self, session: &str) -> Vec<String> {
         let mut argv = vec![
-            "ssh".to_string(),
+            self.ssh_bin.clone(),
             "-t".to_string(),
             self.ssh.clone(),
             "--".to_string(),
@@ -168,7 +184,7 @@ impl RemoteHost {
     /// An unattended invocation: never blocks on a prompt, gives up rather than hangs.
     fn batch(&self, words: &[&str]) -> Vec<String> {
         vec![
-            "ssh".to_string(),
+            self.ssh_bin.clone(),
             "-o".to_string(),
             "BatchMode=yes".to_string(),
             "-o".to_string(),
