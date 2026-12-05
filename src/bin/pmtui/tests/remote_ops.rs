@@ -398,3 +398,171 @@ fn a_local_target_is_not_delegated() {
     };
     assert_eq!(app.deliver_remote(&target, "hi").unwrap(), None);
 }
+
+/// A TARGET IS SAVED BEFORE IT IS POLLED: a host that polls but was not persisted would vanish on
+/// restart with no explanation.
+#[test]
+fn a_new_host_is_saved_and_polled() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = crate::tests::app_with(vec![], UiMode::Normal);
+    app.settings_path = dir.path().join("pmtui.json");
+    app.begin_add_host();
+    if let UiMode::AddingHost { input } = &mut app.mode {
+        for c in "  fresh.invalid  ".chars() {
+            input.insert(c);
+        }
+    }
+    app.submit_add_host();
+
+    assert!(
+        app.status.contains("added fresh.invalid"),
+        "{:?}",
+        app.status
+    );
+    assert_eq!(app.remote.hosts().len(), 1, "it is being polled");
+    let saved = std::fs::read_to_string(&app.settings_path).unwrap();
+    assert!(saved.contains("fresh.invalid"), "persisted: {saved}");
+}
+
+/// A SAVE THAT FAILS adds nothing — not even to the in-memory list, which would otherwise poll a
+/// host that is gone after a restart.
+#[test]
+fn a_host_that_cannot_be_saved_is_not_added() {
+    let mut app = crate::tests::app_with(vec![], UiMode::Normal);
+    // A path under a FILE, so `create_dir_all` on its parent cannot succeed.
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("not-a-dir");
+    std::fs::write(&blocker, "x").unwrap();
+    app.settings_path = blocker.join("pmtui.json");
+
+    app.begin_add_host();
+    if let UiMode::AddingHost { input } = &mut app.mode {
+        for c in "doomed.invalid".chars() {
+            input.insert(c);
+        }
+    }
+    app.submit_add_host();
+    assert!(app.status.contains("could not save"), "{:?}", app.status);
+    assert!(app.remote.is_empty(), "nothing is polled");
+    assert!(app.settings.hosts.is_empty(), "and nothing is remembered");
+}
+
+/// `submit_add_host` outside its own mode does nothing: every verb is reachable three ways and
+/// none of them may act on a field that is not open.
+#[test]
+fn submitting_a_host_outside_the_field_does_nothing() {
+    let mut app = crate::tests::app_with(vec![], UiMode::Normal);
+    let before = app.status.clone();
+    app.submit_add_host();
+    assert!(app.remote.is_empty());
+    assert_eq!(app.status, before, "it said nothing");
+}
+
+/// `Enter` with NOTHING SELECTED queues no attach rather than reaching for row zero.
+#[test]
+fn an_attach_with_nothing_selected_is_a_no_op() {
+    let mut app = crate::tests::app_with(vec![], UiMode::Normal);
+    app.attach_remote();
+    assert!(app.pending_remote_attach.is_none());
+}
+
+/// A SEND to a row whose host left the config, and to one that has not answered: both are errors
+/// the caller sees, never a silent success.
+#[test]
+fn a_remote_message_needs_a_configured_host_that_has_answered() {
+    let target = crate::send::SendTarget {
+        id: "alpha".into(),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+
+    // The row names a host the config no longer has.
+    let mut v = remote_view("goneaway", &summary());
+    v.host = Some("goneaway".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let why = app.deliver_remote(&target, "hi").expect_err("refused");
+    assert!(
+        format!("{why:#}").contains("no longer configured"),
+        "{why:#}"
+    );
+
+    // A configured host that has not answered a poll yet has no registry path to pass.
+    let mut app = app_on_host("devbox");
+    let why = app.deliver_remote(&target, "hi").expect_err("refused");
+    assert!(
+        format!("{why:#}").contains("has not answered yet"),
+        "{why:#}"
+    );
+
+    // A target that is not a row at all is not ours to deliver.
+    let mut app = app_on_host("devbox");
+    let other = crate::send::SendTarget {
+        id: "nobody".into(),
+        ..target.clone()
+    };
+    assert_eq!(app.deliver_remote(&other, "hi").unwrap(), None);
+}
+
+/// A REFUSED SEND IS NEVER REPORTED AS DELIVERED, and an old host is told to update.
+#[test]
+fn a_refused_remote_message_is_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    let target = crate::send::SendTarget {
+        id: "alpha".into(),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+
+    let busy = stub_ssh(
+        d.path(),
+        "ssh-send-busy",
+        r#"{"command":"session","verb":"message","id":"alpha","state":"busy","changed":false,"detail":"a human is attached"}"#,
+        3,
+    );
+    let (mut app, _k) = app_with_answering_host(&busy, "/r/registry.json");
+    let why = app.deliver_remote(&target, "hi").expect_err("refused");
+    assert!(
+        format!("{why:#}").contains("a human is attached"),
+        "{why:#}"
+    );
+
+    let old = stub_ssh(d.path(), "ssh-send-old", "pmtui: unknown argument", 2);
+    let (mut app, _k) = app_with_answering_host(&old, "/r/registry.json");
+    let why = app.deliver_remote(&target, "hi").expect_err("refused");
+    assert!(
+        format!("{why:#}").contains("needs a pmtui update"),
+        "{why:#}"
+    );
+
+    let (mut app, _k) = app_with_answering_host("/definitely/not/an/ssh", "/r/registry.json");
+    let why = app.deliver_remote(&target, "hi").expect_err("refused");
+    assert!(format!("{why:#}").contains("could not reach"), "{why:#}");
+}
+
+/// A 0 EXIT WITH NO READABLE DOCUMENT still counts as delivered — the far pmtui took it — and
+/// says so in its own words.
+#[test]
+fn a_silent_but_successful_send_is_still_reported() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = stub_ssh(d.path(), "ssh-send-quiet", "", 0);
+    let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
+    let target = crate::send::SendTarget {
+        id: "alpha".into(),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    let reply = app.deliver_remote(&target, "hi").unwrap().unwrap();
+    assert!(reply.contains("delivered to alpha"), "{reply}");
+}

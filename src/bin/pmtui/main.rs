@@ -324,6 +324,7 @@ fn dispatch(
             let deps = session_cli::SessionDeps {
                 env: &|k| std::env::var(k).ok(),
                 default_registry: &session_cli::default_registry,
+                driver: &session_cli::real_driver,
             };
             let output = session_cli::run(&args, &deps);
             emit(

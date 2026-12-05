@@ -201,9 +201,16 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   `has_clients` asks tmux for `#{client_pid}` and counts only clients whose spawner is alive
   (`src/tmux/orphan_client.rs`). A stale client is LEFT ALONE, never detached, and every unknown (an
   unreadable ppid) counts as a human.
-- A remote row MANAGES NOTHING: pause, restart, remove, rename, the dial, the cadence, `f` and `v`
-  refuse and name the host. The gate is `ProjectView::host`, read in the ACTION and never in the key
-  handler, because every verb is reachable by key, pointer and keybar chip.
+- A remote row's WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c` and `s` are DELEGATED to that
+  host's own `pmtui session`; only `r` (needs a `Driver`/`Pmd` there) and `v` (reads a local ledger)
+  refuse, and the refusal names the host. The gate is `ProjectView::host`, read in the ACTION and
+  never in the key handler, because every verb is reachable by key, pointer and keybar chip — and a
+  missed gate lets `Enter` LAUNCH A LOCAL session under the remote row's id. Every gate site has a
+  test in `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.
+- A PROMPT IS LOCAL, the write is delegated. `begin_send` and `begin_cadence_edit` must build their
+  state WITHOUT the local registry for a remote row — it is not in it, so the shared path answers
+  "gone from the list" and the delegating submit below never runs. That was the bug; see
+  `docs/decisions.md`.
 - No machine declares a project done. The human closes the session.
 
 ### Trust boundaries
@@ -246,7 +253,8 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   indented `ROW_DETAIL_INDENT` (4) and carries the state word, `[A]`/`[S]`, the cadence, the engine,
   the `user` chip and the age flush RIGHT; only the age is admitted against the room left, the state
   word and tier tag are never shed, the engine yields its columns to the age, and the cadence is
-  drawn only when `pmd_drives_row` (a remote row's `cadence_s` is always `None`). The blank line
+  drawn only when `pmd_drives_row` (a remote row gets it from the listing's `cadence_s`, never from
+  THIS machine's default — that printed our heartbeat as theirs). The blank line
   separates sessions and doubles as the section gap, and `sessions_full_height` must agree item for
   item. The selection band and `row_hits` cover both content lines, not the blank. An attention row
   and the selection are never scrolled out of sight.
@@ -398,8 +406,9 @@ and it is how a dashboard changes a session on ANOTHER host: those actions write
 own pmtui does the write under its own lease.
 
 ```bash
-pmtui session --id <session-id> <one verb> [--json] [--registry <path>]
+pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socket <name>]
 #   --pause | --resume | --rename <name> | --tier standard|autopilot | --cadence <secs|30m>
+#   --message <text> | --remove --yes
 ```
 
 | Code | Meaning |
@@ -418,8 +427,13 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>]
   `docs/decisions.md`.
 - `src/bin/pmtui/session_ops.rs` is the shared core and owns the WORDING, so a status line and a
   JSON `detail` cannot drift. Add a verb there, not in both surfaces.
-- `restart`, `remove` and `fork` are NOT here: they need a `Driver`/`Pmd` or the spawn broker, and
-  a core taking six injected dependencies is the App method with extra steps.
+- `restart` and `fork` are NOT here: they need a `Pmd` or the spawn broker, and a core taking six
+  injected dependencies is the App method with extra steps.
+- `--remove` is DESTRUCTIVE and needs `--yes`: over ssh there is nobody to ask. It reports
+  `changed: false` when a dirty worktree kept the session's state — the row still went.
+- The two PANE-TOUCHING verbs (`--message`, `--remove`) take their driver from
+  `SessionDeps::driver`, built from `--socket`. Never construct a `TmuxDriver` in the arm: that
+  makes the arm reachable only with a real tmux server, which the coverage gate cannot see.
 
 ## Code Organization
 

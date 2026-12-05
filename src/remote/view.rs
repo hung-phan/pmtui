@@ -43,7 +43,7 @@ pub fn remote_view(host: &str, s: &SessionSummary) -> ProjectView {
         last_activity: s.last_activity,
         stops: Vec::new(),
         oldest_stop_since: None,
-        cadence_s: None,
+        cadence_s: s.cadence_s,
         mode: s.mode,
         engine: engine_of(&s.engine),
         session_live: s.live,

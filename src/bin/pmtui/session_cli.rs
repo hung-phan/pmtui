@@ -126,10 +126,14 @@ pub(crate) fn exit_code(out: &Output) -> i32 {
 
 /// Printed on EVERY exit, so a caller that asked for JSON never parses an empty string.
 pub(crate) fn render(out: &Output, json: bool) -> String {
-    if json {
-        serde_json::to_string_pretty(out).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
-    } else {
-        out.detail.clone()
+    if !json {
+        return out.detail.clone();
+    }
+    match serde_json::to_string_pretty(out) {
+        Ok(text) => text,
+        // `Output` is owned strings and bools, so this arm cannot be taken. It still answers with
+        // the discriminator, because a caller that asked for JSON parses stdout.
+        Err(e) => format!("{{\"command\": \"session\", \"detail\": \"{e}\"}}"),
     }
 }
 
@@ -267,6 +271,15 @@ pub(crate) struct SessionDeps<'a> {
     pub(crate) env: &'a dyn Fn(&str) -> Option<String>,
     /// The registry used when neither `--registry` nor the environment names one.
     pub(crate) default_registry: &'a dyn Fn() -> PathBuf,
+    /// The tmux the two pane-touching verbs talk to, built from `--socket`. Injected for the
+    /// reason `TmuxDriver::tmux` is a field: `--remove` and `--message` are otherwise only
+    /// reachable with a real tmux server.
+    pub(crate) driver: &'a dyn Fn(&str) -> Box<dyn agent_manager::tmux::Driver>,
+}
+
+/// The real tmux, for every caller that is not a test.
+pub(crate) fn real_driver(socket: &str) -> Box<dyn agent_manager::tmux::Driver> {
+    Box::new(agent_manager::tmux::TmuxDriver::with_socket(socket))
 }
 
 /// `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default — `message`'s precedence,
@@ -319,14 +332,14 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
         }
         (Verb::Message(text), Some(root)) => {
             let _ = root;
-            let driver = agent_manager::tmux::TmuxDriver::with_socket(&args.socket);
-            session_ops::send_message(&reg_path, &args.id, text, &driver)
+            let driver = (deps.driver)(&args.socket);
+            session_ops::send_message(&reg_path, &args.id, text, driver.as_ref())
         }
         (Verb::Remove, Some(root)) => {
             // Derived the way the dashboard derives it, so the CLI cannot end another terminal.
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
-            let driver = agent_manager::tmux::TmuxDriver::with_socket(&args.socket);
-            session_ops::remove(&reg_path, &args.id, &session, &driver).map(|done| {
+            let driver = (deps.driver)(&args.socket);
+            session_ops::remove(&reg_path, &args.id, &session, driver.as_ref()).map(|done| {
                 if done.state_kept {
                     Done::AlreadyThere
                 } else {
@@ -397,9 +410,16 @@ arguments\" even though both exit 2.
 
 /// Matching every other surface.
 pub(crate) fn default_registry() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|h| Path::new(&h).join(".config/pmd/registry.json"))
-        .unwrap_or_else(|| PathBuf::from("registry.json"))
+    registry_under(std::env::var_os("HOME").as_deref())
+}
+
+/// Split from [`default_registry`] so the no-`HOME` answer is testable: `$HOME` is process-global,
+/// so a test cannot unset it without racing every other test in the binary.
+fn registry_under(home: Option<&std::ffi::OsStr>) -> PathBuf {
+    match home {
+        Some(h) => Path::new(h).join(".config/pmd/registry.json"),
+        None => PathBuf::from("registry.json"),
+    }
 }
 
 #[cfg(test)]

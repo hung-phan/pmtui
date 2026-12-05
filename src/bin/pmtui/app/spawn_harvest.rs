@@ -399,3 +399,7 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/spawn_harvest_guards.rs"]
+mod guard_tests;

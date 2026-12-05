@@ -531,6 +531,24 @@ impl App {
                 format!("{id}: the check-in interval only applies on autopilot — press m first");
             return;
         }
+        // A REMOTE row is not in the local registry, so the read below would call it gone. Its
+        // `control.json` is the far host's, and the listing already carries the cadence it is
+        // really using — so open on that and let `submit_cadence_edit` delegate the write. `root`
+        // is unused on that path.
+        if self.selected_view().is_some_and(|v| v.host.is_some()) {
+            let current = self
+                .selected_view()
+                .and_then(|v| v.cadence_s)
+                .unwrap_or(job_engine::DEFAULT_CADENCE_S);
+            self.mode = UiMode::EditingCadence {
+                root: PathBuf::new(),
+                id,
+                current,
+                input: Field::new(),
+                then_autopilot: false,
+            };
+            return;
+        }
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
         let Some(e) = reg.projects.iter().find(|p| p.id == id) else {
             self.status = format!("{id} is gone from the list");

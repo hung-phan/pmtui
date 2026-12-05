@@ -55,17 +55,23 @@ fn refuse(e: UpdateError) -> Refusal {
     }
 }
 
-/// The row must exist and be a session, never a job.
+/// The row, which must exist and be a session, never a job.
 ///
 /// A job reports a result and exits, so it will never accept a lifecycle change — a retryable
 /// answer would invite a caller to poll forever.
-fn require_session(reg: &Registry, id: &str) -> Result<(), Refusal> {
+///
+/// Returns the ROW so a caller needing it does not look it up a second time: the second lookup
+/// carried its own unreachable not-found arm.
+fn require_session<'a>(
+    reg: &'a Registry,
+    id: &str,
+) -> Result<&'a agent_manager::registry::ProjectEntry, Refusal> {
     match reg.projects.iter().find(|p| p.id == id) {
         None => Err(Refusal::Terminal(format!("{id} is gone from the list"))),
         Some(p) if p.is_job() => Err(Refusal::Terminal(format!(
             "{id} is a child job, not a session — ask about it with `pmtui spawn --status`"
         ))),
-        Some(_) => Ok(()),
+        Some(p) => Ok(p),
     }
 }
 
@@ -138,8 +144,12 @@ pub(crate) fn set_tier(root: &Path, id: &str, tier: Tier) -> Result<Done, Refusa
         state::read_json::<agent_manager::state::Config>(&config)
             .map_err(|e| Refusal::Terminal(format!("could not read {}: {e:#}", config.display())))?
     } else {
-        serde_json::from_str::<agent_manager::state::Config>("{}")
-            .map_err(|e| Refusal::Terminal(format!("default config: {e}")))?
+        // `{}` IS the all-defaults config, so this arm cannot be taken; it answers with a refusal
+        // rather than a panic if serde ever disagrees.
+        match serde_json::from_str::<agent_manager::state::Config>("{}") {
+            Ok(cfg) => cfg,
+            Err(e) => return Err(Refusal::Terminal(format!("default config: {e}"))),
+        }
     };
     if cfg.autonomy == tier {
         return Ok(Done::AlreadyThere);
@@ -338,12 +348,7 @@ pub(crate) fn send_message(
     driver: &dyn agent_manager::tmux::Driver,
 ) -> Result<Done, Refusal> {
     let reg = read(reg_path)?;
-    require_session(&reg, id)?;
-    let row = reg
-        .projects
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| Refusal::Terminal(format!("{id} is gone from the list")))?;
+    let row = require_session(&reg, id)?;
 
     let target = crate::send::SendTarget {
         id: row.id.clone(),

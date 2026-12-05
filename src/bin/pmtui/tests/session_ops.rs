@@ -352,3 +352,129 @@ fn send_message_refuses_a_job_row() {
     assert!(!why.is_retryable());
     assert!(why.message().contains("job"), "{}", why.message());
 }
+
+// ---- the parent's receipt, written while the row still exists to describe it ------------
+
+use agent_manager::spawn::{self, ReceiptState};
+
+/// A spawn request id must be a lowercase UUID, which `write_receipt` enforces.
+const REQ_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+/// A registry holding a parent and its spawned `kind` child, plus the child's launch record.
+fn with_child(kind: LaunchKind) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let reg_path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    reg.projects.push(row("mum", &root));
+    let mut kid = row("kid", &root);
+    kid.spawned_by = Some("mum".into());
+    kid.launch = Some(LaunchRecord {
+        request_id: REQ_ID.into(),
+        args_hash: "h".into(),
+        state: LaunchState::Started,
+        outcome: None,
+        kind,
+        branch: None,
+        base_commit: None,
+    });
+    reg.projects.push(kid);
+    reg.save(&reg_path).unwrap();
+    // The parent's request directory exists because the parent asked for the child through it.
+    std::fs::create_dir_all(requests_dir(&root)).unwrap();
+    (dir, reg_path, root)
+}
+
+/// Where the parent reads its children's answers.
+fn requests_dir(root: &std::path::Path) -> std::path::PathBuf {
+    spawn::requests_dir(&ProjectPaths::for_session(root, "mum").state_dir())
+}
+
+/// THE PARENT IS ANSWERED. Removing a spawned child writes its `cancelled` receipt, so an agent
+/// polling for a child that no longer exists reads an outcome instead of `ready` forever.
+#[test]
+fn removing_a_spawned_child_answers_its_parent() {
+    let (_d, reg, root) = with_child(LaunchKind::Chat);
+    let pane = FakePane::default();
+    let done = remove(&reg, "kid", "pm-kid-1", &pane).expect("removed");
+    assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+
+    let receipt = spawn::read_receipt(&requests_dir(&root), REQ_ID)
+        .expect("readable")
+        .expect("written");
+    assert_eq!(receipt.state, ReceiptState::Cancelled);
+    assert_eq!(receipt.kind, LaunchKind::Chat);
+    assert!(
+        receipt
+            .error
+            .unwrap()
+            .message
+            .contains("removed by a human"),
+        "it says who ended it"
+    );
+}
+
+/// A JOB'S RECORDED OUTCOME IS NEVER OVERWRITTEN: the answer the parent already has beats
+/// anything a later pass can reconstruct.
+#[test]
+fn a_jobs_terminal_receipt_survives_the_removal() {
+    let (_d, reg, root) = with_child(LaunchKind::Job);
+    let dir = requests_dir(&root);
+    let settled = spawn::SpawnReceipt {
+        schema_version: spawn::RECEIPT_SCHEMA_VERSION,
+        request_id: REQ_ID.into(),
+        state: ReceiptState::Done,
+        claimed_by: None,
+        session: None,
+        launch_state: None,
+        error: None,
+        next_action: None,
+        kind: LaunchKind::Job,
+        args_hash: Some("h".into()),
+        result: None,
+        work: None,
+        updated_at: 1,
+    };
+    spawn::write_receipt(&dir, &settled).unwrap();
+
+    remove(&reg, "kid", "pm-kid-1", &FakePane::default()).expect("removed");
+    let after = spawn::read_receipt(&dir, REQ_ID).unwrap().unwrap();
+    assert_eq!(after.state, ReceiptState::Done, "the answer was kept");
+}
+
+/// A row that nobody spawned has no parent to answer, and that is not a warning.
+#[test]
+fn removing_an_ordinary_row_writes_no_receipt() {
+    let (_d, reg, root) = fixture();
+    let done = remove(&reg, "alpha", "pm-alpha-1", &FakePane::default()).expect("removed");
+    assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+    assert!(!requests_dir(&root).exists(), "nothing was written");
+}
+
+/// A child whose parent has LEFT the registry: there is nowhere to write, and the removal still
+/// succeeds — a missing parent must not strand the row.
+#[test]
+fn a_child_whose_parent_is_gone_is_still_removed() {
+    let (_d, reg, _root) = with_child(LaunchKind::Job);
+    Registry::update(&reg, |r| r.projects.retain(|p| p.id != "mum")).unwrap();
+    remove(&reg, "kid", "pm-kid-1", &FakePane::default()).expect("removed");
+    assert!(Registry::load(&reg).unwrap().projects.is_empty());
+}
+
+/// A FAILED SUBMIT PROOF IS TERMINAL, not retryable: the bytes are in the composer and only a
+/// person can clear them. Every other send failure stays ask-again.
+#[test]
+fn an_unproven_submit_is_the_only_terminal_send_failure() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+
+    let unproven =
+        FakePane::live_send_fails_with(&session, "> ", agent_manager::tmux::SUBMIT_UNPROVEN);
+    let why = send_message(&reg, "alpha", "ship it", &unproven).expect_err("refused");
+    assert!(!why.is_retryable(), "only a person can clear the box");
+
+    let other = FakePane::live_send_fails_with(&session, "> ", "tmux went away");
+    let why = send_message(&reg, "alpha", "ship it", &other).expect_err("refused");
+    assert!(why.is_retryable(), "{}", why.message());
+}

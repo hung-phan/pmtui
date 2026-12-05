@@ -164,3 +164,24 @@ fn a_renamed_label_with_metacharacters_stays_one_word() {
         argv.last().unwrap()
     );
 }
+
+/// A HOST MUST ROUND-TRIP THROUGH `pmtui.json`. `ssh_bin` is the one non-`Option` field with a
+/// `skip_serializing_if`, so it carries a `default` too — a field that is omitted on the way out
+/// and required on the way in prints a document it cannot read back, which is the `next_action`
+/// bug this repo already paid for.
+#[test]
+fn a_host_round_trips_with_and_without_a_custom_ssh() {
+    let stock = RemoteHost::new("devbox");
+    let text = serde_json::to_string(&stock).unwrap();
+    assert!(
+        !text.contains("ssh_bin"),
+        "the stock ssh is omitted: {text}"
+    );
+    assert_eq!(serde_json::from_str::<RemoteHost>(&text).unwrap(), stock);
+
+    let mut custom = RemoteHost::new("devbox");
+    custom.ssh_bin = "/usr/local/bin/ssh".into();
+    let text = serde_json::to_string(&custom).unwrap();
+    assert!(text.contains("/usr/local/bin/ssh"), "{text}");
+    assert_eq!(serde_json::from_str::<RemoteHost>(&text).unwrap(), custom);
+}

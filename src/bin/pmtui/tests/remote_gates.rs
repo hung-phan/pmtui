@@ -1,0 +1,356 @@
+//! EVERY VERB, on a row that lives on another machine. One test per gate site, because the gate
+//! is on the ACTION and every action is reachable by key, pointer and keybar chip — a site that
+//! loses its gate would let `Enter` start a LOCAL session wearing another machine's id.
+//!
+//! The ssh is a stub script, so these run with no host and no network.
+
+use agent_manager::remote::fleet::parse_listing;
+use agent_manager::remote::view::remote_view;
+use agent_manager::remote::{RemoteFleet, RemoteHost};
+use agent_manager::view::SessionSummary;
+
+use crate::mode::UiMode;
+
+fn summary() -> SessionSummary {
+    let doc = r#"{"registry":"/r","sessions":[
+      {"id":"alpha","name":"alpha","root":"/w/alpha","engine":"claude","job":false,
+       "enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,
+       "next_action":"","working_confirmed":false,"attached":false,"live":true,"self":false}]}"#;
+    parse_listing(doc).unwrap().remove(0)
+}
+
+/// A stub `ssh` that answers every delegation with one `done` document.
+fn stub_ssh(dir: &std::path::Path) -> String {
+    let path = dir.join("ssh-done");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\necho '{\"command\":\"session\",\"verb\":\"v\",\"id\":\"alpha\",\
+         \"state\":\"done\",\"changed\":true,\"detail\":\"alpha: done over there\"}'\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.display().to_string()
+}
+
+/// A dashboard whose one selected row is `alpha` on `devbox`, and whose `devbox` answers.
+fn remote_app() -> (crate::app::App, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = remote_view("devbox", &summary());
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(dir.path()),
+    };
+    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
+    (app, dir)
+}
+
+/// The status line the stub produces, so each delegation asserts it REACHED the host.
+const DELEGATED: &str = "alpha: done over there";
+
+/// `s`, through the real key handler: a pointer and a keybar chip reach the same place.
+fn press_s(app: &mut crate::app::App) {
+    crate::keys::handle_key(
+        app,
+        crossterm::event::KeyCode::Char('s'),
+        crossterm::event::KeyModifiers::NONE,
+    );
+}
+
+// ---- the delegated verbs: the far host writes its own files -----------------------------
+
+/// `p` — the pause switch is in the far registry, so the far pmtui flips it.
+#[test]
+fn pausing_is_delegated() {
+    let (mut app, _d) = remote_app();
+    app.pause_session();
+    assert_eq!(app.status, DELEGATED);
+}
+
+/// `d` — removing a remote session is delegated WITH `--yes`: there is nobody to ask over ssh,
+/// and the dashboard already confirmed it here.
+#[test]
+fn removing_is_delegated() {
+    let (mut app, _d) = remote_app();
+    app.remove_project("alpha", "pm-alpha-1");
+    assert_eq!(app.status, DELEGATED);
+}
+
+/// `m` — the dial lives in the far host's own `config.json`. BOTH directions are reachable: the
+/// verb is derived from what the row says now, not from a default.
+#[test]
+fn the_autonomy_dial_is_delegated_in_both_directions() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
+    app.cycle_tier();
+    assert_eq!(app.status, DELEGATED);
+
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.cycle_tier();
+    assert_eq!(app.status, DELEGATED);
+}
+
+/// `R` — the label lives in the far registry. The prompt is LOCAL, so the human renames a remote
+/// row with the same keys and the same field.
+#[test]
+fn renaming_is_delegated_after_a_local_prompt() {
+    let (mut app, _d) = remote_app();
+    app.begin_rename();
+    if let UiMode::Renaming { input, .. } = &mut app.mode {
+        for c in "Build".chars() {
+            input.insert(c);
+        }
+    } else {
+        panic!("the field opened: {:?}", app.mode);
+    }
+    app.submit_rename();
+    assert_eq!(app.status, DELEGATED);
+    assert!(matches!(app.mode, UiMode::Normal), "the field closed");
+}
+
+/// The cadence is PARSED HERE and WRITTEN THERE, so a mistyped unit behaves identically on both
+/// kinds of row and the far side clamps it with the same code.
+#[test]
+fn the_cadence_is_parsed_locally_and_written_remotely() {
+    let (mut app, _d) = remote_app();
+    // `c` applies only where something drives the row, remote or not.
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.begin_cadence_edit();
+    if let UiMode::EditingCadence { input, .. } = &mut app.mode {
+        for _ in 0..8 {
+            input.backspace();
+        }
+        for c in "20m".chars() {
+            input.insert(c);
+        }
+    } else {
+        panic!("the field opened: {:?}", app.mode);
+    }
+    app.submit_cadence_edit();
+    assert_eq!(app.status, DELEGATED);
+    assert!(matches!(app.mode, UiMode::Normal));
+}
+
+// ---- the verbs that still refuse -------------------------------------------------------
+
+/// `Enter` goes over ssh and NEVER touches local tmux — the local launch path would read "no
+/// session by that name" as permission to start one.
+#[test]
+fn enter_attaches_over_ssh() {
+    let (mut app, _d) = remote_app();
+    app.request_attach();
+    let queued = app.pending_remote_attach.expect("an ssh attach was queued");
+    assert!(queued.argv.join(" ").contains("attach-session"));
+    assert!(app.pending_chat.is_none(), "nothing local was launched");
+    assert!(app.pending_create_chat.is_none());
+}
+
+/// `r` needs a `Driver` and a `Pmd` on the far side, so it refuses and names the host.
+#[test]
+fn restarting_refuses() {
+    let (mut app, _d) = remote_app();
+    app.begin_restart();
+    assert!(
+        app.status.contains("restarting an agent"),
+        "{:?}",
+        app.status
+    );
+    assert!(app.status.contains("devbox"), "{:?}", app.status);
+    assert!(matches!(app.mode, UiMode::Normal), "no confirmation opened");
+}
+
+/// `f` needs the spawn broker there, so it refuses rather than forking a local conversation.
+#[test]
+fn forking_refuses() {
+    let (mut app, _d) = remote_app();
+    app.request_fork(false);
+    assert!(
+        app.status.contains("forking a conversation"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// `v` reads a LOCAL ledger, which is empty for a remote row — an authoritative-looking empty
+/// list is worse than a refusal.
+#[test]
+fn the_decision_log_refuses() {
+    let (mut app, _d) = remote_app();
+    app.open_decisions();
+    assert!(app.status.contains("the decision log"), "{:?}", app.status);
+    assert!(matches!(app.mode, UiMode::Normal), "no view opened");
+}
+
+/// `s` SPLITS: a message is delegated, so the composer opens — but an ANSWER writes the local
+/// `answers.json`, which a remote session does not read, so that one branch refuses.
+#[test]
+fn a_message_opens_but_an_answer_refuses() {
+    let (mut app, _d) = remote_app();
+    press_s(&mut app);
+    assert!(
+        matches!(app.mode, UiMode::Sending { .. }),
+        "the composer opened: {:?}",
+        app.mode
+    );
+
+    // With an open stop the same key routes to Answer, which is the branch that refuses.
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].stops = vec![agent_manager::state::Stop {
+        id: "s1".into(),
+        kind: "question".into(),
+        risk_class: agent_manager::state::RiskClass::Low,
+        question: "which?".into(),
+        options: vec![],
+        context_ref: None,
+        status: "awaiting_reply".into(),
+    }];
+    press_s(&mut app);
+    assert!(
+        app.status.contains("answering a decision"),
+        "{:?}",
+        app.status
+    );
+    assert!(matches!(app.mode, UiMode::Normal), "nothing opened");
+}
+
+// ---- the preview, which is the only thing a remote row reads from the far side ----------
+
+/// THE AGENT'S OWN PANE, over ssh. The tmux name is COMPUTED from the id and the root the listing
+/// carries, so nothing new is needed on the far host — and the first frame says "loading" because
+/// the fetch is a thread that outlasts it.
+#[test]
+fn a_remote_rows_preview_shows_the_far_pane() {
+    let (app, _d) = remote_app();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+    let screen = crate::tests::screen_text(&terminal);
+    assert!(screen.contains("loading from the host"), "{screen}");
+
+    app.remote
+        .seed_preview_for_test("devbox.invalid", &session, "> the far agent is working");
+    app.preview_capture.borrow_mut().take();
+    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+    let screen = crate::tests::screen_text(&terminal);
+    assert!(screen.contains("the far agent is working"), "{screen}");
+    assert!(
+        screen.contains("· live"),
+        "the title names the source: {screen}"
+    );
+}
+
+/// A BLANK capture is not a transcript: it falls back to the loading message rather than drawing
+/// an empty pane that reads as an agent with nothing to say.
+#[test]
+fn a_blank_remote_capture_is_not_shown_as_a_transcript() {
+    let (app, _d) = remote_app();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    app.remote
+        .seed_preview_for_test("devbox.invalid", &session, "   \n \n");
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+    assert!(
+        crate::tests::screen_text(&terminal).contains("loading from the host"),
+        "a blank capture keeps the loading message"
+    );
+}
+
+// ---- the list itself: remote rows join it, and the selection survives a tick -----------
+
+/// EVERY HOST'S ROWS JOIN ONE LIST, so the grouping, `j`/`k`, the selection band and the hit
+/// regions all work on them unchanged. A frame reads only the last poll answer — never ssh.
+#[test]
+fn a_refresh_merges_every_hosts_rows_into_the_one_list() {
+    let (mut app, d) = remote_app();
+    // A LOCAL row too, so the merge is proven rather than the replacement.
+    let reg = d.path().join("registry.json");
+    let root = d.path().join("local");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut r = agent_manager::registry::Registry::default();
+    r.projects.push(agent_manager::registry::ProjectEntry {
+        id: "here".into(),
+        display_name: None,
+        root,
+        enabled: true,
+        mode: agent_manager::registry::Mode::AgentLoop,
+        engine: Some(agent_manager::registry::Engine::Claude),
+        worker_model: None,
+        initial_prompt: None,
+        task_title: None,
+        forked_from: None,
+        spawned_by: None,
+        launch: None,
+        conversation_id: None,
+        cadence_s: None,
+    });
+    r.save(&reg).unwrap();
+    app.registry_path = reg;
+
+    app.refresh();
+    let ids: Vec<(Option<String>, String)> = app
+        .projects
+        .iter()
+        .map(|v| (v.host.clone(), v.id.clone()))
+        .collect();
+    assert!(ids.contains(&(None, "here".to_string())), "{ids:?}");
+    assert!(
+        ids.contains(&(Some("devbox".to_string()), "alpha".to_string())),
+        "{ids:?}"
+    );
+}
+
+/// THE SELECTION IS KEYED BY HOST AND ID TOGETHER. Two machines can hold the same session id, so
+/// an id alone would move the band to the other machine's row on the next tick.
+#[test]
+fn the_selection_survives_a_tick_by_host_and_id() {
+    let (mut app, d) = remote_app();
+    let reg = d.path().join("registry.json");
+    let root = d.path().join("local");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut r = agent_manager::registry::Registry::default();
+    // The SAME id as the remote row, which is the case an id-only key gets wrong.
+    r.projects.push(agent_manager::registry::ProjectEntry {
+        id: "alpha".into(),
+        display_name: None,
+        root,
+        enabled: true,
+        mode: agent_manager::registry::Mode::AgentLoop,
+        engine: Some(agent_manager::registry::Engine::Claude),
+        worker_model: None,
+        initial_prompt: None,
+        task_title: None,
+        forked_from: None,
+        spawned_by: None,
+        launch: None,
+        conversation_id: None,
+        cadence_s: None,
+    });
+    r.save(&reg).unwrap();
+    app.registry_path = reg;
+    app.refresh();
+
+    let remote_at = app
+        .projects
+        .iter()
+        .position(|v| v.host.is_some())
+        .expect("the remote row is in the list");
+    app.selected = remote_at;
+    app.refresh();
+    let still = app.selected_view().expect("something is selected");
+    assert_eq!(
+        (still.host.as_deref(), still.id.as_str()),
+        (Some("devbox"), "alpha"),
+        "the band stayed on the remote row, not the local one with the same id"
+    );
+}

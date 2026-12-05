@@ -74,6 +74,10 @@ pub struct SessionSummary {
     pub working_confirmed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<Epoch>,
+    /// The human heartbeat in seconds, as the row's state line shows it. `None` where the ledger
+    /// names none; a reader takes that as the harness default, never as "no nudges".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cadence_s: Option<u64>,
 
     /// Its agent's pane is up, so a message could land.
     pub live: bool,
@@ -114,6 +118,7 @@ impl SessionSummary {
             working: view.agent_working,
             working_confirmed: confirmed && view.agent_working.is_some(),
             last_activity: view.last_activity,
+            cadence_s: view.cadence_s,
             live: view.session_live,
             attached: view.human_attached,
         }

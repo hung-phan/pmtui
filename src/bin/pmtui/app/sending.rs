@@ -17,6 +17,32 @@ impl App {
             return;
         };
         let (id, mode, tier) = (v.id.clone(), v.mode, v.tier);
+        // A REMOTE row is not in the local registry, so the read below would call it gone. The
+        // send itself is delegated (`deliver_remote`), and the field it fills is the same one, so
+        // only the TARGET is built differently: from the view plus the root the listing carries.
+        if let Some(host) = v.host.clone() {
+            let engine = v.engine;
+            let Some((_, root)) = self.remote_session_root(&host, &id) else {
+                self.status = format!("{id}: {host} has not answered yet");
+                return;
+            };
+            let root = std::path::PathBuf::from(root);
+            let session = session_name(&id, &root);
+            let input = self.message_drafts.remove(&id).unwrap_or_default();
+            self.mode = UiMode::Sending {
+                target: SendTarget {
+                    id,
+                    root,
+                    session,
+                    agent_loop: mode == Mode::AgentLoop,
+                    driven: daemon::pmd_drives_row(mode, tier),
+                    in_chat: false,
+                    engine,
+                },
+                input,
+            };
+            return;
+        }
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
         let Some(e) = reg.projects.iter().find(|p| p.id == id) else {
             // Same shape as `request_attach`/`cycle_tier`: drop the stale row, or every

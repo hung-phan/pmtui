@@ -79,7 +79,7 @@ impl App {
     }
 
     /// The configured host and the session's remote project root, from the last poll.
-    fn remote_session_root(
+    pub(crate) fn remote_session_root(
         &self,
         host_label: &str,
         id: &str,

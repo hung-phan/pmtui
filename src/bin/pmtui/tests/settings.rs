@@ -795,3 +795,98 @@ fn no_hosts_key_is_a_local_only_dashboard() {
     std::fs::write(&path, r#"{"theme":"catppuccin-mocha"}"#).unwrap();
     assert!(load(&path).expect("parses").hosts.is_empty());
 }
+/// THE TWO FLEET ROWS READ THE FLEET, so the value a human sees is the hosts actually polled.
+/// `Hosts` names the single host it has, because "1 host" says nothing about which.
+#[test]
+fn the_fleet_rows_report_what_is_configured() {
+    use agent_manager::remote::{RemoteFleet, RemoteHost};
+
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    assert_eq!(app.setting_row(SettingKind::Hosts).value, "none");
+    assert_eq!(
+        app.setting_row(SettingKind::RemoteUpdates).value,
+        "no hosts configured"
+    );
+
+    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("one.invalid")]);
+    assert_eq!(
+        app.setting_row(SettingKind::Hosts).value,
+        "1 · one.invalid",
+        "a single host is NAMED"
+    );
+    assert_eq!(app.setting_row(SettingKind::RemoteUpdates).value, "1 host");
+
+    app.remote = RemoteFleet::spawn(vec![
+        RemoteHost::new("one.invalid"),
+        RemoteHost::new("two.invalid"),
+    ]);
+    assert_eq!(app.setting_row(SettingKind::Hosts).value, "2 hosts");
+    assert_eq!(app.setting_row(SettingKind::RemoteUpdates).value, "2 hosts");
+
+    // An ACTING row has no list, so neither grows a dropdown as hosts arrive.
+    for kind in [SettingKind::Hosts, SettingKind::RemoteUpdates] {
+        let row = app.setting_row(kind);
+        assert!(row.options.is_empty(), "{kind:?}");
+        assert_eq!(row.current, None, "{kind:?}");
+    }
+}
+
+/// `Remote hosts` → Enter opens the one-line field, types a target, and `Enter` saves it. `Esc`
+/// drops it. The field is the composer's sibling, so the same editing keys work.
+#[test]
+fn the_hosts_row_adds_a_target_through_its_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    app.settings_path = dir.path().join("pmtui.json");
+    app.mode = UiMode::Settings {
+        cursor: SettingKind::ALL
+            .iter()
+            .position(|k| *k == SettingKind::Hosts)
+            .unwrap(),
+        open: None,
+    };
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        matches!(app.mode, UiMode::AddingHost { .. }),
+        "{:?}",
+        app.mode
+    );
+
+    for c in "box.invalid".chars() {
+        handle_key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    // One editing key, to prove the field is the shared one rather than a bespoke buffer.
+    handle_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    handle_key(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.remote.hosts().len(), 1);
+    assert_eq!(app.remote.hosts()[0].ssh, "box.invalid");
+
+    // Esc drops the next one.
+    app.begin_add_host();
+    handle_key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+    handle_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(matches!(app.mode, UiMode::Normal));
+    assert_eq!(app.remote.hosts().len(), 1, "nothing was added");
+}
+
+/// `Host updates` → Enter queues the installer runs; with no hosts it says so instead.
+#[test]
+fn the_host_updates_row_acts_in_one_keypress() {
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    app.mode = UiMode::Settings {
+        cursor: SettingKind::ALL
+            .iter()
+            .position(|k| *k == SettingKind::RemoteUpdates)
+            .unwrap(),
+        open: None,
+    };
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.pending_remote_update.is_none());
+    assert!(app.status.contains("no remote hosts"), "{:?}", app.status);
+    assert!(
+        matches!(app.mode, UiMode::Settings { open: None, .. }),
+        "an acting row opens no list: {:?}",
+        app.mode
+    );
+}

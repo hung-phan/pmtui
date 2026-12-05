@@ -189,6 +189,18 @@ impl RemoteFleet {
         }
     }
 
+    /// Seed one pane's last capture, as if the background fetch had landed. The fetch is a
+    /// thread, so a renderer's first look at a real host always says "loading"; this is how a
+    /// test reaches the frame AFTER that.
+    #[cfg(any(test, debug_assertions))]
+    pub fn seed_preview_for_test(&self, ssh: &str, session: &str, text: &str) {
+        if let Ok(mut map) = self.previews.lock() {
+            let slot = map.entry(format!("{ssh}\0{session}")).or_default();
+            slot.text = Some(text.to_string());
+            slot.at = Some(Instant::now());
+        }
+    }
+
     /// The latest snapshot for one host.
     pub fn snapshot(&self, ssh: &str) -> HostSnapshot {
         self.snapshots

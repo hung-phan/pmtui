@@ -141,6 +141,7 @@ mod pane_dialog_answering;
 mod path_complete;
 mod pmd;
 mod preview;
+mod remote_gates;
 mod rename;
 mod rows;
 mod seed;
@@ -300,7 +301,7 @@ impl FakePane {
     }
     /// A driver reporting `session` alive with `tail`, whose `send_keys` fails with `why` — for
     /// telling one send failure from another.
-    fn live_send_fails_with(session: &str, tail: &str, why: &str) -> Self {
+    pub(crate) fn live_send_fails_with(session: &str, tail: &str, why: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
             alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
             tails: [(session.to_string(), tail.to_string())]

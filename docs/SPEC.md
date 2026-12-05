@@ -71,12 +71,13 @@ yourself.
 - a read-only decider that uses the goal to answer routine decisions;
 - child jobs that an agent can give independent work to;
 - a permanent decision history, and escalation to a person;
-- more than one session, including sessions in the same project directory; and
-- controls to attach, pause, resume, restart, remove and configure.
+- more than one session, including sessions in the same project directory;
+- controls to attach, pause, resume, restart, remove and configure; and
+- a view of the sessions on another host, and controls for them. See "Sessions on Another Host".
 
 ### Not in Scope
 
-- a remote control plane, or one for more than one user;
+- a control plane for more than one user;
 - a general terminal or a general process manager;
 - a workflow engine that makes its own plan;
 - publishing, merging, deployment, use of credentials, payments or destructive actions without a person;
@@ -725,6 +726,48 @@ still loads. The product reports a file that it cannot read, and MUST NOT replac
 The product applies the saved theme before the first frame.
 
 `AGENTS.md` gives the colour roles and where RGB values enter the frame.
+
+### Sessions on Another Host
+
+A person can run the product on more than one machine. The dashboard shows the sessions of another
+host beside its own. The person names each host by its ssh target. The target belongs in the ssh
+configuration of the person, with its port and its user.
+
+A remote row joins the one session list. It uses the same groups, the same keys, the same selection
+and the same hit areas as a local row. The row names its host.
+
+The dashboard reads a host in the background. A frame MUST NOT wait for ssh, because one handshake
+is longer than a frame. A host that cannot be reached KEEPS the rows it last gave, and the top bar
+names that host as unreachable. To drop the rows would read as sessions that ended.
+
+ONE DASHBOARD OWNS ONE SESSION LIST. The product therefore MUST NOT write the files of another
+host. It asks the product on that host to make the change, and that host writes under its own
+lease. The command surface for one change is in `AGENTS.md`.
+
+These controls work on a remote row:
+
+- `Enter` attaches to the terminal of that session, over ssh. The person detaches with the same
+  keys and comes back to the dashboard. The product MUST NOT start a local terminal for a remote
+  row;
+- pause, resume, rename, the autonomy dial, the check-in interval and remove are each performed by
+  the host that owns the row;
+- a message is typed into the pane by that host, through the same gate as a local message; and
+- the preview shows the pane of that agent. The first frame says that it is loading, because the
+  read is in the background.
+
+These controls refuse, and the refusal names the host and the way in:
+
+- restart, because it needs a driver and a terminal on that host; and
+- the decision log, because the log is local and an empty list would look authoritative.
+
+A host too old for the one-change command is told apart from a host that cannot be reached. The
+product reads the ANSWER, not the words of an error: an answer from a current host names the
+command it performed. A host that does not name it needs an update.
+
+The Settings view adds a host and updates every host. An update runs the installer on each host in
+turn, on the terminal of the person, because these are the machines of other people and a readable
+log of what each one did is worth more than finishing sooner. A host that fails to update is named,
+and the hosts that did update still did.
 
 ## 5. Modes and Operating Loop
 
