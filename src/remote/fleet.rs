@@ -241,16 +241,18 @@ pub fn parse_listing(stdout: &str) -> Option<Vec<SessionSummary>> {
 
 /// The whole document: the registry the far host read, and its sessions.
 pub fn parse_document(stdout: &str) -> Option<(Option<String>, Vec<SessionSummary>)> {
+    // BOTH FIELDS ARE REQUIRED, because together they IDENTIFY a listing. With either defaulted,
+    // ANY json object parsed as "that host has zero sessions" — so a host that answered some other
+    // document had every row dropped, which is the one thing this module must never do. See
+    // `docs/decisions.md`. `message --list --json` always prints both.
     #[derive(serde::Deserialize)]
     struct Listing {
-        #[serde(default)]
-        registry: Option<String>,
-        #[serde(default)]
+        registry: String,
         sessions: Vec<SessionSummary>,
     }
     serde_json::from_str::<Listing>(stdout.trim())
         .ok()
-        .map(|l| (l.registry, l.sessions))
+        .map(|l| (Some(l.registry), l.sessions))
 }
 
 /// One line of an ssh failure, fit for a row.

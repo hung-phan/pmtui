@@ -495,6 +495,46 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   (the line above's "always `None`" no longer holds). `UiMode::EditingCadence::root` is unused on
   the remote path; the submit delegates before reading it.
 
+### A listing is identified by both its keys, not by deserializing (2026-12-05)
+
+- **Decision** — `remote::fleet::parse_document`'s `Listing` requires BOTH `registry` and
+  `sessions`. Neither carries `serde(default)`. `message --list --json` always prints both
+  (`render_list_json`), and its failure document prints neither.
+- **Evidence** — with either defaulted, ANY json object deserialized as
+  `Listing { registry: None, sessions: [] }`, so the poll took the `Ok` arm and CLEARED that host's
+  rows — the exact outcome the module exists to prevent ("an unreachable host KEEPS its last
+  rows"). Measured in CI: a stub `ssh` that answered every invocation with a `pmtui session`
+  result document had the poll thread wipe a seeded snapshot, failing three dashboard tests that
+  pass locally because the race goes the other way. A host answering `--list` with a failure
+  document, a usage document, or an ssh banner that happens to be json would have done the same in
+  production.
+- **Rejected** — identifying the listing by its exit code: a zero exit with junk is already
+  handled separately (`"unreadable listing"`), and ssh's exit code is the remote command's, which
+  an old pmtui sets to 2 for a usage error it still prints json for. Also rejected: fixing only
+  the test's stub — the stub found a production defect, so the stub now answers both forms and the
+  parser is strict.
+- **Consequence** — `parse_document` returns `Some` only for a real listing, so a host that
+  answers anything else is an ERROR with its rows intact. `src/remote/tests/fleet.rs`'s
+  `junk_is_not_an_empty_fleet` now holds five non-listings, including the two documents this
+  product itself prints.
+
+### A remote send is gated by the far host, never by the local pane (2026-12-05)
+
+- **Decision** — `App::plan_send` returns `SendPlan::Send` immediately for a target whose row
+  carries a `host`, skipping the local probe and the chat-lock check. `App::deliver` returns
+  `Result<Option<String>>` so the HOST'S words become the status line; `receipt` is the local
+  gate's wording and a remote send never passed through it.
+- **Evidence** — `send::probe` asks THIS machine's driver, which reports a pane on another machine
+  dead, so every remote submit answered "no agent running — press Enter to open one" and the
+  `deliver_remote` branch below was unreachable. The chat lock is worse than useless there: it
+  reads `ProjectPaths::for_session(&t.root, &t.id)` under a root that is not this machine's.
+- **Rejected** — probing the far pane from here: that is ssh on a keypress path, and the far
+  `pmtui session --message` already runs the SAME `send_decision` under the far `input.lock`, so a
+  local probe could only disagree with the authority. Nothing is weakened: an attached human or a
+  pmd nudge over there still refuses, with exit 3 carried back.
+- **Consequence** — a refused remote send surfaces as an error, never as a success. A new local
+  gate added to `plan_send` must sit BELOW the remote arm or it will refuse every remote send.
+
 ### A session's pane-touching verbs take an injected driver (2026-12-05)
 
 - **Decision** — `session_cli::SessionDeps` carries `driver: &dyn Fn(&str) -> Box<dyn Driver>`,

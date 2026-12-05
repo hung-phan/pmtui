@@ -43,6 +43,17 @@ pub(crate) fn is_remote(view: &ProjectView) -> bool {
     view.host.is_some()
 }
 
+impl App {
+    /// The host label of the row with this id, or `None` for a local row. By ID rather than the
+    /// selection, because a send is planned against a target that outlives the keypress.
+    pub(crate) fn remote_host_of(&self, id: &str) -> Option<String> {
+        self.projects
+            .iter()
+            .find(|v| v.id == id)
+            .and_then(|v| v.host.clone())
+    }
+}
+
 /// Drained by the run loop with the real terminal.
 pub(crate) struct RemoteAttach {
     /// What to call the session in the status line afterwards.

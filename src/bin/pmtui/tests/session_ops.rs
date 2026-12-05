@@ -478,3 +478,114 @@ fn an_unproven_submit_is_the_only_terminal_send_failure() {
     let why = send_message(&reg, "alpha", "ship it", &other).expect_err("refused");
     assert!(why.is_retryable(), "{}", why.message());
 }
+
+// ---- the failure families, which ARE the exit-code contract ---------------------------
+
+use std::os::unix::fs::PermissionsExt;
+
+/// A WRITE THAT CANNOT HAPPEN AT ALL is TERMINAL, not ask-again: a read-only directory will not
+/// become writable by retrying, and `--cadence`/`--tier` both land on it.
+#[test]
+fn an_unwritable_root_is_terminal_for_every_file_verb() {
+    let (dir, reg, root) = fixture();
+    let original = std::fs::metadata(&root).unwrap().permissions();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let tier = set_tier(&root, "alpha", Tier::Autopilot).expect_err("refused");
+    let cadence = super::set_cadence(&root, &reg, "alpha", 600).expect_err("refused");
+    let enabled = {
+        // The REGISTRY's own directory, which is the one `try_update` writes in.
+        let rd = dir.path();
+        let before = std::fs::metadata(rd).unwrap().permissions();
+        std::fs::set_permissions(rd, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = set_enabled(&reg, "alpha", false);
+        std::fs::set_permissions(rd, before).unwrap();
+        r.expect_err("refused")
+    };
+    std::fs::set_permissions(&root, original).unwrap();
+
+    for r in [&tier, &cadence, &enabled] {
+        assert!(!r.is_retryable(), "{}", r.message());
+    }
+    assert!(
+        tier.message().contains("could not write"),
+        "{}",
+        tier.message()
+    );
+    assert!(
+        cadence.message().contains("could not set the cadence"),
+        "{}",
+        cadence.message()
+    );
+}
+
+/// A CONTENDED LEASE IS ASK-AGAIN for every registry verb, not just the first one written. This is
+/// the 3-versus-1 split the whole surface rests on.
+#[test]
+fn a_contended_lease_is_retryable_for_rename_and_remove_too() {
+    let (_d, reg, root) = fixture();
+    let lock = agent_manager::lease::registry_write_lock_path(&reg);
+    let held =
+        agent_manager::lease::acquire_with_retry(&lock, 5, std::time::Duration::from_millis(5))
+            .expect("lockable")
+            .expect("free");
+
+    let renamed = rename(&reg, "alpha", "Build").expect_err("refused while held");
+    assert!(renamed.is_retryable(), "{}", renamed.message());
+
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> idle");
+    let removed = remove(&reg, "alpha", &session, &pane).expect_err("refused while held");
+    assert!(removed.is_retryable(), "{}", removed.message());
+    // THE TERMINAL STILL DIED. It happens before the row is even read, so a contended registry
+    // cannot leave a pane nobody will ever reap.
+    assert_eq!(pane.terminated(), vec![session]);
+
+    drop(held);
+    assert_eq!(rename(&reg, "alpha", "Build").unwrap(), Done::Changed);
+}
+
+/// A corrupt registry refuses the SEND too, and nothing is typed anywhere.
+#[test]
+fn send_message_refuses_a_corrupt_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = dir.path().join("registry.json");
+    std::fs::write(&reg, "{not json").unwrap();
+    let pane = FakePane::default();
+    let why = send_message(&reg, "alpha", "hi", &pane).expect_err("refused");
+    assert!(!why.is_retryable());
+    assert!(
+        why.message().contains("could not read"),
+        "{}",
+        why.message()
+    );
+}
+
+/// A ROW WITH NO PARENT HAS NO REQUEST DIRECTORY, and a parent that has left the list has none
+/// either — both are `None` rather than a guessed path under the row's own state.
+#[test]
+fn a_request_directory_needs_a_parent_that_is_still_listed() {
+    let (_d, _reg, root) = fixture();
+    let mut reg = Registry::default();
+    let orphan = row("alpha", &root);
+    reg.projects.push(orphan.clone());
+    assert_eq!(
+        super::parent_requests_dir(&reg, &orphan),
+        None,
+        "nobody spawned it"
+    );
+
+    let mut kid = row("kid", &root);
+    kid.spawned_by = Some("mum".into());
+    assert_eq!(
+        super::parent_requests_dir(&reg, &kid),
+        None,
+        "its parent is not in the list"
+    );
+
+    reg.projects.push(row("mum", &root));
+    assert!(
+        super::parent_requests_dir(&reg, &kid).is_some(),
+        "with the parent listed, the directory resolves"
+    );
+}

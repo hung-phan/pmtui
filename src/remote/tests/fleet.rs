@@ -38,10 +38,22 @@ fn an_empty_fleet_is_an_answer() {
 fn junk_is_not_an_empty_fleet() {
     assert!(parse_listing("ssh: could not resolve hostname").is_none());
     assert!(parse_listing("").is_none());
-    assert!(
-        parse_listing("{}").is_some(),
-        "a document with no sessions key is an empty fleet"
-    );
+    // A LISTING IS IDENTIFIED BY BOTH KEYS. `{}` deserializes happily when either is defaulted,
+    // and then ANY json answer reads as "that host has zero sessions" — which dropped every row
+    // of a host that answered a different document. The one measured case: a stubbed `ssh` that
+    // replied with a `pmtui session` result document.
+    for not_a_listing in [
+        "{}",
+        r#"{"sessions":[]}"#,
+        r#"{"registry":"/r"}"#,
+        r#"{"command":"session","verb":"pause","id":"a","state":"done","detail":"a: paused"}"#,
+        r#"{"status":"failed","detail":"no registry","exit_code":1,"ok":false}"#,
+    ] {
+        assert!(
+            parse_listing(not_a_listing).is_none(),
+            "{not_a_listing} is not a listing"
+        );
+    }
 }
 
 /// BEFORE THE FIRST ANSWER the host says "connecting" — never "no sessions", which is a claim.
@@ -412,4 +424,19 @@ fn a_seeded_snapshot_reads_as_answered() {
     assert_eq!(snap.registry.as_deref(), Some("/r/registry.json"));
     assert_eq!(snap.sessions.len(), 1);
     assert_eq!(snap.trouble(std::time::Instant::now()), None);
+}
+
+/// `seed_preview_for_test` is the seam a RENDER test uses: the real fetch is a thread, so a
+/// renderer's first look always says "loading" and a test could never reach the frame after it.
+#[test]
+fn a_seeded_preview_is_served_without_a_fetch() {
+    let d = tempfile::tempdir().unwrap();
+    // A stub that would answer with the WRONG text, so a served seed proves no fetch was used.
+    let h = stub(d.path(), "ssh-unused", "from the host", 0);
+    let fleet = RemoteFleet::spawn(vec![]);
+    fleet.seed_preview_for_test(&h.ssh, "pm-a-1", "> seeded transcript");
+    assert_eq!(
+        fleet.preview(&h, "pm-a-1").as_deref(),
+        Some("> seeded transcript")
+    );
 }

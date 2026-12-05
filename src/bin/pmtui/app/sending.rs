@@ -151,6 +151,13 @@ impl App {
         // Deliberately NOT the driver lease: pmd acquires `driver.lock` once and holds it
         // for the runner's whole life, so gating on it would make `s` refuse exactly when
         // autopilot is ON. A reviewer will propose it; this is why not.
+        // A REMOTE TARGET'S PANE IS ON ANOTHER MACHINE. The local driver reports it dead, so every
+        // local gate below — the probe, and the chat lock, which reads a path that is not this
+        // machine's — refuses a send that is perfectly deliverable. The gate that matters is the
+        // far host's own, and `deliver_remote` carries its refusal back with its exit code.
+        if let Some(host) = self.remote_host_of(&t.id) {
+            return SendPlan::Send(format!("sent to {} on {host}", t.id));
+        }
         if t.agent_loop && !t.in_chat {
             let paths = ProjectPaths::for_session(&t.root, &t.id);
             if chat_lock::is_active(&paths, SystemClock.now()) {
@@ -172,7 +179,7 @@ impl App {
         match self.plan_send(&target, &text) {
             SendPlan::Refuse(why) => self.status = why,
             SendPlan::Send(receipt) => match self.deliver(&target, &text) {
-                Ok(()) => {
+                Ok(reply) => {
                     self.message_drafts.remove(&target.id);
                     self.mode = if self.return_to_board_after_send {
                         UiMode::Board
@@ -180,7 +187,9 @@ impl App {
                         UiMode::Normal
                     };
                     self.return_to_board_after_send = false;
-                    self.status = receipt;
+                    // The HOST'S OWN WORDS when it delivered it; `receipt` is the local gate's,
+                    // and a remote send never passed through that gate.
+                    self.status = reply.unwrap_or(receipt);
                     self.refresh();
                 }
                 // Reported VERBATIM. Every keybar status is drawn green, which would
@@ -195,16 +204,16 @@ impl App {
     /// Not a C1 ("one conversation, one writer") violation: this launches and resumes nothing, it
     /// writes to the pty of the one already-running process. `s` writes no ledger and no
     /// `answers.json`. The `input.lock` and the final pane recheck are `send::write_to_pane`'s.
-    pub(crate) fn deliver(&mut self, t: &SendTarget, text: &str) -> Result<()> {
+    /// `Some(reply)` when another host delivered it, in that host's own words.
+    pub(crate) fn deliver(&mut self, t: &SendTarget, text: &str) -> Result<Option<String>> {
         // A REMOTE TARGET IS DELIVERED BY ITS OWN HOST, through that host's `pmtui message --to`.
         // Not typed from here: the pane is on another machine, and the remote command takes that
         // host's `input.lock` and runs that host's own pane gate — so a message can still never
         // type over an attached human or interleave with a pmd nudge.
         if let Some(reply) = self.deliver_remote(t, text)? {
-            self.status = reply;
-            return Ok(());
+            return Ok(Some(reply));
         }
-        send::write_to_pane(&*self.agent_tmux, t, text)
+        send::write_to_pane(&*self.agent_tmux, t, text).map(|()| None)
     }
 
     /// Ctrl+E in the send field: hand off to `$EDITOR`, seeded with what has been typed.

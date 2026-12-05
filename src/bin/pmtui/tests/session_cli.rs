@@ -628,3 +628,19 @@ fn the_real_driver_is_built_from_the_socket() {
         "no session by that name on a socket with no server"
     );
 }
+
+/// WITHOUT `--registry` the dispatch resolves one from the ENVIRONMENT, then the default. Driven
+/// against an id no machine can have, so this only ever reads: the answer is "gone from the list"
+/// on any registry it finds, which is the whole assertion.
+#[test]
+fn the_dispatch_resolves_a_registry_when_none_is_given() {
+    let (code, text) = dispatch_session(&[
+        "session",
+        "--id",
+        "pmtui-dispatch-env-probe-0000",
+        "--pause",
+        "--json",
+    ]);
+    assert_eq!(code, 1, "no such row: {text}");
+    assert!(text.contains("\"command\": \"session\""), "{text}");
+}

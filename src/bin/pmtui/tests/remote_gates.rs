@@ -11,21 +11,30 @@ use agent_manager::view::SessionSummary;
 
 use crate::mode::UiMode;
 
+/// The listing the stub host answers with — one agent-loop session, `alpha`, under `/w/alpha`.
+const LISTING: &str = r#"{"registry":"/r/registry.json","sessions":[
+  {"id":"alpha","name":"alpha","root":"/w/alpha","engine":"claude","job":false,
+   "enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,
+   "next_action":"","working_confirmed":false,"attached":false,"live":true,"self":false}]}"#;
+
 fn summary() -> SessionSummary {
-    let doc = r#"{"registry":"/r","sessions":[
-      {"id":"alpha","name":"alpha","root":"/w/alpha","engine":"claude","job":false,
-       "enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,
-       "next_action":"","working_confirmed":false,"attached":false,"live":true,"self":false}]}"#;
-    parse_listing(doc).unwrap().remove(0)
+    parse_listing(LISTING).unwrap().remove(0)
 }
 
-/// A stub `ssh` that answers every delegation with one `done` document.
+/// A stub `ssh` that answers a LISTING with the listing and anything else with one `done`
+/// document.
+///
+/// Both arms matter. The fleet's poll thread runs unbidden, so a stub that answered the session
+/// document to everything had the poll overwrite the seeded snapshot — which is how the real
+/// `parse_document` bug was found, and why the poll must not be raced in a test either.
 fn stub_ssh(dir: &std::path::Path) -> String {
     let path = dir.join("ssh-done");
+    let done = r#"{"command":"session","verb":"v","id":"alpha","state":"done","changed":true,"detail":"alpha: done over there"}"#;
     std::fs::write(
         &path,
-        "#!/bin/sh\necho '{\"command\":\"session\",\"verb\":\"v\",\"id\":\"alpha\",\
-         \"state\":\"done\",\"changed\":true,\"detail\":\"alpha: done over there\"}'\n",
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*)\necho '{done}'\n;;\nesac\n"
+        ),
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -47,6 +56,8 @@ fn remote_app() -> (crate::app::App, tempfile::TempDir) {
         ssh_bin: stub_ssh(dir.path()),
     };
     app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    // Seeded as well as polled, so a test never waits on the thread; the stub answers the same
+    // listing, so whichever lands first says the same thing.
     app.remote
         .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
     (app, dir)
@@ -353,4 +364,79 @@ fn the_selection_survives_a_tick_by_host_and_id() {
         (Some("devbox"), "alpha"),
         "the band stayed on the remote row, not the local one with the same id"
     );
+}
+
+/// THE POLL'S OWN READ, from this binary: a listing is parsed and anything else is an error that
+/// LEAVES THE ROWS ALONE. The dashboard links its own copy of the fleet, so the parse that decides
+/// whether a host's rows survive is exercised here as well as in the library's tests.
+#[test]
+fn the_fleet_read_keeps_rows_when_the_answer_is_not_a_listing() {
+    let d = tempfile::tempdir().unwrap();
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(d.path()),
+    };
+    // The stub answers a LISTING for `--list`, which is what the poll asks for.
+    let sessions = agent_manager::remote::fleet::fetch(&host).expect("answered");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "alpha");
+
+    // A session-op document is NOT a listing, so it is an error rather than an empty fleet.
+    assert!(
+        agent_manager::remote::fleet::parse_listing(
+            r#"{"command":"session","id":"alpha","state":"done","detail":"x"}"#
+        )
+        .is_none()
+    );
+}
+
+/// `s` BEFORE THE FIRST POLL has no far project root, so it cannot compute the pane name — and
+/// says so rather than opening a composer whose delivery would have nowhere to go.
+#[test]
+fn a_composer_needs_the_host_to_have_answered() {
+    let mut v = remote_view("devbox", &summary());
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+    app.begin_send();
+    assert!(matches!(app.mode, UiMode::Normal), "{:?}", app.mode);
+    assert!(
+        app.status.contains("has not answered yet"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// THE WHOLE `s` ROUND TRIP on a remote row: the composer opens, the text is typed, and the submit
+/// is delivered by the owning host — the dashboard itself never touches a pane.
+#[test]
+fn a_message_typed_here_is_delivered_over_there() {
+    let (mut app, _d) = remote_app();
+    press_s(&mut app);
+    let UiMode::Sending { target, .. } = &app.mode else {
+        panic!("the composer opened: {:?}", app.mode)
+    };
+    assert_eq!(target.id, "alpha");
+    assert!(
+        target.session.starts_with("pm-alpha-"),
+        "the computed far pane: {}",
+        target.session
+    );
+
+    for c in "ship it".chars() {
+        crate::keys::handle_key(
+            &mut app,
+            crossterm::event::KeyCode::Char(c),
+            crossterm::event::KeyModifiers::NONE,
+        );
+    }
+    crate::keys::handle_key(
+        &mut app,
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    assert_eq!(app.status, DELEGATED, "the host reported the delivery");
 }
