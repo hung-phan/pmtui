@@ -241,3 +241,84 @@ fn only_a_disabled_row_mid_spawn_is_staged() {
         assert_eq!(e.is_staged_spawn(), staged, "{state:?} enabled={enabled}");
     }
 }
+
+/// CONCURRENT WRITERS DO NOT LOSE EACH OTHER'S CHANGES.
+///
+/// The atomic replace in `save` only stops a torn file. Without the write lease both threads load
+/// the same bytes and the second save discards the first's row — which is the race a CLI mutating
+/// a registry a dashboard is watching would hit constantly. Many threads, each adding its own
+/// row: all of them must survive.
+#[test]
+fn concurrent_updates_do_not_lose_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.json");
+    Registry::default().save(&path).unwrap();
+
+    const WRITERS: usize = 12;
+    std::thread::scope(|s| {
+        for n in 0..WRITERS {
+            let path = path.clone();
+            s.spawn(move || {
+                Registry::update(&path, |reg| {
+                    reg.projects.push(entry(&format!("row-{n}"), true));
+                })
+                .expect("each update succeeds");
+            });
+        }
+    });
+
+    let reg = Registry::load(&path).expect("still parses");
+    assert_eq!(
+        reg.projects.len(),
+        WRITERS,
+        "every writer's row survived; got {:?}",
+        reg.projects.iter().map(|p| &p.id).collect::<Vec<_>>()
+    );
+}
+
+/// The lease must not change the corrupt-file guarantee: a broken registry is still never
+/// overwritten, lock or no lock.
+#[test]
+fn a_corrupt_registry_is_still_refused_under_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.json");
+    std::fs::write(&path, "{not json").unwrap();
+    assert!(Registry::update(&path, |reg| reg.projects.clear()).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{not json",
+        "the broken file is untouched"
+    );
+}
+
+#[test]
+fn the_write_lease_actually_excludes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.json");
+    Registry::default().save(&path).unwrap();
+    let lock = crate::lease::registry_write_lock_path(&path);
+
+    let held = crate::lease::acquire_with_retry(&lock, 10, std::time::Duration::from_millis(5))
+        .expect("the lock file is creatable")
+        .expect("nobody else holds it");
+    // WHILE HELD, a second acquire must fail — including from this same process. If flock did not
+    // exclude here the lease would be decorative and `update` would serialise nothing.
+    assert!(
+        crate::lease::acquire_with_retry(&lock, 2, std::time::Duration::from_millis(5))
+            .expect("probe runs")
+            .is_none(),
+        "the lease must exclude a second writer"
+    );
+    // And a contended `update` REFUSES rather than writing unlocked, which is the behaviour that
+    // keeps a lost update impossible.
+    let err = Registry::update(&path, |reg| reg.projects.push(entry("sneaky", true)))
+        .expect_err("a contended update refuses");
+    assert!(
+        err.to_string().contains("nothing was changed"),
+        "it says the write did not happen: {err}"
+    );
+    drop(held);
+    // Released, the same write succeeds.
+    Registry::update(&path, |reg| reg.projects.push(entry("fine", true))).expect("now it writes");
+    assert_eq!(Registry::load(&path).unwrap().projects.len(), 1);
+}

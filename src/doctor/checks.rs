@@ -467,19 +467,11 @@ fn inspect_marker(
     }
 }
 
-/// IS THE TURN-END HOOK ACTUALLY FIRING? One byte is appended to `turn-complete` per completed turn,
-/// and for claude that file is the ONLY proof a turn ended — the drive path will not end an
-/// awaiting-report hold without it, so a dead hook silently costs a session every recovery nudge it
-/// should have had and leaves it holding until the report-debt ceiling.
-///
-/// Comparing the signal against `report_generation` is what makes a dead hook visible: the worker
-/// cannot have reported more times than it has finished turns. Many more reports than signal bytes
-/// means the hook is not being invoked, which happened unseen on a live codex session — `turn-complete`
-/// advanced once across roughly seven accepted reports while `-c notify=[…]` sat correctly in its argv.
-///
-/// A WARNING, never a failure: the hook is optional by design, a fresh session legitimately has neither
-/// file nor reports, and a few reports ahead of the signal is just the ordinary race between a turn
-/// ending and its notification landing.
+/// IS THE TURN-END HOOK ACTUALLY FIRING? One byte is appended to `turn-complete` per completed
+/// turn, and for claude that file is the ONLY proof a turn ended — a dead hook silently leaves a
+/// session holding until the report-debt ceiling. The worker cannot have reported more times than
+/// it finished turns, so many more reports than signal bytes means the hook is not invoked (seen
+/// live on codex: the file advanced once across ~7 accepted reports). A WARNING, never a failure.
 fn inspect_turn_signal(
     index: usize,
     label: &str,

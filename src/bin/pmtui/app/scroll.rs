@@ -1,10 +1,7 @@
-//! Scrolling a pane with the MOUSE WHEEL — the one place that knows a wheel notch means "move the
-//! selection" over the list and "scroll a few lines" over the two text panes (the detail transcript
-//! and the status log).
-//!
-//! There is no keyboard focus anymore: `j`/`k`/`PgUp`/`PgDn`/`Home`/`End` move the SESSION SELECTION
-//! (see `keys.rs`), and the panes scroll only when the wheel is over them — the pane under the
-//! pointer is resolved by [`PaneRects::hit`] and handed to [`App::wheel_pane`] here.
+//! Scrolling with the MOUSE WHEEL — the one place that knows a notch means "move the selection"
+//! over the session list and "scroll a few lines" over the detail transcript. There is no keyboard
+//! focus: `j`/`k`/`PgUp`/`PgDn`/`Home`/`End` move the SELECTION (see `keys.rs`), and a pane scrolls
+//! only when the wheel is over it ([`PaneRects::hit`] → [`App::wheel_pane`]).
 
 use crate::*;
 
@@ -39,7 +36,7 @@ impl App {
     }
 }
 
-/// Both text scrolls count BACKWARD from the tail (0 = newest), so moving `down` shrinks the
+/// The text scroll counts BACKWARD from the tail (0 = newest), so moving `down` shrinks the
 /// offset. Clamped against the max the last render measured, so a scroll can never run off content
 /// that is not there.
 fn scroll_by(cur: usize, down: bool, by: usize, max: usize) -> usize {

@@ -1,20 +1,10 @@
-//! The Settings view: the dashboard's own preferences, as a place rather than a dialog.
+//! The Settings view: the dashboard's own preferences, as a place rather than a dialog. Reached by
+//! `0`, and it wears the same top bar, body and keybar as every other view.
 //!
-//! Reached by `0`, the third tab after `1 Sessions` and `2 Tasks` (user: *"make the tab 0 after
-//! others tab and name it settings. we then can use it to config theme"*). It wears the same top bar,
-//! body and keybar as every other view, because a view that framed itself differently would read as an
-//! overlay.
-//!
-//! # A table of settings, not one setting's list
-//!
-//! One row per setting — name, current value, what it governs — and the values live in a DROPDOWN that
-//! `Enter` drops from the row (user: *"we may have many settings in the future, so can you make a drop
-//! down instead"*). The page therefore costs one row per setting however many there are, and the next
-//! setting needs nothing here: it is a [`crate::settings::SettingKind`] variant.
-//!
-//! The dropdown is anchored under its own row's value rather than centred like the modal overlays, so
-//! it reads as belonging to that setting; it flips ABOVE the row when there is no room below, which is
-//! what keeps the last setting usable on a short terminal.
+//! One row per setting — name, current value, what it governs — with the values in a DROPDOWN that
+//! `Enter` drops from the row, so the page costs one row per setting however many there are and the
+//! next setting is just a [`crate::settings::SettingKind`] variant. The dropdown is anchored under
+//! its own row's value and flips ABOVE it when there is no room below.
 
 use crate::*;
 
@@ -24,14 +14,10 @@ const NAME_W: usize = 14;
 /// Narrowest the value column ever gets, including the `▾` marker.
 const VALUE_W: usize = 26;
 
-/// The value column's width for this frame.
-///
-/// NEITHER FIXED WIDTH WORKED. At 26 the `Updates` row's answer — the running version, what is
-/// available and, when they disagree, the installer's own marker — was elided to a `…` exactly where
-/// it stopped being useful. At 38 the summary column fell off an 80-column terminal, the narrowest
-/// this view supports: `every colour the dashboard draws` became `every colour the das`. So the
-/// column takes what the widest value needs and gives back what the widest summary needs, never
-/// below the width the short-valued rows have always lined up on.
+/// The value column's width for this frame: what the widest value needs, giving back what the widest
+/// summary needs, never below the width the short-valued rows line up on. Neither fixed width worked
+/// — at 26 the `Updates` row's answer was elided where it stopped being useful, at 38 the summary
+/// column fell off an 80-column terminal (the narrowest this view supports).
 fn value_width(app: &App, width: usize) -> usize {
     let widest = |f: fn(&App, crate::settings::SettingKind) -> String| {
         crate::settings::SettingKind::ALL
@@ -51,14 +37,9 @@ fn value_width(app: &App, width: usize) -> usize {
 /// view — the list is a choice, not a document.
 const DROP_W: u16 = 48;
 
-/// THE MOVING CURSOR, drawn rather than merely highlighted.
-///
-/// A selection BACKGROUND cannot be trusted to show: `bg.selection` and `bg.elevated` are the same
-/// colour in Catppuccin Mocha (and it is one palette entry away in plenty of others), so inside an
-/// elevated dropdown the highlighted row looked exactly like every other one — the user pressed `j`,
-/// the cursor moved, and nothing on screen said so: *"the high light on the row item makes it looks
-/// like it doesn't work"*. A caret plus the accent cannot collide with a background, so the cursor is
-/// visible on every theme. The background highlight stays for the themes where it does read.
+/// THE MOVING CURSOR, drawn rather than merely highlighted. A selection BACKGROUND cannot be trusted
+/// to show — `bg.selection` and `bg.elevated` are the same colour in Catppuccin Mocha, so inside an
+/// elevated dropdown the highlighted row looked like every other one.
 const CURSOR: &str = "▸ ";
 
 /// Draw the Settings view. `cursor` is the setting under the cursor; `open` is its dropdown's cursor
@@ -127,8 +108,6 @@ fn render_rows(f: &mut Frame, app: &App, area: Rect, cursor: usize, open: bool) 
                 Span::raw("  "),
                 Span::styled(pad_cols("Setting", NAME_W), attention::pane_title()),
                 Span::styled(pad_cols("Value", value_w), attention::pane_title()),
-                // NOT "Enter opens the list" any more: one row's Enter acts instead, and a heading
-                // that promised a list over a row that has none was the table lying about itself.
                 Span::styled("What it does", attention::text_dim()),
             ]),
             Line::raw(""),
@@ -142,9 +121,8 @@ fn render_rows(f: &mut Frame, app: &App, area: Rect, cursor: usize, open: bool) 
         .enumerate()
         .map(|(index, kind)| {
             let row = app.setting_row(*kind);
-            // The cursor is the CARET, not the background — see `CURSOR` on why a background alone
-            // cannot be trusted to show. Dropped while the dropdown is down: the moving cursor is in
-            // the list then, and two carets would disagree about which one `j` drives.
+            // The cursor is the CARET (see [`CURSOR`]). Dropped while the dropdown is down: the moving
+            // cursor is in the list then, and two carets would disagree about which one `j` drives.
             let here = index == cursor && !open;
             ListItem::new(Line::from(vec![
                 Span::styled(
@@ -182,8 +160,6 @@ fn render_rows(f: &mut Frame, app: &App, area: Rect, cursor: usize, open: bool) 
     let mut state = ListState::default();
     state.select(Some(cursor.min(settings.len().saturating_sub(1))));
     f.render_stateful_widget(
-        // While the dropdown is down the row keeps its place but not the cursor's emphasis: the moving
-        // cursor is in the list, and two highlighted things would disagree about which one moves.
         List::new(items).highlight_style(if open {
             Style::default()
         } else {
@@ -264,12 +240,9 @@ fn render_dropdown(
     // a picker starts to look like it is lying once you move off the current row, and a cursor carried
     // only by a background is how this one looked broken (see [`CURSOR`]).
     let text_w = usize::from(inner.width);
-    // The note is a COLUMN, not a suffix: one width for every label lines each `dark`/`light` up, so
-    // the eye scans a column instead of reading every row's tail.
-    //
-    // THE NOTE YIELDS. It is decoration and the label is the content, so the column is capped at a
-    // third of the row: without that cap a wordy note subtracted the whole width and `label_w`
-    // became 0, which does not look like a layout bug — the list renders its options as blank rows.
+    // The note is a COLUMN, not a suffix, so one width lines every label up. And THE NOTE YIELDS: it
+    // is decoration and the label is the content, capped at a third of the row — without the cap a
+    // wordy note took the whole width, `label_w` became 0, and the list drew its options as blanks.
     let note_w = setting
         .options
         .iter()

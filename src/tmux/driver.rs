@@ -57,20 +57,15 @@ pub trait Driver: Send + Sync {
     /// Capture up to the last `lines` of the pane, for diagnostics only.
     fn capture_tail(&self, session: &str, lines: usize) -> Result<String>;
 
-    /// Capture the pane the same way as [`Driver::capture_tail`] but WITH its escape
-    /// sequences intact (`capture-pane -e`), for the preview and for the readers that need a
-    /// cell's style: [`classify_pane_styled`](super::classify_pane_styled) and pmtui's send
-    /// gate, which tell Claude's dim hint from a person's draft.
+    /// Capture the pane as [`Driver::capture_tail`] but WITH escape sequences intact
+    /// (`capture-pane -e`), for the preview and the readers that need a cell's style:
+    /// [`classify_pane_styled`](super::classify_pane_styled) and pmtui's send gate.
     ///
-    /// A SEPARATE method on purpose, and [`Driver::capture_tail`] deliberately keeps its
-    /// escape-free output: [`classify_pane`](super::classify_pane), [`classify_dialog`](super::classify_dialog) and the stall/idle
-    /// detection all match on literal pane text, so handing them SGR escapes would break
-    /// pane classification outright (a colour change dropped into the middle of an
-    /// `esc to interrupt` hint stops matching, and the session reads Idle mid-response).
-    /// A caller that captures styled hands those readers [`unstyled`](super::unstyled) text.
-    ///
-    /// Defaults to [`Driver::capture_tail`] so a driver that has not opted in still
-    /// renders — unstyled, as before — rather than showing nothing.
+    /// A SEPARATE method on purpose: [`classify_pane`](super::classify_pane),
+    /// [`classify_dialog`](super::classify_dialog) and the stall/idle detection match on literal
+    /// pane text, so an SGR escape dropped inside an `esc to interrupt` hint stops matching and the
+    /// session reads Idle mid-response. Defaults to [`Driver::capture_tail`] so a driver that has
+    /// not opted in still renders, unstyled.
     fn capture_tail_styled(&self, session: &str, lines: usize) -> Result<String> {
         self.capture_tail(session, lines)
     }
@@ -252,48 +247,31 @@ pub trait Driver: Send + Sync {
     }
 
     /// Whether the session's pane is a CORPSE: its process exited but tmux kept the pane
-    /// (`#{pane_dead}`, i.e. `remain-on-exit`). The liveness probe that must be consulted
-    /// BEFORE a [`Driver::capture_tail`] is trusted, because a capture cannot tell the
-    /// difference: a dead pane still shows the last frame the process painted, and if that
-    /// frame ends at a bare prompt [`classify_pane`](super::classify_pane) reports `Idle` — so the harness would
-    /// type nudges into a process that is gone. (The opposite misread is just as bad: an
-    /// EMPTY capture hits `classify_pane`'s conservative `Busy` default and the session
-    /// waits out the whole 30-minute stall backstop before saying anything.)
+    /// (`#{pane_dead}`, i.e. `remain-on-exit`). Must be consulted BEFORE a
+    /// [`Driver::capture_tail`] is trusted, because a capture cannot tell: a dead pane still shows
+    /// the last frame, and if that ends at a bare prompt [`classify_pane`](super::classify_pane)
+    /// reports `Idle` and the harness types nudges at a process that is gone. (An EMPTY capture
+    /// misreads the other way — conservative `Busy`, then the 30-minute stall backstop.)
     ///
-    /// Default `Ok(false)` = "assume NOT dead" = behave exactly as a driver without this
-    /// probe, i.e. never escalate on a guess — the same fail-safe direction as
-    /// [`Driver::has_clients`] (assume attached ⇒ never reap) and
-    /// [`Driver::session_created`] (age unknown ⇒ never reap).
+    /// Default `Ok(false)` = never escalate on a guess, like the other probes here.
     fn pane_dead(&self, _session: &str) -> Result<bool> {
         Ok(false)
     }
 
-    /// Whether the session's pane is sitting in a tmux MODE (`#{pane_in_mode}`) —
-    /// in practice COPY-MODE, left behind when a human scrolls back in an attached
-    /// session and detaches without pressing `q`.
+    /// Whether the session's pane is sitting in a tmux MODE (`#{pane_in_mode}`) — in practice
+    /// COPY-MODE, left behind when a human scrolls back and detaches without pressing `q`.
     ///
-    /// The probe [`Driver::send_keys`] must consult, because a pane in copy-mode
-    /// SILENTLY DESTROYS a nudge. Measured on tmux 3.6a against a `cat` pane that
-    /// records what actually reaches the pty:
-    ///   - `paste-buffer` exits **0** and the text lands in the pane;
-    ///   - the following `send-keys Enter` is swallowed by the copy-mode key table —
-    ///     the mode flips 1→0 and **no newline ever reaches the pty**. Of a
-    ///     two-line payload the pty saw only the first line (19 of 34 bytes), and
-    ///     nothing was submitted. With an `-X cancel` first, all 34 bytes arrive.
-    ///
-    /// Both calls therefore return success, `send_keys` returns `Ok`, and
-    /// `JobScheduler::nudge` reads that as delivered and clears `pending_context` —
-    /// so a human's parked answer is gone and autopilot "does nothing". Every
+    /// The probe [`Driver::send_keys`] MUST consult, because copy-mode SILENTLY DESTROYS a nudge.
+    /// Measured on tmux 3.6a against a `cat` pane recording what reaches the pty: `paste-buffer`
+    /// exits 0 and the text lands, then the following `send-keys Enter` is swallowed by the
+    /// copy-mode key table and no newline ever reaches the pty — of a two-line payload the pty saw
+    /// 19 of 34 bytes and nothing was submitted. With an `-X cancel` first, all 34 arrive. Both
+    /// calls return success, so `JobScheduler::nudge` reads the nudge as delivered and clears
+    /// `pending_context`: a human's parked answer is gone and autopilot "does nothing". Every
     /// production nudge takes this path, because `loop_nudge_prompt` is multi-line.
-    /// (The literal path fails louder but still loses the text: `send-keys -l` in
-    /// copy-mode exits **1** with `no current client`/`not in a mode` and 0 bytes
-    /// reach the pty, which `nudge` at least re-parks on rather than consuming.)
     ///
-    /// Default `Ok(false)` = "assume NOT in a mode" = behave exactly as a driver
-    /// without this probe, i.e. never act on a guess — the same fail-safe direction
-    /// as [`Driver::has_clients`] (assume attached ⇒ never reap),
-    /// [`Driver::session_created`] (age unknown ⇒ never reap) and
-    /// [`Driver::pane_dead`] (assume not dead ⇒ never escalate).
+    /// Default `Ok(false)` ("assume not in a mode") so a driver without the probe behaves exactly
+    /// as before it existed — the same fail-safe direction as the other probes here.
     fn pane_in_mode(&self, _session: &str) -> Result<bool> {
         Ok(false)
     }

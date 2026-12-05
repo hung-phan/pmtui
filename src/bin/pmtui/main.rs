@@ -1,64 +1,20 @@
-//! `pmtui` — a simple, functional supervisory dashboard over the projects `pmd`
-//! drives. It is **file-based**: it reads each project's `.project-state/`
-//! directly and records actions by writing files (answer -> answers.json,
-//! remove -> registry, tier -> config.json), so it needs no socket and works
-//! whether or not the daemon is running.
+//! `pmtui` — a supervisory dashboard over the projects `pmd` drives. It is **file-based**: it
+//! reads each project's `.project-state/` and records actions by writing files, so it needs no
+//! socket and works whether or not the daemon is running. pmtui NEVER writes a ledger.
 //!
-//! Daemon lifecycle is the exception to file-only actions. Because `Tier::Autopilot`
-//! *is* the "let pmd drive this" switch, pmtui SPAWNS a detached `pmd` process
-//! when one is missing — at startup if an enabled session is already on Autopilot
-//! (`ensure_daemon_for_enabled_autopilot`), on a `m` press that turns Autopilot ON for
-//! a mode pmd actually drives (`cycle_tier` -> `ensure_daemon`), and on a create whose
-//! Autonomy dial is already Autopilot (`submit_create`). Before the Standard→Autopilot
-//! edge it also recycles a stale pmd so the replacement can install its embedded worker
-//! skill before the tier is published. Project terminals survive that recycle. Everything
-//! else still only reads and writes files, and pmtui NEVER writes a ledger.
+//! Daemon lifecycle is the one exception: because `Tier::Autopilot` *is* the "let pmd drive this"
+//! switch, pmtui spawns a detached `pmd` when one is missing — at startup
+//! (`ensure_daemon_for_enabled_autopilot`), on `m` (`cycle_tier` -> `ensure_daemon`), and on a
+//! create landing on Autopilot. Project terminals survive a pmd recycle.
 //!
-//! `m` is the ONE autonomy switch: ON hands the session to pmd, OFF means pmd does not
-//! drive it at all (`agent_manager::daemon::pmd_drives_row`) and the human drives it by
-//! attaching with Enter. `p` is the other off switch, and a blunter one: it stops autopilot
-//! AND ends the agent's session, so nothing is left running. Enter on a paused row resumes
-//! it and `m` turns autopilot back on. The difference is deliberate — `m` parks the driving
-//! and leaves the conversation alive, `p` puts the whole session down.
+//! ONE MODULE PER CONCERN, so `ls src/bin/pmtui` reads as an index: `app` holds every fact kept
+//! between frames plus the actions that change them; `keys` is the only place a keypress or paste
+//! is dispatched; `mode` is the [`UiMode`] both switch on; `render` draws; `bindings` is the ONE
+//! key table the keybar and `?` read; `session` owns every action that suspends the TUI to hand
+//! the real terminal to a child, because a divergence from that sequence corrupts the terminal.
 //!
-//! One screen: header counts, a project list (attention first), a detail pane
-//! for the selection, and an adaptive footer. `s` on an open stop opens an answer overlay.
-//!
-//! The session GOAL (`brief.md`, which the loop's nudge re-reads every heartbeat) is editable
-//! at any time by ONE key, mirroring the create form's Goal field: `g` opens a one-line INLINE
-//! field for a quick re-aim, and `Ctrl+E` inside it escalates to `$VISUAL`/`$EDITOR` for a real
-//! multi-paragraph brief. Both routes write that one file through the one atomic
-//! [`apply_goal_edit`]; an empty save keeps the previous goal either way. `g` is AUTOPILOT-only,
-//! because the nudge prompt is the only reader of `brief.md` and it does not run on a row pmd
-//! does not drive.
-//!
-//! The footer is adaptive in two senses (see [`keybar_line`]): by WIDTH — full
-//! `key + label` chips on a wide terminal, key-only badges in a mid-sized tmux split,
-//! and a bare `?`/`q` minimum on a narrow one — and by CONTEXT, offering only the
-//! actions that apply to the selected row. Because that HIDES keys, `?` opens a help
-//! overlay listing every binding. Both surfaces read one table, [`BINDINGS`], so they
-//! cannot disagree.
-//!
-//! ONE MODULE PER CONCERN, so `ls src/bin/pmtui` reads as an index. `app` is `App` —
-//! every fact the dashboard holds between two frames, plus the action methods that change
-//! them; `keys` is the only place a keypress or a paste is dispatched; `mode` is the
-//! [`UiMode`] state machine both of those switch on; `render` draws, one file per pane and
-//! per overlay; `bindings` is the ONE key table the keybar and `?` both read; `display`
-//! turns a value into the text, glyph or colour that lands on screen; `decide` holds the
-//! PURE routing rules behind Enter and the armed auto-open; `create_form` is the `n` form's
-//! fields and the rules that move around them; `seed` writes the on-disk state a create
-//! brings into existence; `edit` writes the two settings a live session can change (its
-//! goal and its cadence); `send` decides whether one press of `s` may type into a pane;
-//! `daemonctl` is what pmtui knows and says about the `pmd` process; `session` owns
-//! every action that suspends the TUI to hand the real terminal to a child (attach, chat,
-//! `$EDITOR`), because a divergence from that sequence corrupts the terminal; and `spawn_cli`
-//! is the `pmtui spawn` subcommand, which never opens the dashboard at all.
-//!
-//! Usage: pmtui [--registry <path>] [--socket <name>]
-//!        pmtui spawn --message <text> [options]
-//!
-//! The command line is parsed into an [`Action`] before anything else happens, so `spawn`
-//! runs without terminal setup, the dashboard singleton, the registry, or tmux.
+//! The command line is parsed into an [`Action`] first, so the subcommands run without terminal
+//! setup, the dashboard singleton, the registry, or tmux.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -127,6 +83,8 @@ mod render;
 mod seed;
 mod send;
 mod session;
+mod session_cli;
+mod session_ops;
 mod settings;
 mod spawn_cli;
 mod spawn_status;
@@ -207,9 +165,12 @@ enum Action {
     Dashboard(Args),
     Spawn(spawn_cli::SpawnCli),
     Message(message_cli::MessageCli),
+    Session(session_cli::Args),
+    SessionUsage(session_cli::Output, bool),
     Help,
     SpawnHelp,
     MessageHelp,
+    SessionHelp,
 }
 
 /// Parse a whole command line. `spawn` is recognized first and parsed on its own, so a spawn
@@ -222,6 +183,19 @@ fn parse_action(argv: &[String]) -> std::result::Result<Action, spawn_cli::Usage
     if argv.first().is_some_and(|arg| arg == "message") {
         return message_cli::parse(&argv[1..])
             .map(|parsed| parsed.map_or(Action::MessageHelp, Action::Message));
+    }
+    if argv.first().is_some_and(|arg| arg == "session") {
+        // Its OWN usage document, not the spawn-shaped one: the `command: "session"` field is the
+        // version-skew discriminator, and it has to survive a usage error to be any use.
+        return match session_cli::parse(&argv[1..]) {
+            Ok(Some(parsed)) => Ok(Action::Session(parsed)),
+            Ok(None) => Ok(Action::SessionHelp),
+            // NOT a `spawn_cli::UsageError`: that wrapper prefixes `pmtui: ` and appends a
+            // `see --help` line, which turns a `--json` document into unparseable prose. The
+            // whole point of this surface's usage document is that a caller can READ it to tell
+            // an old host from a bad argument, so it travels as an Action and prints verbatim.
+            Err(doc) => Ok(Action::SessionUsage(doc, spawn_cli::wants_json(argv))),
+        };
     }
     match parse_args_from(argv) {
         Ok(args) if args.help => Ok(Action::Help),
@@ -337,6 +311,28 @@ fn dispatch(
                 Ok(1)
             }
         },
+        Ok(Action::SessionUsage(doc, json)) => {
+            let code = session_cli::exit_code(&doc);
+            emit(out, &format!("{}\n", session_cli::render(&doc, json)));
+            Ok(code)
+        }
+        Ok(Action::SessionHelp) => {
+            emit(out, &session_cli::help());
+            Ok(0)
+        }
+        Ok(Action::Session(args)) => {
+            let deps = session_cli::SessionDeps {
+                env: &|k| std::env::var(k).ok(),
+                default_registry: &session_cli::default_registry,
+                driver: &session_cli::real_driver,
+            };
+            let output = session_cli::run(&args, &deps);
+            emit(
+                out,
+                &format!("{}\n", session_cli::render(&output, args.json)),
+            );
+            Ok(session_cli::exit_code(&output))
+        }
         Ok(Action::Message(cli)) => {
             let output = message_cli::run_message(&cli, message);
             let text = if cli.json {
@@ -666,10 +662,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
         // calm half-second otherwise. Only the cheap redraw at the top of the loop speeds up — the
         // preview capture is cached and the refresh is throttled below, so a fast frame forks nothing.
         let handled_key = drain_events(app, event::poll, event::read)?;
-        // Launch or attach the unified terminal. Ctrl+q detaches while the process
-        // keeps running; attach intent is cleared on return so pmd may resume.
-        // Terminal handoffs are drained as one operation so every child follows the same
-        // suspend/restore protocol and the event loop itself owns no per-action terminal logic.
+        // Terminal handoffs are drained as ONE operation so every child follows the same
+        // suspend/restore protocol and the event loop owns no per-action terminal logic.
         let editor = editor_command();
         let mut handoff = RealTerminalHandoff { terminal };
         drain_terminal_requests(app, &mut handoff, &editor);
@@ -722,10 +716,8 @@ fn start_app_with_takeover(
     app.dashboard_owner_nonce = singleton
         .as_ref()
         .map(|ownership| ownership.owner.nonce.clone());
-    // The saved theme, BEFORE the first frame, so the dashboard never flashes the default on its way
-    // to the human's choice. A theme that will not load is reported rather than swallowed: the default
-    // is already in force, and the status names the id that was refused — the alternative is a
-    // preferences file that looks applied and is not.
+    // The saved theme BEFORE the first frame, so the dashboard never flashes the default. A theme
+    // that will not load is reported, not swallowed: the default is already in force.
     if let Err(e) = agent_manager::theme::apply(&app.settings.theme) {
         app.status = format!("{e:#}");
     }
@@ -768,34 +760,20 @@ fn main() -> Result<()> {
 #[cfg(not(test))]
 fn run_dashboard(app: &mut App) -> Result<()> {
     let mut terminal = ratatui::init();
-    // PANIC-PATH PARITY. `ratatui::init()` installs a panic hook, but it only disables raw mode and
-    // leaves the alternate screen — it knows nothing about the mouse-capture and bracketed-paste
-    // modes enabled just below (they live outside ratatui's managed state). So a panic in
-    // `run()`/`render()` used to drop the human to a shell still emitting mouse-tracking bytes on
-    // every pointer move and wrapping pastes in `\e[200~`/`\e[201~`, needing a manual `reset`.
-    // Chain a hook that disables BOTH, then delegates to ratatui's — the panic path now restores
-    // exactly what the normal exit does (`DisableMouseCapture` + `DisableBracketedPaste` +
-    // `ratatui::restore()`). A hook, not a `Drop` guard, because it also fires under `panic=abort`.
+    // PANIC-PATH PARITY. `ratatui::init()`'s hook disables raw mode and leaves the alternate screen,
+    // but knows nothing about the mouse-capture and bracketed-paste modes enabled below — they live
+    // outside ratatui's managed state, so a panic used to drop the human to a shell still emitting
+    // mouse-tracking bytes and wrapping pastes. A hook, not a `Drop` guard, because it also fires
+    // under `panic=abort`.
     let _ = PREVIOUS_PANIC_HOOK.set(std::panic::take_hook());
     std::panic::set_hook(Box::new(terminal_panic_hook));
-    // BRACKETED PASTE, and it is a bug fix rather than a nicety.
+    // BRACKETED PASTE is a bug fix: without it a pasted block arrives as key events, the first
+    // newline becomes `KeyCode::Enter` (submitting the field), and every remaining character is read
+    // as a Normal-mode BINDING — `d`, `q`, `m` are all live there.
     //
-    // Without it a pasted block arrives as individual key events: the first newline
-    // becomes `KeyCode::Enter`, which SUBMITS the field and returns to Normal mode — and
-    // every remaining character is then read as a Normal-mode BINDING. `d` opens the
-    // remove-confirm, `q` quits pmtui, `m` flips autopilot, and a literal ESC byte
-    // cancels the overlay. That has been true of `a` and `G` since they existed, and `s`
-    // (a field whose whole purpose is text you did not type by hand) would have made it
-    // routine. `bracketed-paste` is a DEFAULT crossterm feature — no new dependency.
-    //
-    // Best-effort on purpose: a terminal that refuses the mode still gets today's
-    // behaviour, and losing the paste mode is never worth refusing to start.
-    // MOUSE CAPTURE, for wheel-to-scroll. Best-effort like the paste mode above: a terminal that
-    // refuses it just leaves the mouse doing whatever it did before. (The session handoffs in
-    // `session.rs` re-assert this on return so the wheel stays smooth after a detach.)
-    //
-    // The cost, and it is worth knowing: while this is on, the terminal's own click-drag text
-    // selection is taken over by the application. Most terminals still offer it under Shift.
+    // MOUSE CAPTURE, for wheel-to-scroll. Both best-effort: a terminal that refuses one still starts.
+    // The cost: the terminal's own click-drag selection is taken over (most terminals keep it under
+    // Shift). `session.rs` re-asserts both on return from a handoff.
     set_terminal_input_modes(&mut std::io::stdout(), true);
     let res = run(&mut terminal, app);
     finish_terminal(&mut std::io::stdout(), ratatui::restore, res)

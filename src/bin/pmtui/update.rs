@@ -1,22 +1,13 @@
 //! What the Settings `Updates` row knows, and nothing that performs it.
 //!
-//! The dashboard does NOT speak to GitHub. `install.sh` already resolves the newest release — with a
-//! redirect-first strategy and an API fallback, because the API's unauthenticated hourly limit is
-//! shared per IP — and it already knows how to download, verify a checksum, smoke-test and replace
-//! binaries. Re-implementing any of that here would be a second answer to "what is the newest
-//! version?" that could disagree with the one that actually installs.
-//!
-//! So this module is a PARSER and a PRESENTER over `install.sh --check`: it turns two lines plus an
-//! exit code into the row's text and the actions its dropdown offers. Everything here is pure, which
-//! is what lets the awkward states — unreachable, nothing published, a source install, an installer
-//! marker that disagrees with the running binary — be tested without a network.
+//! The dashboard does NOT speak to GitHub: `install.sh` already resolves the newest release and
+//! knows how to download, verify, smoke-test and replace binaries. A second answer to "what is
+//! newest?" could disagree with the one that installs. So this is a PARSER and PRESENTER over
+//! `install.sh --check` — pure, so every awkward state is tested without a network.
 
-/// The version of pmtui that is RUNNING, compiled in.
-///
-/// Deliberately distinct from the installer's `$STATE_DIR/version` marker: they disagree whenever
-/// `scripts/link-release.sh` has pointed `~/.local/bin` at a working-tree build, and that
-/// disagreement is the single most useful thing this row can say — it is why auto-update appears to
-/// do nothing on a developer's machine.
+/// The version of pmtui that is RUNNING, compiled in. Deliberately distinct from the installer's
+/// `$STATE_DIR/version` marker, which disagrees whenever `~/.local/bin` points at a working build —
+/// the reason auto-update looks like a no-op on a developer's machine.
 pub(crate) const RUNNING: &str = env!("CARGO_PKG_VERSION");
 
 /// How the check itself went, from `install.sh --check`'s exit code.
@@ -32,12 +23,8 @@ pub(crate) enum Outcome {
     NothingPublished,
     /// GitHub could not be asked at all — offline, a proxy, a throttled API (any other exit).
     Unreachable,
-    /// The installer ran and did not answer the question: it is older than `--check`.
-    ///
-    /// THE FOURTH OUTCOME, and the one this module first got wrong. An installer that predates
-    /// `--check` prints `unknown argument: --check` and exits 1 — the same exit as "could not ask" —
-    /// so on every machine installed before this feature the row reported a network problem to
-    /// someone whose network was fine, and sent them to debug the wrong thing.
+    /// The installer ran and did not answer the question: it is older than `--check`. Exits 1 like
+    /// "could not ask", so it is told apart by the CONTRACT, never by error wording.
     Unsupported,
 }
 
@@ -149,11 +136,8 @@ pub(crate) enum Status {
     },
     NothingPublished,
     Unreachable,
-    /// The `install.sh` on disk predates `--check`, so it cannot be asked.
-    ///
-    /// Its own `--update` still works and replaces its copy of itself, so this state has a way out
-    /// — and naming it is the whole point: reported as `Unreachable`, as it was at first, it sent a
-    /// person with a perfectly good network to go and debug their network.
+    /// The `install.sh` on disk predates `--check`, so it cannot be asked. Its own `--update` still
+    /// works, which is this state's way out.
     InstallerTooOld,
 }
 
@@ -216,11 +200,8 @@ pub(crate) fn status(check: &Check) -> Status {
 pub(crate) const REPO: &str = "hung-phan/pmtui";
 
 /// The `install.sh` to repair a too-old installer from, read from the installer on disk.
-///
-/// A machine stuck with a pre-`--check` script CANNOT repair itself by running it: `--update
-/// --if-newer` answers "Already up to date" and the self-copy is skipped because the running script
-/// is the stored one. Measured, not assumed. So the only way out is a fresh copy of the script, and
-/// the honest place to get it is the repository that installed this machine.
+/// A stuck machine cannot repair itself by running its own script, so the fresh copy comes from the
+/// repository that installed it.
 pub(crate) fn repair_url(installer: &str) -> String {
     let repo = installer
         .lines()
@@ -259,11 +240,8 @@ pub(crate) enum InstallerRun {
 
 /// What `Enter` on the row does next.
 ///
-/// ONE KEYPRESS, NOT A MENU. The row has at most one sensible action at any moment — ask, or install
-/// what asking found — so a dropdown made the human choose between an option and nothing, which is
-/// ceremony around a single answer (user: *"the UI, looks complex. it can be just a simple to tap on
-/// to check for update"*). So this row has no dropdown: its third column says what `Enter` will do,
-/// and `Enter` does it.
+/// ONE KEYPRESS, NOT A MENU: the row has at most one sensible action at a time, so its third column
+/// says what `Enter` will do and `Enter` does it. No dropdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Next {
     /// Ask the installer what the newest release is.

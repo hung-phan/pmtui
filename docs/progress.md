@@ -1,0 +1,339 @@
+# Engineering Journal
+
+This is a JOURNAL, not a specification. It records what happened and when.
+
+- **Newest entry first.** Append at the top, under this charter.
+- **Append-only.** Never rewrite or delete an existing entry. If an entry turned out to be
+  wrong, say so in a new entry and link back to it.
+- **One entry per work session or landed change.**
+- A decision's durable form lives in `docs/decisions.md`; the behavior it governs lives in
+  `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
+  holds only the history: what was done, why it was done then, and what was measured.
+
+## Entry format
+
+```markdown
+## YYYY-MM-DD — short title
+
+**What changed** — the files and the behavior.
+
+**Why** — the problem that forced it, in one or two sentences.
+
+**Evidence** — the commands run and their results. Record what was NOT run, and why.
+
+**Follow-ups** — what is still open. Write "none" if nothing is.
+```
+
+---
+
+## 2026-12-05 — CI's own race found a listing parser that dropped a host's rows
+
+**What changed**
+- `remote::fleet::parse_document` requires both `registry` and `sessions`. With either defaulted,
+  any json object read as "that host has zero sessions" and the poll CLEARED its rows.
+- `App::plan_send` returns `Send` for a remote target before the local probe and the chat-lock
+  check, and `App::deliver` now returns the host's own words so the status line is not overwritten
+  by the local gate's receipt. The remote submit previously answered "no agent running".
+- The gate tests' stub `ssh` answers a listing for `--list` and the session document otherwise, so
+  the fleet's poll thread is no longer raced by a test.
+- More tests: the failure families in `tests/session_ops.rs` (an unwritable root is terminal, a
+  contended lease is retryable for rename and remove, a parent that left the list has no request
+  directory), the `s` round trip on a remote row, the dispatch with no `--registry`, and the
+  fleet's seeded preview.
+
+**Why** — three of the previous entry's tests passed locally and failed in CI. The race was the
+symptom; the cause was a parser that accepted anything.
+
+**Evidence** — CI run `47509074483`: `build-lint`, `audit` and `real-tmux` green, `tests` red on
+`a_refresh_merges_every_hosts_rows_into_the_one_list`,
+`a_remote_rows_preview_shows_the_far_pane` and `the_selection_survives_a_tick_by_host_and_id`.
+Local after the fix: lib 1238/0, bin 1260/0, integration 16/0, clippy 0.
+
+**Follow-ups** — `takeover_files_report_path_and_cleanup_errors_without_weakening_the_lock` failed
+once under full parallel load and passed on rerun and in isolation; not diagnosed. `^u` still does
+not clear a one-line `Field`.
+
+---
+
+## 2026-12-05 — The coverage gate found two dead remote branches; `s` and `c` now work on a remote row
+
+**What changed**
+- `App::begin_send` and `App::begin_cadence_edit` build their state for a remote row WITHOUT the
+  local registry. Both previously bailed with `"<id> is gone from the list"`, which made the
+  delegating submit branches below them UNREACHABLE — `s` and `c` did nothing on a remote row.
+- `SessionSummary` gained `cadence_s` (one field, through the one constructor), so the cadence
+  field opens on the heartbeat that host is really using rather than on THIS machine's default.
+  A remote row now draws a cadence on its state line.
+- `session_cli::SessionDeps` gained `driver: &dyn Fn(&str) -> Box<dyn Driver>`; `--remove` and
+  `--message` take it instead of constructing a `TmuxDriver` inline.
+- `RemoteFleet::seed_preview_for_test`, so a render test can reach the frame AFTER the background
+  capture lands.
+- New tests: `src/bin/pmtui/tests/remote_gates.rs` (one per gate site, plus the remote preview and
+  the list merge), remote drains in `tests/session.rs`, the parent's cancel receipt in
+  `tests/session_ops.rs`, the two pane verbs in `tests/session_cli.rs`, `submit_add_host` and
+  `deliver_remote` in `tests/remote_ops.rs`, two pause error branches in `tests/lifecycle.rs`, and
+  a `RemoteHost` round-trip in `src/remote/tests/host.rs`.
+- Docs: `docs/SPEC.md` moves "a remote control plane" into scope and gains "Sessions on Another
+  Host"; `AGENTS.md`'s "a remote row MANAGES NOTHING" invariant replaced with what is actually
+  delegated; two entries appended to `docs/decisions.md`.
+
+**Why** — CI run `47504933208` failed the 95% per-file gate on 14 files. Reading the uncovered
+regions rather than only raising the number is what surfaced the two dead branches: the submit
+halves had tests, the openers did not, and nothing joined them.
+
+**Evidence** — `real-tmux` green in the same run (12m19s), which was the proof missing all along
+for the `remove` extraction, the registry lease and the remote module. Local suites: lib 1236/0,
+bin 1246/0, clippy 0. A LOCAL coverage run taken while source was being edited produced numbers
+far worse than CI's (session_cli 55.9% vs CI's 80.3%, plus files CI passes) — llvm-cov demangles
+against the binary on disk, so editing during a run invalidates the report. Do not edit during a
+coverage run.
+
+**Follow-ups** — `main.rs`, `app/mod.rs`, `keys.rs` and `spawn_harvest.rs` still need their new
+arms covered; `^u` still does not clear a one-line `Field`.
+
+---
+
+## 2026-12-04 — Remote control proven against the real host; preview, host status, add-host
+
+**What changed**
+- Built this branch ON devbox (cargo 1.98.1) and installed it over the `install.sh` layout
+  (`~/.local/libexec/agent-manager/{pmd,pmtui}`, replaced by `mv` so pmd's inode-watch
+  self-refresh fires), keeping a backup at `agent-manager-backup-v0.2.6`.
+- Remote PREVIEW: `RemoteFleet::preview` caches a `capture-pane` per remote pane, fetched on a
+  background thread with an in-flight guard (`PREVIEW_TTL` 4s, 200 lines).
+- Remote host TROUBLE is now rendered in the status bar. `HostSnapshot::trouble` had been
+  computed since the feature's first commit and displayed nowhere.
+- Add-host: `Settings → Remote hosts` opens a one-line field; `RemoteFleet::add` starts one more
+  poll thread so a new host works WITHOUT a restart.
+- `cargo-audit` and `cargo-llvm-cov` installed (they were the two gates unrunnable all session).
+
+**Why** — the remote write path was unverified end to end: the release binary is macOS arm64 and
+the dev-dsk is Linux x86_64, so no matching build existed there. Building on the host removed the
+blocker. The preview and the host-status line were the two things that made remote rows feel
+second-class; add-host removes the hand-edit.
+
+**Evidence** — delegated rename landed on the REAL registry
+(`montage` → `montage-remote-test`, confirmed by reading the far file), the full UI path worked
+(`/` switcher selected the remote row, `R` renamed it, the far registry changed), and the tier
+round-tripped on the host (`on autopilot` → `was already on autopilot` → `on standard`). All 10
+sessions survived the binary swap and pmd re-execed in place (same PID). montage restored to
+`display_name: None`, `autonomy: standard`. The remote preview renders devbox's live claude
+transcript on the Mac. An unreachable host now shows `· ghostbox Could not resolve hostname…`.
+`cargo audit`: no vulnerabilities, 2 allowed warnings (unsound `xattr`, yanked
+`pin-project-lite`). Suites at baseline throughout: lib 1221/2, bin 1156/4, clippy 22.
+
+Two defects found by testing on the real host: a value flag swallowed the next flag
+(`--rename --json` stored the literal name `"--json"` on a live registry — now a `--`-prefixed
+value is a usage error, while an empty name stays expressible), and reusing the rename overlay
+verbatim made the host prompt read "Rename · a remote host / current: ssh target…", so the
+one-line overlay was extracted with its own words. Also noted: `^u` does not clear a one-line
+`Field` — it inserted a literal `u`. Pre-existing, not fixed.
+
+**Follow-ups** — `restart`, `remove`, `fork` and the decision view for remote rows. These need a
+`Driver`/`Pmd` or the spawn broker and are deliberately NOT half-landed, since `remove` purges
+state and writes a cancel receipt. The integration suite has not run since the orphan fix.
+
+## 2026-12-04 — `pmtui session`: remote lifecycle actions actually work
+
+**What changed** — a third CLI surface (`src/bin/pmtui/session_cli.rs`) with `--pause --resume
+--rename --tier --cadence`, a shared core (`src/bin/pmtui/session_ops.rs`) called by both the
+dashboard key and the CLI, and `remote::host::session_argv` so the dashboard delegates over ssh.
+`p`, `m`, `R` and the cadence now work on a remote row; `Registry::update` gained a typed
+`UpdateError` so an exit code derives from a variant rather than from prose.
+
+**Why** — those actions write `registry.json`/`config.json`/`control.json` on the host that owns
+the session, and one pmtui owns a registry. Reaching across ssh to write them would put two
+dashboards on one file, so the owning host's own pmtui performs the write under its own lease.
+Refusing was a placeholder, not the design.
+
+**Evidence** — verbs exercised against a scratch registry: pause/resume/rename/tier/cadence all
+exit 0, the idempotent repeat reports `was already …` and still exits 0, an unknown id exits 1,
+two verbs or a bad `--tier` exit 2. Version skew proven LIVE against the real dev-dsk (which runs
+0.2.6 and predates the surface): pressing `p` on a remote row shows "devbox needs a pmtui update
+(Settings → Host updates)". `cargo test --lib` 1221/2 and `--bin pmtui` 1155/4, both at the
+pre-existing macOS baselines; clippy 22 = baseline.
+
+Three defects found and fixed while building: `--tier` failed on a session with no `config.json`
+(a fresh row — now created, while a corrupt one still refuses rather than resetting the dial);
+a `--json` usage error was wrapped in `pmtui: … see --help` and so unparseable, which defeated
+the whole point of the skew document; and an `invalidate()` added to force a re-poll made every
+row from that host VANISH for five seconds, which breaks the keep-last-known rule — reverted.
+
+**Follow-ups** — `restart`, `remove`, `fork` and the decision view need a `Driver`/`Pmd` or the
+spawn broker and are staged, not half-moved. The remote preview is still unwired. The happy path
+is UNVERIFIED end to end: the release binary is macOS arm64 and the dev-dsk is Linux x86_64, so
+no matching build is installed there yet.
+
+## 2026-12-04 — Routed the last four hand-rolled registry writes through the lease
+
+**What changed** — `pause_session`, `resume_session`, `remove_project`
+(`src/bin/pmtui/app/lifecycle.rs`) and `seed_registry_conversation_id`
+(`src/bin/pmtui/app/enter.rs`) now mutate through `Registry::update` instead of
+`Registry::load(..).unwrap_or_default()` + `reg.save(..)`.
+
+**Why** — found while designing the `pmtui session` CLI surface: these four were the only
+`unwrap_or_default` loads that also SAVED, so each was both a lost update (no write lease) and a
+registry-blanking hazard (a corrupt file read as empty, then persisted — losing every OTHER
+session rather than the one being acted on). `seed_registry_conversation_id`'s own doc claimed it
+"reloads the registry from disk (so a concurrent edit isn't clobbered)", which the missing lease
+made untrue. The remaining ~23 `unwrap_or_default` loads are read-only and were left alone.
+
+Each keeps a decide-then-apply split: the refusals need the row's fields and must bail WITHOUT
+writing, which `Registry::update`'s closure cannot do, so the decision reads unlocked and only
+the mutation runs under the lease. `remove_project` drops the row inside the closure, so a row
+another writer added meanwhile is not erased by a stale snapshot.
+
+**Evidence** — `cargo test` 1219 pass / 2 fail and `cargo test --bin pmtui` 1137 pass / 4 fail,
+both exactly the pre-existing macOS baselines. Pause's disable-before-kill ordering preserved.
+
+**Follow-ups** — the `pmtui session` CLI verbs themselves are still unbuilt, so the six remote
+lifecycle refusals still refuse.
+
+## 2026-12-04 — Restructured the docs: AGENTS.md is development guidance again
+
+**What changed** — `AGENTS.md` slimmed to how to develop this project plus the gotchas that bite
+during development. The decision rationale it had accumulated — why a boundary is where it is, what
+was measured, what was tried and reverted — moved to `docs/decisions.md`. This journal started.
+
+**Why** — `AGENTS.md` is read before every change, so it has to be the shortest useful thing. It had
+grown into a decision log: paragraphs of rationale for choices nobody was about to revisit, which
+pushed the development instructions far down the file and made the whole thing expensive to read.
+Three files, three jobs: `AGENTS.md` for developing, `docs/decisions.md` for why, this file for when.
+
+**Evidence** — docs-only change. `cargo fmt --all -- --check` clean; no source touched, so no
+behavior to test. The three-way split is itself the thing to check by reading, not by running.
+
+**Follow-ups** — Keep the split honest: the next change that adds rationale to `AGENTS.md` should
+land it in `docs/decisions.md` instead. Nothing enforces that mechanically.
+
+---
+
+## 2026-12-04 — Closed a lost-update race in `Registry::update`
+
+**What changed** — `Registry::update` now holds a write lease
+(`lease::registry_write_lock_path`) across its read-modify-write. A CONTENDED lock refuses the
+update; an unlockable lock path proceeds unlocked.
+
+**Why** — `update` read the registry, changed one row, and wrote the whole file back. Two
+concurrent writers each wrote a file built from a snapshot taken before the other's write, so one
+row's change was silently lost. With remote hosts and per-host polling there are now more writers,
+not fewer.
+
+**Evidence** — Measured before the fix: 12 concurrent row updates, 10 survived. After: 12 of 12.
+Refusing on contention rather than proceeding is deliberate — proceeding unlocked is exactly the
+data-loss path, and a refused update is retryable. Learned along the way that a non-blocking
+`flock` with a fixed retry delay is UNFAIR: roughly one waiter won per round, so 12 writers blew a
+200ms budget entirely. The retry schedule is now 100 attempts at 20ms.
+
+**Follow-ups** — The unlockable-path fallback (proceed unlocked) is untested against a real
+read-only directory; it is the "better than refusing to work at all" branch.
+
+---
+
+## 2026-12-04 — Settings → Host updates
+
+**What changed** — One `Act` row in Settings that runs the published `install.sh --update
+--if-newer -y` on each configured host over ssh, sequentially, on the real terminal.
+
+**Why** — Multi-host support means multiple installs of pmtui, which drift. Updating each by hand
+over ssh is the toil the row removes.
+
+**Evidence** — Runs on the real terminal rather than capturing output, so a host's ssh prompt
+(passphrase, host-key confirmation) reaches the human instead of hanging invisibly. Sequential for
+the same reason: interleaved prompts from parallel ssh are unanswerable. `install.sh` stays the
+single version authority — the row resolves no release itself, consistent with how the local
+`Updates` row already works.
+
+**Follow-ups** — No per-host result summary; the human reads the installer's own output as it goes.
+
+---
+
+## 2026-12-04 — Fixed a `SessionSummary` round-trip bug (pre-existing)
+
+**What changed** — `next_action` in `src/view/summary.rs` had `skip_serializing_if` with no
+matching `serde(default)`. Added the default.
+
+**Why** — Whenever a session's hint was empty the field was omitted from the JSON, and the same
+type then refused to deserialize its own output: `pmtui message --list --json` printed a document
+it could not itself parse. This broke ANY deserializing consumer, not only the remote feature that
+found it.
+
+**Evidence** — Caught while building the remote listing path, which deserializes `SessionSummary`
+from a remote `message --list --json`. Round-trip now holds with the field absent. Pre-existing bug,
+not introduced by this session's work.
+
+**Follow-ups** — Every other `skip_serializing_if` on a published type deserves the same audit;
+only this one was checked.
+
+---
+
+## 2026-12-04 — Remote multi-host support
+
+**What changed** — New `src/remote/`: `host.rs` (command lines and quoting), `fleet.rs` (polling),
+`view.rs` (a remote listing to a dashboard row). Remote sessions appear as ordinary rows, grouped
+by urgency like local ones, carrying an `@host` chip. `Enter` ssh-attaches. Lifecycle actions refuse
+and NAME the host rather than acting on the wrong machine.
+
+**Why** — Work runs on more than one machine, and a dashboard that shows only the local fleet makes
+the human keep a second mental list.
+
+**Evidence** — Verified live against a real dev-dsk from a Mac: all 10 remote sessions rendered.
+Grouping and the `@host` chip read correctly in the sessions pane. Lifecycle refusals are the
+conservative half on purpose — remote attach is read-and-attach only, so no remote state is written
+by this change.
+
+**Follow-ups** — Remote lifecycle actions (pause, restart, remove) are refused, not implemented.
+Polling cadence is fixed, not adaptive to a slow host.
+
+---
+
+## 2026-12-04 — Fixed the macOS orphan-tmux-client bug
+
+**What changed** — New `src/tmux/orphan_client.rs`. Client counting now counts only clients whose
+spawning process is still alive. The fix is in the READ, so all 8 `has_clients` callers are
+corrected at once — no reaper process, no detach side effect.
+
+**Why** — `arm_parent_death` (`src/tmux/real.rs`) uses `PR_SET_PDEATHSIG`, which is Linux-only. On
+darwin a SIGKILLed pmtui left its `tmux attach` child holding a client forever. Every `has_clients`
+reader then saw a human who was gone: pmd deferred every tick and `s` refused, both silently. The
+measured symptom was a live row parked 47 hours past its cadence.
+
+**Why in the read** — a reaper is a second process with authority over clients, and a detach is a
+side effect that can land on a human who IS there. A count that ignores dead spawners is neither.
+
+**Evidence** — Measured three levels deep with the pty held outside the dying parent, on both
+platforms. An ssh DROP closes the tty and releases the orphan on both, so only a crash with the
+terminal still alive strands a client. On macOS the client persisted and `ps -o ppid=` read 1.
+Integration failure set identical to HEAD: 13 failures on both sides, diffed.
+
+**Follow-ups** — `arm_parent_death` is left as-is on Linux; the read-side fix makes it belt and
+braces rather than the mechanism.
+
+---
+
+## 2026-12-04 — Investigated multi-host support
+
+**What changed** — Nothing in the tree. This was the investigation that shaped the remote work.
+
+**Why** — Before building anything, establish what the reconnect and monitor story actually is, and
+whether a dashboard can be driven across hosts at all.
+
+**Evidence** — Established that pmtui's reconnect/monitor story is plain ssh; herdr's own docs
+recommend the same, so there is no custom transport to build or maintain. Verified a dashboard
+renders correctly over ssh inside an outer tmux. Measured that tmux NESTS across different sockets
+with no `$TMUX` unsetting needed — the nesting guard that would otherwise be required does not
+exist because the sockets differ.
+
+**Follow-ups** — None; this fed directly into the remote entry above.
+
+---
+
+## Test and tooling caveats recorded 2026-12-04
+
+These apply to every entry above and are the honest state of verification on this machine.
+
+- `cargo audit` could NOT run: `cargo-audit` is not installed here.
+- `tests/coverage_test.sh` could NOT run: `cargo-llvm-cov` is not installed here.
+- 2 lib test failures and 4 dashboard test failures are PRE-EXISTING on macOS, not caused by this
+  session's work: `setsid` is absent on darwin; one test uses an invalid-UTF-8 filename that APFS
+  rejects; and a flaky takeover-lock test was measured failing 2 of 6 runs at HEAD.

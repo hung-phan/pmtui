@@ -1,4 +1,8 @@
 //! Focused coverage for exact Codex rollout discovery and its procfs failure modes.
+//!
+//! Procfs-dependent cases are `#[cfg(target_os = "linux")]`, so their imports are unused on
+//! darwin. Same conditional allow as the module under test, for the same reason.
+#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;

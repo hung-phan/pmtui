@@ -42,29 +42,14 @@ pub(crate) fn render_answer(
     if let Some(v) = app.selected_view()
         && let Some(stop) = v.stops.first()
     {
-        // This is the moment the human actually decides, so it gets the biggest frame of the
-        // six and the only scrolling body: reading the question must not mean leaving the
-        // screen for the marker file or the pane.
+        // THREE regions, and which may scroll is the whole design: the header is PINNED to the top,
+        // the middle (question + options) SCROLLS, the input row is PINNED to the bottom. Pinning the
+        // input is not cosmetic — this overlay used to clamp the question to two lines precisely
+        // because anything taller pushed the caret out of the frame.
         //
-        // The layout is THREE regions, and which of them may scroll is the whole design:
-        //   - the header (`id (risk) · kind`) is PINNED to the top;
-        //   - the middle (question + options) SCROLLS;
-        //   - the input row is PINNED to the bottom.
-        // Pinning the input is not cosmetic. This overlay previously clamped the question to
-        // two lines precisely because anything taller pushed the caret out of the frame — so
-        // the fix for "I cannot read the whole question" is not a taller body, it is a body
-        // that cannot evict the thing you type into.
-        //
-        // Width is 88, up from 76: these questions are prose and the options are sentences,
-        // and every column here buys a wrapped row back.
-        // CONTENT-DRIVEN height, which needs the width first — the question's row count is a
-        // function of how wide it gets to wrap. `overlay_text_w` reports exactly what
-        // `draw_overlay_frame` is about to grant, so this is a prediction, not a guess.
-        //
-        // A first cut simply asked for three quarters of the terminal. It fit everything and
-        // looked wrong: a 12-row body inside 22 rows, i.e. ten rows of nothing above the
-        // caret — the same "flat and unfinished" complaint that drove `overlay_h` in the first
-        // place. Bigger is not better proportioned.
+        // CONTENT-DRIVEN height, which needs the width first: the question's row count is a function
+        // of how wide it gets to wrap, and `overlay_text_w` reports what `draw_overlay_frame` grants.
+        // Content-driven rather than a share of the terminal: three quarters fit a 12-row body in 22.
         let text_w = overlay_text_w(area, 88);
         let question_rows = {
             let q = stop_product_text(stop);
@@ -120,10 +105,8 @@ pub(crate) fn render_answer(
 
         // ---- the scrolling middle: the whole question, then one option per row ----
         let mut middle: Vec<Line> = Vec::new();
-        // The agent's own question, or — for a stop the HARNESS synthesized, which carries no
-        // draft — the product string for its kind, through the SAME `stop_product_text` the
-        // `Stops` block uses. Still nothing to say (a pre-question ledger, an agent-authored
-        // kind with no text): the kind on the header alone, as before.
+        // The agent's own question, or for a HARNESS-synthesized stop the product string for its kind
+        // — through the SAME `stop_product_text` the `Stops` block uses.
         let question = stop_product_text(stop);
         if !question.is_empty() {
             // NOT `wrap_clamped`: nothing is clipped here any more. The full question is
@@ -200,9 +183,7 @@ pub(crate) fn render_answer(
         while body.len() < rows.saturating_sub(2) {
             body.push(Line::raw(""));
         }
-        // Says there is more to read, and how to reach it. Without this a scrolled region is
-        // indistinguishable from a truncated one — which is the bug being fixed, wearing a
-        // different hat.
+        // Says there is more to read, and how: a scrolled region otherwise looks truncated.
         body.push(if more_above || more_below {
             Line::styled(
                 truncate(

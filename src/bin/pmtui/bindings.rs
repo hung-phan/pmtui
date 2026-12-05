@@ -2,20 +2,6 @@
 //! scope it applies in, the rank the keybar sheds it at, and the help text `?` shows —
 //! so the adaptive bar and the help overlay read the same rows and cannot disagree.
 
-// ── The ONE key table ────────────────────────────────────────────────────────────
-//
-// Every key pmtui binds is declared exactly once, here. Both surfaces that advertise
-// keys read THIS array and nothing else:
-//
-//   * `keybar_line` — the adaptive bottom bar, which HIDES chips (narrow pane, or an
-//     action that does not apply to the selected row), and
-//   * `help_lines` — the `?` overlay, which lists every binding unconditionally and
-//     is therefore the safety net that makes hiding chips acceptable.
-//
-// So they cannot drift: a key added to `handle_key` and to this table shows up in
-// both, and `every_bound_normal_key_is_documented_in_the_help` fails if a Normal-mode
-// key is bound without a row here.
-
 /// Help-overlay section a binding is filed under.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyGroup {
@@ -98,10 +84,6 @@ pub(crate) enum Applies {
     Always,
     /// Needs at least one row to move between.
     AnyRow,
-    // There is deliberately no bare `Selected` any more. `g` was its last user, and `g` became
-    // `Autopilot` when the goal turned out to steer nothing on a Standard row; every gate below
-    // already implies a selection via `sel.is_some_and(..)`, so a variant that ONLY asked for one
-    // had no remaining caller.
     /// Needs a selected row that is NOT a native autonomous (`Mode::Auto`) row: pmd
     /// owns those, and both `Enter` (`request_attach`) and `d` (`begin_delete`)
     /// refuse them outright.
@@ -238,12 +220,8 @@ pub(crate) const BINDINGS: &[Binding] = &[
         applies: Applies::JobCommit,
         rank: 7,
     },
-    // `r` outranks `d` (8) in survival on a narrow bar: restart is the RECOVERY you reach
-    // for when an agent is wedged, which is exactly when you are least likely to be at a
-    // comfortable width, while remove is housekeeping that can wait for one.
-    // `p` sits beside `r`: both change what a session is doing RIGHT NOW, and they are the pair
-    // a human reaches for when a session is misbehaving — restart it, or stop it. Rank 7 with
-    // `r`'s, one ahead of `d`.
+    // `r` outranks `d` (8): restart is what you reach for when an agent is wedged, which is when
+    // you are least likely to be at a comfortable width. Remove is housekeeping and can wait.
     Binding {
         key: "p",
         label: "Pause",
@@ -262,20 +240,11 @@ pub(crate) const BINDINGS: &[Binding] = &[
         applies: Applies::AgentLoop,
         rank: 7,
     },
-    // `s` sits beside `Enter` at rank 2 because it is the OTHER way to reach the agent,
-    // and the cheaper one: Enter takes over the terminal, `s` says one thing and returns.
-    // On an autopilot-OFF row it is the only key that reaches the agent at all — `a`
-    // refuses (nothing would deliver an answer), `g` only rewrites a brief nothing is
-    // going to re-read, and pmd never touches that pane, which also makes `s` race-free
-    // there. It must therefore survive a narrow tmux split.
-    //
-    // The letter is the user's: *"s Send (instead of o)"*. agent-deck's `s` was where this
-    // key came from; a dashboard whose own word for the action is "Send" should not make
-    // you remember someone else's letter for it.
-    //
-    // `Applies` is computed from `ProjectView` fields only, so the chip CANNOT be gated
-    // on live-pane liveness (that needs a tmux probe, which the render path must not do).
-    // The handler's refusals carry that instead, and each one names the way forward.
+    // `s` sits at rank 1: it is the cheaper way to reach the agent (Enter takes over the terminal),
+    // and on an autopilot-OFF row it is the ONLY key that reaches it at all — `a` refuses, `g`
+    // rewrites a brief nothing re-reads, and pmd never touches that pane. `Applies` is computed from
+    // `ProjectView` only, so the chip CANNOT gate on live-pane liveness: the render path must not
+    // probe tmux, and the handler's refusals carry that instead.
     Binding {
         key: "s",
         label: "Send",
@@ -285,14 +254,8 @@ pub(crate) const BINDINGS: &[Binding] = &[
         applies: Applies::ReachesAgent,
         rank: 1,
     },
-    // There is no `p` (pause) row: the key was removed in m15. `m` is the one on/off
-    // switch, and `registry.enabled` survives only as the PROGRAMMATIC disable.
-    //
-    // `m` for MODE — the autonomy dial's one-key toggle. The user's call: *"if autopilot a
-    // conflicts with answer, we can change the tier to mode, so we can use letter m for
-    // that."* Only the WORD moved: the `Tier` type and the on-disk
-    // `autonomy: standard|autopilot` field are untouched, because renaming a persisted
-    // field to match a keybar label would be a migration bought with nothing.
+    // `m` for MODE: only the WORD moved — the `Tier` type and the on-disk `autonomy` field are
+    // unchanged, because renaming a persisted field to match a label buys nothing.
     Binding {
         key: "m",
         label: "Mode",
@@ -320,12 +283,9 @@ pub(crate) const BINDINGS: &[Binding] = &[
         applies: Applies::Autopilot,
         rank: 6,
     },
-    // The RESTRICTIVE counterpart to `g`, one letter along: `g` says what the session is FOR,
-    // `i` sets its standing DIRECTIVE — the one rule its decider may only ever FORBID by (e.g.
-    // "never auto-approve a test edit"). Same AUTOPILOT gate as `g`/`c`, and for the same reason:
-    // `directive.md` is read only by the decider consult, which never runs on a row pmd does not
-    // drive. `^X` inside the field RESCINDS it; an empty save keeps it. Set-once like `c`, so it
-    // shares `c`'s high shed rank (9) — a shed chip hides little, since `?` still lists it.
+    // The RESTRICTIVE counterpart to `g`: `g` says what the session is FOR, `i` sets the one rule its
+    // decider may only ever FORBID by. Same AUTOPILOT gate as `g`/`c`, because `directive.md` is read
+    // only by the decider consult, which never runs on a row pmd does not drive.
     Binding {
         key: "i",
         label: "Directive",

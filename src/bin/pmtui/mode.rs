@@ -93,28 +93,19 @@ pub(crate) enum UiMode {
     Board,
     /// The dashboard's own preferences — a VIEW, reached by `0`, not an overlay.
     ///
-    /// A third tab rather than a modal, at the human's word (*"make the tab 0 after others tab and
-    /// name it settings. we then can use it to config theme"*), and numbered `0` so the two views
-    /// they work in keep `1` and `2`: a setting is a place you visit, not a dialog that interrupts.
+    /// Numbered `0` so the two views a human works in keep `1` and `2`.
     ///
-    /// `cursor` indexes [`crate::settings::SettingKind::ALL`] — the SETTINGS, one row each, because
-    /// there will be more of them than one (*"we may have many settings in the future"*). `open` is
-    /// `Some(option index)` while that row's dropdown is down, and it is the only state in which a
-    /// value can change: exactly one of the two cursors moves at a time, so `j` is never ambiguous.
+    /// `cursor` indexes [`crate::settings::SettingKind::ALL`]; `open` is `Some(option index)` while
+    /// that row's dropdown is down. Exactly one of the two moves at a time, so `j` is never ambiguous.
     Settings {
         cursor: usize,
         open: Option<usize>,
     },
     /// THE DECISION MOMENT: answer the selected session's open stop.
     ///
-    /// This overlay used to be a text field with the question clamped to two lines and every
-    /// option crushed onto one truncated row. The user's report: *"when it needs me, it is not
-    /// interactable or for me to be able to see the whole set of commands"* — both halves
-    /// true, and both fatal for the one screen where a human has to READ before acting.
-    ///
-    /// Now: the whole question and every option are fully wrapped in a scrolling body; a cursor
-    /// moves with ↑↓; and Enter on an empty field sends the highlighted option. Typing still
-    /// overrides with free text, because "none of these — do X instead" has to stay reachable.
+    /// The whole question and every option wrap in a scrolling body; a cursor moves with ↑↓ and
+    /// Enter on an empty field sends the highlighted option. Typing overrides the highlighted option
+    /// with free text, because "none of these — do X instead" must stay reachable.
     Answering {
         input: Field,
         /// Which option the cursor is on. Sent by Enter when `input` is empty. Clamped at
@@ -133,14 +124,18 @@ pub(crate) enum UiMode {
         current: Option<String>,
         input: Field,
     },
-    /// The create form named a directory that does not exist yet, and this asks whether to
-    /// CREATE it. `submit_create` rejects a missing path (canonicalize fails on it) rather than
-    /// silently `mkdir`ing — that guard catches a typo'd path — so instead of a hard no this
-    /// offers the choice. User: *"when we create new session, if the folder is not defined in
-    /// the popup to allow user to create the folder too."*
+    /// Typing an ssh target to add to `pmtui.json`'s host list.
     ///
-    /// `y`/Enter creates the tree and finishes the create; any other key returns to the create
-    /// form with its fields intact, so a typo is one edit from fixed rather than a full re-entry.
+    /// A one-line [`Field`] rather than a form: the other three `RemoteHost` fields have good
+    /// defaults (the label falls back to the target, the socket to `pmd`, the binary to `pmtui`),
+    /// and the target itself belongs in `~/.ssh/config` with the port and the user anyway. A
+    /// four-field form would be a whole surface to earn.
+    AddingHost {
+        input: Field,
+    },
+    /// The create form named a directory that does not exist, and this asks whether to CREATE it.
+    /// `submit_create` rejects a missing path (canonicalize fails), which is what catches a typo —
+    /// so the choice is offered rather than a hard no. Cancelling returns to the form intact.
     ConfirmCreateDir {
         /// The create form as it stood at submit — kept so cancelling loses nothing and confirm
         /// has every field it needs to finish.
@@ -167,19 +162,13 @@ pub(crate) enum UiMode {
         /// cached daemon probe). It SEEDS `input`, and it is what "did this session already
         /// have a goal?" asks on the autopilot path.
         current: String,
-        /// The goal being edited, SEEDED FROM `current` at open. A multi-line brief used to open
-        /// this field empty above a read-only preview, because a one-line `Field` could not hold
-        /// one; a [`Composer`] can, so the field opens on the mandate itself.
+        /// The goal being edited, SEEDED FROM `current` at open.
         input: Composer,
         /// Set when this field was opened BY `m` on its way into Autopilot, in which case
         /// saving also turns autopilot on and cancelling leaves it off.
         ///
-        /// User: *"When they switch from standard to autopilot, we need to pop up and ask them to
-        /// enter a goal. With existing session, if we turn off autopilot, the brief will stay but
-        /// when we turn it on again, it needs to ask the new goal and put the old goal there so
-        /// people can update."* So this is not a validation gate that fires when the goal is
-        /// missing — it ALWAYS asks, seeded with whatever is on disk, because "what is this
-        /// session for now?" is the question worth asking at the moment you hand it the wheel.
+        /// It ALWAYS asks, seeded from whatever is on disk — not a validation gate that fires only
+        /// when the goal is missing.
         then_autopilot: bool,
     },
     /// INLINE directive editing for the selected session (`i`): a [`Composer`] over
@@ -194,8 +183,6 @@ pub(crate) enum UiMode {
     /// directive (the anti-wipe guard). The one addition is `^X^R` = RESCIND: rescinding must
     /// be a DELIBERATE, explicit action, so it is a distinct chord, never a side effect of saving
     /// an emptied buffer (which would make rescinding ambiguous with "I just cleared the text").
-    /// It was bare `^X` until the buffer became a real editor, where `^X` is the prefix `^X^E`
-    /// starts with — and a two-key rescind is if anything the more deliberate of the two.
     EditingDirective {
         id: String,
         /// The `directive.md` this edit lands on — resolved ONCE at open (via
@@ -208,9 +195,8 @@ pub(crate) enum UiMode {
     },
     /// EDIT THE CADENCE (`c`) — how often pmd nudges this session.
     ///
-    /// A typed field rather than the create form's `←/→` stepper. The stepper moves in
-    /// 60-second steps, which is fine when you are choosing a value once, but going from 5
-    /// minutes to an hour after the fact would be 55 presses. Typing takes one.
+    /// A typed field rather than the create form's 60-second `←/→` stepper: 5 minutes to an hour
+    /// is one keystroke here and 55 presses there.
     ///
     /// It accepts what a human would write — `600`, `10m`, `1h30m` — through
     /// [`parse_cadence`], and clamps to the SAME `job_engine::CADENCE_{MIN,MAX}_S` the
@@ -224,10 +210,7 @@ pub(crate) enum UiMode {
         /// Set when this field was opened on the way INTO Autopilot, because the session had no
         /// cadence recorded. Saving then turns autopilot on; cancelling leaves it off.
         ///
-        /// User: *"we need to prompt user for cadence if the value is not set"*. A Standard session
-        /// has no cadence at all now (the create form does not ask), so the moment autopilot starts
-        /// the heartbeat is the moment the number first means something — and the same moment the
-        /// goal is asked for. The two prompts CHAIN: goal, then cadence, then the flip.
+        /// The prompts CHAIN: goal, then cadence, then the flip.
         then_autopilot: bool,
         /// The EFFECTIVE cadence when the overlay opened, in seconds — read from the
         /// ledger, falling back to the harness default, so the field shows what pmd is
@@ -237,9 +220,7 @@ pub(crate) enum UiMode {
         /// What has been typed. Empty save keeps the current value, like the goal field.
         input: Field,
     },
-    /// SEND ONE MESSAGE to the row's already-running agent (`s`), without taking over
-    /// the terminal. An inline single-line field, mirroring [`UiMode::EditingGoal`]
-    /// exactly — same `Char`-push/`Backspace`-pop, same `Ctrl+E` escalation to `$EDITOR`,
+    /// SEND ONE MESSAGE to the row's already-running agent (`s`), without taking over the terminal.
     /// Enter sends, Esc cancels.
     ///
     /// The typed text SURVIVES a refusal. `submit_send` leaves this mode only on a
@@ -273,8 +254,7 @@ pub(crate) enum UiMode {
     /// Full-screen, readable, auto-following view of the SELECTED agent-loop row's
     /// live wake: re-reads `paths.step_log(latest_seq)` each render tick and renders it
     /// via `stream_json::render_transcript`. `scroll` = lines scrolled UP from the tail
-    /// (0 = follow the bottom). Read-only; Esc/q returns to Normal. Replaces the old raw
-    /// tmux `watch()` attach.
+    /// (0 = follow the bottom). Read-only; Esc/q returns to Normal.
     WakeView {
         id: String,
         paths: ProjectPaths,
@@ -398,11 +378,7 @@ pub(crate) struct DirectiveEditReq {
 
 /// Which pane the MOUSE POINTER is over, for wheel hit-testing ([`crate::PaneRects::hit`]).
 ///
-/// There is no tracked "active" pane. The keyboard moves the SESSION SELECTION
-/// (`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`); the panes scroll by MOUSE WHEEL ONLY, over whichever one
-/// the pointer is on. This enum just NAMES the four regions so a wheel event can be routed to the
-/// right one — the focus/`Tab` machinery it used to drive was removed at the user's request
-/// (*"we can just use mouse to scroll at that point"*).
+/// There is no focused pane: the keyboard moves the session selection, panes scroll by wheel only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pane {
     /// The SESSIONS list — a wheel notch there moves the selection by a row.

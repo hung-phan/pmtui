@@ -1,8 +1,6 @@
-//! The DRIVE path: what one tick is allowed to do to the live session. The defer
-//! gates that refuse to type at a pane a human owns, the Idle/Busy reading of what
-//! the pane is showing, the short rechecks that follow, and the stall backstop that
-//! bounds a pane which is Busy forever. One unit because it is one decision — may a
-//! nudge be typed right now — and every guard here exists to answer it `no` safely.
+//! The DRIVE path: what one tick may do to the live session — the defer gates, the
+//! Idle/Busy reading of the pane, the short rechecks, and the stall backstop. One unit
+//! because every guard here answers one question: may a nudge be typed right now?
 
 use anyhow::Result;
 
@@ -22,37 +20,20 @@ use super::{JobScheduler, JobTick};
 /// capture/send error occurred), re-park `Monitoring` this soon and try again — never
 /// nudge into a busy pane, but come back promptly once it goes idle.
 pub(crate) const BUSY_RECHECK_S: i64 = 5;
-/// Confirmation gate (defense in depth): how many **consecutive** `PaneActivity::Idle`
-/// observations the heartbeat requires before it types a nudge into the live pane.
-///
-/// `classify_pane` separates busy from idle almost entirely via the spinner line, and a
-/// spinner-led line only counts as Busy when it carries an in-progress ellipsis or a live
-/// counter — the FINISHED forms (`✻ Cogitated for 20s`) deliberately do not. That is
-/// measured against real captures and correct today, but it means any future claude state
-/// that is genuinely working while showing neither marker would read Idle and the harness
-/// would type into a mid-response agent. One such window has already been found and fixed
-/// (the turn warm-up `✻ Mustering…`, which had no counter yet), so this class of gap is
-/// real rather than hypothetical. Requiring TWO observations makes a single misread
-/// harmless: the pane has to look idle across two separate captures
-/// [`BUSY_RECHECK_S`] apart.
-///
-/// COST: a nudge is delayed by at most one [`BUSY_RECHECK_S`] (5s) per cadence tick —
-/// i.e. an effective cadence of `cadence + 5s`, which is noise against the 5-minute
-/// default. Cheap insurance against the far more expensive failure (a keystroke landing
-/// mid-response, which corrupts the agent's turn).
+/// How many CONSECUTIVE `PaneActivity::Idle` observations the heartbeat needs before it
+/// types into the live pane. Two, because `classify_pane` reads busy almost entirely off the
+/// spinner line, so a claude state that is working while showing neither an in-progress
+/// ellipsis nor a live counter reads Idle (one such false-Idle window has already been found:
+/// the warm-up `✻ Mustering…`, which carried no counter; the FINISHED forms like
+/// `✻ Cogitated for 20s` deliberately do not count as Busy). Two captures
+/// [`BUSY_RECHECK_S`] apart make a single misread harmless, at a cost of at most 5s per
+/// cadence tick.
 pub(super) const IDLE_CONFIRMATIONS_REQUIRED: u32 = 2;
-/// Stall backstop — the THIRD bounded-runtime budget: once the pane has been
-/// CONTINUOUSLY Busy with NO progress (no idle prompt, no marker bump, no human
-/// present) for this long (30 min), the loop ESCALATES a human-dismissable `Stuck`
-/// instead of re-parking [`BUSY_RECHECK_S`] forever. This is the "continuous-Busy,
-/// no-progress" bound; it closes the deferred I1 silent-stall (a wedged agent —
-/// `classify_pane` = Busy indefinitely) and the bad-`--resume` case (`claude --resume
-/// <bad-id>` lands on an ERROR prompt, so `classify_pane` = Busy forever and `max_wakes` —
-/// which only advances on a delivered nudge — never fires; `max_wall_clock_s` now also
-/// bounds that case, but 24h later, which is not a useful time to hear about it).
-/// Deliberately NOT `max_wall_clock_s` (the "session too old even while
-/// progressing" budget, a different semantic). Could become a per-session config field
-/// later.
+/// Stall backstop: once the pane has been CONTINUOUSLY Busy with no progress (no idle
+/// prompt, no marker bump, no human present) for 30 min, ESCALATE a human-dismissable
+/// `Stuck` instead of re-parking [`BUSY_RECHECK_S`] forever. Deliberately not
+/// `max_wall_clock_s`, which bounds a session that IS progressing. Catches a wedged agent
+/// and a bad `--resume` (an ERROR prompt classifies Busy forever and advances no nudge).
 pub(super) const DEFAULT_STALL_BUSY_S: u64 = 1800;
 /// FO-2 (Milestone D) marker-less-recheck backstop (K): after this many CONSECUTIVE
 /// completed-turn-but-marker-less rechecks the loop escalates a `WorkerStuck` — a FAST
@@ -60,44 +41,17 @@ pub(super) const DEFAULT_STALL_BUSY_S: u64 = 1800;
 /// accepted marker bump and on `on_blocked`.
 pub(super) const MARKER_LESS_RECHECK_MAX: u32 = 3;
 
-/// How long an OWED REPORT may stand before the human is told: 45 minutes.
-///
-/// Deliberately LONGER than [`DEFAULT_STALL_BUSY_S`], because this is the OUTER bound rather than the
-/// first line of defence. The pane-stall window and the marker-less recovery nudge both act sooner and
-/// more precisely; this one exists so that when BOTH are blind — a turn-end hook that never fires, and
-/// a pane whose output keeps rebasing the stall window — the session still reaches a person instead of
-/// being held in silence (measured: 3033 seconds, and only freed by its pane dying).
-///
-/// 45 minutes is three missed check-ins at the default cadence
-/// ([`super::nudge::DEFAULT_CADENCE_S`] = 300s is shorter still, so this is generous for every cadence
-/// a human is likely to set). An agent that has said nothing for that long is worth one dismissable
-/// question, and the nudge it was sent asks it to report EACH wake.
+/// How long an OWED REPORT may stand before the human is told: 45 minutes, and three missed
+/// check-ins at the 300s default cadence. Deliberately LONGER than [`DEFAULT_STALL_BUSY_S`]
+/// because this is the OUTER bound for when both finer mechanisms are blind — a turn-end
+/// hook that never fires, and a pane whose output keeps rebasing the stall window. Measured:
+/// a live session was held in silence for 3033 seconds and freed only by its pane dying.
 pub(super) const REPORT_DEBT_CEILING_S: i64 = 2700;
 
 impl JobScheduler {
-    /// The DRIVE path (design §2.3), run for `Idle`, a due `Monitoring`, and the
-    /// `Running` re-drive. In order:
-    ///   1. **Defer gates (consume NO state):** if a human is chatting this
-    ///      conversation (`chat_lock::is_active`) OR attached to the loop session
-    ///      (`has_clients`), do NOT nudge — return `Monitoring` WITHOUT mutating
-    ///      `self.run`, budgets, or any answer. A running wall-clock window is paused
-    ///      (`window_start = now`) so a long human session can't trip a spurious stall, and
-    ///      an in-flight supervisor consult has its deadline frozen ONCE for the same reason
-    ///      (this gate returns before `advise_step`, so an attach used to expire a consult
-    ///      that had already answered — m23 bug 3).
-    ///   2. `ensure_session`: launch the persistent session if it isn't alive. On a
-    ///      JUST-launched session apply cold-start grace (park `Monitoring` and do NOT
-    ///      nudge a still-booting `claude`).
-    ///      Then, still before anything trusts the pane, in this order:
-    ///      [`JobScheduler::budget_backstop`] (this tick is doing work, so it opens the
-    ///      wall-clock window and escalates if the budget is spent), the marker disposer
-    ///      [`JobScheduler::observe_marker`] (the agent's own self-assessment outranks
-    ///      anything we infer from pixels), and [`JobScheduler::dead_pane_escalation`] (ONE
-    ///      liveness probe — a dead pane's last frame lies in both directions).
-    ///   3. Already up ⇒ classify the pane: `Idle` nudges (budget-gated) only once
-    ///      [`IDLE_CONFIRMATIONS_REQUIRED`] CONSECUTIVE Idle observations confirm it (see
-    ///      [`JobScheduler::idle_observed`]); `Busy` (or a transient capture error)
-    ///      re-parks a short recheck without nudging.
+    /// The DRIVE path, run for `Idle`, a due `Monitoring`, and the `Running` re-drive. The
+    /// numbered step comments in the body own the ordering constraints; the gates that defer
+    /// (human present, cold start) consume NO state — no `self.run`, no budget, no answer.
     pub(super) fn drive(
         &mut self,
         driver: &dyn Driver,
@@ -131,20 +85,10 @@ impl JobScheduler {
             // cannot cause a spurious `WorkerStuck`: `marker_less_recheck` nudges (resetting the
             // baseline) before it escalates, and a genuinely wedged agent is still caught by the
             // busy-stall backstop. So the nudge baseline is left untouched while a human is here.
-            // FREEZE an in-flight supervisor consult, exactly as the wall-clock window above
-            // is paused and for the same reason: this gate returns ~44 lines before
-            // `advise_step`, so while a client is attached the consult is neither polled nor
-            // reaped, and its deadline would run down unattended. The detach tick then read
-            // that as "the supervisor produced no result: no answer within 90s" about a
-            // supervisor that had answered in ~0s, escalated a decision that was only ever
-            // low-stakes, AND counted the attach toward `SUPERVISOR_DEAD_AFTER` — so three
-            // ordinary attaches over a session's life switched the feature off with nothing
-            // said to the user. Abandoning the consult here instead would be worse: the
-            // marker bump is already consumed, so nothing would ever answer the worker.
-            //
-            // Granted ONCE, not for as long as the human stays — see
-            // [`AdviseInFlight::frozen`] for why an unbounded freeze eventually types a
-            // stale verdict at a decision the human has already handled by hand.
+            // FREEZE an in-flight consult, for the same reason the window above is paused:
+            // this gate returns before `advise_step`, so while a client is attached the
+            // consult is neither polled nor reaped and its deadline would run down
+            // unattended. Granted ONCE — see [`AdviseInFlight::frozen`] for why.
             if let Some(inflight) = self.advise.as_mut()
                 && !inflight.frozen
             {
@@ -288,20 +232,12 @@ impl JobScheduler {
         let session = self.loop_session();
         match driver.capture_tail(&session, 40) {
             Ok(capture) => {
-                // 3a. A blocking DIALOG is checked BEFORE the Idle/Busy disposition,
-                // because a dialog pane classifies `Busy` (it draws no bare prompt and no
-                // busy marker, so `classify_pane` falls to its conservative default). Left
-                // to the heartbeat it re-parks BUSY_RECHECK_S forever and the human hears
-                // nothing until DEFAULT_STALL_BUSY_S fires a MISLEADING "wedged / no
-                // progress" `Stuck` half an hour late. Escalate immediately instead, with
-                // the real question.
-                //
-                // Ordering: this sits AFTER the human-present defer gate (a human at the
-                // pane can just answer the dialog themselves — never park on them for a
-                // decision they are already looking at), AFTER `ensure_session` (nothing
-                // to capture until the session is alive), and AFTER the marker disposer at
-                // 2.5, which keeps its precedence: the agent's own written
-                // self-assessment outranks anything we infer from pixels.
+                // 3a. A blocking DIALOG is checked BEFORE the Idle/Busy disposition: a dialog
+                // pane draws no bare prompt and no busy marker, so `classify_pane` falls to
+                // its conservative Busy default and the heartbeat would re-park forever until
+                // `DEFAULT_STALL_BUSY_S` fired a MISLEADING "wedged / no progress" `Stuck`
+                // half an hour late. Sits AFTER the human-present gate (they can answer it
+                // themselves) and AFTER the marker disposer, which keeps its precedence.
                 if let Some(dialog) = tmux::classify_dialog(&capture) {
                     let policy_decision = crate::policy::decide_kind(
                         config.autonomy,
@@ -394,17 +330,11 @@ impl JobScheduler {
         }
     }
 
-    /// Whether the turn we last nudged is provably STILL running (M71): the turn-complete
-    /// signal ([`crate::state::ProjectPaths::turn_signal`]) exists and its byte count — one
-    /// per completed turn, appended by the engine's turn-end hook — has NOT advanced past
-    /// [`JobScheduler::turns_at_nudge`]. Read-only stat, panic-free.
-    ///
-    /// Returns `false` when the hook is unwired (no file), there is no nudge baseline yet, OR
-    /// a turn HAS completed since our nudge — all of which defer to the fingerprint gate. A
-    /// completed turn is deliberately NOT trusted as "idle now": a human attached to the same
-    /// session drives the SAME hooked process (pmtui Enter), so a higher count proves only
-    /// "a turn ended at some point since my nudge", not "no turn is in flight right now" —
-    /// only the content-stability fingerprint can confirm the latter safely.
+    /// Whether the turn we last nudged is provably STILL running: the turn-complete signal
+    /// exists and its byte count has NOT advanced past [`JobScheduler::turns_at_nudge`].
+    /// `false` when the hook is unwired, there is no baseline, or a turn HAS completed — all
+    /// defer to the fingerprint gate, because a human on the same hooked session drives the
+    /// SAME process, so a higher count proves only that SOME turn ended since our nudge.
     fn turn_in_progress(&self) -> bool {
         match (
             std::fs::metadata(self.paths.turn_signal())
@@ -435,24 +365,15 @@ impl JobScheduler {
         }
     }
 
-    /// Handle an Idle observation on the DUE heartbeat path, behind the two-observation
-    /// confirmation gate ([`IDLE_CONFIRMATIONS_REQUIRED`]). The first Idle only ARMS the
-    /// gate: re-park the short [`BUSY_RECHECK_S`] recheck and consume NOTHING (no wake, no
-    /// `pending_context`, no wall-clock window, no answer) — byte-for-byte the Busy arm's
-    /// re-park — so a single misclassified capture can never land a keystroke in a
-    /// mid-response agent. Only a SECOND Idle whose transcript is byte-identical to the first
-    /// (the content-stability gate in the body) nudges — a pane still STREAMING an answer
-    /// changes between the two captures and re-arms instead, which is the real fix for a
-    /// working claude that `classify_pane` reads as Idle mid-stream.
+    /// Handle an Idle observation on the due heartbeat path, behind the two-observation gate
+    /// ([`IDLE_CONFIRMATIONS_REQUIRED`]). The first Idle only ARMS it: re-park
+    /// [`BUSY_RECHECK_S`] and consume NOTHING. Only a second Idle whose transcript is
+    /// byte-identical nudges, so a pane still STREAMING an answer re-arms instead.
     ///
-    /// Deliberately does NOT go through [`JobScheduler::busy_recheck`], so an
-    /// awaiting-confirmation tick can neither OPEN nor advance the `busy_since` stall
-    /// window: `busy_since` is opened only by a real Busy observation, so a session
-    /// sitting Idle awaiting confirmation accumulates no stall time and cannot trip a
-    /// bogus `Stuck`. It also does not CLEAR `busy_since` — a bare unconfirmed Idle is not
-    /// yet proof of life, and clearing here would disarm the backstop for a pane that
-    /// alternates Busy/Idle (never reaching two consecutive Idles, so never nudging)
-    /// forever. The nudge on the confirming observation is what clears it.
+    /// Deliberately NOT through [`JobScheduler::busy_recheck`]: an awaiting-confirmation tick
+    /// must neither open nor advance `busy_since` (it would trip a bogus `Stuck`), and must
+    /// not CLEAR it either — a pane alternating Busy/Idle never reaches two consecutive Idles,
+    /// so clearing here would disarm the backstop forever. The nudge is what clears it.
     fn idle_observed(
         &mut self,
         driver: &dyn Driver,
@@ -460,28 +381,13 @@ impl JobScheduler {
         base: &AgentLoopState,
         capture: &str,
     ) -> Result<JobTick> {
-        // AWAITING A REPORT ⇒ THE AGENT IS STILL WORKING, whatever the pane looks like.
-        //
-        // User: *"When the session is chatting or working on sth, and not idle, i don't want
-        // autopilot to kick in and queue a prompt. That is not good and can disrupt ongoing work
-        // on claude/codex."*
-        //
-        // The pane heuristic above cannot deliver that on its own, because it infers from pixels:
-        // `classify_pane` needs a busy marker INSIDE the captured tail, and an agent deep in a long
-        // tool call can draw a bare composer with nothing else in the window. Typing then reaches a
-        // CLI that queues the text and runs it after the turn in flight — the disruption the user
-        // described. pmd-owned report generation is not an inference: it says whether a complete,
-        // semantically new marker was accepted since we last spoke to the worker.
-        //
-        // NOT A DEADLOCK, deliberately. This routes through `busy_recheck`, the same single funnel
-        // the Busy arm uses, so `busy_since` opens and `DEFAULT_STALL_BUSY_S` still escalates a
-        // human-dismissable `Stuck` — "busy with no progress for 1800s" is an honest description of
-        // an agent that has not reported since it was nudged, and the human gets told rather than
-        // the session silently never being nudged again.
-        //
-        // Costs one nudge of throughput for an agent that finishes a wake WITHOUT writing its
-        // marker (the prompt asks for one at every decision point, including plain progress). That
-        // trade is the user's: not interrupting work outranks nudging on schedule.
+        // AWAITING A REPORT ⇒ THE AGENT IS STILL WORKING, whatever the pane looks like (the
+        // user's rule, quoted at `job.rs`'s `awaiting_report`). The pane heuristic infers from
+        // pixels, and an agent deep in a long tool call can draw a bare composer; typing then
+        // reaches a CLI that queues the text and runs it after the turn in flight. NOT a
+        // deadlock: this routes through `busy_recheck`, so `DEFAULT_STALL_BUSY_S` still
+        // escalates a dismissable `Stuck`. Costs one nudge of throughput for an agent that
+        // finishes a wake without writing its marker.
         if base.awaiting_report() {
             // AN OWED REPORT ACCRUES, WHATEVER THE PANE PAINTS — see `report_debt_backstop`. First,
             // because every other branch below parks, and one of them parks in a place that opens no
@@ -491,26 +397,18 @@ impl JobScheduler {
             }
             // WHAT COUNTS AS PROOF THE TURN ENDED, per engine.
             //
-            // CLAUDE: only the turn-end hook. Its bare prompt stays visible through a long silent tool
-            // call, so an idle-looking pane proves nothing — authorising the recovery nudge on two
-            // byte-stable idle captures was tried and reverted, because it is exactly the case
-            // `nudge::a_working_agent_is_never_nudged_again_until_it_reports` forbids
-            // (*"i don't want autopilot to kick in and queue a prompt"*). When the hook cannot say,
-            // claude HOLDS, and `report_debt_backstop` above is what stops that being forever.
+            // CLAUDE: only the turn-end hook. Its bare prompt stays visible through a long
+            // silent tool call, so an idle-looking pane proves nothing — authorising the
+            // recovery nudge on two byte-stable idle captures was tried and reverted, because
+            // it is the case `nudge::a_working_agent_is_never_nudged_again_until_it_reports`
+            // forbids. `report_debt_backstop` above is what stops the hold being forever.
             //
-            // CODEX: its own pane. Codex paints `esc to interrupt` as FIXED CHROME directly above its
-            // composer for as long as a turn runs, which is why the general turn-event gate below
-            // already exempts it. MEASURED here rather than assumed, on the risky case: driven through
-            // a 25-second SILENT tool call (`sleep 25`), every capture 3s apart carried the hint for 27
-            // seconds and dropped it the instant the turn ended. The hint sits 4th from the bottom
-            // among non-empty lines — well inside `PANE_TAIL_LINES` (16) and unable to scroll out,
-            // because it is chrome rather than transcript. So a CONFIRMED-idle codex pane really does
-            // mean the turn is over.
-            //
-            // That matters because codex's turn-end hook is not dependable: on a live resumed session
-            // `turn-complete` grew once across roughly seven accepted reports, while a fresh session
-            // fired it every turn. Waiting on an intermittent signal is what held that session 51
-            // minutes. Its own screen is the signal that does not go missing.
+            // CODEX: its own pane. `esc to interrupt` is FIXED CHROME above its composer for
+            // as long as a turn runs (measured through a 25s SILENT `sleep`: present for 27s,
+            // gone the instant the turn ended, and 4th from the bottom so well inside
+            // `PANE_TAIL_LINES`), so a CONFIRMED-idle codex pane really does mean the turn is
+            // over — and its turn-end hook is not dependable enough to wait on: on one resumed
+            // session `turn-complete` grew once across ~seven reports and held it 51 minutes.
             if self.engine == Engine::Codex || self.turn_finished_since_nudge() {
                 if !self.idle_confirmation_ready(capture) {
                     return self.park_idle_confirmation(now, base);
@@ -519,34 +417,18 @@ impl JobScheduler {
             }
             return self.pane_progress_recheck(now, base, capture, HoldReason::AwaitingReport);
         }
-        // TURN-END EVENT GATE (M71) — a DEFINITIVE "still mid-turn" guard when the engine's
-        // turn-end hook is wired (claude `Stop` / codex `notify`; see
-        // `worker::build_loop_command`). While NO turn has completed since our last nudge, the
-        // agent is provably still working on it — so block, EVEN IF `classify_pane` reads
-        // Idle (e.g. a slow tool call that has printed nothing for >BUSY_RECHECK_S, which the
-        // fingerprint alone would misread as stable-idle). This is the edge the pane heuristic
-        // misses. The POSITIVE direction (a turn HAS completed since our nudge) is NOT trusted
-        // as "idle now" — a human on the same hooked session may have started another turn —
-        // so it falls through to the content-stability fingerprint below, which re-arms on a
-        // still-changing transcript. `turn_in_progress` is also `false` with no hook / no
-        // baseline, so an engine/build without the event gets the plain m70 behaviour.
-        // Codex paints an explicit busy banner for active turns. Once it has written a fresh
-        // report (the awaiting-report guard above is clear) and the pane reaches two stable idle
-        // composer captures, an unchanged optional notify byte is stale. Claude's bare prompt can
-        // remain visible through silent in-flight work, so Claude keeps the strict event hold.
+        // TURN-END EVENT GATE: while NO turn has completed since our last nudge the agent is
+        // provably still working, so block EVEN IF `classify_pane` reads Idle — the edge the
+        // pane heuristic misses. See `turn_in_progress` for why the positive direction is not
+        // trusted. Codex is exempt: it paints an explicit busy banner, so once it has reported
+        // and the pane is twice stable-idle, an unchanged optional notify byte is stale.
         if self.engine != Engine::Codex && self.turn_in_progress() {
             return self.pane_progress_recheck(now, base, capture, HoldReason::TurnInProgress);
         }
-        // CONTENT-STABILITY GATE (Bug A, FALLBACK): the two confirming observations must not merely
-        // both classify Idle — they must show the SAME transcript. `classify_pane` returns
-        // Idle for a claude that is STREAMING an answer (no busy marker is on screen during
-        // the stream in Claude Code v2.1.x — see [`tmux::idle_fingerprint`]), and does so
-        // for many consecutive frames, so a count-only gate types a nudge into a working
-        // agent. A streaming pane's transcript GROWS between the two [`BUSY_RECHECK_S`]-apart
-        // captures; a genuinely waiting one is byte-stable. So advance the count only when
-        // this capture's transcript matches the previous confirmation's; a change RE-ARMS
-        // the gate to a single observation. This closes the false-Idle window regardless of
-        // the spinner/glyph vocabulary the build happens to use.
+        // CONTENT-STABILITY GATE: the two confirming observations must show the SAME
+        // transcript, not merely both classify Idle. `classify_pane` returns Idle for a claude
+        // STREAMING an answer, for many consecutive frames; a streaming transcript GROWS
+        // between the two captures, so a change RE-ARMS the gate — independent of any spinner.
         if !self.idle_confirmation_ready(capture) {
             return self.park_idle_confirmation(now, base);
         }
@@ -586,22 +468,12 @@ impl JobScheduler {
         Ok(JobTick::Monitoring { until })
     }
 
-    /// FO-2: a turn COMPLETED since our last nudge but the agent wrote NO fresh marker (a
-    /// "marker-less finish"). The pane is IDLE and the turn-end hook has PROVEN the turn ended,
-    /// so — unlike an in-flight turn — nudging cannot interrupt work. Rather than sit silent and
-    /// count down to bothering the human, deliver ONE targeted nudge that names the miss and asks
-    /// for a marker (the `marker_less_finish` signal flag). The agent gets a real chance to
-    /// self-correct; only if it keeps finishing turns without ever reporting do we escalate.
-    ///
-    /// The counter now bounds MARKER-LESS FINISHES, not passive rechecks: each nudge resets
-    /// `turns_at_nudge`, so it can only re-trigger after the agent completes ANOTHER whole turn
-    /// still without a marker. At [`MARKER_LESS_RECHECK_MAX`] such finishes we escalate a
-    /// human-dismissable `WorkerStuck` — "finished N turns without ever reporting" is now a true
-    /// statement of not-reporting, earned across real turns rather than seconds of rechecks. A
-    /// fresh marker resets the counter (`marker.rs`), and a human answer resets it and resumes
-    /// (`stops.rs`), so a reporting agent never reaches the bound. Does NOT open `busy_since`
-    /// (an idle pane is not a Busy stall). With no turn-end hook this path is never reached, so
-    /// an engine/build without the event is byte-for-byte unchanged.
+    /// A turn COMPLETED since our last nudge but the agent wrote NO fresh marker. The hook has
+    /// PROVEN the turn ended, so nudging cannot interrupt work: deliver ONE targeted nudge
+    /// naming the miss. The counter bounds marker-less FINISHES, not passive rechecks — each
+    /// nudge resets `turns_at_nudge`, so it can only re-trigger after another whole turn with
+    /// no marker — and at [`MARKER_LESS_RECHECK_MAX`] escalates a dismissable `WorkerStuck`.
+    /// Does NOT open `busy_since`: an idle pane is not a Busy stall.
     fn marker_less_recheck(
         &mut self,
         driver: &dyn Driver,
@@ -633,11 +505,10 @@ impl JobScheduler {
         self.nudge(driver, now, &next, false, true)
     }
 
-    /// Handle a Busy observation (the pane is mid-response, or a transient tmux capture
-    /// error is treated as Busy for the timer too): re-park a short [`BUSY_RECHECK_S`]
-    /// Recheck a positively captured Busy pane while accounting for meaningful transcript
-    /// progress. A changed normalized fingerprint restarts inactivity from `now`; spinner timers,
-    /// token counters, and footer churn normalize away and cannot keep a wedged pane alive.
+    /// Recheck a positively captured Busy pane, accounting for meaningful transcript
+    /// progress. A changed normalized fingerprint restarts inactivity from `now`; spinner
+    /// timers, token counters and footer churn normalize away and cannot keep a wedged pane
+    /// alive.
     pub(super) fn busy_pane_recheck(
         &mut self,
         now: Epoch,
@@ -663,26 +534,16 @@ impl JobScheduler {
     }
 
     /// THE CEILING ON AN OWED REPORT — a SECOND clock, because it measures a different thing.
+    /// `busy_since` answers "has this pane shown no progress", and `pane_progress_recheck`
+    /// rightly rebases it whenever the transcript grows; "the agent has not reported since we
+    /// spoke to it" is settled only by a report, never by output. Measuring it on `busy_since`
+    /// held a live session's `awaiting_report` for 3033s against a 1800s threshold, because its
+    /// codex pane kept redrawing while it shut down.
     ///
-    /// `busy_since` answers "has this pane shown no progress for a while", and
-    /// `pane_progress_recheck` rightly rebases it whenever the transcript grows: a claude streaming a
-    /// long answer IS working, and escalating a `Stuck` at it would be a lie
-    /// (`drive::changing_claude_false_idle_transcript_restarts_inactivity_without_nudging` pins that).
-    ///
-    /// "The agent has not reported since we spoke to it" is a different claim, and output does not
-    /// settle it — only a report does. Measuring it on `busy_since` is why a live session held
-    /// `awaiting_report` for 3033 seconds against the 1800s threshold with nothing said to the human:
-    /// its codex pane kept redrawing while it shut down, restarting that window faster than it could
-    /// ever fill. Proven, not guessed: the same hold with a byte-stable pane escalates.
-    ///
-    /// The ceiling is [`REPORT_DEBT_CEILING_S`], above the pane-stall threshold on purpose: this is the
-    /// outer bound for when both finer mechanisms are blind, not the first thing to fire.
-    ///
-    /// Measured on [`AgentLoopState::nudged_at`], which is written at every site that OPENS a debt.
-    /// The open `turn_trace` entry carries the same instant, but only for heartbeat nudges — its
-    /// trigger enum is `Heartbeat`-only — so reading it would have left the dialog-answer and
-    /// applied-verdict paths unbounded. It is also DURABLE where `busy_since` is not: a daemon restart
-    /// forgets an in-memory window, and a session held in silence outlives one.
+    /// Measured on [`AgentLoopState::nudged_at`], which every site that OPENS a debt writes.
+    /// NOT on `turn_trace`'s open entry — its trigger enum is `Heartbeat`-only, so the
+    /// dialog-answer and applied-verdict paths would have gone unbounded — and not on
+    /// `busy_since`, which a daemon restart forgets while a session held in silence outlives.
     fn report_debt_backstop(
         &mut self,
         now: Epoch,
@@ -718,25 +579,16 @@ impl JobScheduler {
         Ok(Some(tick))
     }
 
-    /// Why the ceiling was reached when the cause is OURS rather than the agent's: the turn-end hook
-    /// this session depends on is not firing, so `turn_finished_since_nudge` can never go true and
-    /// every awaiting-report hold runs the full [`REPORT_DEBT_CEILING_S`].
+    /// Why the ceiling was reached when the cause is OURS rather than the agent's: the
+    /// turn-end hook this session depends on is not firing, so `turn_finished_since_nudge` can
+    /// never go true and every awaiting-report hold runs the full [`REPORT_DEBT_CEILING_S`].
     ///
-    /// `None` — keep the generic "the agent has not reported" wording — in the three cases where the
-    /// hook is not the provable cause:
-    ///
-    /// - **Codex**, which does not depend on the hook at all: the awaiting-report arm ends its hold on
-    ///   its own `esc to interrupt` chrome, so a codex session reaching the ceiling had a pane that
-    ///   never confirmed idle. That is a different fault, and the hook's state says nothing about it.
-    /// - **A fresh session** ([`TurnSignalHealth::Fresh`]), where no signal file and almost no reports
-    ///   is indistinguishable from a session that simply has not finished a turn yet. Diagnosing a
-    ///   dead hook there would be a guess dressed as a finding.
-    /// - **A healthy hook**, where the silence really is the agent's.
-    ///
-    /// Filed as [`StopKind::Capability`] rather than `Stuck` for the reason `park_dialog` gives: the
-    /// agent is not wedged, the harness cannot do something, and "no progress" would be the misleading
-    /// half of the message. Both kinds are always-`Hard`, so this changes the FRAMING a human reads,
-    /// never whether they are told.
+    /// `None` — keep the generic "the agent has not reported" wording — where the hook is not
+    /// the provable cause: CODEX (its hold ends on its own `esc to interrupt` chrome, so a
+    /// codex session at the ceiling had a pane that never confirmed idle), a FRESH session (no
+    /// signal file and almost no reports is indistinguishable from one that has not finished a
+    /// turn), and a HEALTHY hook. Filed [`StopKind::Capability`] rather than `Stuck` for the
+    /// reason `park_dialog` gives; both are always-`Hard`, so only the framing changes.
     fn blind_turn_signal_reason(&self, base: &AgentLoopState) -> Option<String> {
         if self.engine == Engine::Codex {
             return None;
@@ -756,13 +608,10 @@ impl JobScheduler {
         }
     }
 
-    /// recheck WITHOUT nudging or consuming any budget/answer, but FIRST run the stall
-    /// backstop. The first Busy observation opens the `busy_since` window; once the pane
-    /// has been continuously Busy with no intervening progress for
-    /// [`DEFAULT_STALL_BUSY_S`], escalate a human-dismissable `Stuck` (mirrors the other
-    /// budget callers of [`JobScheduler::park_stuck`]) instead of re-parking forever.
-    /// Every sign of progress / life resets `busy_since` elsewhere, so a healthy agent
-    /// never trips this.
+    /// Recheck WITHOUT nudging or consuming any budget/answer, but FIRST run the stall
+    /// backstop: the first Busy observation opens `busy_since`, and once the pane has been
+    /// continuously Busy with no intervening progress for [`DEFAULT_STALL_BUSY_S`] this
+    /// escalates a dismissable `Stuck` instead of re-parking forever. Any sign of life resets.
     pub(super) fn busy_recheck(
         &mut self,
         now: Epoch,
@@ -806,17 +655,11 @@ impl JobScheduler {
         Ok(JobTick::Monitoring { until })
     }
 
-    /// The OQ1 disposer-ONLY fast-path: run for a NOT-yet-due `Monitoring{until}` whose
-    /// marker revision advanced, so a mid-cadence `Blocked`/`Monitoring` bump parks or
-    /// escalates within ONE sweep instead of waiting out the full cadence. Unlike
-    /// [`JobScheduler::drive`] it NEVER nudges: a `Working` / auto-flow / duplicate-marker
-    /// marker (`observe_marker` → `None`) returns the CURRENT parked cadence without a
-    /// heartbeat keystroke (auto-flow re-parks `now+cadence`; Working/duplicate-marker leave
-    /// `until` unchanged). A mid-write malformed marker is the one non-`None` benign
-    /// case: `observe_marker` returns `Some(Monitoring{now+BUSY_RECHECK_S})` (an OQ3
-    /// short recheck), which is returned as-is. This keeps the daemon's 500ms liveness
-    /// sweep from collapsing the nudge cadence (regression I1): the full nudge heartbeat
-    /// stays gated on `Monitoring.until` becoming due.
+    /// The disposer-ONLY fast-path for a NOT-yet-due `Monitoring{until}` whose marker revision
+    /// advanced, so a mid-cadence `Blocked`/`Monitoring` bump parks or escalates within ONE
+    /// sweep. It NEVER nudges: the daemon sweeps every 500ms, so reaching the heartbeat here
+    /// would collapse the cadence. A `None` from `observe_marker` returns the CURRENT parked
+    /// cadence; a mid-write marker's short recheck is returned as-is.
     pub(super) fn drive_marker_only(
         &mut self,
         driver: &dyn Driver,
@@ -825,31 +668,22 @@ impl JobScheduler {
         config: &Config,
         until: Epoch,
     ) -> Result<JobTick> {
-        // Human present: never process a marker while a human owns the pane. DEFER,
-        // consuming NO state — and crucially do NOT record `last_marker_stamp`.
-        // `observe_marker` short-circuits on an unchanged revision BEFORE parsing/disposal,
-        // check, so recording it here would mark a mid-cadence `Blocked` bump "seen"
-        // and DROP it after the human detaches (the block would never escalate). The
-        // process-local revision cache is only advanced when the marker is actually processed. The
-        // cost is that this fast-path re-probes each 500ms sweep while a human is
-        // attached (accepted Minor — the DUE path already re-probes every sweep during
-        // attachment); once the human detaches the next tick still sees the revision
-        // advanced and disposes the pending block within one sweep.
+        // Human present: DEFER, consuming NO state — and crucially do NOT record
+        // `last_marker_stamp`. `observe_marker` short-circuits on an unchanged revision BEFORE
+        // parsing, so recording it here would mark a mid-cadence `Blocked` bump "seen" and
+        // DROP it after the human detaches. The cost is re-probing on each 500ms sweep while
+        // attached, which the due path already does.
         if self.human_present(driver, now) {
-            // Pause the wall-clock window while a human owns the pane, exactly as `drive`'s
-            // defer gate does. Without it, a long human attachment reached ONLY through this
-            // marker-only fast-path leaves `window_start` running, so `budget_backstop` trips
-            // a spurious 24h `Stuck` on a session the human was actively holding open.
+            // Pause the wall-clock window exactly as `drive`'s defer gate does: a long human
+            // attachment reached ONLY through this fast-path would otherwise leave
+            // `window_start` running and trip a spurious 24h `Stuck`.
             if self.window_start.is_some() {
                 self.window_start = Some(now);
             }
-            // A human attached is not a stall, and voids any earlier Idle observations
-            // (parity with `drive`'s defer gate).
+            // Not a stall, and earlier Idle observations are void (parity with `drive`).
             self.busy_since = None;
             self.reset_idle_gate();
-            // NOTE: like `drive`'s defer gate, do NOT re-baseline `turns_at_nudge` here — that
-            // wedged `turn_in_progress()` once a human detached from an idle agent (see the note
-            // there). The nudge baseline is only ever set by an actual nudge.
+            // Like `drive`'s defer gate, do NOT re-baseline `turns_at_nudge` — see the note there.
             return Ok(JobTick::Monitoring { until });
         }
         // Ensure the session is alive; a JUST-relaunched session applies cold-start grace
@@ -863,30 +697,18 @@ impl JobScheduler {
             }
             EnsureOutcome::AlreadyUp => {}
         }
-        // Bounded-runtime backstop, exactly as on the due path: this fast-path is the ONLY
-        // thing that runs for a session whose agent keeps self-scheduling naps, so leaving
-        // the budget out here is what made `max_wall_clock_s` unenforceable (m18/2). An
-        // escalation is not a nudge and does not shrink the cadence, so the I1 cadence
-        // guard this function exists for is untouched: `park_stuck` parks `Blocked`, after
-        // which every tick routes to `on_blocked` instead of back here.
-        //
-        // Deliberately NO dead-pane probe here (unlike `drive`): this path never reads the
-        // pane, so it has nothing to distrust, and the daemon sweeps every 500ms — adding a
-        // subprocess to a path that currently costs one `stat` would be the subprocess
-        // storm this function was written to avoid. A dead pane still surfaces from `drive`
-        // on the next DUE tick (and a dead agent cannot bump the marker that gets us here).
+        // Bounded-runtime backstop, as on the due path: this fast-path is the ONLY thing that
+        // runs for a session whose agent keeps self-scheduling naps, so leaving the budget out
+        // here made `max_wall_clock_s` unenforceable. An escalation is not a nudge and parks
+        // `Blocked`, so the cadence guard this function exists for is untouched. Deliberately
+        // NO dead-pane probe: this path never reads the pane, and the 500ms sweep makes an
+        // extra subprocess the storm this function was written to avoid.
         if let Some(tick) = self.budget_backstop(now, base)? {
             return Ok(tick);
         }
-        // Dispose ONLY. `Some(tick)` is a real disposer decision returned as-is: a
-        // Blocked escalation / a Monitoring nap within one sweep (the intended win), or
-        // an OQ3 mid-write `Monitoring{now+BUSY_RECHECK_S}` recheck. `None` (Working /
-        // auto-flow / duplicate-marker) does NOT classify, nudge, or re-park to BUSY_RECHECK —
-        // it returns the CURRENT parked cadence. An all-auto-flow disposition persisted
-        // `self.run = Monitoring{now+cadence}`, so read the until back from `self.run`
-        // (Working/duplicate-marker leave it unchanged, so it still equals the passed-in
-        // `until`); fall back to the passed-in `until` if `self.run` isn't `Monitoring`
-        // (unreachable on a `None` return, but keeps the emit consistent by contract).
+        // Dispose ONLY. `Some(tick)` is a real disposer decision, returned as-is. `None`
+        // (Working / auto-flow / duplicate) does NOT classify, nudge or re-park: read the
+        // `until` back from `self.run`, which an auto-flow disposition may have re-parked.
         match self.observe_marker(driver, now, base, config)? {
             Some(tick) => Ok(tick),
             None => {
@@ -909,36 +731,19 @@ impl JobScheduler {
             || driver.has_clients(&self.loop_session()).unwrap_or(true)
     }
 
-    /// The dead-pane guard: probe [`Driver::pane_dead`] and, when the pane is CONFIRMED
-    /// dead, escalate honestly instead of typing into a corpse. Returns `Some(tick)` when
-    /// the pane is dead (the caller returns it as-is), else `None`.
+    /// Probe [`Driver::pane_dead`] and, when the pane is CONFIRMED dead, escalate honestly
+    /// instead of typing into a corpse. `Some(tick)` when dead, else `None`.
     ///
-    /// A dead pane is misclassified in BOTH directions without this. tmux with
-    /// `remain-on-exit on` keeps the session and leaves the last frame the process painted
-    /// on screen — usually a bare `❯` — so [`tmux::classify_pane`] says **Idle** and the
-    /// heartbeat nudges a process that has exited, every cadence, forever. And when the
-    /// capture comes back EMPTY, `classify_pane` falls to its conservative **Busy**
-    /// default, so the session re-parks [`BUSY_RECHECK_S`] until
-    /// [`DEFAULT_STALL_BUSY_S`] finally fires a *misleading* "busy with no progress"
-    /// `Stuck` half an hour late. Neither direction tells the human what actually happened.
+    /// A dead pane is misclassified in BOTH directions without this: with `remain-on-exit on`
+    /// tmux leaves the last frame the process painted — usually a bare `❯` — so
+    /// [`tmux::classify_pane`] says Idle and the heartbeat nudges an exited process forever;
+    /// and an EMPTY capture falls to the conservative Busy default, re-parking until
+    /// [`DEFAULT_STALL_BUSY_S`] fires a misleading "busy with no progress" `Stuck`.
     ///
-    /// Cost: exactly ONE extra tmux call, and only on ticks that were already going to run
-    /// `capture-pane` (never on the 500ms marker fast-path) — the sweep deliberately avoids
-    /// subprocess storms.
-    ///
-    /// Fail-safe: [`Driver::pane_dead`] defaults to "not dead" and a probe ERROR is read
-    /// the same way, so an unknown answer behaves exactly as before this guard existed —
-    /// the harness never escalates on a guess. The remaining ambiguity (the whole SESSION
-    /// vanished between `ensure_session` and here, where tmux can report nothing at all)
-    /// self-heals in one tick: the next `is_alive` fails and `ensure_session` relaunches.
-    ///
-    /// Deliberately does NOT kill and relaunch the session. `is_alive` (`has-session`) is
-    /// TRUE for a corpse, so the harness cannot revive it by its normal path, and a pane
-    /// that died on startup (a bad `--resume`, a crash, a human `/exit`) would relaunch-die
-    /// in a loop. Whether to restart or close is exactly the kind of thing a human should
-    /// decide, so it is surfaced as [`StopKind::Capability`] — always-`Hard`, so no tier
-    /// auto-flows it (`Stuck` would read as "wedged / no progress", which is untrue and is
-    /// the misleading message this guard exists to replace).
+    /// Fail-safe: a probe error reads as "not dead", so the harness never escalates on a
+    /// guess. Deliberately does NOT kill and relaunch — `has-session` is TRUE for a corpse,
+    /// and a pane that died on startup would relaunch-die in a loop — so this is surfaced as
+    /// [`StopKind::Capability`], always-`Hard`, which no tier can auto-flow.
     pub(super) fn dead_pane_escalation(
         &mut self,
         driver: &dyn Driver,

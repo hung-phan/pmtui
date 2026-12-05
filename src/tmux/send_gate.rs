@@ -1,30 +1,18 @@
 //! What a pane must show, beyond the shared prompt predicate, before anything is typed into it.
 //!
-//! [`has_composer`](super::has_composer) answers "is there a prompt?". Typing also needs
-//! "will the text land in it ALONE?", and two things can make that false while the prompt is
-//! drawn: Claude's feedback survey above the box ([`feedback_survey`]), whose digit keys a typed
-//! Message would answer, and a person's unsent draft already in the box
-//! ([`claude_draft_in_box`]), which the send would join to ours and submit. pmtui's `s` and pmd's
-//! nudge both refuse on either, through [`classify_pane_styled`] and pmtui's `pane_refusal`.
+//! [`has_composer`](super::has_composer) answers "is there a prompt?". Typing also needs "will the
+//! text land in it ALONE?", and two things can make that false while the prompt is drawn: Claude's
+//! feedback survey above the box ([`feedback_survey`]), whose digit keys a typed Message would
+//! answer, and a person's unsent draft already in the box ([`claude_draft_in_box`]), which the send
+//! would join to ours and submit. pmtui's `s` and pmd's nudge both refuse on either.
 //!
-//! The draft check reads a STYLED capture (`capture-pane -e`): Claude's hint and a typed draft
-//! are the same characters in the same place, and only the hint is drawn dim. Every other check
-//! reads [`unstyled`] text.
-//!
-//! Both engines' "this is chrome, not typed text" style rules live here together so a reader can
-//! compare them: [`is_hint_style`] for Claude's dim hint, and [`placeholder_drawn`] for Codex's
-//! rotating placeholder, which `real::codex_draft_visible` reads after its Enter.
-//!
-//! Only CODEX needs that after-the-Enter question, and that boundary is measured rather than
-//! assumed: codex's first Enter confirms the paste, so a second is required, while claude 2.1.316
-//! submits on one (checked three ways through a real pane, including with no gap before the Enter).
-//! A claude-side `claude_draft_visible` lived here briefly on the opposite belief and bought
-//! nothing but a 300ms guard inside `input.lock` and a predicate that could fail a send which
-//! actually landed.
+//! The draft check reads a STYLED capture (`capture-pane -e`): Claude's hint and a typed draft are
+//! the same characters in the same place, and only the hint is drawn dim. Every other check reads
+//! [`unstyled`] text. Both engines' "this is chrome, not typed text" rules live here together:
+//! [`is_hint_style`] for Claude's dim hint, [`placeholder_drawn`] for Codex's rotating placeholder.
 //!
 //! [`classify_pane_styled`] is deliberately NOT widened to read Codex's composer: a drafted Codex
-//! box would then classify Busy and draw the working glyph on an agent that is doing nothing,
-//! which is the one thing the status-glyph invariant forbids.
+//! box would then classify Busy and draw the working glyph on an agent that is doing nothing.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
@@ -133,16 +121,13 @@ pub fn styled_activity(driver: &dyn super::Driver, session: &str, lines: usize) 
 
 /// Whether Claude's input box holds unsent text, read from a STYLED capture.
 ///
-/// Measured on Claude Code v2.1.296: the hint of an empty box is drawn with SGR 2 (dim) —
-/// `❯ ESC[2mTry "how do I log an error?"` — while typed text carries no style, and a
-/// multi-line draft continues on indented rows inside the box. So any character in the box
-/// that is not whitespace and not dim, after the `❯` lead, is a person's draft.
+/// Measured on Claude Code v2.1.296: an empty box's hint is drawn with SGR 2 (dim) — `❯
+/// ESC[2mTry "how do I log an error?"` — while typed text carries no style, and a multi-line draft
+/// continues on indented rows inside the box. So any non-whitespace, non-dim character after the
+/// `❯` lead is a person's draft; a grey foreground counts as dim too ([`is_hint_style`]).
 ///
-/// A grey foreground counts as dim too ([`is_hint_style`]).
-///
-/// Reads the LAST box, the live one. With no Claude box at all (a bare prompt, or Codex) it
-/// reports no draft and leaves the decision to the prompt check. An unstyled capture shows a
-/// hint as plain text and therefore reads as a draft: the safe direction.
+/// Reads the LAST box, the live one. With no Claude box (a bare prompt, or Codex) it reports no
+/// draft. An unstyled capture shows the hint as plain text and so reads as a draft: the safe way.
 pub fn claude_draft_in_box(styled: &str) -> bool {
     let lines = crate::ansi::styled_lines(styled);
     let rows: Vec<String> = lines
@@ -210,15 +195,10 @@ pub fn codex_draft_in_box(styled: &str) -> bool {
     if draft.starts_with("[Pasted Content ") {
         return true;
     }
-    // A ROW WITH NO STYLE AT ALL ANSWERS NOTHING, so it is not a draft.
-    //
-    // Measured, by the real-tmux dispatch acceptance: it drives a STUB agent that prints a plain
-    // `› Ready`, and with this read as a draft every `s` to that pane was refused with "the agent's
-    // input box has unsent text". That is not a retryable refusal — the pane never changes, so
-    // `pmtui message` answers 3 ("ask again under the SAME arguments") forever. Failing open here
-    // only skips the doubling guard on a pane that is not a real codex composer; failing closed
-    // cost the message outright. Production always passes `capture_tail_styled`, where codex's
-    // placeholder is dim and typed text is not, so the case this exists for is unaffected.
+    // A ROW WITH NO STYLE AT ALL ANSWERS NOTHING, so it is not a draft. Failing closed here made
+    // the real-tmux dispatch acceptance (a stub printing a plain `› Ready`) refuse every send
+    // forever at exit 3 — a refusal on pane CONTENT is not retryable. Production always passes a
+    // styled capture, where codex's placeholder is dim and typed text is not.
     if lines[at]
         .spans
         .iter()

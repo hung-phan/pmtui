@@ -1,9 +1,7 @@
-//! The persistent session's own lifecycle: launch the ONE interactive agent when it
-//! is not alive, and decide WHICH conversation it runs on (the ledger's id, else an
-//! adopted registry seed, else a freshly minted uuid). They are one unit because
-//! you cannot launch without first answering "which conversation is this?", and the
-//! uuid minting is here because pinning a `--session-id` is the only reason this
-//! harness needs a uuid at all.
+//! The persistent session's own lifecycle: launch the ONE interactive agent when it is not
+//! alive, and decide WHICH conversation it runs on. One unit because you cannot launch
+//! without first answering "which conversation is this?"; the uuid minting is here because
+//! pinning a `--session-id` is the only reason this harness needs a uuid at all.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -199,36 +197,19 @@ impl JobScheduler {
         }
     }
 
-    /// Resolve how the persistent session anchors its conversation, writing any
-    /// mint/adopt onto `next` (the ledger to be persisted) and reporting CREATE vs
-    /// RESUME via [`Resume`]:
-    /// - the ledger's own `conversation_id`: RESUMES (`Continue`) when CONFIRMED — this
-    ///   covers a relaunch after the session died and a pmd restart (restore → re-drive),
-    ///   so a proven conversation is always revivable, never re-created. But when
-    ///   `resume_unconfirmed` is set it CREATES (`Fresh{Some}`) once (see the fallback
-    ///   below), then clears the flag;
+    /// Resolve how the persistent session anchors its conversation, writing any mint/adopt onto
+    /// `next` and reporting CREATE vs RESUME via [`Resume`]:
+    /// - the ledger's own `conversation_id` RESUMES when CONFIRMED, and CREATES once when
+    ///   `resume_unconfirmed` is set, then clears the flag;
     /// - else an adopted registry seed is resolved by PROBING claude's transcript store
     ///   ([`JobScheduler::seed_conversation_exists`]): confidently ABSENT ⇒ CREATE the seed
-    ///   directly (`Fresh{Some}`, no doomed resume — the create→autopilot-without-chatting
-    ///   case); EXISTS or unknown ⇒ RESUME (`Continue`) marked UNCONFIRMED (the human's chat
-    ///   may have created it — preserve that context — and the one-shot fallback below covers
-    ///   a resume that turns out dead);
-    /// - else claude mints+pins a fresh uuid and CREATES it (`Fresh{Some}`); codex has
-    ///   no caller-chosen id, so a fresh interactive session (`Fresh{None}`) whose id
-    ///   is captured later.
+    ///   directly; EXISTS or unknown ⇒ RESUME, marked UNCONFIRMED;
+    /// - else claude mints+pins a fresh uuid and CREATES it; codex gets `Fresh{None}`.
     ///
-    /// THE ONE-SHOT RESUME→CREATE FALLBACK (state machine). `ensure_session` returns
-    /// `AlreadyUp` BEFORE calling this whenever the tmux session is alive, so this is
-    /// reached ONLY when the session is NOT alive. Therefore reaching the ledger-cid
-    /// branch with `resume_unconfirmed == true` means the PRIOR seed-resume launch is
-    /// dead — a create→autopilot seed that claude rejected with "No conversation found"
-    /// and exited on, which tmux tore down. So: tick A (not alive, cid None, seed) →
-    /// RESUME + set unconfirmed; claude dies; tick B (not alive, cid Some, unconfirmed)
-    /// → CREATE (`--session-id <seed>`) + clear unconfirmed; claude creates it and runs.
-    /// If the seed WAS real (chat had turned), the first resume stays alive → `AlreadyUp`
-    /// → this never re-resolves, and a later marker bump clears the flag (`dispose_report`).
-    /// Self-heals the rare created-but-crashed-pre-turn case: the create hits "already in
-    /// use", dies, but the flag is already cleared, so the next relaunch resumes.
+    /// Reached ONLY when the tmux session is NOT alive (`AlreadyUp` early-returns before this),
+    /// which is what makes "cid present AND `resume_unconfirmed`" prove the prior resume died.
+    /// See docs/decisions.md, "Conversation anchoring resolves ledger id, adopted seed, or a
+    /// fresh mint".
     fn resolve_conversation_id(&mut self, next: &mut AgentLoopState) -> Resume {
         if let Some(id) = next.conversation_id.clone() {
             // Reached only when the session is NOT alive (AlreadyUp early-returns above),
@@ -302,25 +283,14 @@ impl JobScheduler {
         }
     }
 
-    /// Does claude's on-disk transcript for conversation `id` (under THIS session's
-    /// `work_dir`) exist? Answers the "did the human ever chat into this seed?" question
-    /// deterministically, so [`JobScheduler::resolve_conversation_id`] can launch the
-    /// right command the first time instead of optimistically resuming and failing:
-    ///
-    /// - `Some(true)`  — the transcript file is present ⇒ a real conversation ⇒ RESUME.
-    /// - `Some(false)` — claude's `projects` dir is present but this transcript is not ⇒
-    ///   a confident "never chatted" ⇒ CREATE directly (no failed `--resume`).
-    /// - `None`        — can't say confidently (no `projects` dir yet, an IO error, or a
-    ///   non-claude engine) ⇒ the caller keeps the optimistic-resume + one-shot fallback.
-    ///
-    /// The probe is advisory: it can only ever REMOVE a failed launch, never add one — a
-    /// wrong `Some(false)` (e.g. a future slug-encoding change) at worst makes the create
-    /// hit "already in use" and self-heal into a resume next relaunch (the same ≤1-failure
-    /// path as before), and it is NEVER consulted for a CONFIRMED ledger cid.
-    ///
-    /// `pub(crate)` so the probe's three outcomes can be unit-tested directly (a single
-    /// FakeDriver tick can't distinguish the `Some(true)` resume arm from the `None`
-    /// fallback — both resume — so the resolve-level test alone under-covers it).
+    /// Does claude's on-disk transcript for conversation `id` under this `work_dir` exist?
+    /// Answers "did the human ever chat into this seed?" deterministically, so the resolver can
+    /// launch the right command the first time:
+    /// - `Some(true)` — transcript present ⇒ RESUME;
+    /// - `Some(false)` — the `projects` dir is present but this transcript is not ⇒ CREATE;
+    /// - `None` — cannot say (no `projects` dir, an IO error, or codex) ⇒ the caller keeps the
+    ///   optimistic resume plus its one-shot fallback. Advisory: it can only ever remove a
+    ///   failed launch, and is never consulted for a CONFIRMED ledger cid.
     pub(crate) fn seed_conversation_exists(&self, id: &str) -> Option<bool> {
         // Delegates to the free [`claude_conversation_exists`] so the daemon and pmtui's
         // manual-resume probe share ONE definition of "does this transcript exist" — a
@@ -345,22 +315,14 @@ fn claude_projects_dir_at(claude_home: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// Does claude have an on-disk transcript for conversation `id` started in `work_dir`? The
-/// free-function form of [`JobScheduler::seed_conversation_exists`] (which delegates here),
-/// so pmtui's MANUAL-resume path ([`crate`]'s `App::start_undriven_session`) can make the
-/// same resume-vs-create decision the daemon does: a recorded conversation id whose
-/// transcript is GONE must be CREATED with `--session-id`, not `--resume`d into a dead/empty
-/// session — the dashboard bug where pressing Enter to resume a paused Standard row that
-/// pointed at a ghost id did nothing.
+/// free-function form of [`JobScheduler::seed_conversation_exists`], so pmtui's MANUAL-resume
+/// path makes the same resume-vs-create decision the daemon does: a recorded id whose
+/// transcript is GONE must be CREATED with `--session-id`, never `--resume`d.
 ///
-/// `claude_home` overrides the projects-dir base (for tests); `None` → `CLAUDE_CONFIG_DIR`
-/// → `$HOME/.claude`. Outcomes:
-/// - `Some(true)`  — the transcript file is present ⇒ RESUME.
-/// - `Some(false)` — the `projects` dir is present but this transcript is not ⇒ a confident
-///   "never chatted / ghost id" ⇒ CREATE directly (no failed `--resume`).
-/// - `None`        — can't say confidently (codex, no `projects` dir yet, or an IO error) ⇒
-///   the caller keeps the optimistic-resume path.
-///
-/// Advisory: it can only ever turn a doomed `--resume` into a create, never the reverse.
+/// `claude_home` overrides the projects-dir base; `None` → `CLAUDE_CONFIG_DIR` → `$HOME/.claude`.
+/// `Some(true)` ⇒ RESUME; `Some(false)` (projects dir present, transcript absent) ⇒ CREATE;
+/// `None` ⇒ cannot say, keep the optimistic resume. It can only ever turn a doomed `--resume`
+/// into a create, never the reverse.
 pub fn claude_conversation_exists(
     claude_home: Option<&Path>,
     work_dir: &Path,

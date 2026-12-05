@@ -28,23 +28,14 @@ pub fn normalize_display_name(raw: &str) -> std::result::Result<Option<String>, 
     Ok(Some(name.to_string()))
 }
 
-/// How a project is driven. The product has exactly one run mode: an "agent-loop"
-/// session where `pmd` re-invokes a RESUMABLE agent on a per-session heartbeat to keep
-/// working its goal until it is blocked or a human closes it. Driven by `JobScheduler`;
-/// the agent self-manages its own channels via its MCP and the harness only re-invokes +
-/// observes. Multiple agent-loop sessions may share one folder (state is per-session, see
-/// [`crate::state::ProjectPaths::for_session`]).
+/// How a project is driven. One run mode: an agent-loop session where `pmd` re-invokes a
+/// RESUMABLE agent on a per-session heartbeat. Several may share one folder (state is
+/// per-session, see [`crate::state::ProjectPaths::for_session`]).
 ///
-/// A single-variant enum (rather than dropping the field) so the on-disk `"mode"` key and
-/// its two TIERS — Standard (human drives) and Autopilot (pmd drives) — keep a stable
-/// home, and a missing/`"agent_loop"` `mode` field still deserializes.
-///
-/// The retired legacy values `"auto"` (the old phase machine) and `"interactive"` (the old
-/// raw hand-driven session) are accepted as DESERIALIZE aliases that fold into `AgentLoop`.
-/// This is a fail-SAFE, not a feature: it keeps an old `registry.json` LOADABLE (the entry
-/// survives as an undriven Standard row) rather than hard-erroring — which would make
-/// `Registry::load(..).unwrap_or_default()` silently blank the whole project list and let the
-/// next `save` overwrite every on-disk entry. Serialization always writes `"agent_loop"`.
+/// A single-variant enum rather than a dropped field, so the on-disk `"mode"` key and its two
+/// TIERS keep a stable home. The retired `"auto"`/`"interactive"` values are DESERIALIZE aliases
+/// as a fail-SAFE: hard-erroring would make `Registry::load(..).unwrap_or_default()` blank the
+/// project list and let the next `save` make that permanent. Serialization writes `"agent_loop"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -78,19 +69,6 @@ impl Engine {
         self.bin()
     }
 }
-
-// THERE IS NO PER-PARENT ROW CAP. `MAX_CHILDREN_PER_PARENT = 5` used to live here, and its own doc
-// called it what it was — "most ROWS … that may name one parent" — while every message it produced
-// claimed five children were RUNNING. They were not: `children_of` counted every row with that
-// `spawned_by`, and `finish_job_row` keeps the row for a job that failed, was cancelled, ended
-// without a result, or finished with uncommitted work. Five such corpses and the parent could never
-// dispatch again, answered with `PlanRefusal::NotYet` — not an error — so the agent waited for a
-// slot that would never free, and the one code that would have reached a human
-// (`ErrorCode::ChildLimitReached`) had no constructor anywhere in the tree.
-//
-// Removing it loses nothing, because it was the SECOND limit: `spawn::MAX_UNFINISHED_PER_PARENT`
-// (16) is enforced at discovery and bounds how many requests a parent has in flight at all. That is
-// the higher backstop against a looping coordinator, and it was always the one doing the work.
 
 /// How far the spawn broker got with a row's one launch. Persisted before each side effect, so
 /// a dashboard that dies mid-spawn leaves enough for its successor to finish without ever
@@ -190,13 +168,9 @@ pub struct ProjectEntry {
     /// the source row so board and detail views can explain the relationship.
     #[serde(default)]
     pub forked_from: Option<String>,
-    /// Spawn lineage: the session whose agent asked for this one through a spawn request. It names
-    /// ONE STEP UP, not the root, so the chain is the shape of the work. A fork copies it from its
-    /// source, so a fork of a child is a sibling of that child rather than its own kind of row.
-    ///
-    /// A row with this set used to be forbidden from parenting. That rule is gone: a session may
-    /// coordinate its own children at any depth, and a job cannot spawn because it is given no
-    /// `ManagedEnv` rather than because of a check.
+    /// Spawn lineage: the session whose agent asked for this one. It names ONE STEP UP, not the
+    /// root, so the chain is the shape of the work. A fork copies it from its source, so a fork
+    /// of a child is that child's sibling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<String>,
     /// The spawn broker's record of the one launch it owes this row. Only the broker writes
@@ -214,8 +188,6 @@ pub struct ProjectEntry {
 }
 
 impl ProjectEntry {
-    /// Disabled and still mid-spawn: `launch.state` is `Pending`, `Attempted` or
-    /// `FailedBeforeStart`. Every start path refuses such a row until the broker finishes it.
     /// A JOB row: a one-shot headless child that reports a result and exits.
     ///
     /// Nothing a human or the daemon starts applies to one. It has no conversation to resume (claude
@@ -227,6 +199,8 @@ impl ProjectEntry {
             .is_some_and(|launch| launch.kind == LaunchKind::Job)
     }
 
+    /// Disabled and still mid-spawn: `launch.state` is `Pending`, `Attempted` or
+    /// `FailedBeforeStart`. Every start path refuses such a row until the broker finishes it.
     pub fn is_staged_spawn(&self) -> bool {
         !self.enabled
             && self.launch.as_ref().is_some_and(|launch| {
@@ -245,6 +219,57 @@ pub struct Registry {
     pub projects: Vec<ProjectEntry>,
 }
 
+/// How long a registry write waits for a competing writer before giving up.
+///
+/// Generous because non-blocking flock with a fixed delay is UNFAIR — roughly one waiter is
+/// admitted per round, so N contending writers need N rounds. Reaching 2s means a wedged holder.
+const WRITE_LOCK_TRIES: u32 = 100;
+const WRITE_LOCK_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Why a registry write did not happen. The VARIANT is the contract; the message is for humans.
+/// A corrupt file is deliberately NOT overwritten.
+#[derive(Debug)]
+pub enum UpdateError {
+    /// Another process held the write lease for the whole budget. NOTHING was written, and the
+    /// same call can simply be made again — this is the retryable family.
+    Contended {
+        path: std::path::PathBuf,
+        waited_ms: u128,
+    },
+    /// The registry could not be read or written: corrupt JSON, a permissions fault, a full disk.
+    /// Retrying does not fix it, and a corrupt file was deliberately NOT overwritten.
+    Unreadable(anyhow::Error),
+}
+
+impl UpdateError {
+    /// Whether asking again under the same arguments could succeed.
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, Self::Contended { .. })
+    }
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Contended { path, waited_ms } => write!(
+                f,
+                "another process is writing {} (held for over {waited_ms}ms) — nothing was changed",
+                path.display()
+            ),
+            Self::Unreadable(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for UpdateError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Contended { .. } => None,
+            Self::Unreadable(e) => e.source(),
+        }
+    }
+}
+
 impl Registry {
     /// Load from `path`, or an empty registry when the file is absent.
     pub fn load(path: &Path) -> Result<Registry> {
@@ -256,20 +281,53 @@ impl Registry {
         state::write_json_atomic(path, self)
     }
 
-    /// Read-MODIFY-write that refuses to clobber a CORRUPT registry. An ABSENT file defaults (a
-    /// first write is legitimate); a PRESENT-but-unparseable one returns `Err` WITHOUT saving —
-    /// so a truncated/0-byte/hand-broken `registry.json` can never be silently overwritten with
-    /// `f`'s result and lose every registered project.
+    /// Read-MODIFY-write under the registry write lease, refusing to clobber a CORRUPT file.
     ///
-    /// This exists because the mutating idiom used to be `Registry::load(path).unwrap_or_default()`
-    /// then push/modify + `save`, and `.unwrap_or_default()` turns the corrupt-file `Err` that
-    /// [`load`](Self::load) correctly returns into an EMPTY registry — which the following `save`
-    /// then makes permanent. Routing every write through here makes that data-loss impossible by
-    /// construction: `load(path)?` propagates the corrupt `Err` before `f` or `save` can run.
+    /// An ABSENT file defaults (a first write is legitimate); a PRESENT-but-unparseable one
+    /// returns `Err` WITHOUT saving. `load(path)?` running before `f` and before `save` is what
+    /// makes "silently replace every project with an empty list" impossible by construction, so
+    /// no mutation path may bypass this one.
+    ///
+    /// The lease is held across load → `f` → save and dropped here, so it is microseconds long
+    /// and cannot deadlock with the dashboard singleton. It serialises writers; the atomic
+    /// replace in [`save`](Self::save) stops a TORN file and does nothing about a LOST UPDATE:
+    /// two writers load the same bytes and the second save discards the first's change with no
+    /// error anywhere.
+    ///
+    /// THE TWO WAYS THE LOCK CAN FAIL ARE NOT THE SAME. Proceeding is the data-loss path;
+    /// refusing merely fails an action the human can see and repeat.
+    ///
+    ///   * CONTENDED (`Ok(None)`) — the lock works and somebody holds it. Refuse.
+    ///   * UNLOCKABLE (`Err`) — the lock file cannot even be created (read-only mount, exotic
+    ///     filesystem). Proceed unlocked: a dashboard that cannot pause a session there is worse
+    ///     than one unserialised write.
     pub fn update(path: &Path, f: impl FnOnce(&mut Registry)) -> Result<()> {
-        let mut reg = Registry::load(path)?;
+        Self::try_update(path, f).map_err(anyhow::Error::from)
+    }
+
+    /// [`update`](Self::update) with the failure kept as a TYPE.
+    ///
+    /// A caller mapping an outcome to an exit code must branch on the VARIANT, never the message:
+    /// contention is retryable (the 3 family), an unreadable registry never is (the 1 family).
+    pub fn try_update(
+        path: &Path,
+        f: impl FnOnce(&mut Registry),
+    ) -> std::result::Result<(), UpdateError> {
+        let lock = crate::lease::registry_write_lock_path(path);
+        let _lease =
+            match crate::lease::acquire_with_retry(&lock, WRITE_LOCK_TRIES, WRITE_LOCK_DELAY) {
+                Ok(Some(lease)) => Some(lease),
+                Ok(None) => {
+                    return Err(UpdateError::Contended {
+                        path: path.to_path_buf(),
+                        waited_ms: u128::from(WRITE_LOCK_TRIES) * WRITE_LOCK_DELAY.as_millis(),
+                    });
+                }
+                Err(_) => None,
+            };
+        let mut reg = Registry::load(path).map_err(UpdateError::Unreadable)?;
         f(&mut reg);
-        reg.save(path)
+        reg.save(path).map_err(UpdateError::Unreadable)
     }
 
     /// The enabled projects the daemon should drive.

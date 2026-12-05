@@ -21,15 +21,10 @@ You are a job worker in a managed session. Do the task below, then stop.
 
 /// What a job in its own git worktree is told, inserted before the task.
 ///
-/// COMMITTING IS HOW THE WORK LEAVES. The directory is deleted once the row is retired, and a commit on
-/// this branch is the only thing that outlives it — so this is a step, not advice. It is also why the
-/// child is told not to merge or push: integrating is a human's decision, made from the dashboard.
-///
-/// HOW MANY commits is the child's business. It used to be asked for exactly one, because
-/// [`integrate`](crate::worktree::integrate) picked only the branch's tip while the receipt listed the
-/// whole branch's files — so a child that made three commits had two left behind and the dashboard
-/// called the full count applied. That is fixed where it was broken: `a` now applies `base..HEAD`. A
-/// prompt sentence is not a mechanism, and this one was load-bearing for correctness.
+/// COMMITTING IS HOW THE WORK LEAVES: the directory is deleted once the row is retired, so this is
+/// a step, not advice. HOW MANY commits is the child's business —
+/// [`integrate`](crate::worktree::integrate) applies `base..HEAD`, so a child making three commits
+/// no longer has two left behind.
 const WORKTREE: &str = "\
 5. You are on branch %BRANCH% in a git worktree of your own. Commit your work on it before you
    report; work you do not commit is lost when this directory is cleaned up. Do not merge, rebase

@@ -75,15 +75,11 @@ fn quote_for_pane(s: &str) -> String {
     out
 }
 
-/// Render the ONE line of text the harness will type into the worker for a validated
-/// verdict — the goal-aware replacement for the canned
-/// `"Auto-approved (low-stakes, no human needed)…"` string.
+/// Render the ONE line of text the harness will type into the worker for a validated verdict.
 ///
-/// Returns `Err` rather than a sanitized string if the assembled bytes still contain
-/// anything [`has_forbidden_control_bytes`] rejects. That cannot happen — supervisor
-/// text was rejected upstream and quoted worker text was sanitized — which is precisely
-/// why it is worth checking: it turns "no control byte reaches `send_keys`" from an
-/// argument into a verified invariant, without ever panicking on untrusted input.
+/// Returns `Err` rather than a sanitized string if the assembled bytes still contain anything
+/// [`has_forbidden_control_bytes`] rejects. That cannot happen, which is why it is worth checking:
+/// it makes "no control byte reaches `send_keys`" a verified invariant rather than an argument.
 pub fn apply_text(consult: &Consult, verdict: &Verdict) -> Result<String, Refusal> {
     let question = quote_for_pane(&consult.question);
     let body = match verdict {

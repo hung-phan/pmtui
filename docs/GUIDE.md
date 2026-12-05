@@ -7,6 +7,7 @@ behavior — every guarantee, every width rule, every refusal — read
 rather than repeating it.
 
 - [How it works](#how-it-works)
+- [Sessions on another machine](#sessions-on-another-machine)
 - [What flows silently vs. what reaches you](#what-flows-silently-vs-what-reaches-you)
 - [The goal (`g`)](#the-goal--what-the-session-works-toward-g)
 - [The directive (`i`)](#the-directive--a-standing-never-do-x-for-autopilot-i)
@@ -333,6 +334,60 @@ The row drives `install.sh` from `$XDG_DATA_HOME/agent-manager/install.sh` — t
 keeps of itself — so the dashboard and `install.sh --check` always agree on what the newest release
 is. The launcher wrappers that same installer writes already check once a day on their own; set
 `AGENT_MANAGER_NO_UPDATE=1` if you would rather only ever update from this row.
+
+### Sessions on another machine
+
+If you run pmtui on more than one box — a laptop and a devbox, say — one dashboard can show both
+fleets. Add the far machine from **Settings → Remote hosts**: Enter opens a one-line field, you
+type the ssh target, Enter saves it, and its sessions appear within a few seconds. No restart.
+
+The target is passed to `ssh` as-is, so the port, the user and `ControlPersist` belong in your
+`~/.ssh/config`. Without `ControlPersist` every poll pays a fresh handshake; with it, the fleet
+costs about nothing.
+
+```
+  Setting        Value                      What it does
+  Host updates   2 hosts                    the pmtui every remote host runs
+  Remote hosts   2 hosts                    sessions from other machines
+```
+
+Remote rows join the one SESSIONS list, tagged with their host. `j`/`k`, the groups, the selection
+band and the mouse all work on them unchanged, and the preview shows that agent's own pane — the
+first frame says `loading from the host…`, because the read happens off the render path.
+
+What works on a remote row:
+
+| Key | What happens |
+|---|---|
+| `Enter` | `ssh -t` into that host's tmux session. Detach with the usual keys; you land back here. |
+| `p` / `Enter` | pause and resume, performed by the owning host |
+| `R` | rename — you type it here, the far host writes it |
+| `m` | the autonomy dial, in that session's own `config.json` over there |
+| `c` | the check-in interval, parsed here and written there |
+| `s` | a message, typed into the far pane through the same gate as a local one |
+| `d` | close the session for good, over there |
+
+`r` (restart) and `v` (the decision log) refuse and name the host: restart needs a driver and a
+terminal on that machine, and the decision log is local — an empty list would look authoritative.
+For those, attach with `Enter` or run pmtui on that host.
+
+Nothing here writes the far machine's files directly. One dashboard owns one session list, so your
+keypress becomes a `pmtui session` call over ssh and *that* pmtui does the write under its own
+lease. A host running a pmtui too old for that command is told apart from one that cannot be
+reached, and says so — `Settings → Host updates` runs the installer on every host in turn, in your
+terminal, so you can see which one did what. A host that fails is named; the ones that updated
+still did.
+
+An unreachable host keeps showing the rows it last gave, and the top bar names it — `· devbox
+connecting` before the first answer, `· devbox stale` when answers stopped coming, or the last line
+ssh printed (`· devbox Connection timed out`). Dropping the rows would read as sessions that ended,
+which is worse than a stale row you have been warned about.
+
+The host list lives in `pmtui.json` beside your registry:
+
+```json
+{ "hosts": [{ "ssh": "dev-dsk-me.example.com", "label": "devbox" }] }
+```
 
 ### When something looks wrong
 

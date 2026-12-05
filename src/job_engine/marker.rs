@@ -1,9 +1,7 @@
-//! The marker DISPOSER: read the `needs-you.json` [`WakeReport`] the agent wrote and
-//! turn it into ledger transitions. This is the one place where the agent's own
-//! written self-assessment — working / monitoring / blocked, its stops, its proposed
-//! cadence — outranks anything the harness infers from pixels, so what a report is
-//! ALLOWED to do is decided here and nowhere else. The harness only ever STATS and
-//! READS the marker; the agent stays its sole writer.
+//! The marker DISPOSER: read the `needs-you.json` [`WakeReport`] the agent wrote and turn it
+//! into ledger transitions. The one place where the agent's own written self-assessment
+//! outranks anything inferred from pixels. The harness only STATS and READS it; the agent
+//! stays its sole writer.
 
 use std::fs::File;
 use std::io::Read;
@@ -140,16 +138,10 @@ impl JobScheduler {
         }
     }
 
-    /// Read `needs-you.json` and dispose the agent's [`WakeReport`] into ledger
-    /// transitions (design §2). Returns `Some(tick)` when a bump produced a
-    /// terminal-for-this-tick decision (park/escalate) that WINS the tick, or `None`
-    /// when the caller should fall through to the normal classify+nudge heartbeat
-    /// (no marker, an unchanged revision, duplicate content, or a `Working`/auto-flow
-    /// disposition that keeps nudging).
-    ///
-    /// The harness only STATS + READS the marker — the agent is its SOLE writer, so the
-    /// single-writer-ledger invariant is preserved (the disposer's own writes go to the
-    /// ledger via `job::save`, never to the marker).
+    /// Read `needs-you.json` and dispose the agent's [`WakeReport`]. `Some(tick)` when a bump
+    /// produced a terminal-for-this-tick decision that WINS the tick; `None` when the caller
+    /// should fall through to the classify+nudge heartbeat (no marker, unchanged revision,
+    /// duplicate content, or a `Working`/auto-flow disposition that keeps nudging).
     pub(super) fn observe_marker(
         &mut self,
         driver: &dyn Driver,
@@ -170,25 +162,20 @@ impl JobScheduler {
         file.read_to_end(&mut bytes)?;
 
         match serde_json::from_slice::<WakeReport>(&bytes) {
-            // Mode B (malformed) — with the OQ3 write/read-race hardening.
+            // Mode B (malformed), with the write/read-race guard.
             Err(_) => {
                 if marker_is_mid_write(revision.modified) {
-                    // VERY FRESH mtime: plausibly a mid-write read (defensive — the agent
-                    // is told to write atomically). Treat as "not ready": recheck soon
-                    // WITHOUT counting a stall, and do NOT record the revision as seen, so
-                    // the same file is re-read next tick and only counts once it stays
-                    // unparseable past the grace window.
+                    // Plausibly a mid-write read: recheck soon WITHOUT counting a stall, and do
+                    // NOT record the revision, so it only counts once it stays unparseable.
                     let until = now + BUSY_RECHECK_S;
                     self.persist_run(ledger, now, JobRun::Monitoring { until }, None)?;
                     Ok(Some(JobTick::Monitoring { until }))
                 } else {
-                    // Stays unparseable past the grace window. Before downgrading to a lenient
-                    // `working` continuation, try a RECOVERY parse that IGNORES unknown fields:
-                    // the strict `parse_report` is `deny_unknown_fields`, so ONE typo'd/extra
-                    // field rejects the whole report — and a `blocked` escalation must not be
-                    // silently swallowed into a low-priority working bump because of it. A
-                    // genuinely malformed marker (bad JSON / invalid `state`) still fails the
-                    // recovery and downgrades, so drift still surfaces.
+                    // Before downgrading to a lenient `working` bump, try a RECOVERY parse that
+                    // ignores unknown fields: `parse_report` is `deny_unknown_fields`, so ONE
+                    // stray key rejects the whole report — and a `blocked` escalation must not be
+                    // swallowed into a low-priority bump because of it. Genuinely malformed JSON
+                    // or an invalid `state` still fails and downgrades, so drift still surfaces.
                     if let Ok(report) = parse_report_lenient_bytes(&bytes) {
                         let fingerprint = crate::job::report_fingerprint(&report)?;
                         let identity = revision.with_fingerprint(fingerprint);
@@ -329,18 +316,11 @@ impl JobScheduler {
         // FO-2 (Milestone D): any accepted marker bump means the agent reported — a
         // marker-less finish is over, so the recheck counter resets on every valid bump.
         next.marker_less_rechecks = 0;
-        // OQ6: capture the agent-reported conversation id when the ledger has none — EXCEPT on
-        // codex, where the engine itself is now the authority.
-        //
-        // OQ6 existed *for* codex: it had no harness-pinned id, so the agent was asked to report
-        // its own rollout id. The turn hook now reports that id as a FACT, which makes the agent's
-        // self-declaration both redundant and dangerous — a worker could name any conversation,
-        // including another session's, and because `resolve_conversation_id` consults the ledger
-        // first it would outrank the engine's own answer. The claim also used to arrive FIRST: the
-        // hook was read only at relaunch, so a report landing mid-session won permanently.
-        //
-        // Claude keeps the path: there the ledger is filled by mint or seed before any report, so
-        // an agent echoing its id corroborates a value pmtui chose rather than making a new claim.
+        // Capture the agent-reported conversation id when the ledger has none — EXCEPT on
+        // codex, where the engine itself is the authority: a worker could name any
+        // conversation, including another session's, and `resolve_conversation_id` consults the
+        // ledger first, so the claim would outrank the hook's own answer. Claude keeps the path
+        // because its ledger is filled by mint or seed before any report.
         if self.engine != Engine::Codex
             && next.conversation_id.is_none()
             && let Some(cid) = report.conversation_id.as_ref()
@@ -443,14 +423,12 @@ impl JobScheduler {
                 // at a rhythm the agent has already told us is wrong. `next_check_s` still
                 // wins when present — a one-off nap is more specific than a base rhythm.
                 let cadence = next.cadence_s.unwrap_or(DEFAULT_CADENCE_S);
-                // CLAMP the agent's self-proposed nap to the SAME bounds `cadence_s` is held to
-                // (`adopt_cadence`): `next_check_s` is worker-supplied and was unbounded, so a
-                // report of `next_check_s: 999999999` parked the session ~31 years out (a silent
-                // self-eviction from the fleet), and a `next_check_s: 0`/`1` parked it sub-second —
-                // it expires immediately, re-nudges, and re-reports the same nap: the sub-minute
-                // nudge storm `CADENCE_MIN_S` exists to forbid. Both ends matter, so this is a
-                // `clamp`, not a bare ceiling. `saturating_add` keeps the `Epoch` (i64) arithmetic
-                // from overflowing on a pathological value even after the clamp.
+                // CLAMP the agent's self-proposed nap to the same bounds `cadence_s` is held to.
+                // `next_check_s` is worker-supplied and was unbounded, and BOTH ends matter: a
+                // huge value self-evicts the session from the fleet (measured: `999999999`
+                // parked one ~31 years out), a `0`/`1` expires at once and re-reports the same
+                // nap — the sub-minute storm `CADENCE_MIN_S` forbids. `saturating_add` keeps the
+                // `Epoch` arithmetic safe on a pathological value even after the clamp.
                 let nap = report
                     .next_check_s
                     .unwrap_or(cadence)
@@ -617,37 +595,16 @@ impl JobScheduler {
                         draft: draft.clone(),
                     })
                     .collect();
-                // A REPORT WRITTEN BEFORE AN ANSWER REACHED THE AGENT CANNOT KNOW ABOUT IT, so its
-                // decisions are not news — they are the same ones the human already settled.
-                //
-                // Only a NUDGE tells the agent anything, so "the newest of {answered, nudged} on the
-                // feed is an answer" is exactly "a human answer is owed and undelivered". Every
-                // marker written in that window is uninformed by construction. Escalating one asks
-                // the human a question they have already settled: measured on a live session, two
-                // decisions were answered at 15:51:29 and 15:51:35 while the pane was busy (so no
-                // nudge could be typed), the agent's next marker landed at 15:51:36 re-stating both,
-                // and the dashboard asked for both again — twice more before the first nudge went
-                // out at 15:53:01.
-                //
-                // `pending_context` alone is the WRONG test, and four tests say so: it is the one
-                // carrier for everything owed to the agent, including a decider's auto-approval,
-                // and a blocked report arriving behind one of those is legitimately new. Only a
-                // HUMAN answer can be asked for twice, so only that one defers.
-                //
-                // Deferred, not dropped: the report's turn is recorded, `Ok(None)` lets `drive`
-                // carry on to the pane check and the nudge that delivers the answer, and the agent
-                // raises whatever is still open in its next report from an informed position. That
-                // is also why this cannot deadlock on the delivery it waits for — the `Working` arm
-                // returns `Ok(None)` for the same reason.
-                //
-                // NOT matched on the question text, which was the obvious fix and does not work:
-                // the agent REWORDS a re-raised decision (same session, same decision, "Its CUDA
-                // image (ray-cuda) has never run on a GPU" became "its dependency freeze changes
-                // only uv … Its CUDA image (ray-cuda) has never run on a GPU"), so any hash or
-                // equality check on it misses exactly the case this exists for.
+                // A REPORT WRITTEN BEFORE AN ANSWER REACHED THE AGENT CANNOT KNOW ABOUT IT, so
+                // its decisions are not news. Only a NUDGE tells the agent anything, so "the
+                // newest of {answered, nudged} on the feed is an answer" is exactly "a human
+                // answer is owed and undelivered". Deferred, not dropped: `Ok(None)` lets
+                // `drive` carry on to the nudge that delivers it. Testing `pending_context`, or
+                // the question TEXT, was tried and does not work — see docs/decisions.md, "A
+                // report written before an answer was delivered is deferred".
                 // shortcut: read off the bounded feed, so an answer pushed out by more than
-                // AUTOPILOT_EVENTS_MAX later events stops deferring; upgrade to a ledger flag if a
-                // window ever runs long enough for that (it is seconds to minutes today).
+                // AUTOPILOT_EVENTS_MAX later events stops deferring; upgrade to a ledger flag if
+                // a window ever runs long enough for that (it is seconds to minutes today).
                 let answer_owed = next
                     .events
                     .iter()
@@ -659,31 +616,17 @@ impl JobScheduler {
                         )
                     })
                     .is_some_and(|event| matches!(event.kind, AutopilotEventKind::Answered(_)));
-                // AND THE OTHER HALF, which `answer_owed` could not see — measured on a live
-                // session, after the first half shipped:
-                //
-                //   02:04:31 answered   the human's answer is recorded
-                //   02:04:31 nudged     the pane was idle, so it was delivered at once
-                //   02:04:32 escalated  a report disposed here, re-asking the same decision
-                //   02:04:36 answered   the human answers the same question a SECOND time
-                //
-                // That report's own `seq` was 1792718800 — the agent wrote it at 01:26:40, 38
-                // MINUTES before the answer existed. `on_blocked` never observes a marker, so
-                // while the row was parked on the first stop the agent kept working and its new
-                // report sat unread; the answer unparked the row and the next tick disposed a
-                // 38-minute-old backlog as news. A `Nudged` event had landed by then, so
-                // `answer_owed` read "the agent has been told" — but no agent reads a nudge and
-                // writes a report one second later.
-                //
-                // Event ORDER is the wrong oracle. The honest question is whether the report was
-                // written before the last thing we said, and pmd owns both facts: the marker's own
-                // mtime, and when it last nudged.
-                //
-                // Costs at most one cycle of delay on a genuine escalation whose marker happens to
-                // predate a nudge, which is the same trade the clause above already makes, and the
-                // agent re-reports from an informed position either way.
-                // Read back off the ledger rather than the argument: `dispose_report` has already
-                // moved this same revision into `next.last_marker_revision`.
+                // AND THE OTHER HALF, which `answer_owed` cannot see: `on_blocked` never
+                // observes a marker, so while the row is parked the agent keeps working and its
+                // new report sits unread — the answer unparks the row and the next tick disposes
+                // a long-stale backlog as news, with a `Nudged` event already on the feed.
+                // Measured: a report written 38 minutes before the answer existed re-asked a
+                // question the human then answered a SECOND time. Event ORDER is the wrong
+                // oracle; the honest question is whether the report was written before the last
+                // thing we said, and pmd owns both facts. Costs at most one cycle of delay on a
+                // genuine escalation whose marker predates a nudge. Read back off the ledger
+                // rather than the argument: `dispose_report` has already moved this revision
+                // into `next.last_marker_revision`.
                 let predates_what_we_told_it = next
                     .last_marker_revision
                     .as_ref()
@@ -691,20 +634,15 @@ impl JobScheduler {
                     .is_some_and(|(revision, nudged_at)| {
                         revision.modified_ns / 1_000_000_000 < nudged_at.max(0) as u64
                     });
-                // A DIFFERENT QUESTION IS NEWS WHENEVER IT WAS WRITTEN. User: *"i think it is fine
-                // if the question is different. but it is odd, if the question is the same"* — so a
-                // stale report is not deferred wholesale; only the decisions the human has ALREADY
-                // ANSWERED are dropped from it, and anything they have not seen still reaches them
-                // on this tick. Measured: the two escalations were byte-identical (331 characters,
-                // same three options), so equality is the right test for THIS half.
-                //
-                // Text equality is sound here and was not in the clause above, because the cases
-                // differ. A live agent re-raising an undelivered question REWORDS it (measured),
-                // which is why `answer_owed` ignores the text. A report that predates the nudge was
-                // written ONCE and never revised, so what it says is what it said.
-                //
-                // `decisions` is the record of what we asked and `answers.json` of what came back,
-                // so a repeat is a question we escalated whose stop has since been answered.
+                // A DIFFERENT QUESTION IS NEWS WHENEVER IT WAS WRITTEN (the user's rule: "i think
+                // it is fine if the question is different. but it is odd, if the question is the
+                // same"), so a stale report is not deferred wholesale — only the decisions the
+                // human has ALREADY ANSWERED are dropped from it. Text equality is sound HERE and
+                // is not in the clause above, because the cases differ: a live agent REWORDS a
+                // question it re-raises, while a report that predates the nudge was written once
+                // and never revised — measured, the two repeats were byte-identical.
+                // `decisions` records what we asked and `answers.json` what came back, so a
+                // repeat is a question we escalated whose stop has since been answered.
                 // shortcut: `decisions` is bounded, so a question pushed out of it stops being
                 // recognised as a repeat; upgrade to a dedicated answered-question ledger if a park
                 // ever outlives that window.
@@ -736,30 +674,17 @@ impl JobScheduler {
                 }
                 if !escalating.is_empty() {
                     next.finish_turn_from_report(now, &report, TurnDisposition::Escalated);
-                    // NEEDING A HUMAN PAUSES THE HEARTBEAT; IT DOES NOT TOUCH THE DIAL. User:
-                    // *"When its mention need me, may be it should not switch to Standard and still
-                    // keep autopilot. But it will pause the heartbeat. Press a will answer and
-                    // re-arm the heartbeat again on next tick."*
+                    // NEEDING A HUMAN PAUSES THE HEARTBEAT; IT DOES NOT TOUCH THE DIAL (the
+                    // user's framing: autopilot stays on, the heartbeat pauses, `a` answers and
+                    // re-arms it next tick). The park IS the pause and needs no code here:
+                    // `on_blocked` re-emits `Escalated` without nudging while a stop is
+                    // unanswered, then resumes on the answer.
                     //
-                    // That is what `JobRun::Blocked` already does for every other stop kind, and it
-                    // needs no code here: `on_blocked` re-emits `Escalated` without nudging while a
-                    // stop is unanswered, then resumes on the answer. The park IS the pause.
-                    //
-                    // m36 ALSO wrote `autonomy = Standard` here, for a `confirm_done`, reasoning
-                    // that the dial was already the stop condition. It was the wrong lever, and the
-                    // user found the dead end it made: `a` writes `answers.json`, which only pmd
-                    // reads, and `pmd_drives_row` is false for a Standard row — so the harness
-                    // raised a question and disabled the key that answers it in the same tick, then
-                    // told the human to press Enter, which reaches the agent but never clears the
-                    // stop. The dial and the park are two independent facts and conflating them is
-                    // what made the row and the `a` key contradict each other.
-                    //
-                    // So the tier is left alone. `m`/`p`/`d` remain the human's levers, and a
-                    // confirmed-done session that should stop being nudged is stopped by one of
-                    // them rather than by the harness guessing.
-                    //
-                    // Any escalating stop parks the session for the human (mirrors
-                    // `park_stuck_kind`'s persistence, but with the real drafted stops).
+                    // Writing `autonomy = Standard` here was tried and is a dead end: `a` writes
+                    // `answers.json`, which only pmd reads, and `pmd_drives_row` is false for a
+                    // Standard row — so the harness raised a question and disabled the key that
+                    // answers it in the same tick. The dial and the park are two independent
+                    // facts. `m`/`p`/`d` remain the human's levers.
                     let ids: Vec<String> = escalating.iter().map(|s| s.id.clone()).collect();
                     let asked = escalating.first().and_then(|s| s.question.clone());
                     next.open_stops = escalating;

@@ -118,7 +118,7 @@ session list.
 
 ## Ways to use it
 
-Four shapes, in the order people grow into them. They are the same product with different dials —
+Five shapes, in the order people grow into them. They are the same product with different dials —
 nothing to install or configure to move between them.
 
 **1. One agent, and you watching.** The default after `n`: a Standard session. No daemon, no
@@ -139,6 +139,12 @@ while you were elsewhere.
 hands those parts to child jobs itself — that is the `pmtui-spawn` skill, and for a queue that
 outlives one wake, `agent-manager-coordinator` ([both below](#what-the-agent-can-do-for-itself-the-skills)).
 You do not dispatch anything; children work in their own worktrees and you integrate with `a`.
+
+**5. More than one machine.** Add a devbox under `Settings → Remote hosts` and its sessions join the
+same rail, tagged with their host. `enter` is an `ssh -t` into that pane; pause, rename, the dial,
+the cadence, a message and close all work, performed by the pmtui over there under its own lease.
+Nothing reaches across to write another machine's files. See
+[docs/GUIDE.md](docs/GUIDE.md#sessions-on-another-machine).
 
 ### Getting more out of it
 

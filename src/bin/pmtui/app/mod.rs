@@ -14,6 +14,7 @@ pub(crate) mod needy_notify;
 mod pmd;
 mod prompts;
 mod refresh;
+pub(crate) mod remote_ops;
 mod rename;
 pub(crate) mod scroll;
 mod sending;
@@ -127,6 +128,18 @@ pub(crate) struct App {
     pub(crate) settings_path: PathBuf,
     /// The preferences in force, as last loaded or saved.
     pub(crate) settings: crate::settings::Settings,
+    /// One queued ssh attach to a remote session, drained by the run loop with the real
+    /// terminal — the remote twin of `pending_attach_loop`.
+    pub(crate) pending_remote_attach: Option<remote_ops::RemoteAttach>,
+    /// A queued installer run per configured host, drained by the run loop with the real
+    /// terminal — the fleet twin of `pending_install`.
+    pub(crate) pending_remote_update: Option<remote_ops::RemoteUpdate>,
+    /// Other dashboards' sessions, polled over ssh off the render thread.
+    ///
+    /// Fixed for the process, like [`Self::themes`]: the poll threads are started once from
+    /// `settings.hosts`, so adding a host needs a restart. A dashboard with no hosts configured
+    /// starts no threads and opens no connections.
+    pub(crate) remote: agent_manager::remote::RemoteFleet,
     /// Every theme the Settings view can offer, built ONCE at startup.
     ///
     /// Fixed for the process so `UiMode::Settings`'s cursor keeps meaning the same row between the
@@ -225,17 +238,10 @@ pub(crate) struct App {
     /// [`armed_wait_decision`]; reset by any non-`Down` sample and by
     /// [`App::restart_daemon_watch`].
     pub(crate) daemon_down_streak: std::cell::Cell<u32>,
-    /// The `pmd` processes THIS pmtui spawned, kept for ONE reason: so they can be reaped.
-    ///
-    /// `Command::spawn` makes pmd our child, and a child that exits with nobody to `wait()`
-    /// on it stays a zombie for the parent's whole life. That was invisible while pmtui only
-    /// ever STARTED daemons; `r` (restart) stops one every press, so a real restart left a
-    /// `[pmd] <defunct>` behind — found by `ps`, not by any test, since from inside the
-    /// process a zombie is indistinguishable from a reaped child.
-    ///
-    /// A pmd we did NOT spawn is not our child at all (init reaps it when it dies), which is
-    /// why only our own handles are tracked. [`App::reap_spawned_pmd`] uses `try_wait`, so a
-    /// daemon that is still running — the normal case, since pmd outlives pmtui — is kept.
+    /// The `pmd` processes THIS pmtui spawned, kept so they can be REAPED: `Command::spawn` makes
+    /// pmd our child, and an unwaited child stays a zombie for our whole life (`r` stops one every
+    /// press, so a restart left a `[pmd] <defunct>` behind). A pmd we did not spawn is not our
+    /// child (init reaps it), so only our own handles are tracked.
     pub(crate) spawned_pmd: std::cell::RefCell<Vec<std::process::Child>>,
     /// The tmux driver pmtui reaches a persistent agent's LIVE PANE through — for the
     /// preview's capture, and (since `s`) for one human-triggered `send_keys`.
@@ -265,15 +271,9 @@ pub(crate) struct App {
     /// the same reason as `panes`: it is decided while drawing, from `&App`. `None` = "not
     /// fit yet / forget the last fit", which forces the next render to re-apply it.
     pub(crate) agent_pane_fit: std::cell::RefCell<Option<(String, u16, u16)>>,
-    /// The working-vs-idle CONFIRMATION GATE for managed agent-loop rows, keyed by session id →
-    /// `(last idle fingerprint, consecutive stable-Idle observation count)`. `refresh` classifies
-    /// each live pane read-only, mirroring the daemon's drive-loop gate: a pane must classify Idle
-    /// with a byte-STABLE [`tmux::idle_fingerprint`] across two ticks before the row flips to idle
-    /// (`○`). A streaming answer grows the transcript ⇒ the fingerprint changes ⇒ the count resets
-    /// ⇒ the row stays running (`●`). For Autopilot, a live Busy frame also overrides a completed
-    /// old turn-signal baseline when the persistent terminal starts newer work without a pmd nudge.
-    /// Rebuilt fresh each refresh (a row not seen this tick is simply not re-inserted), so it cannot
-    /// leak entries for closed sessions.
+    /// The working-vs-idle CONFIRMATION GATE for managed rows: session id → `(last idle
+    /// fingerprint, consecutive stable-Idle count)`. The rule itself is `refresh`'s — see
+    /// `idle_gate_step` there. Rebuilt fresh each refresh, so it cannot leak closed sessions.
     pub(crate) idle_gate: std::collections::HashMap<String, (u64, u32)>,
     /// Which sessions were ALREADY needing the human at the last refresh, so a notification
     /// fires once per transition rather than once per frame. `None` until the first refresh
@@ -394,22 +394,10 @@ impl App {
         // gets a scratch log and scratch preferences.
         let status_log = status_log::log_path(&registry_path);
         let settings_path = crate::settings::settings_path(&registry_path);
-        // A preferences file that will not parse must not cost the human their dashboard: the
-        // default stands. But the failure is REPORTED HERE rather than left to `main`'s theme
-        // report, which cannot see it — an unparseable file yields no theme id to refuse, so the
-        // default theme applies cleanly and the error reached nobody. Measured: a truncated
-        // `pmtui.json` silently lost every setting it held, with nothing on screen and nothing in
-        // Settings, which is exactly what `settings::load`'s doc says must not happen.
-        //
-        // DEFAULTING IS SAFE ONLY WHILE THIS FILE IS COSMETIC. Every field here changes how the
-        // dashboard LOOKS, and refusing to start would mean a human cannot see which agent is
-        // blocked because a colour preference has a stray comma — with no dashboard left to tell
-        // them which file to fix. The same reasoning as `Registry::load` reading a missing registry
-        // as an empty one. A setting that changes what pmtui DOES rather than how it looks (an
-        // autopilot default, a cadence, a model, anything destructive) inverts this: a default
-        // would then be a wrong ACTION, not a wrong colour, and such a field must make this a hard
-        // failure instead. Nothing overwrites the broken file meanwhile — `settings::save` has one
-        // caller, `commit_setting`, which runs only on an explicit human pick.
+        // An unparseable `pmtui.json` must not cost the human their dashboard, so the default
+        // stands and the error is reported here (`main`'s theme report cannot see it: a broken
+        // file yields no theme id to refuse). SAFE ONLY WHILE EVERY FIELD IS COSMETIC — a setting
+        // that changes what pmtui DOES must make this a hard failure instead.
         let (settings, settings_error) = match crate::settings::load(&settings_path) {
             Ok(settings) => (settings, String::new()),
             // "could not" is load-bearing, not prose: `status_is_failure` keys on it, and a status
@@ -447,6 +435,9 @@ impl App {
             status_log,
             last_logged: None,
             settings_path,
+            pending_remote_attach: None,
+            pending_remote_update: None,
+            remote: agent_manager::remote::RemoteFleet::spawn(settings.hosts.clone()),
             settings,
             themes: agent_manager::theme::available(),
             detail_scroll: 0,
@@ -512,22 +503,10 @@ impl App {
         }
     }
 
-    /// Fit the selected agent-loop row's DETACHED pane(s) so the transcript fills its panel WIDTH on
-    /// a wide terminal instead of sitting at tmux's 80-col create default. Called from `render_preview`
-    /// with `cols = inner_w` and rows that include stable scroll lookahead. The pane must be taller
-    /// than the window because alternate-screen TUIs have no tmux history; chunked row growth keeps
-    /// deep scrolling possible without resizing for every wheel notch.
-    ///
-    /// Deduped against [`App::agent_pane_fit`]: the `resize_window` fork happens ONLY when the
-    /// `(row, cols, rows)` changed since the last frame, so a still dashboard costs nothing and
-    /// a drag costs one fork per distinct size. Both the loop and chat panes are sized (the
-    /// preview shows whichever is live), which is why a single dedupe key covers the row.
-    ///
-    /// Deliberately does NOT `clear_history`: the preview scrolls through the pane's tmux scrollback,
-    /// which `clear-history` would wipe (see the body). Skipped for a preview too small to reflow an
-    /// engine into — better to leave the create size than to squeeze claude into a sliver.
-    /// `resize_window` sets `window-size manual`; the attach paths restore `latest` before `Enter`,
-    /// and the run loop calls [`App::forget_agent_pane_fit`] after an attach so this re-fits on return.
+    /// Size the selected row's detached pane(s) to the preview's TEXT width, deduped against
+    /// [`App::agent_pane_fit`] so a still dashboard forks nothing. Skipped for a preview too small
+    /// to reflow an engine into. See docs/decisions.md, "The preview fits the agent's own terminal
+    /// to the preview's TEXT width".
     pub(crate) fn fit_agent_pane(
         &self,
         id: &str,
@@ -616,6 +595,27 @@ impl App {
                     options,
                 }
             }
+            // THE COUNT IS THE VALUE, because "how many machines will this touch?" is the one
+            // thing a human needs before pressing a key that runs an installer on other people's
+            // boxes. No list: like `Updates`, it acts.
+            SettingKind::Hosts => SettingRow {
+                value: match self.remote.hosts().len() {
+                    0 => "none".to_string(),
+                    1 => format!("1 · {}", self.remote.hosts()[0].display()),
+                    n => format!("{n} hosts"),
+                },
+                current: None,
+                options: Vec::new(),
+            },
+            SettingKind::RemoteUpdates => SettingRow {
+                value: match self.remote.hosts().len() {
+                    0 => "no hosts configured".to_string(),
+                    1 => "1 host".to_string(),
+                    n => format!("{n} hosts"),
+                },
+                current: None,
+                options: Vec::new(),
+            },
             SettingKind::Updates => SettingRow {
                 value: self.update_status.value(self.update_installed.as_deref()),
                 // NO LIST AT ALL. There is nothing in force to open on and nothing to choose
@@ -680,6 +680,8 @@ impl App {
             // A picking row cannot reach here — `settings_open` routed on the gesture — but saying
             // so as a no-op beats an `unreachable!` that a future variant could reach for real.
             crate::settings::SettingKind::Theme => {}
+            crate::settings::SettingKind::RemoteUpdates => self.request_remote_updates(),
+            crate::settings::SettingKind::Hosts => self.begin_add_host(),
             crate::settings::SettingKind::Updates => match crate::update::next(&self.update_status)
             {
                 crate::update::Next::Check => self.request_check(),
@@ -759,7 +761,7 @@ impl App {
             // AN ACTING ROW HAS NOTHING TO COMMIT. It carries no options, so no dropdown can open
             // over it and no option can reach here — and the save below must not run, because
             // writing an action into `pmtui.json` would make it a preference applied at every start.
-            SettingKind::Updates => return,
+            SettingKind::Updates | SettingKind::RemoteUpdates | SettingKind::Hosts => return,
         }
         let name = kind.name().to_lowercase();
         match crate::settings::save(&self.settings_path, &self.settings) {

@@ -116,12 +116,8 @@ pub fn dialog_option_is_concrete(option: &str) -> bool {
 
 /// How many trailing non-empty lines [`classify_dialog`] scans for a dialog block.
 ///
-/// The block itself is small — question + options + footer — but it is the LAST
-/// thing drawn (a dialog replaces the input box and its statusline footer), so a
-/// short window suffices. Sized at 24 to leave headroom for a long option list
-/// and a wrapped footer while staying well inside the 40-line `capture_tail`
-/// the caller takes, and deliberately larger than nothing-but-the-block so the
-/// question is never cut off from its options.
+/// 24: a dialog is the LAST thing drawn (it replaces the input box and its footer), so this only
+/// needs headroom for a long option list and a wrapped footer inside the caller's 40-line capture.
 const DIALOG_TAIL_LINES: usize = 24;
 
 /// A dialog must offer at least this many numbered options before it is reported.
@@ -129,72 +125,35 @@ const DIALOG_TAIL_LINES: usize = 24;
 /// a real permission dialog always offers at least yes/no.
 const DIALOG_MIN_OPTIONS: usize = 2;
 
-/// How many lines of interleaved CONTEXT may sit between a dialog's question and the
-/// first of its numbered options.
+/// How many lines of interleaved CONTEXT may sit between a dialog's question and the first of its
+/// numbered options.
 ///
-/// claude puts them adjacent, and requiring adjacency is most of what keeps ordinary
-/// prose out. codex does not — its approval dialog prints the command it wants to run
-/// in between (measured, verbatim shape):
-/// ```text
-///   Would you like to run the following command?     <- question, ends in `?`
-///   Environment: local                               <- 2 lines of context…
-///   $ awk "{n++} END {print n}" notes.txt
-/// › 1. Yes, proceed (y)                              <- …then the options
-/// ```
-/// so a strict-adjacency scan found zero options, bailed, and the pane sat `Busy`
-/// until the 30-minute stall backstop fired a misleading `Stuck` at the human.
-///
-/// 2 is what the capture needs; 4 leaves headroom for a long command line that wraps
-/// without letting a question reach an unrelated numbered list further down the pane.
-/// The `Esc to cancel` footer requirement below the options is still the guard doing
-/// the heavy lifting — it is dialog-only chrome, so prose cannot fake the whole shape.
+/// claude puts them adjacent; codex prints the command it wants to run in between (`Environment:
+/// local`, `$ awk …`), so a strict-adjacency scan found zero options and the pane sat `Busy` until
+/// the 30-minute stall backstop fired a misleading `Stuck`. 2 is what the capture needs; 4 leaves
+/// headroom for a wrapped command without letting a question reach an unrelated numbered list
+/// further down the pane. The `Esc to cancel` footer below the options is still the main guard.
 pub(super) const DIALOG_MAX_QUESTION_GAP: usize = 4;
 
-/// Recognise a BLOCKING interactive dialog on a `capture_tail` snapshot and extract
-/// what the human has to decide. `None` for every other pane. Pure + panic-free,
-/// same shape and placement as [`classify_pane`](super::classify_pane), and deliberately independent of
-/// it: a dialog pane classifies `Busy` (there is no bare prompt on screen), so
-/// without this the harness re-parks the busy recheck until the 30-minute stall
-/// backstop fires a MISLEADING "wedged / no progress" `Stuck`.
+/// Recognise a BLOCKING interactive dialog on a `capture_tail` snapshot and extract what the human
+/// must decide. `None` for every other pane. Pure, panic-free, and deliberately independent of
+/// [`classify_pane`](super::classify_pane): a dialog pane classifies `Busy` (no bare prompt), so
+/// without this the harness re-parks until the stall backstop fires a misleading `Stuck`.
 ///
-/// The rules come from the ONE real capture we have — a live
-/// `claude --permission-mode default` session that stopped on a `Write` tool call:
-/// ```text
-///  Do you want to create hello.txt?                            <- question, ends in `?`
-///  ❯ 1. Yes                                                    <- selected option
-///    2. Yes, allow all edits during this session (shift+tab)
-///    3. No
-///
-///  Esc to cancel · Tab to amend                                <- footer
-/// ```
-/// so ALL THREE parts are required, in this order, inside the tail window:
+/// ALL THREE parts are required, in this order, inside the tail window:
 ///   1. a line ending in `?` that is not itself a numbered option,
-///   2. below it — after at most [`DIALOG_MAX_QUESTION_GAP`] lines of interleaved
-///      context — [`DIALOG_MIN_OPTIONS`]+ numbered option lines (`<n>. <text>`, the
-///      selected one prefixed `❯` by claude or `›` by codex), with deeper-indented
-///      continuation lines folded into the option they wrap,
+///   2. below it — after at most [`DIALOG_MAX_QUESTION_GAP`] lines of context —
+///      [`DIALOG_MIN_OPTIONS`]+ numbered options (`<n>. <text>`, the selected one led by `❯` or
+///      `›`), with deeper-indented continuation lines folded into the option they wrap,
 ///   3. below the options, a footer offering `Esc to cancel`.
 ///
-/// Keeping the options CLOSE to the question AND requiring the footer below them is
-/// what keeps prose out: a transcript paragraph ending in `?` has no numbered block
-/// under it, and `Esc to cancel` is a dialog-only hint (the busy transcript hint is
-/// `esc to interrupt`, which [`classify_pane`](super::classify_pane) reads instead). No dialog texts are
-/// guessed at — every widening above traces to a real codex capture.
+/// Dropping any of the three lets ordinary prose through, and a false dialog escalates a session
+/// that is working fine. Scanning BACKWARDS returns the LOWEST block, i.e. the live dialog rather
+/// than an older one still on screen.
 ///
-/// Scanning BACKWARDS returns the LOWEST matching block, i.e. the live dialog
-/// rather than an older one still visible further up the transcript.
-///
-/// PHRASE-ANCHORED EXCEPTIONS run afterwards, only on a window these rules have
-/// already declined: codex's **startup trust dialog**
-/// ([`classify_codex_trust_dialog`]) and Claude's workspace trust dialog
-/// ([`classify_claude_trust_dialog`]). Two clauses above reject the codex trust dialog — its `?`
-/// sits mid-line in a wrapped paragraph, and its footer is `Press enter to continue`, not
-/// `Esc to cancel` — and neither clause is widened to let it in, because "a mid-line
-/// `?` plus a bare press-enter footer" describes a large amount of ordinary prose and
-/// a false dialog escalates a session that is working fine. The exception matches that
-/// dialog's own literal wording instead. Claude's trust dialog is similar: it blocks input,
-/// but its options are plain labels, not the general numbered block.
-/// The exceptions therefore keep the general rules exactly as narrow as they were.
+/// The trust dialogs are PHRASE-ANCHORED EXCEPTIONS ([`classify_codex_trust_dialog`],
+/// [`classify_claude_trust_dialog`]) run only on a window these rules already declined, so the
+/// general rules stay exactly as narrow as they are.
 pub fn classify_dialog(capture: &str) -> Option<PaneDialog> {
     let non_empty: Vec<&str> = capture.lines().filter(|l| !l.trim().is_empty()).collect();
     let start = non_empty.len().saturating_sub(DIALOG_TAIL_LINES);
@@ -368,61 +327,31 @@ fn dialog_block_boundary(line: &str) -> bool {
             .all(|c| matches!(c, '─' | '━' | '═' | '-' | ' '))
 }
 
-/// codex's startup trust question, VERBATIM (lowercased for a case-insensitive match) —
-/// the anchor the one exception in [`classify_dialog`] turns on.
+/// codex's startup trust question, VERBATIM (lowercased for a case-insensitive match) — the anchor
+/// the one exception in [`classify_dialog`] turns on. Captured live from `codex 0.146.1.355`.
 ///
-/// Live-captured from `codex 0.146.1.355` launched on a directory it had never seen, on
-/// a private tmux socket in a scratch tempdir at 80 columns (what a detached
-/// `new-session` gets, and this question is 44 characters, so it does not wrap there):
-/// ```text
-///   Do you trust the contents of this directory? Working with untrusted contents
-///   comes with higher risk of prompt injection. Trusting the directory allows
-///   project-local config, hooks, and exec policies to load.
-///
-/// › 1. Yes, continue
-///   2. No, quit
-///
-///   Press enter to continue
-/// ```
-/// A whole sentence naming directory trust is what makes matching it MID-LINE safe: no
-/// structural rule is relaxed to accept it, so no prose can back into a dialog verdict
-/// by having a `?` in the wrong place. The cost is that this is the only string in this
-/// module matched as CONTENT rather than chrome — codex rewording it silently returns us
-/// to the bug, so [`FIXTURE_CODEX_DIALOG_TRUST`] is the tripwire that says so.
+/// A whole sentence naming directory trust is what makes matching it MID-LINE safe: no structural
+/// rule is relaxed, so no prose can back into a dialog verdict. It is the only string in this
+/// module matched as CONTENT rather than chrome, so [`FIXTURE_CODEX_DIALOG_TRUST`] is the tripwire
+/// for codex rewording it.
 pub(super) const CODEX_TRUST_QUESTION: &str = "do you trust the contents of this directory?";
 const CODEX_TRUST_FOLDER_QUESTION: &str = "trust this folder?";
 const CLAUDE_TRUST_QUESTION: &str =
     "quick safety check: is this a project you created or one you trust?";
 
-/// Recognise codex's startup trust dialog on a window whose general rules
-/// ([`classify_dialog`]) already found nothing.
+/// Recognise codex's startup trust dialog on a window whose general rules ([`classify_dialog`])
+/// already found nothing.
 ///
-/// WHY it needs its own recogniser: the dialog blocks the FIRST launch in any directory
-/// codex has not seen, before it will accept any prompt, and none of
-/// `--ask-for-approval never`, `--sandbox workspace-write` or
-/// `--dangerously-bypass-approvals-and-sandbox` skips it (all three measured). It draws
-/// no bare prompt and no busy marker, so [`classify_pane`] reads it `Busy`, the
-/// twice-Idle nudge gate never fires, and the session sits until the stall backstop
-/// reports a misleading "wedged" `Stuck` half an hour later. That is why a user's first
-/// codex session in a new directory looked like autopilot doing nothing at all.
+/// It blocks the FIRST launch in any directory codex has not seen and no approval or sandbox flag
+/// skips it (all three measured). It draws no prompt and no busy marker, so [`classify_pane`] reads
+/// it `Busy` and the session sits until the stall backstop reports a misleading "wedged" `Stuck`.
 ///
-/// Two guards, and the ANCHOR is the one doing the work:
-///   1. a line CONTAINING [`CODEX_TRUST_QUESTION`] (mid-line is the point — that `?` is
-///      mid-paragraph, which is precisely why general clause 1 cannot see it),
-///   2. [`DIALOG_MIN_OPTIONS`]+ numbered options below it within
-///      [`DIALOG_MAX_QUESTION_GAP`] lines — the same block, collected by the same
-///      [`collect_dialog_options`], as the general rule.
-///
-/// Deliberately NO footer requirement. The general rule needs `Esc to cancel` because
-/// its question test ("a line ending in `?`") matches prose on its own; this anchor is
-/// dialog-only text already, so a `Press enter to continue` check would buy nothing
-/// against prose while adding a second way to MISS the dialog when codex reflows its
-/// footer — and missing it is the whole bug.
-///
-/// Recognising is ALL this does. Nothing here answers the dialog (no code in this module
-/// sends keys), and the trust decision is escalated to the human like any other dialog:
-/// deciding whether a directory's contents may load project-local config, hooks and exec
-/// policies is the definition of a call only a person may make.
+/// Two guards, and the anchor does the work: a line CONTAINING [`CODEX_TRUST_QUESTION`] (mid-line
+/// is the point — that `?` is mid-paragraph, which is why general clause 1 cannot see it), then
+/// [`DIALOG_MIN_OPTIONS`]+ options within [`DIALOG_MAX_QUESTION_GAP`] lines via the same
+/// [`collect_dialog_options`]. Deliberately NO footer requirement: the anchor is already
+/// dialog-only text, so a footer check buys nothing against prose and adds a way to MISS the
+/// dialog when codex reflows it. Recognising is all this does; a human makes the trust decision.
 fn classify_codex_trust_dialog(window: &[&str]) -> Option<PaneDialog> {
     // Backwards, like the general scan and for the same reason: the LOWEST match is the
     // live dialog, not an older one still visible further up the transcript.

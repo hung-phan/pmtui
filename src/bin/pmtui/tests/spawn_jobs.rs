@@ -1603,7 +1603,11 @@ fn a_cancellation_receipt_that_cannot_be_written_is_logged() {
     std::fs::write(&fx.parent_requests, "not a directory").expect("occupy the path");
 
     let mut app = app_for(&fx, FakePane::default());
-    app.cancel_child_receipt(&row);
+    // THROUGH THE PRODUCTION PATH. `cancel_child_receipt` was a wrapper with one caller; the
+    // removal core writes the receipt now, and `remove_project` is how a human reaches it. Testing
+    // the route that actually runs is the point of the change.
+    let session = agent_manager::tmux::session_name("kid", &row.root);
+    app.remove_project("kid", &session);
 
     assert!(
         log_lines(&app)
@@ -1644,8 +1648,11 @@ fn a_row_without_a_launch_record_is_left_entirely_alone() {
         .find(|p| p.id == "kid")
         .expect("row");
     sweep(&mut app, &fx);
-    // Each of the three questions the harvest asks about a launch, answered without one.
-    app.cancel_child_receipt(&row);
+    // Each of the three questions the harvest asks about a launch, answered without one. The
+    // receipt write is reached directly here: `remove_project` would also DROP the row, and what
+    // this asserts is that the row survives a sweep that has no record of it.
+    let reg = Registry::load(&fx.registry).expect("load");
+    let _ = crate::session_ops::write_cancel_receipt(&reg, &row, "cancelled in a test");
 
     assert!(
         rows(&fx).contains(&"kid".to_string()),

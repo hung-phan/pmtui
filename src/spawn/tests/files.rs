@@ -358,11 +358,21 @@ fn scan_skips_bad_names_and_ignores_receipts_and_temps() {
     let body = serde_json::to_vec(&req).unwrap();
     let upper = format!("{}.request.json", ID.to_uppercase());
     let unhyphenated = format!("{}.request.json", ID.replace('-', ""));
-    for name in [
-        upper.as_str(),
-        unhyphenated.as_str(),
-        "not-a-uuid.request.json",
-    ] {
+    // THE FILESYSTEM DECIDES WHICH BAD NAMES CAN EXIST, so two of these cases are Linux-only and
+    // the expectation below is built from what was actually created rather than hard-coded. Both
+    // are still exercised on every Linux run and in CI, which is where the gate runs.
+    //
+    //   * an UPPERCASE uuid needs a case-SENSITIVE filesystem. APFS is case-insensitive by
+    //     default, so this name IS the lowercase request already published and the write merely
+    //     overwrites it — there is no second entry to skip.
+    //   * a name that is not valid UTF-8 needs a filesystem that permits one. APFS enforces UTF-8
+    //     and refuses it with `EILSEQ`, so the case cannot be constructed at all.
+    let case_sensitive_fs = cfg!(target_os = "linux");
+    let mut bad: Vec<&str> = vec![unhyphenated.as_str(), "not-a-uuid.request.json"];
+    if case_sensitive_fs {
+        bad.insert(0, upper.as_str());
+    }
+    for name in bad {
         fs::write(dir.join(name), &body).unwrap();
     }
     for ignored in [
@@ -374,21 +384,30 @@ fn scan_skips_bad_names_and_ignores_receipts_and_temps() {
     ] {
         fs::write(dir.join(ignored), b"{").unwrap();
     }
+    #[cfg(target_os = "linux")]
     fs::write(dir.join(OsStr::from_bytes(b"\xff.request.json")), &body).unwrap();
 
     let scanned = scan_requests(&dir, "service");
 
-    assert_eq!(
-        summary(&scanned),
-        [
-            format!("skipped {upper}"),
-            format!("valid {ID}"),
-            format!("skipped {unhyphenated}"),
-            "skipped not-a-uuid.request.json".to_string(),
-            "skipped \u{fffd}.request.json".to_string(),
-        ]
-    );
-    assert_eq!(scanned[1], ScanEntry::Valid(Box::new(req)));
+    let mut expected: Vec<String> = Vec::new();
+    if case_sensitive_fs {
+        expected.push(format!("skipped {upper}"));
+    }
+    expected.push(format!("valid {ID}"));
+    expected.push(format!("skipped {unhyphenated}"));
+    expected.push("skipped not-a-uuid.request.json".to_string());
+    if cfg!(target_os = "linux") {
+        expected.push("skipped \u{fffd}.request.json".to_string());
+    }
+    assert_eq!(summary(&scanned), expected);
+    // The VALID entry's position moves with the uppercase case, so it is found rather than
+    // indexed — the one real assertion here is that exactly one entry parsed.
+    let valid: Vec<_> = scanned
+        .iter()
+        .filter(|e| matches!(e, ScanEntry::Valid(_)))
+        .collect();
+    assert_eq!(valid.len(), 1);
+    assert_eq!(*valid[0], ScanEntry::Valid(Box::new(req)));
     for entry in &scanned {
         if let ScanEntry::Skipped { reason, .. } = entry {
             assert!(reason.contains("UUID"), "{reason}");

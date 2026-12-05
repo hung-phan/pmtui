@@ -4,61 +4,31 @@
 //! that shows a decision and the screen that takes it cannot disagree about it.
 
 use crate::*;
-// Named explicitly, not left to the glob above, because the comment below points at this
-// import to say where the shared text lives.
+// `stop_product_text` lives in `agent_manager::state` beside `Stop`, so the library's own
+// `escalation::Escalation::for_stops` shares the bare-`kind` fallback rather than copying it — in
+// two copies, a synthesized park once told a human `[stop-…] confirm_done` and nothing else.
 use agent_manager::state::stop_product_text;
 
-// There was a `PREVIEW_MAX_STOP_LINES = 3` here: a flat per-stop row cap. It is gone because
-// the cap that matters is the BLOCK's (half the pane, reserved out of the log's height), and
-// a flat 3 spent that budget badly — on a 26-row pane it left the block using 3 of the 11 rows
-// it was entitled to while the question sat truncated inside them. `stop_preview_lines` now
-// takes the budget it has been given and lays out into it; the caller does the dividing.
-
-// `stop_product_text` / `synthesized_stop_text` now live in `agent_manager::state`,
-// beside `Stop` — see the import at the top of this file. They were defined HERE until a
-// third surface turned up: `escalation::Escalation::for_stops` builds the desktop
-// notification and had the identical bare-`kind` fallback, so a synthesized park told a
-// human `[stop-…] confirm_done` and nothing else. A copy in the binary could not be shared
-// with the library, and two copies is precisely how the kind-only fallback survived in two
-// places at once in the first place.
-
-/// The rows one stop contributes to the pinned `Stops` block, laid out into the `budget`
-/// rows it has been given.
+/// The rows one stop contributes to the pinned `Stops` block, laid out into the `budget` rows it has
+/// been given. Never exceeds `budget`: this block's height is RESERVED out of the transcript's, so a
+/// stop that grew freely would push the log off screen. There is no per-STOP cap — a flat 3 rows left
+/// the block using 3 of the 11 rows it was entitled to on a 26-row pane.
 ///
-/// This block is the thing a human is supposed to ACT on, and it used to be the least
-/// readable region on the screen. Three faults, all of them visible in one glance at a real
-/// `confirm_done`:
-///
-/// * the row opened with a BOLD `[stop-test-0-1786869300]` — a 26-character opaque id in the
-///   most prominent position on the line, which is worth nothing to a human deciding and
-///   pushed everything that IS worth something to the right;
-/// * the question was `truncate`d to ONE row and never wrapped, so two thirds of a three-line
-///   question was simply gone;
-/// * every option was concatenated onto one more truncated row (`1) … 2) … 3) …`), so the
-///   last choice was routinely unreadable.
-///
-/// It now spends the rows it actually has, in a fixed priority ladder:
-///
+/// A fixed priority ladder:
 /// 1. the header — risk glyph, risk word, kind — with the id demoted to a dim tail;
 /// 2. every option on its own row, when they fit with a row left over for the question;
 /// 3. the question, WRAPPED into whatever remains.
 ///
-/// Options outrank extra question rows because they are the actionable half and each is
-/// short; the question outranks them at the very tightest (one spare row), because "what is
-/// being asked" beats "what the choices are" when you can only have one — and `a` shows all
-/// of it either way.
-///
-/// Never exceeds `budget`, because this block's height is RESERVED out of the transcript's:
-/// a stop that grew freely would push the log off screen.
+/// Options outrank extra question rows (each is short and they are the actionable half), but the
+/// question wins the very last spare row — and `a` shows all of it either way.
 pub(crate) fn stop_preview_lines(s: &Stop, text_w: usize, budget: usize) -> Vec<Line<'static>> {
     if budget == 0 {
         return Vec::new();
     }
     let dim = Style::default().fg(agent_manager::theme::rule());
     let risk = policy::effective_risk(s);
-    // A GLYPH PER RISK, from the same vocabulary the buckets use, so severity is a
-    // shape here too and not only a hue. Low risk was `Style::default()` — literally no
-    // styling at all, i.e. indistinguishable from the agent's own question text.
+    // A GLYPH PER RISK, from the same vocabulary the buckets use, so severity is a shape here too
+    // and not only a hue.
     let (risk_glyph, risk_style) = match risk {
         RiskClass::Hard => ("\u{2715}", attention::fill_hard()),
         RiskClass::Medium => (
@@ -70,14 +40,9 @@ pub(crate) fn stop_preview_lines(s: &Stop, text_w: usize, budget: usize) -> Vec<
     let question = stop_product_text(s);
     // Severity and subject FIRST, which is the order a human reads them in.
     //
-    // The severity is a CHIP: its padding lives INSIDE the styled span, and a two-space plain
-    // gap follows it. That matters because `Hard` is drawn with a REVERSED fill
-    // (`attention::fill_hard`), so the span's own trailing space is part of the coloured block —
-    // put the gap inside the style and the fill ends exactly where the next word begins, which
-    // renders as `hard` and `confirm_done` glued together. The user's report on seeing it:
-    // *"hard and confirm_done is rendering to close due to the background"*.
-    //
-    // Same construction as `keychip` in the keybar, for the same reason.
+    // The severity chip's padding lives INSIDE the styled span and the two-space gap OUTSIDE it:
+    // `attention::fill_hard` is a REVERSED fill, so a gap inside the style is part of the coloured
+    // block and `hard` and `confirm_done` render glued together. Same shape as `keychip`.
     let mut header = vec![
         Span::styled(format!(" {risk_glyph} {} ", risk_str(risk)), risk_style),
         Span::raw("  "),
@@ -89,10 +54,8 @@ pub(crate) fn stop_preview_lines(s: &Stop, text_w: usize, budget: usize) -> Vec<
     } else {
         Span::styled(s.kind.clone(), dim)
     });
-    // The id, DIM and last. It is still worth having on screen — it is how a human ties this
-    // row to `answers.json`, the pmd log and an escalation — but it is reference material, not
-    // the headline, and it only appears when it does not crowd out the words.
-    // ` ✕ hard ` + the two-space gap + the kind.
+    // The id, DIM and last: reference material (it ties the row to `answers.json`, the pmd log and an
+    // escalation), shown only when it does not crowd out the words. ` ✕ hard ` + gap + the kind.
     let used = 4 + risk_str(risk).len() + 2 + text_cols(&s.kind);
     if used + text_cols(&s.id) + 3 <= text_w {
         header.push(Span::styled(format!("   {}", s.id), dim));
@@ -111,9 +74,8 @@ pub(crate) fn stop_preview_lines(s: &Stop, text_w: usize, budget: usize) -> Vec<
         wrap_all(question, body_w).len()
     };
     let n = s.options.len();
-    // ONE spare row goes to the question (see the ladder above). Otherwise: all the options
-    // if they fit with a row to spare, else compacted onto a single row — a PARTIAL list is
-    // worse than a compacted one, because three options showing two reads as two options.
+    // ONE spare row goes to the question (see the ladder above). Otherwise all the options if they
+    // fit with a row to spare, else compacted onto one — a PARTIAL list reads as a shorter list.
     let opt_rows = if n == 0 || (left == 1 && q_want > 0) {
         0
     } else if n < left {
@@ -123,15 +85,9 @@ pub(crate) fn stop_preview_lines(s: &Stop, text_w: usize, budget: usize) -> Vec<
         1
     };
     let q_rows = q_want.min(left - opt_rows);
-    // A BLANK ROW between the prose and the list of choices. Without it the question's last
-    // wrapped line and the first option sit flush against each other and the eye cannot find
-    // where one ends and the other begins — the user's words on seeing the new layout were
-    // simply *"You need some spacing"*.
-    //
-    // Taken ONLY from a genuinely spare row. Buying it with a question row would trade a
-    // separator for an elided sentence, and buying it with an option row would hide a choice —
-    // both worse than no gap. So on a tight pane the rows stay flush and the spacing is the
-    // first thing to go, which is the right end of the ladder for it.
+    // A BLANK ROW between the prose and the choices, taken ONLY from a genuinely spare row: buying it
+    // with a question row would trade a separator for an elided sentence, and with an option row it
+    // would hide a choice. On a tight pane the rows stay flush and the spacing is the first to go.
     let gap = usize::from(q_rows > 0 && opt_rows > 0 && q_rows + opt_rows < left);
     for row in wrap_clamped(question, body_w, q_rows) {
         out.push(Line::raw(format!("  {row}")));

@@ -674,7 +674,10 @@ fn production_editor_wrappers_spawn_the_selected_editor() {
 
     let mut send_handoff = RecordingHandoff::default();
     assert_eq!(
-        edit_send_message(&mut send_handoff, "draft", "/bin/true")
+        // `true` RESOLVED ON PATH, not an absolute path: it is `/bin/true` on Linux and
+        // `/usr/bin/true` on darwin, and hard-coding either makes this test platform-specific for
+        // a reason unrelated to what it checks (that the handoff suspends and restores).
+        edit_send_message(&mut send_handoff, "draft", "true")
             .unwrap()
             .as_deref(),
         Some("draft")
@@ -683,7 +686,7 @@ fn production_editor_wrappers_spawn_the_selected_editor() {
 
     let mut directive_handoff = RecordingHandoff::default();
     assert_eq!(
-        edit_directive(&mut directive_handoff, "keep this", "/bin/true")
+        edit_directive(&mut directive_handoff, "keep this", "true")
             .unwrap()
             .as_deref(),
         Some("keep this")
@@ -692,7 +695,7 @@ fn production_editor_wrappers_spawn_the_selected_editor() {
 
     let mut brief_handoff = RecordingHandoff::default();
     assert_eq!(
-        edit_brief(&mut brief_handoff, "ship it", "/bin/true")
+        edit_brief(&mut brief_handoff, "ship it", "true")
             .unwrap()
             .as_deref(),
         Some("ship it")
@@ -808,7 +811,7 @@ fn terminal_request_drain_handles_every_request_type() {
     });
 
     let mut handoff = RecordingHandoff::default();
-    drain_terminal_requests(&mut app, &mut handoff, "/bin/true");
+    drain_terminal_requests(&mut app, &mut handoff, "true");
 
     assert_eq!(
         handoff.events,
@@ -828,6 +831,121 @@ fn terminal_request_drain_handles_every_request_type() {
     assert!(app.pending_brief_edit.is_none());
     assert!(app.pending_directive_edit.is_none());
     assert!(app.pending_send.is_none());
+}
+
+/// A REMOTE ATTACH IS JUST SSH on the real terminal: it suspends, runs the command, restores, and
+/// a clean exit reads as a detach rather than an end.
+#[test]
+fn a_remote_attach_runs_on_the_real_terminal_and_reports_the_detach() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, _root) = reg_with_agent_loop(dir.path(), "bot");
+    let mut app = pane_app(&reg_path, FakePane::default());
+    app.pending_remote_attach = Some(crate::app::remote_ops::RemoteAttach {
+        label: "alpha@devbox".into(),
+        argv: vec!["/usr/bin/true".into()],
+    });
+
+    let mut handoff = RecordingHandoff::default();
+    drain_terminal_requests(&mut app, &mut handoff, "true");
+
+    assert_eq!(handoff.events, ["suspend", "restore"]);
+    assert!(app.pending_remote_attach.is_none());
+    assert!(
+        app.status.contains("detached from alpha@devbox"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// AN SSH THAT FAILS IS NEVER SWALLOWED — a nonzero exit and an unrunnable command both land in
+/// the status line, because a silent return reads as a key that does nothing.
+#[test]
+fn a_remote_attach_reports_a_failed_ssh() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, _root) = reg_with_agent_loop(dir.path(), "bot");
+    let mut app = pane_app(&reg_path, FakePane::default());
+
+    app.pending_remote_attach = Some(crate::app::remote_ops::RemoteAttach {
+        label: "alpha".into(),
+        argv: vec!["/usr/bin/false".into()],
+    });
+    let mut handoff = RecordingHandoff::default();
+    drain_terminal_requests(&mut app, &mut handoff, "true");
+    assert!(app.status.contains("ssh exited"), "{:?}", app.status);
+
+    app.pending_remote_attach = Some(crate::app::remote_ops::RemoteAttach {
+        label: "alpha".into(),
+        argv: vec!["/definitely/not/an/ssh".into()],
+    });
+    let mut handoff = RecordingHandoff::default();
+    drain_terminal_requests(&mut app, &mut handoff, "true");
+    assert!(app.status.starts_with("alpha: "), "{:?}", app.status);
+}
+
+/// EVERY HOST IN TURN, and the hosts that failed are NAMED while the ones that updated still did.
+#[test]
+fn remote_updates_run_every_host_and_count_the_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, _root) = reg_with_agent_loop(dir.path(), "bot");
+    let mut app = pane_app(&reg_path, FakePane::default());
+
+    app.pending_remote_update = Some(crate::app::remote_ops::RemoteUpdate {
+        runs: vec![
+            ("one".into(), vec!["/usr/bin/true".into()]),
+            ("two".into(), vec!["/usr/bin/true".into()]),
+        ],
+    });
+    let mut handoff = RecordingHandoff::default();
+    drain_terminal_requests(&mut app, &mut handoff, "true");
+    assert_eq!(handoff.events, ["suspend", "restore"]);
+    assert!(app.pending_remote_update.is_none());
+    assert_eq!(app.status, "updated 2 host(s)");
+
+    app.pending_remote_update = Some(crate::app::remote_ops::RemoteUpdate {
+        runs: vec![
+            ("ok".into(), vec!["/usr/bin/true".into()]),
+            ("bad".into(), vec!["/usr/bin/false".into()]),
+            ("gone".into(), vec!["/definitely/not/an/ssh".into()]),
+        ],
+    });
+    let mut handoff = RecordingHandoff::default();
+    drain_terminal_requests(&mut app, &mut handoff, "true");
+    assert!(
+        app.status.contains("2 of 3 host(s) failed"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// A SUSPEND THAT FAILS stops both remote drains before anything runs, and says why.
+#[test]
+fn a_failed_handoff_is_reported_by_both_remote_drains() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, _root) = reg_with_agent_loop(dir.path(), "bot");
+    let mut app = pane_app(&reg_path, FakePane::default());
+
+    app.pending_remote_attach = Some(crate::app::remote_ops::RemoteAttach {
+        label: "alpha".into(),
+        argv: vec!["/usr/bin/true".into()],
+    });
+    let mut handoff = RecordingHandoff::failing_suspend();
+    drain_terminal_requests(&mut app, &mut handoff, "true");
+    assert!(
+        app.status.contains("test suspend failure"),
+        "{:?}",
+        app.status
+    );
+
+    app.pending_remote_update = Some(crate::app::remote_ops::RemoteUpdate {
+        runs: vec![("one".into(), vec!["/usr/bin/true".into()])],
+    });
+    let mut handoff = RecordingHandoff::failing_suspend();
+    drain_terminal_requests(&mut app, &mut handoff, "true");
+    assert!(
+        app.status.contains("host updates failed"),
+        "{:?}",
+        app.status
+    );
 }
 
 #[test]

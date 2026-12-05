@@ -1,21 +1,15 @@
 //! A job child's RESULT: what the harness reports when the run ends.
 //!
-//! The child is a one-shot headless run, so nothing here asks the agent to leave a file behind as
-//! its final act. That design was tried elsewhere and is a known trap: agent-deck's
-//! `done_sentinel.go` exists because "Claude's Stop hook fires at the end of every turn and is
-//! mapped to the generic 'waiting' status", which left their conductor with no trustworthy
-//! "finished" signal for an INTERACTIVE child. A process that exits has no such ambiguity, and both
-//! CLIs will emit a final payload conforming to a schema we hand them:
+//! Nothing asks the agent to leave a file behind as its final act — a process that exits is
+//! unambiguous, and both CLIs emit a final payload conforming to a schema we hand them:
 //!
 //! - claude: the last line of `--output-format stream-json` is a `result` event, and
 //!   `--json-schema` puts our fields in its `structured_output`.
-//! - codex: `--output-schema` shapes the final message and `-o <path>` writes it to a file, with
-//!   `turn.completed` / `turn.failed` in the `--json` stream saying which way the turn went.
+//! - codex: `--output-schema` shapes the final message, `-o <path>` writes it, and
+//!   `turn.completed`/`turn.failed` in the `--json` stream say which way the turn went.
 //!
-//! Two parse rules are borrowed from that same prior art: the LAST valid payload wins (a run that
-//! reported once and kept going must report its final outcome), and anything malformed is REJECTED
-//! rather than guessed at. Every branch below is driven by a field the harness emitted — never by
-//! reading the agent's prose.
+//! Two parse rules: the LAST valid payload wins, and anything malformed is REJECTED rather than
+//! guessed at. Every branch below reads a field the harness emitted, never the agent's prose.
 
 use serde::{Deserialize, Serialize};
 

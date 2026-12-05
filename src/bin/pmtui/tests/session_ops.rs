@@ -1,0 +1,591 @@
+//! The shared lifecycle core: the file writes, the idempotent case, and which refusals retry.
+
+use agent_manager::registry::{
+    Engine, LaunchKind, LaunchRecord, LaunchState, Mode, ProjectEntry, Registry,
+};
+use agent_manager::state::{ProjectPaths, Tier};
+
+use super::{Done, describe, rename, set_enabled, set_tier};
+
+fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let reg_path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    reg.projects.push(row("alpha", &root));
+    reg.save(&reg_path).unwrap();
+    (dir, reg_path, root)
+}
+
+/// THE IDEMPOTENT CASE IS A SUCCESS. "It is in the state you asked for" is the outcome the caller
+/// wanted; failing on it would make every retry an error.
+#[test]
+fn asking_for_the_state_it_is_already_in_is_done() {
+    let (_d, reg, _root) = fixture();
+    assert_eq!(set_enabled(&reg, "alpha", false).unwrap(), Done::Changed);
+    assert_eq!(
+        set_enabled(&reg, "alpha", false).unwrap(),
+        Done::AlreadyThere
+    );
+    assert_eq!(set_enabled(&reg, "alpha", true).unwrap(), Done::Changed);
+}
+
+#[test]
+fn pause_writes_the_switch_pmd_reads() {
+    let (_d, reg, _root) = fixture();
+    set_enabled(&reg, "alpha", false).unwrap();
+    assert!(!Registry::load(&reg).unwrap().projects[0].enabled);
+}
+
+/// A name goes through the registry's own normaliser, so the CLI cannot store one the dashboard
+/// would reject — the drift `message --list` printing a raw `display_name` already caused once.
+#[test]
+fn a_name_is_normalised_and_an_empty_one_clears_it() {
+    let (_d, reg, _root) = fixture();
+    rename(&reg, "alpha", "  The Build  ").unwrap();
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects[0]
+            .display_name
+            .as_deref(),
+        Some("The Build")
+    );
+    rename(&reg, "alpha", "").unwrap();
+    assert_eq!(Registry::load(&reg).unwrap().projects[0].display_name, None);
+}
+
+#[test]
+fn a_control_character_in_a_name_is_refused_terminally() {
+    let (_d, reg, _root) = fixture();
+    let r = rename(&reg, "alpha", "bad\u{7}name").expect_err("refused");
+    assert!(
+        !r.is_retryable(),
+        "a bad name never becomes good by retrying"
+    );
+}
+
+/// A MISSING `config.json` is a session whose dial was never touched — which is every fresh row.
+/// It must be created, not reported as an error; that cost the first live `--tier` an exit 1.
+#[test]
+fn the_tier_creates_a_config_that_does_not_exist_yet() {
+    let (_d, _reg, root) = fixture();
+    let config = ProjectPaths::for_session(&root, "alpha").config();
+    assert!(!config.exists());
+    assert_eq!(
+        set_tier(&root, "alpha", Tier::Autopilot).unwrap(),
+        Done::Changed
+    );
+    assert!(config.exists());
+    assert_eq!(
+        set_tier(&root, "alpha", Tier::Autopilot).unwrap(),
+        Done::AlreadyThere
+    );
+    assert_eq!(
+        set_tier(&root, "alpha", Tier::Standard).unwrap(),
+        Done::Changed
+    );
+}
+
+/// A PRESENT-but-corrupt config still refuses: overwriting it would silently reset the human's
+/// dial, which is the opposite of the defaulting that protects a MISSING one.
+#[test]
+fn a_corrupt_config_is_refused_rather_than_reset() {
+    let (_d, _reg, root) = fixture();
+    let config = ProjectPaths::for_session(&root, "alpha").config();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "{not json").unwrap();
+    let r = set_tier(&root, "alpha", Tier::Autopilot).expect_err("refused");
+    assert!(!r.is_retryable());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "{not json");
+}
+
+#[test]
+fn an_unknown_id_is_terminal_not_retryable() {
+    let (_d, reg, _root) = fixture();
+    let r = set_enabled(&reg, "nope", false).expect_err("refused");
+    assert!(!r.is_retryable(), "polling will not make the row appear");
+    assert!(r.message().contains("nope"));
+}
+
+/// A JOB is not a session: it reports a result and exits, so it will never accept a lifecycle
+/// change and a retryable answer would invite a caller to poll forever.
+#[test]
+fn a_job_row_is_refused_terminally() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let reg_path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    let mut job = row("kid", &root);
+    job.spawned_by = Some("parent".into());
+    // `is_job` reads the LAUNCH kind, not a flag on the row.
+    job.launch = Some(LaunchRecord {
+        request_id: "r1".into(),
+        args_hash: "h".into(),
+        state: LaunchState::Started,
+        outcome: None,
+        kind: LaunchKind::Job,
+        branch: None,
+        base_commit: None,
+    });
+    reg.projects.push(job);
+    reg.save(&reg_path).unwrap();
+
+    let r = set_enabled(&reg_path, "kid", false).expect_err("refused");
+    assert!(!r.is_retryable());
+    assert!(r.message().contains("job"), "{}", r.message());
+}
+
+/// ONE vocabulary for both surfaces: the status line and the JSON `detail` are the same words.
+#[test]
+fn the_wording_is_shared() {
+    assert_eq!(describe("a", "paused", &Done::Changed), "a: paused");
+    assert_eq!(
+        describe("a", "paused", &Done::AlreadyThere),
+        "a was already paused"
+    );
+}
+
+/// A plain Standard row, the shape every test here starts from.
+fn row(id: &str, root: &std::path::Path) -> ProjectEntry {
+    ProjectEntry {
+        id: id.into(),
+        display_name: None,
+        root: root.to_path_buf(),
+        enabled: true,
+        mode: Mode::AgentLoop,
+        engine: Some(Engine::Claude),
+        worker_model: None,
+        initial_prompt: None,
+        task_title: None,
+        forked_from: None,
+        spawned_by: None,
+        launch: None,
+        conversation_id: None,
+        cadence_s: None,
+    }
+}
+
+/// Resume is the same switch the other way, and the registry is the only thing it touches.
+#[test]
+fn resume_sets_the_switch_back() {
+    let (_d, reg, _root) = fixture();
+    set_enabled(&reg, "alpha", false).unwrap();
+    assert_eq!(set_enabled(&reg, "alpha", true).unwrap(), Done::Changed);
+    assert!(Registry::load(&reg).unwrap().projects[0].enabled);
+}
+
+/// A CORRUPT registry is terminal for every verb, and is never replaced with an empty one.
+#[test]
+fn a_corrupt_registry_refuses_every_verb() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = dir.path().join("registry.json");
+    std::fs::write(&reg, "{not json").unwrap();
+    for r in [
+        set_enabled(&reg, "alpha", false),
+        rename(&reg, "alpha", "x"),
+    ] {
+        let r = r.expect_err("refused");
+        assert!(!r.is_retryable());
+        assert!(r.message().contains("could not read"), "{}", r.message());
+    }
+    assert_eq!(std::fs::read_to_string(&reg).unwrap(), "{not json");
+}
+
+/// A CONTENDED write lease is the RETRYABLE family, and nothing is written. This is the split the
+/// exit-code contract rests on, so it is asserted against a really-held lock rather than mocked.
+#[test]
+fn a_contended_lease_is_retryable_and_writes_nothing() {
+    let (_d, reg, _root) = fixture();
+    let lock = agent_manager::lease::registry_write_lock_path(&reg);
+    let held =
+        agent_manager::lease::acquire_with_retry(&lock, 5, std::time::Duration::from_millis(5))
+            .expect("lockable")
+            .expect("free");
+
+    let r = set_enabled(&reg, "alpha", false).expect_err("refused while held");
+    assert!(r.is_retryable(), "contention is ask-again, not give-up");
+    assert!(
+        Registry::load(&reg).unwrap().projects[0].enabled,
+        "nothing was written"
+    );
+
+    drop(held);
+    assert_eq!(set_enabled(&reg, "alpha", false).unwrap(), Done::Changed);
+}
+
+/// A rename on a MISSING row is terminal, and the normaliser's trimming is what is stored.
+#[test]
+fn rename_refuses_a_missing_row() {
+    let (_d, reg, _root) = fixture();
+    let r = rename(&reg, "ghost", "X").expect_err("refused");
+    assert!(!r.is_retryable());
+}
+
+/// The cadence is CLAMPED by the shared `apply_cadence_edit`, not by a second copy of the bounds
+/// here — a value under the floor comes back as the floor, and asking for it twice is idempotent.
+#[test]
+fn the_cadence_is_clamped_once_and_is_idempotent() {
+    let (_d, reg, root) = fixture();
+    assert_eq!(
+        super::set_cadence(&root, &reg, "alpha", 1).unwrap(),
+        Done::Changed
+    );
+    let control = ProjectPaths::for_session(&root, "alpha").control();
+    let stored = agent_manager::state::read_json::<agent_manager::state::Control>(&control)
+        .unwrap()
+        .human_cadence_s
+        .unwrap();
+    assert!(
+        stored >= agent_manager::job_engine::CADENCE_MIN_S,
+        "clamped up to the floor, got {stored}"
+    );
+    assert_eq!(
+        super::set_cadence(&root, &reg, "alpha", stored).unwrap(),
+        Done::AlreadyThere
+    );
+}
+
+// ---- the Driver-taking verbs, through the bin's own fake pane --------------------------
+
+use super::{Removed, remove, send_message};
+use crate::tests::FakePane;
+
+/// REMOVE ends the terminal, drops the row, and leaves a sibling alone.
+#[test]
+fn remove_ends_the_terminal_and_drops_only_its_own_row() {
+    let (_d, reg, root) = fixture();
+    // A sibling at the same root, which must survive.
+    Registry::update(&reg, |r| r.projects.push(row("keepme", &root))).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> idle");
+
+    let done: Removed = remove(&reg, "alpha", &session, &pane).expect("removed");
+    assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+    assert!(!done.state_kept);
+    assert_eq!(pane.terminated(), vec![session], "the pane was ended");
+    let left: Vec<String> = Registry::load(&reg)
+        .unwrap()
+        .projects
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(left, vec!["keepme".to_string()]);
+}
+
+/// THE TERMINAL IS ENDED EVEN FOR A ROW ALREADY GONE. A registry rewritten under us can leave a
+/// live pane that only `d` would ever reap, so the kill happens before the row lookup.
+#[test]
+fn remove_reaps_a_terminal_whose_row_has_already_left() {
+    let (_d, reg, _root) = fixture();
+    let pane = FakePane::live("pm-ghost-1", "> idle");
+    let why = remove(&reg, "ghost", "pm-ghost-1", &pane).expect_err("no such row");
+    assert!(!why.is_retryable());
+    assert_eq!(pane.terminated(), vec!["pm-ghost-1".to_string()]);
+}
+
+/// A corrupt registry refuses the removal, and the row is not dropped.
+#[test]
+fn remove_refuses_a_corrupt_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = dir.path().join("registry.json");
+    std::fs::write(&reg, "{not json").unwrap();
+    let pane = FakePane::default();
+    let why = remove(&reg, "alpha", "pm-alpha-1", &pane).expect_err("refused");
+    assert!(!why.is_retryable());
+    assert_eq!(std::fs::read_to_string(&reg).unwrap(), "{not json");
+}
+
+/// A MESSAGE goes through the pane gate and is written.
+#[test]
+fn send_message_writes_through_the_gate() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> ");
+    assert_eq!(
+        send_message(&reg, "alpha", "ship it", &pane).unwrap(),
+        Done::Changed
+    );
+}
+
+/// AN ATTACHED HUMAN REFUSES, and retryably — they may detach.
+#[test]
+fn send_message_refuses_while_a_human_is_attached() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live_attached(&session, "> ");
+    let why = send_message(&reg, "alpha", "ship it", &pane).expect_err("refused");
+    assert!(why.is_retryable(), "a human can detach: {}", why.message());
+}
+
+/// An unknown id is terminal for the send too, and nothing is typed anywhere.
+#[test]
+fn send_message_refuses_an_unknown_id() {
+    let (_d, reg, _root) = fixture();
+    let pane = FakePane::default();
+    let why = send_message(&reg, "ghost", "hi", &pane).expect_err("refused");
+    assert!(!why.is_retryable());
+}
+
+/// A job row is not messageable, for the reason `message --to <job-id>` answers 1.
+#[test]
+fn send_message_refuses_a_job_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let reg = dir.path().join("registry.json");
+    let mut r = Registry::default();
+    let mut job = row("kid", &root);
+    job.launch = Some(LaunchRecord {
+        request_id: "r1".into(),
+        args_hash: "h".into(),
+        state: LaunchState::Started,
+        outcome: None,
+        kind: LaunchKind::Job,
+        branch: None,
+        base_commit: None,
+    });
+    r.projects.push(job);
+    r.save(&reg).unwrap();
+    let pane = FakePane::default();
+    let why = send_message(&reg, "kid", "hi", &pane).expect_err("refused");
+    assert!(!why.is_retryable());
+    assert!(why.message().contains("job"), "{}", why.message());
+}
+
+// ---- the parent's receipt, written while the row still exists to describe it ------------
+
+use agent_manager::spawn::{self, ReceiptState};
+
+/// A spawn request id must be a lowercase UUID, which `write_receipt` enforces.
+const REQ_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+/// A registry holding a parent and its spawned `kind` child, plus the child's launch record.
+fn with_child(kind: LaunchKind) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let reg_path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    reg.projects.push(row("mum", &root));
+    let mut kid = row("kid", &root);
+    kid.spawned_by = Some("mum".into());
+    kid.launch = Some(LaunchRecord {
+        request_id: REQ_ID.into(),
+        args_hash: "h".into(),
+        state: LaunchState::Started,
+        outcome: None,
+        kind,
+        branch: None,
+        base_commit: None,
+    });
+    reg.projects.push(kid);
+    reg.save(&reg_path).unwrap();
+    // The parent's request directory exists because the parent asked for the child through it.
+    std::fs::create_dir_all(requests_dir(&root)).unwrap();
+    (dir, reg_path, root)
+}
+
+/// Where the parent reads its children's answers.
+fn requests_dir(root: &std::path::Path) -> std::path::PathBuf {
+    spawn::requests_dir(&ProjectPaths::for_session(root, "mum").state_dir())
+}
+
+/// THE PARENT IS ANSWERED. Removing a spawned child writes its `cancelled` receipt, so an agent
+/// polling for a child that no longer exists reads an outcome instead of `ready` forever.
+#[test]
+fn removing_a_spawned_child_answers_its_parent() {
+    let (_d, reg, root) = with_child(LaunchKind::Chat);
+    let pane = FakePane::default();
+    let done = remove(&reg, "kid", "pm-kid-1", &pane).expect("removed");
+    assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+
+    let receipt = spawn::read_receipt(&requests_dir(&root), REQ_ID)
+        .expect("readable")
+        .expect("written");
+    assert_eq!(receipt.state, ReceiptState::Cancelled);
+    assert_eq!(receipt.kind, LaunchKind::Chat);
+    assert!(
+        receipt
+            .error
+            .unwrap()
+            .message
+            .contains("removed by a human"),
+        "it says who ended it"
+    );
+}
+
+/// A JOB'S RECORDED OUTCOME IS NEVER OVERWRITTEN: the answer the parent already has beats
+/// anything a later pass can reconstruct.
+#[test]
+fn a_jobs_terminal_receipt_survives_the_removal() {
+    let (_d, reg, root) = with_child(LaunchKind::Job);
+    let dir = requests_dir(&root);
+    let settled = spawn::SpawnReceipt {
+        schema_version: spawn::RECEIPT_SCHEMA_VERSION,
+        request_id: REQ_ID.into(),
+        state: ReceiptState::Done,
+        claimed_by: None,
+        session: None,
+        launch_state: None,
+        error: None,
+        next_action: None,
+        kind: LaunchKind::Job,
+        args_hash: Some("h".into()),
+        result: None,
+        work: None,
+        updated_at: 1,
+    };
+    spawn::write_receipt(&dir, &settled).unwrap();
+
+    remove(&reg, "kid", "pm-kid-1", &FakePane::default()).expect("removed");
+    let after = spawn::read_receipt(&dir, REQ_ID).unwrap().unwrap();
+    assert_eq!(after.state, ReceiptState::Done, "the answer was kept");
+}
+
+/// A row that nobody spawned has no parent to answer, and that is not a warning.
+#[test]
+fn removing_an_ordinary_row_writes_no_receipt() {
+    let (_d, reg, root) = fixture();
+    let done = remove(&reg, "alpha", "pm-alpha-1", &FakePane::default()).expect("removed");
+    assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+    assert!(!requests_dir(&root).exists(), "nothing was written");
+}
+
+/// A child whose parent has LEFT the registry: there is nowhere to write, and the removal still
+/// succeeds — a missing parent must not strand the row.
+#[test]
+fn a_child_whose_parent_is_gone_is_still_removed() {
+    let (_d, reg, _root) = with_child(LaunchKind::Job);
+    Registry::update(&reg, |r| r.projects.retain(|p| p.id != "mum")).unwrap();
+    remove(&reg, "kid", "pm-kid-1", &FakePane::default()).expect("removed");
+    assert!(Registry::load(&reg).unwrap().projects.is_empty());
+}
+
+/// A FAILED SUBMIT PROOF IS TERMINAL, not retryable: the bytes are in the composer and only a
+/// person can clear them. Every other send failure stays ask-again.
+#[test]
+fn an_unproven_submit_is_the_only_terminal_send_failure() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+
+    let unproven =
+        FakePane::live_send_fails_with(&session, "> ", agent_manager::tmux::SUBMIT_UNPROVEN);
+    let why = send_message(&reg, "alpha", "ship it", &unproven).expect_err("refused");
+    assert!(!why.is_retryable(), "only a person can clear the box");
+
+    let other = FakePane::live_send_fails_with(&session, "> ", "tmux went away");
+    let why = send_message(&reg, "alpha", "ship it", &other).expect_err("refused");
+    assert!(why.is_retryable(), "{}", why.message());
+}
+
+// ---- the failure families, which ARE the exit-code contract ---------------------------
+
+use std::os::unix::fs::PermissionsExt;
+
+/// A WRITE THAT CANNOT HAPPEN AT ALL is TERMINAL, not ask-again: a read-only directory will not
+/// become writable by retrying, and `--cadence`/`--tier` both land on it.
+#[test]
+fn an_unwritable_root_is_terminal_for_every_file_verb() {
+    let (dir, reg, root) = fixture();
+    let original = std::fs::metadata(&root).unwrap().permissions();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let tier = set_tier(&root, "alpha", Tier::Autopilot).expect_err("refused");
+    let cadence = super::set_cadence(&root, &reg, "alpha", 600).expect_err("refused");
+    let enabled = {
+        // The REGISTRY's own directory, which is the one `try_update` writes in.
+        let rd = dir.path();
+        let before = std::fs::metadata(rd).unwrap().permissions();
+        std::fs::set_permissions(rd, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = set_enabled(&reg, "alpha", false);
+        std::fs::set_permissions(rd, before).unwrap();
+        r.expect_err("refused")
+    };
+    std::fs::set_permissions(&root, original).unwrap();
+
+    for r in [&tier, &cadence, &enabled] {
+        assert!(!r.is_retryable(), "{}", r.message());
+    }
+    assert!(
+        tier.message().contains("could not write"),
+        "{}",
+        tier.message()
+    );
+    assert!(
+        cadence.message().contains("could not set the cadence"),
+        "{}",
+        cadence.message()
+    );
+}
+
+/// A CONTENDED LEASE IS ASK-AGAIN for every registry verb, not just the first one written. This is
+/// the 3-versus-1 split the whole surface rests on.
+#[test]
+fn a_contended_lease_is_retryable_for_rename_and_remove_too() {
+    let (_d, reg, root) = fixture();
+    let lock = agent_manager::lease::registry_write_lock_path(&reg);
+    let held =
+        agent_manager::lease::acquire_with_retry(&lock, 5, std::time::Duration::from_millis(5))
+            .expect("lockable")
+            .expect("free");
+
+    let renamed = rename(&reg, "alpha", "Build").expect_err("refused while held");
+    assert!(renamed.is_retryable(), "{}", renamed.message());
+
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> idle");
+    let removed = remove(&reg, "alpha", &session, &pane).expect_err("refused while held");
+    assert!(removed.is_retryable(), "{}", removed.message());
+    // THE TERMINAL STILL DIED. It happens before the row is even read, so a contended registry
+    // cannot leave a pane nobody will ever reap.
+    assert_eq!(pane.terminated(), vec![session]);
+
+    drop(held);
+    assert_eq!(rename(&reg, "alpha", "Build").unwrap(), Done::Changed);
+}
+
+/// A corrupt registry refuses the SEND too, and nothing is typed anywhere.
+#[test]
+fn send_message_refuses_a_corrupt_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = dir.path().join("registry.json");
+    std::fs::write(&reg, "{not json").unwrap();
+    let pane = FakePane::default();
+    let why = send_message(&reg, "alpha", "hi", &pane).expect_err("refused");
+    assert!(!why.is_retryable());
+    assert!(
+        why.message().contains("could not read"),
+        "{}",
+        why.message()
+    );
+}
+
+/// A ROW WITH NO PARENT HAS NO REQUEST DIRECTORY, and a parent that has left the list has none
+/// either — both are `None` rather than a guessed path under the row's own state.
+#[test]
+fn a_request_directory_needs_a_parent_that_is_still_listed() {
+    let (_d, _reg, root) = fixture();
+    let mut reg = Registry::default();
+    let orphan = row("alpha", &root);
+    reg.projects.push(orphan.clone());
+    assert_eq!(
+        super::parent_requests_dir(&reg, &orphan),
+        None,
+        "nobody spawned it"
+    );
+
+    let mut kid = row("kid", &root);
+    kid.spawned_by = Some("mum".into());
+    assert_eq!(
+        super::parent_requests_dir(&reg, &kid),
+        None,
+        "its parent is not in the list"
+    );
+
+    reg.projects.push(row("mum", &root));
+    assert!(
+        super::parent_requests_dir(&reg, &kid).is_some(),
+        "with the parent listed, the directory resolves"
+    );
+}

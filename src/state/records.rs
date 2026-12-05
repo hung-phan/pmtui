@@ -52,18 +52,9 @@ pub enum ExitReason {
 /// `config.json` — intake preferences the daemon reads each tick.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// DEFAULTED, and the direction of that default is a safety property.
-    ///
-    /// Without it, a `config.json` that merely MISSED this field — `{}`, a file written by
-    /// another tool against a different schema, anything — failed to parse, and an
-    /// unparseable config read as "unknown tier", which `daemon::pmd_drives_row` treated as
-    /// PERMISSION TO DRIVE. So a session the human had switched to Standard kept being typed
-    /// into, and pmtui refused to write the flip in that same state ("config unreadable —
-    /// tier unchanged"): a closed trap, reported as *"why my session with autopilot off
-    /// receive the prompt"*.
-    ///
-    /// Defaulting closes it from the other side: a config that PARSES always yields a real
-    /// tier, so the dial stays readable and writable even when the file came from elsewhere.
+    /// DEFAULTED, and the direction is a safety property: without it a `config.json` that merely
+    /// MISSED the field failed to parse, and an unparseable config read as permission to drive
+    /// (see `daemon::pmd_drives_row`). A config that PARSES always yields a real tier.
     #[serde(default = "default_autonomy")]
     pub autonomy: Tier,
     #[serde(default = "default_step_timeout_s")]
@@ -211,23 +202,13 @@ pub fn stop_product_text(s: &Stop) -> &str {
     synthesized_stop_text(&s.kind).unwrap_or("")
 }
 
-/// The product string for a stop the HARNESS synthesized, which by definition carries no
-/// draft text (`phase_engine`'s `confirm_done`/`stuck` parks pass `""`; an agent marker
-/// that omitted its `question` lands here too, since `question` is `#[serde(default)]`).
+/// The product string for a stop the HARNESS synthesized, which by definition carries no draft
+/// text. `None` for every kind the harness never synthesizes: a text-less `publish` means the
+/// AGENT dropped its question, and no fixed sentence can say what would be published.
 ///
-/// `None` for every kind the harness never synthesizes: a text-less `publish` means the
-/// AGENT dropped its question, and no fixed sentence can say WHAT would be published —
-/// inventing one would be worse than the bare kind.
-///
-/// Each string says the three things the kind alone cannot: what the agent decided, that
-/// nothing moves until the human acts, and what the act is.
-///
-/// **Every one is <= 74 characters, and that is a hard constraint, not a style note.** The
-/// pmtui `Stops` block truncates a row's TAIL to the pane width, and the measured budget
-/// at an ordinary 120-column terminal is 74 — so a longer sentence loses its ACTION half,
-/// which is the only part that tells the human what to do. Keep the verb early and the
-/// line short. Any key named here must be a real Normal-mode binding (`Enter` is; there is
-/// no `p` and no `K` — both were removed at the user's request).
+/// **Every one is <= 74 characters, a hard constraint, not a style note.** The pmtui `Stops` block
+/// truncates a row's TAIL to the pane width, and the measured budget at 120 columns is 74 — a
+/// longer sentence loses its ACTION half. Any key named here must be a real Normal-mode binding.
 pub fn synthesized_stop_text(kind: &str) -> Option<&'static str> {
     match kind {
         // The Confirming park (`phase_engine`), and any `confirm_done` marker whose

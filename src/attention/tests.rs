@@ -17,6 +17,7 @@ fn stop(kind: &str, risk_class: RiskClass) -> Stop {
 
 fn view(posture: Posture) -> ProjectView {
     ProjectView {
+        host: None,
         id: "bot".into(),
         display_name: None,
         work_summary: None,

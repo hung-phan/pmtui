@@ -9,13 +9,12 @@ use std::path::{Path, PathBuf};
 use crate::registry::Engine;
 use crate::tmux::{ENV_BIN, ENV_SESSION, ENV_STATE_DIR};
 
-/// Permission posture for a worker. Read-only phases (research) run in `Plan`;
-/// code phases (implement) run in `AcceptEdits`. Agent-loop workers run in
-/// `Auto`: `acceptEdits` only auto-approves file edits, so a headless agent-loop
-/// worker could never use its OWN tools (e.g. its Slack MCP) — every non-edit
-/// tool call is `permission_denied` with no prompt to grant it. `--permission-mode
-/// auto` lets Claude Code's auto classifier decide per action (approve safe
-/// actions, stop on dangerous ones), which is what an unattended assistant needs.
+/// Permission posture for a worker. Read-only phases run in `Plan`; code phases in `AcceptEdits`;
+/// agent-loop and job workers in `Auto`.
+///
+/// `acceptEdits` auto-approves file edits ONLY, so every non-edit tool call is `permission_denied`
+/// with no prompt to grant it — a headless worker could never use its own tools. `--permission-mode
+/// auto` lets Claude's classifier decide per action, which is what an unattended agent needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionMode {
     Plan,
@@ -62,22 +61,17 @@ pub(super) fn turn_hook_value_enabled(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim), Some("off" | "0" | "false"))
 }
 
-/// Build the argv to launch a phase worker for `engine`. The worker is told (in
-/// `prompt`) to write its machine result to the result path as its final action;
-/// this only constructs the invocation. `add_dirs` grants extra tool/write dirs.
-/// `resume` selects session anchoring (see [`Resume`]): a stateless fresh worker
-/// (`Fresh { session_id: None }`, the phase-worker default), a fresh worker with a
-/// pinned + persisted id, or resuming a specific conversation by id.
+/// Build the argv to launch a phase worker for `engine`. The worker is told (in `prompt`) to write
+/// its machine result to the result path; this only constructs the invocation. `add_dirs` grants
+/// extra tool/write dirs, `resume` selects session anchoring (see [`Resume`]).
 ///
-/// The prompt is always the trailing positional after an unconditional `--`
-/// separator, with every flag (including claude's **variadic** `--add-dir`)
-/// before it. This is verified against both real CLIs and closes three traps at
-/// once: a dash-leading prompt parsed as a flag, a prompt equal to a codex
-/// subcommand (`review`/`resume`/`help`), and claude's variadic `--add-dir`
-/// swallowing a trailing prompt (`--` terminates the variadic collection).
+/// The prompt is always the trailing positional after an unconditional `--`, with every flag before
+/// it. Verified against both real CLIs, and it closes three traps at once: a dash-leading prompt
+/// parsed as a flag, a prompt equal to a codex subcommand (`review`/`resume`/`help`), and claude's
+/// VARIADIC `--add-dir` swallowing a trailing prompt.
 ///
-/// The claude arm removes only the inherited `CLAUDECODE` nesting marker. Host hooks and
-/// security policy remain inherited.
+/// The claude arm removes only the inherited `CLAUDECODE` nesting marker; host hooks and security
+/// policy remain inherited.
 pub fn build_command(
     engine: Engine,
     prompt: &str,
@@ -163,42 +157,26 @@ pub fn build_command(
     argv
 }
 
-/// Build the argv for a spawned JOB child: ONE headless run that does the task, reports a result and
-/// EXITS.
+/// Build the argv for a spawned JOB child: ONE headless run that does the task, reports a result
+/// and EXITS. [`build_command`]'s one-shot shape plus the flags an UNATTENDED run needs, spliced in
+/// ahead of the trailing `--` + prompt, which must remain the last two elements.
 ///
-/// This is [`build_command`]'s one-shot shape plus the flags an UNATTENDED run needs, so the argv
-/// knowledge verified against both real CLIs stays in one place. The extra flags are spliced in ahead
-/// of the trailing `--` + prompt, which must remain the last two elements for the reasons
-/// [`build_command`] documents.
-///
-/// - [`PermissionMode::Auto`] is the only posture that WORKS unattended, and the one the persistent
-///   autopilot agent already runs under: claude's auto classifier decides per action, approving safe
-///   work itself. Under `acceptEdits` a job could write files but every Bash call was DENIED, so a child
-///   asked to build or test anything reported failure having run nothing — seen in a real job's own
-///   transcript ("Permission for this tool use was denied"). A job is no more trusted than the agent
-///   pmd drives in the same folder; it is the same posture, for the same reason.
-/// - `--permission-prompts none` (claude) is why a job cannot wedge on a prompt nobody will answer:
-///   the request is denied, the model is told not to retry, and the run continues. Codex's `exec` is
-///   already non-interactive under `-s workspace-write`.
+/// - [`PermissionMode::Auto`] is the only posture that works unattended. Under `acceptEdits` a job
+///   could write files but every Bash call was DENIED, so a child asked to build reported failure
+///   having run nothing. It is the same posture as the agent pmd drives in the same folder.
+/// - `--permission-prompts none` (claude) is why a job cannot wedge on a prompt nobody will
+///   answer. Codex's `exec` is already non-interactive under `-s workspace-write`.
 /// - `--json-schema` / `--output-schema` ask for a final payload shaped like
-///   [`crate::spawn::result_schema_json`], so the outcome a receipt reports is the HARNESS's output
-///   rather than a file the agent has to remember to write.
-/// - codex also gets `-o`, which writes that final message to a file; claude's equivalent arrives in
-///   the `result` event of the tee'd stream.
-/// - A pinned `--session-id` (claude) leaves a conversation a human or the parent can resume, so a job
-///   that ends `needs_human` or `failed` need not be restarted from nothing. Codex has no
-///   caller-chosen id.
+///   [`crate::spawn::result_schema_json`], so the outcome is the HARNESS's output rather than a
+///   file the agent must remember to write; codex also gets `-o` to write it, claude's arrives in
+///   the `result` event.
+/// - A pinned `--session-id` (claude) leaves a conversation a human or the parent can resume.
+/// - NOT `--bare`: the child does project work and needs the project's `CLAUDE.md` and skills.
 ///
-/// Deliberately NOT passed: `--bare`. The child is doing project work and needs the project's
-/// `CLAUDE.md` and skills; its directory is already allowlisted before any request is staged.
-///
-/// The argv also UNSETS the managed-session variables. A job is handed no [`ManagedEnv`], but "not
-/// handed" is not "absent": that env reaches a pane only through `tmux new-session -e`, which
-/// [`Driver::spawn_step`] does not use, so a job's pane inherits the tmux server's environment — and
-/// that server inherited the DASHBOARD's. A dashboard run from inside a managed terminal would
-/// otherwise give every job its own `PMTUI_SESSION`, and `pmtui spawn` inside that job would publish
-/// requests as the dashboard's session. Found on a real terminal, not by a unit test: the job child in
-/// `a_child_cannot_spawn` created a grandchild row in the developer's own live dashboard.
+/// It also UNSETS the managed-session variables. A job is handed no [`ManagedEnv`], but a job's
+/// pane inherits the tmux server's environment, which inherited the DASHBOARD's — so without this,
+/// a dashboard run from inside a managed terminal gave every job its own `PMTUI_SESSION` and
+/// `pmtui spawn` inside that job published requests as the dashboard's session.
 ///
 /// [`ManagedEnv`]: crate::tmux::ManagedEnv
 /// [`Driver::spawn_step`]: crate::tmux::Driver::spawn_step
@@ -269,45 +247,25 @@ fn strip_managed_env(argv: &mut Vec<String>) {
     }
 }
 
-/// Build the argv for a `Mode::AgentLoop` session's ONE **persistent interactive**
-/// agent — the long-lived engine REPL the daemon nudges via `tmux send-keys` and a
-/// human attaches to (NOT the ephemeral headless `-p`/`stream-json` worker
-/// [`build_command`] builds). Unlike a phase/wake worker it takes NO prompt: the
-/// nudge is typed in later; this only launches the resumable REPL.
+/// Build the argv for a `Mode::AgentLoop` session's ONE persistent interactive agent — the
+/// long-lived engine REPL the daemon nudges via `tmux send-keys` and a human attaches to. Unlike a
+/// phase worker it takes NO prompt: the nudge is typed in later.
 ///
-/// Both engines are prefixed with `env -u CLAUDECODE` so a child launched from Claude
-/// Code is not rejected as nested. No host hook or guard is overridden.
+/// Both engines are prefixed with `env -u CLAUDECODE` so a child launched from Claude Code is not
+/// rejected as nested. No host hook or guard is overridden, and directory trust is never injected —
+/// codex's native prompt is surfaced for a human.
 ///
-/// The claude session runs in [`PermissionMode::Auto`] (`--permission-mode auto`),
-/// the same posture the ephemeral agent-loop worker uses and the only one that
-/// works UNATTENDED: Claude Code's auto classifier decides per action, approving
-/// safe actions itself and stopping only on genuinely dangerous ones. Without it
-/// the session falls back to the interactive default and the agent's FIRST tool
-/// call raises an in-pane approval dialog that nobody is there to answer — and
-/// because a dialog is not a bare prompt, `tmux::classify_pane` reads the pane as
-/// `Busy`, so the scheduler re-parks the session until the stall backstop fires a
-/// bogus "wedged" `Stuck`. (It only *appeared* to work on one box because that
-/// environment exported `CLAUDE_CODE_ENABLE_AUTO_MODE=1` globally.) The value
-/// comes from [`PermissionMode::Auto`] rather than a literal so this path and
-/// [`build_command`] cannot drift; the argv is otherwise unchanged.
+/// claude runs in [`PermissionMode::Auto`], the only posture that works UNATTENDED: without it the
+/// session falls back to the interactive default and the agent's FIRST tool call raises an in-pane
+/// approval dialog nobody answers — which is not a bare prompt, so `tmux::classify_pane` reads
+/// Busy and the scheduler re-parks until the stall backstop fires a bogus "wedged" `Stuck`. The
+/// value comes from the enum, not a literal, so this path and [`build_command`] cannot drift.
 ///
-/// `resume` distinguishes CREATE (a freshly minted id) from RESUME (an existing
-/// ledger id or an adopted chat seed) — mirroring the ephemeral path's [`Resume`].
-/// `--session-id` CREATES a pinned conversation and ERRORS if it already exists, so a
-/// relaunch (session died / pmd restart) and the adopted registry seed MUST resume:
-/// - **claude Create** (`Fresh{session_id: Some(id)}`): `… claude --permission-mode auto --session-id <id> [--add-dir …]`.
-/// - **claude Resume** (`Continue(id)`): `… claude --permission-mode auto --resume <id> [--add-dir …]`.
-/// - **codex Resume** (`Continue(id)`): `… codex resume <id> --ask-for-approval never
-///   --sandbox workspace-write` (codex has no caller-chosen id; it resumes the id codex
-///   assigned earlier).
-/// - **codex Create/fresh** (`Fresh{..}`): `… codex --ask-for-approval never --sandbox
-///   workspace-write`.
-///
-/// Codex's unattended posture is the MEASURED analogue of claude's `--permission-mode
-/// auto` (`--ask-for-approval never --sandbox workspace-write`, verified against
-/// `codex 0.146.1.355`); `add_dirs` is intentionally not forwarded.
-///
-/// Directory trust is never injected. Codex's native prompt is surfaced for a human.
+/// `resume` distinguishes CREATE from RESUME, and the split is mandatory: `--session-id` CREATES a
+/// pinned conversation and ERRORS if it already exists, so a relaunch or an adopted seed MUST use
+/// `--resume <id>`. Codex has no caller-chosen id and resumes the one it assigned; its unattended
+/// posture is `--ask-for-approval never --sandbox workspace-write` (measured on codex 0.146.1.355)
+/// and `add_dirs` is intentionally not forwarded.
 pub fn build_loop_command(
     engine: Engine,
     resume: &Resume,
@@ -336,13 +294,10 @@ pub fn build_loop_command(
                 argv.push("--model".into());
                 argv.push(m.to_string());
             }
-            // TURN-END EVENT (M71): a `Stop` hook, injected per-launch via `--settings` so
-            // the user's own config is untouched, appends one byte to the per-session
-            // turn-complete signal every time claude finishes a turn (goes idle at its
-            // prompt). The daemon reads that file's size as a definitive "the agent went
-            // idle since I nudged it" — the signal `classify_pane` cannot give while an
-            // answer streams. `--settings` OVERRIDES only these keys, layering over the
-            // user's settings for everything else.
+            // TURN-END EVENT: a `Stop` hook, injected per-launch via `--settings` (which overrides
+            // only these keys, leaving the user's config alone), appends one byte to the
+            // per-session turn-complete signal on every finished turn. Its SIZE is the definitive
+            // "the agent went idle since I nudged it" that `classify_pane` cannot give mid-stream.
             if let Some(sig) = turn_signal {
                 argv.push("--settings".into());
                 argv.push(claude_turn_hook_settings(sig));
@@ -378,14 +333,11 @@ pub fn build_loop_command(
                 argv.push("-m".into());
                 argv.push(m.to_string());
             }
-            // TURN-END EVENT (M71), the codex analogue of claude's `Stop` hook: codex's
-            // top-level `notify` program is invoked on `agent-turn-complete` (the true idle
-            // edge, once per completed turn), injected per-launch via the `-c key=value`
-            // config override (value parsed as TOML) so the user's `~/.codex/config.toml` is
-            // untouched. `-c` is a global option → placed right after `codex`, before the
-            // `resume` subcommand. codex appends the event JSON as a FINAL argv (ignored by
-            // our one-byte-append `sh -c`); the file's size is the completed-turn count the
-            // daemon reads. Confirmed against codex 0.146.1.359.
+            // TURN-END EVENT, the codex analogue: the top-level `notify` program is invoked on
+            // `agent-turn-complete` (the true idle edge, once per turn), injected per-launch via
+            // the `-c key=value` TOML override so `~/.codex/config.toml` is untouched. `-c` is a
+            // GLOBAL option, so it sits right after `codex`, before the `resume` subcommand. codex
+            // appends the event JSON as a final argv, ignored by our one-byte-append `sh -c`.
             if let Some(sig) = turn_signal {
                 argv.push("-c".into());
                 argv.push(codex_turn_notify_config(sig));
@@ -395,44 +347,20 @@ pub fn build_loop_command(
                 argv.push("resume".into());
                 argv.push(id.clone());
             }
-            // The unattended posture, MEASURED on the installed `codex 0.146.1.355`
-            // (this replaces an "UNVERIFIED / none is invented" gap comment):
-            //
-            // - `--ask-for-approval never` and `--sandbox workspace-write` BOTH exist on
-            //   the interactive form (`codex [OPTIONS] [PROMPT]`) AND on `codex resume`
-            //   — checked in `--help` for each, which is why the same pair is appended
-            //   after the `resume <id>` positional rather than only on the fresh arm.
-            //   (Note this is NOT true of the headless `codex exec resume` that
-            //   [`build_command`] drives — see that arm.)
-            // - `never` is confirmed to TAKE EFFECT, not just parse: the running TUI's
-            //   status line reports `· never ·`, and a live session then ran multiple
-            //   shell commands and wrote a file with ZERO approval prompts. That is the
-            //   behaviour claude gets from `--permission-mode auto`, so this pair is the
-            //   analogue — the whole point being that an unattended agent must be able to
-            //   use its own tools without a dialog nobody is there to answer.
-            // - `workspace-write` is a REAL sandbox, not decoration: under codex's
-            //   sandbox `$HOME` is mounted read-only (measured via `codex sandbox`),
-            //   while the workspace and `/tmp` are writable.
-            // - `--dangerously-bypass-approvals-and-sandbox` is the WRONG choice and is
-            //   deliberately not used. Per its own `--help` it runs "without sandboxing"
-            //   (i.e. the `danger-full-access` end of the ladder
-            //   `read-only | workspace-write | danger-full-access`), so it is strictly
-            //   stronger than needed — and it buys nothing: measured, it does not even
-            //   skip the trust dialog below, which was the only plausible reason to want
-            //   it.
-            //
-            // A first-run directory-trust dialog remains in the pane. The dialog classifier
-            // escalates it so a human can attach and decide; agent-manager never approves it.
+            // The unattended posture, measured on codex 0.146.1.355: `--ask-for-approval never`
+            // and `--sandbox workspace-write` exist on BOTH the interactive form and `codex resume`
+            // (unlike the headless `codex exec resume` that `build_command` drives), and `never`
+            // takes effect rather than merely parsing — a live session ran shell commands and wrote
+            // a file with zero prompts. `workspace-write` is a real sandbox ($HOME read-only).
+            // `--dangerously-bypass-approvals-and-sandbox` is deliberately NOT used: it runs with
+            // no sandbox at all and, measured, does not even skip the trust dialog below.
             argv.push("--ask-for-approval".into());
             argv.push("never".into());
             argv.push("--sandbox".into());
             argv.push("workspace-write".into());
-            // `add_dirs` is deliberately NOT forwarded. `--add-dir` DOES exist on both
-            // interactive forms on this version (an older comment here claimed the
-            // resume form had no such flag — that is false now), but it would be
-            // redundant: the only caller passes `[work_dir]`, and `work_dir` is also the
-            // cwd `tmux::Driver::launch_interactive` starts the session in, so it is
-            // already codex's primary writable workspace under `workspace-write`.
+            // `add_dirs` is deliberately NOT forwarded. `--add-dir` does exist on both interactive
+            // forms, but the only caller passes `[work_dir]`, which is already the cwd the session
+            // starts in and so already codex's writable workspace under `workspace-write`.
         }
     }
     argv
@@ -542,16 +470,14 @@ pub fn build_fork_command(
     }
 }
 
-/// The shell command both turn-end hooks run: append ONE byte to the per-session
-/// turn-complete signal (its SIZE is the completed-turn count the daemon reads),
-/// creating the `.daemon` directory first so it works before any chat has created it.
-/// `printf .` writes a single byte, no newline. Both paths are POSIX-escaped with
-/// [`crate::tmux::shq`] rather than wrapped in literal single quotes: the session tree is
-/// sanitized today, but a project root carrying a `'` (or any shell metacharacter) would
-/// otherwise break the hook command apart — degrading every turn-end signal to the
-/// fingerprint gate for that session. If the hook's `mkdir`/append ever fails, the file
-/// simply never appears — which the daemon reads as "no event" and falls back to the
-/// fingerprint gate, the fail-safe direction.
+/// The shell command both turn-end hooks run: append ONE byte to the per-session turn-complete
+/// signal (its SIZE is the completed-turn count the daemon reads), creating the `.daemon` directory
+/// first so it works before any chat has created it. `printf .` writes one byte, no newline.
+///
+/// Both paths go through [`crate::tmux::shq`] rather than literal single quotes: a project root
+/// carrying a `'` would otherwise break the hook command apart. A failed `mkdir`/append just means
+/// the file never appears, which the daemon reads as "no event" and falls back to the fingerprint
+/// gate — the fail-safe direction.
 fn turn_hook_shell(turn_signal: &Path) -> String {
     let file = turn_signal.to_string_lossy();
     let dir = turn_signal
@@ -616,35 +542,22 @@ fn session_id_hook_shell(identity_sink: &Path) -> String {
 }
 
 /// The codex half of [`turn_hook_shell`]: append the turn byte, then ALSO record the conversation
-/// id out of the event payload.
+/// id out of the event payload. codex runs `sh -c '<cmd>' '<event-json>'`, so the payload is `$0`.
 ///
-/// Codex exposes no caller-chosen id, so its `agent-turn-complete` payload is the only place a
-/// launcher can learn one without reading the live process's open files out of `/proc` — Linux-only,
-/// and racing codex's own startup. codex runs `sh -c '<cmd>' '<event-json>'`, so the payload is `$0`.
-///
-/// THE WIRE KEY IS KEBAB-CASE. The legacy notify payload is a DIFFERENT type from the internal
-/// event: `codex-rs/hooks/src/legacy_notify.rs` re-serializes it as `UserNotification` with
-/// `#[serde(rename_all = "kebab-case")]`, so codex's own fixture reads
-/// `{"type":"agent-turn-complete","thread-id":"…","turn-id":"…","last-assistant-message":"…"}`.
-/// The internal `HookEventAfterAgent` in `hooks/src/types.rs` is snake_case, and writing a test
-/// fixture from THAT is how a first version of this shipped matching `"thread_id"` — a pattern the
-/// real hook could never satisfy, pinned by a test that agreed with it. Both spellings are accepted
-/// now: kebab is today's contract, and upstream marks the legacy payload for removal
-/// (`TODO: Remove this hook … when legacy notify support is removed`) in favour of the snake_case
-/// one, so this survives that migration rather than breaking on it.
+/// THE WIRE KEY IS KEBAB-CASE (`thread-id`): the legacy notify payload is re-serialized as
+/// `UserNotification` with `rename_all = "kebab-case"`, NOT the snake_case internal
+/// `HookEventAfterAgent`. Both spellings are accepted, because upstream marks the legacy payload
+/// for removal in favour of the snake_case one.
 ///
 /// Three things make reading that payload with `grep` safe, given it also carries `input-messages`
 /// and `last-assistant-message` — text the AGENT controls:
 ///
 /// 1. The pattern matches a whole UUID LAYOUT ([`crate::state::codex_identity::UUID_ERE`], shared
-///    with the validator that reads the file back), not merely `"thread-id":"…"`, so prose that
-///    happens to mention the field name cannot match.
-/// 2. `head -n1` takes the FIRST match, and `thread-id` serializes before both agent-controlled
-///    fields — so a forgery would have to appear EARLIER than the real id, which needs serde to
-///    reorder the payload.
-/// 3. The capture is sequenced with `;`, not `&&`, and guarded on a non-empty result. A payload
-///    that yields nothing leaves any previous id in place and NEVER breaks the turn byte, which is
-///    the load-bearing half; the id is the additive one.
+///    with the validator that reads the file back), so prose naming the field cannot match.
+/// 2. `head -n1` takes the FIRST match and `thread-id` serializes before both agent-controlled
+///    fields, so a forgery would have to appear EARLIER than the real id.
+/// 3. The capture is sequenced with `;`, not `&&`, and guarded on a non-empty result: a payload
+///    that yields nothing leaves any previous id in place and never breaks the turn byte.
 fn codex_turn_hook_shell(turn_signal: &Path) -> String {
     // SIBLING paths in one directory, so `turn_hook_shell`'s `mkdir -p` already made it. Derived
     // rather than passed, so the six launch call sites need no second argument;
@@ -673,12 +586,10 @@ fn identity_sink_beside(turn_signal: &Path) -> PathBuf {
 /// A `-c notify=[...]` config override registering [`codex_turn_hook_shell`] as codex's `notify`
 /// program (a TOML array of argv).
 fn codex_turn_notify_config(turn_signal: &Path) -> String {
-    // Escape the command for a TOML basic string (the claude side gets this for free via
-    // serde_json). A project-root path can legally contain `"` or `\`; left unescaped either
-    // would malform the `-c` TOML and codex would REJECT it at startup, failing the launch
-    // itself — worse than the busy-detection bug the hook fixes. Backslash first, so the
-    // backslashes introduced by escaping `"` are not doubled. Single quotes and spaces need
-    // no escaping (safe in a TOML basic string and, single-quoted, in the inner shell).
+    // Escape the command for a TOML basic string (the claude side gets this free via serde_json). A
+    // project-root path may legally contain `"` or `\`; unescaped, either malforms the `-c` TOML and
+    // codex REJECTS it at startup, failing the launch itself. Backslash FIRST, so the backslashes
+    // introduced by escaping `"` are not doubled.
     let cmd = codex_turn_hook_shell(turn_signal)
         .replace('\\', "\\\\")
         .replace('"', "\\\"")

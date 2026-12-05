@@ -187,13 +187,9 @@ pub fn hard_floor_hit_in(question: &str, options: &[String]) -> Option<&'static 
 
 /// Is the supervisor enabled, given the raw `PM_SUPERVISOR` value?
 ///
-/// Default **ON** (`None` ⇒ `true`), argued: the string it replaces approves without
-/// saying what to do, so the worker guesses; and every failure path in this module
-/// lands on either "escalate to the human" or "exactly today's static string", so
-/// turning it on cannot be worse than leaving it off except for one cheap model call
-/// per auto-flow report. `off`/`0`/`false`/`no` (any case, surrounding whitespace
-/// ignored) turn it off — an env switch rather than a config field precisely so it
-/// needs no schema migration or serde change.
+/// Default ON: every failure path in this module lands on either "escalate to the human" or exactly
+/// today's static string, so turning it on cannot be worse than leaving it off except for one cheap
+/// model call per auto-flow report. `off`/`0`/`false`/`no` (any case) turn it off.
 pub fn supervisor_enabled(raw: Option<&str>) -> bool {
     match raw {
         None => true,

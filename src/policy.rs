@@ -40,14 +40,11 @@ pub fn effective_risk(stop: &Stop) -> RiskClass {
     }
 }
 
-/// The effective risk gated on for a typed [`StopKind`] (the harness ledger's
-/// stop kind, distinct from the reference model's free-string `Stop.kind`). The
-/// irreversible / external kinds — `Publish`, `Merge`, `ConfirmDone`, `Stuck`,
-/// `Capability` — are forced to `Hard` regardless of the worker's `labelled`
-/// risk. `Ambiguity`, `ExpertNeeded`, and `WorkerStuck` "default to Medium"
-/// (spec §7): they are floored to at least `Medium` so a worker-labelled `Low`
-/// still escalates under Standard (only Autopilot auto-flows Medium).
-/// This is the typed twin of [`effective_risk`], used by the phase engine.
+/// The effective risk for a typed [`StopKind`] — the harness ledger's kind, distinct from the
+/// reference model's free-string `Stop.kind`. The irreversible/external kinds are forced `Hard`
+/// regardless of the worker's `labelled` risk; the worker-uncertainty kinds are FLOORED at
+/// `Medium` (spec §7), so a worker-labelled `Low` still escalates under Standard.
+/// The typed twin of [`effective_risk`], used by the phase engine.
 pub fn effective_risk_kind(kind: StopKind, labelled: RiskClass) -> RiskClass {
     match kind {
         StopKind::Publish
