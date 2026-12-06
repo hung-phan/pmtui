@@ -218,7 +218,8 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             if verb.is_some() {
                 return Err(usage(
                     "session",
-                    "give exactly one of --pause/--resume/--rename/--tier/--cadence/--remove/--message"
+                    "give exactly one of --pause/--resume/--restart/--fork/--rename/--tier/\
+                     --cadence/--message/--answer/--remove"
                         .into(),
                 ));
             }
@@ -467,13 +468,21 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 std::path::Path::new(root),
                 &args.id,
                 &session,
+                &args.socket,
                 driver.as_ref(),
                 &pmtui_bin,
             )
-            .map(|r| {
-                let done = r.done;
+            .and_then(|r| {
+                // THE FAMILY COMES FROM THE OUTCOME, not from "the call returned". A restart ends
+                // the pane first, so a failed relaunch is a failure that arrives after the action
+                // is half taken — and reporting it as `done` told a script the agent was back when
+                // the pane was dead.
+                let outcome = r.outcome();
                 restarted_detail = Some(r);
-                done
+                outcome.map_err(|e| match e {
+                    Refusal::Retryable(why) => Refusal::Retryable(format!("{}: {why}", args.id)),
+                    Refusal::Terminal(why) => Refusal::Terminal(format!("{}: {why}", args.id)),
+                })
             })
         }
         (Verb::Fork, Some(root)) => {

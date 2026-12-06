@@ -5,9 +5,9 @@
 //! `Enter` able to LAUNCH A LOCAL SESSION under the remote row's id, since the launch path reads
 //! a missing local tmux session as "start it".
 //!
-//! Most verbs are DELEGATED to the owning host's `pmtui session`. `restart`, `fork` and `v`
-//! still refuse: the first two need a `Driver`/`Pmd` or the spawn broker there, and `v` reads a
-//! local ledger that is empty for a remote row — an authoritative-looking empty list.
+//! Nearly every verb is DELEGATED to the owning host's `pmtui session`, including `restart` and
+//! `fork`: both act on that machine's pane, so that machine runs them. Only `v` still refuses —
+//! it reads a local ledger that is empty for a remote row, an authoritative-looking empty list.
 
 use agent_manager::view::ProjectView;
 
@@ -137,7 +137,20 @@ impl App {
     /// Run INLINE: one round trip is ~300ms and this answers a keypress, so pausing briefly is
     /// honest feedback. The poll is threaded because it runs unbidden; this does not.
     pub(crate) fn delegate_if_remote(&mut self, verb: &[&str]) -> bool {
-        let Some(view) = self.selected_view() else {
+        let Some(id) = self.selected_view().map(|view| view.id.clone()) else {
+            return false;
+        };
+        self.delegate_for_id(&id, verb)
+    }
+
+    /// [`App::delegate_if_remote`] for a row named by ID rather than by the selection.
+    ///
+    /// A CONFIRMATION CAPTURES ITS ROW. `r` and `d` open an overlay and act when the human
+    /// answers it, and a poll between those two moments can drop that row from the listing and
+    /// leave the selection clamped onto a DIFFERENT one — which would delegate the verb to the
+    /// wrong session, on the wrong host. The confirmed id is the authority.
+    pub(crate) fn delegate_for_id(&mut self, id: &str, verb: &[&str]) -> bool {
+        let Some(view) = self.projects.iter().find(|view| view.id == id) else {
             return false;
         };
         let Some(host_label) = view.host.clone() else {

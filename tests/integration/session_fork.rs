@@ -26,9 +26,14 @@ const CHILD_CID: &str = "99999999-8888-4777-8666-555555555555";
 /// A `claude` that records its argv, plays the `SessionStart` hook a fork child's settings ask for
 /// (by writing the child's own id where the driver reads it), and then idles at a prompt.
 ///
-/// The hook is simulated rather than parsed out of the `--settings` JSON: the sink always lives at
+/// The hook is SIMULATED rather than executed: the sink always lives at
 /// `<child state dir>/.daemon/fork-conversation-id`, and only the CHILD's directory has `fork` in
 /// its name, so the glob cannot write into the source's.
+///
+/// What that leaves unproven, stated so nobody reads more into this test than it shows: that a
+/// REAL claude runs the `SessionStart` hook it is handed. The hook's content is pinned by
+/// `src/worker/tests/fork.rs`, this test asserts the launch really carried it (below), and only a
+/// live engine can close the last step.
 fn stub_engine(dir: &Path, log: &Path) -> std::path::PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -163,10 +168,23 @@ fn fork_branches_the_source_and_publishes_the_childs_own_conversation() {
         "the child's terminal is not up"
     );
     let argv = std::fs::read_to_string(&log).unwrap();
+    let child_launch = argv
+        .lines()
+        .find(|l| l.contains("--fork-session"))
+        .unwrap_or_else(|| panic!("no fork launch recorded: {argv}"));
     assert!(
-        argv.lines()
-            .any(|l| l.contains("--fork-session") && l.contains(SOURCE_CID)),
-        "the child was not launched as a fork of the source's conversation: {argv}"
+        child_launch.contains(SOURCE_CID),
+        "the child was not launched as a fork of the source's conversation: {child_launch}"
+    );
+    // AND IT REALLY CARRIED THE HOOK that asks the engine to report its own id, pointed at THIS
+    // child's sink. Without this the stub's simulation would pass over a launch that never asked.
+    let sink = ProjectPaths::for_session(&root, &child.id)
+        .daemon_dir()
+        .join("fork-conversation-id");
+    assert!(
+        child_launch.contains("SessionStart") && child_launch.contains(&*sink.to_string_lossy()),
+        "the fork launch did not ask the engine to report its identity here ({}): {child_launch}",
+        sink.display()
     );
 
     // THE SOURCE IS UNTOUCHED: same row, same conversation, same pane.

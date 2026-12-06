@@ -479,7 +479,13 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
 - `--restart` IS here (`session_ops::restart`): a driven row's pane is ended and pmd is WOKEN
   through `control.json`, because that launch is pmd's; any other row is launched by
   `launch::start_undriven`, on the conversation `launch::effective_conversation_id` resolves. On
-  codex it REFUSES rather than restart a conversation it cannot identify.
+  codex it REFUSES rather than restart a conversation it cannot identify. It also refuses BEFORE
+  ending the pane when nothing would bring the agent back — a driven row that is paused, or whose
+  host has no pmd holding the daemon lease. `App::restart_agent` has NOT been folded onto it yet
+  and is a second implementation; see `docs/decisions.md`.
+- A RESTART'S FAMILY COMES FROM `Restarted::outcome`, never from "the call returned": the pane is
+  ended first, so a failed relaunch is a failure that arrives half-way. A contended per-session
+  `driver.lock` is the 3 family; a dead pane with nothing started is 1.
 - `--fork` IS here too (`fork_core::fork`), and it belongs on THIS surface rather than on `spawn`:
   a spawn request is claimed by a dashboard's broker, so a fork through it would need a dashboard
   on the far host. Its `ForkRefusal::retryable` is the 3-vs-1 split — a contended input lock, an

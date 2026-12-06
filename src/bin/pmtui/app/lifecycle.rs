@@ -215,7 +215,7 @@ impl App {
         self.mode = UiMode::Normal;
         // A REMOTE ROW IS RESTARTED BY ITS OWN HOST, which has the driver, the pmd and the
         // conversation. Above the local registry read below, because a remote row is not in it.
-        if self.delegate_if_remote(&["--restart"]) {
+        if self.delegate_for_id(id, &["--restart"]) {
             self.refresh();
             return;
         }
@@ -502,7 +502,7 @@ impl App {
         //
         // A REMOTE row is closed by its own host, through `pmtui session --remove --yes`. The
         // confirmation already happened locally, which is what `--yes` is asserting on its behalf.
-        if self.delegate_if_remote(&["--remove", "--yes"]) {
+        if self.delegate_for_id(id, &["--remove", "--yes"]) {
             self.message_drafts.remove(id);
             self.initial_message_retries.remove(id);
             self.mode = UiMode::Normal;

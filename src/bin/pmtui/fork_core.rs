@@ -183,14 +183,23 @@ pub(crate) fn fork(deps: &ForkDeps<'_>, source_id: &str) -> Result<Forked, ForkR
         conversation_id: None,
         cadence_s: None,
     };
-    if let Err(error) = Registry::update(deps.registry, |reg| reg.projects.push(child.clone())) {
+    if let Err(error) = Registry::try_update(deps.registry, |reg| reg.projects.push(child.clone()))
+    {
+        // A CONTENDED LEASE IS ASK-AGAIN. Nothing was written and nothing launched, so the whole
+        // fork can simply be asked for again.
+        let retryable = error.is_retryable();
         let cleanup = cleanup_unstaged_fork(&child_paths);
-        return Err(ForkRefusal::terminal(match cleanup {
+        let message = match cleanup {
             Ok(()) => format!("could not stage {child_id} in the session list: {error}"),
             Err(cleanup) => format!(
                 "could not stage {child_id} in the session list ({error}) or remove its reservation ({cleanup})"
             ),
-        }));
+        };
+        return Err(if retryable {
+            ForkRefusal::again(message)
+        } else {
+            ForkRefusal::terminal(message)
+        });
     }
     let fork = StagedFork {
         child_id: child_id.clone(),
@@ -246,11 +255,22 @@ pub(crate) fn fork(deps: &ForkDeps<'_>, source_id: &str) -> Result<Forked, ForkR
         }
     };
     if let Err(error) = promote(deps, &fork, &source.root, &conversation_id) {
+        // CONTENTION MUST NOT DISCARD A WORKING CHILD. By here the child has launched, read the
+        // source history and reported an identity of its own; `abandon` would terminate it and
+        // delete its row because another writer held the registry lease for a moment. Its row
+        // stays staged — which the dashboard already shows as an incomplete fork — and the human
+        // is told to ask again.
+        if error.retryable {
+            return Err(ForkRefusal::again(format!(
+                "{child_id} is running but its row could not be published ({}); ask again, or delete it with d",
+                error.message
+            )));
+        }
         return Err(abandon(
             deps,
             &fork,
             true,
-            format!("could not save {child_id} ({error})"),
+            format!("could not save {child_id} ({})", error.message),
         ));
     }
     Ok(Forked {
@@ -266,8 +286,9 @@ fn promote(
     fork: &StagedFork,
     root: &Path,
     conversation_id: &str,
-) -> anyhow::Result<()> {
-    let registry = Registry::load(deps.registry)?;
+) -> Result<(), ForkRefusal> {
+    let registry = Registry::load(deps.registry)
+        .map_err(|e| ForkRefusal::terminal(format!("could not read the session list ({e:#})")))?;
     if registry.projects.iter().any(|entry| {
         entry.id != fork.child_id
             && entry
@@ -275,10 +296,12 @@ fn promote(
                 .as_deref()
                 .is_some_and(|id| id.eq_ignore_ascii_case(conversation_id))
     }) {
-        anyhow::bail!("conversation identity already belongs to another session");
+        return Err(ForkRefusal::terminal(
+            "conversation identity already belongs to another session".into(),
+        ));
     }
     let mut found = false;
-    Registry::update(deps.registry, |registry| {
+    Registry::try_update(deps.registry, |registry| {
         if let Some(child) = registry
             .projects
             .iter_mut()
@@ -288,9 +311,16 @@ fn promote(
             child.enabled = true;
             found = true;
         }
+    })
+    .map_err(|e| {
+        if e.is_retryable() {
+            ForkRefusal::again(e.to_string())
+        } else {
+            ForkRefusal::terminal(e.to_string())
+        }
     })?;
     if !found {
-        anyhow::bail!("staged row disappeared");
+        return Err(ForkRefusal::terminal("staged row disappeared".into()));
     }
     Ok(())
 }
@@ -512,7 +542,7 @@ pub(crate) fn discard_staged_row(
     still_staged: impl Fn(&ProjectEntry) -> bool,
 ) -> Result<(), String> {
     let mut kept = false;
-    Registry::update(registry, |reg| {
+    Registry::try_update(registry, |reg| {
         reg.projects.retain(|entry| {
             let ours = entry.id == id && entry.root == root;
             let discard = ours && still_staged(entry);

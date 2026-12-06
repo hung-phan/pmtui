@@ -1254,3 +1254,49 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   identity are not. `tests/integration/session_fork.rs` holds the whole contract against real
   tmux, and fails when the child's row is published with the source's conversation id instead of
   its own. `f` leaves the refusal lists; only `v` remains.
+
+### The local `r` is still a second restart implementation, and that is recorded rather than implied
+
+- **Decision** — `session_ops::restart` is what `pmtui session --restart` runs, and therefore what
+  a REMOTE row's `r` runs. `App::restart_agent` keeps its own body for a LOCAL row. The doc
+  comments, `AGENTS.md` and the commit that claimed "one implementation behind both" were wrong,
+  and they now say what is true instead.
+- **Evidence** — an independent review grepped it: no `session_ops::restart` call exists in the
+  dashboard's local path, and the two had already drifted — the codex refusal reads
+  "…; agent left unchanged" locally and "… — not restarted, so the conversation is still in its
+  pane" remotely; the local path cycles pmd while the core wakes it; the local path passes
+  `claude_home` to the resume probe and the core passes `None`; `start_after_lifecycle_key` skips
+  the launch when the pane is already alive and the core launches unconditionally. That is the
+  exact failure mode the shared-core rule exists to prevent, caught one commit after it shipped.
+- **Rejected** — folding `restart_agent` onto the core in the same breath as the review fixes. It
+  is a 153-line method with its own tests pinning the pmd cycle and its status wording, and the
+  honest sequence is: stop claiming otherwise, fix the behaviour the review found wrong, then
+  unify under its own tests. Also rejected: deleting the claim without recording the drift, which
+  would leave the next reader to rediscover it.
+- **Consequence** — the next change here folds `restart_agent` onto `session_ops::restart`, with
+  the dashboard keeping only `ensure_daemon` for a driven row (which is also how it satisfies the
+  core's new "nothing would bring it back" refusal), the status line and the refresh. Until then,
+  a fix to one restart path must be applied to both.
+
+### A restart's exit family comes from the outcome, not from the call
+
+- **Decision** — `Restarted::outcome` maps a finished restart to the 0/3/1 families: a pane that
+  could not be ended, or a relaunch that failed, is NOT `done`. A contended per-session
+  `driver.lock` is the 3 family. `session_ops::restart` also refuses BEFORE touching the pane when
+  nothing would relaunch the row: a driven row that is paused (pmd reconciles enabled rows only),
+  or one whose host has no pmd holding `lease::daemon_lock_path`.
+- **Evidence** — the review found `--restart` answering exit 0 with `changed: true` while the pane
+  was dead and nothing was running: `Restarted.done` was hard-coded `Done::Changed`, so a
+  `NotStarted` launch, a failed `terminate` and a lost `driver.lock` race all reported success. And
+  the driven arm wrote a `wake_generation` bump without asking whether any pmd would read it — on a
+  host with no pmd (pmd is optional, and the remote listing works without one) `r` killed the agent
+  and said "pmd was woken to start it". The refusal this branch deleted ("`r` needs a `Pmd` there")
+  was right about that one case.
+- **Rejected** — starting a pmd from the CLI to make the driven arm work. Starting a daemon on
+  another machine is a bigger act than the verb promises; the dashboard does it locally through
+  `ensure_daemon` because a human pressed a key there. Also rejected: returning the failure as a
+  `Refusal` from `restart` itself — the pane is already gone by then, and the caller must still be
+  able to say so.
+- **Consequence** — a script may branch on `--restart`'s code again: 0 means an agent is running,
+  3 means ask again, 1 means it is not coming back by itself. A test holds every arm of
+  `outcome` and both pane-untouched refusals.

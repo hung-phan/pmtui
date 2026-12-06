@@ -117,6 +117,15 @@ impl App {
             self.status = refusal;
             return;
         }
+        // THE GATE IS ON THE ACTION, not only on the key that queued it. `request_fork` runs one
+        // frame earlier, and a refresh between the two frames can move the selection — onto a
+        // LOCAL row with the same id, in the one case that matters (the same project checked out
+        // on a laptop and a devbox), which would fork the wrong machine's conversation.
+        if source_view.host.is_some() {
+            self.delegate_for_id(&source_view.id, &["--fork"]);
+            self.refresh();
+            return;
+        }
         let deps = crate::fork_core::ForkDeps {
             driver: &*self.agent_tmux,
             registry: &self.registry_path,

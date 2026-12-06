@@ -801,8 +801,35 @@ fn a_contended_answers_inbox_is_retryable_and_writes_nothing() {
 }
 
 // ---- restart ------------------------------------------------------------------------------
-// `r` on a local row and `pmtui session --restart` on the host that owns a remote one run THIS,
-// so these tests are what stop the two from drifting.
+// `pmtui session --restart` runs THIS, so these tests are what stop the verb from reporting a
+// success that did not happen.
+
+const SOCK: &str = "am-restart-test";
+
+/// Hold the daemon lock the way a live pmd holds it, so the "will anything start it again" check
+/// sees one. Returned so the caller keeps it held.
+fn fake_pmd(reg: &std::path::Path) -> agent_manager::lease::ProjectLease {
+    agent_manager::lease::try_acquire(&agent_manager::lease::daemon_lock_path(reg, SOCK))
+        .expect("lockable")
+        .expect("free")
+}
+
+fn restart(
+    reg: &std::path::Path,
+    root: &std::path::Path,
+    pane: &crate::tests::FakePane,
+) -> Result<super::Restarted, super::Refusal> {
+    let session = agent_manager::tmux::session_name("alpha", root);
+    super::restart(
+        reg,
+        root,
+        "alpha",
+        &session,
+        SOCK,
+        pane,
+        std::path::Path::new("/usr/bin/pmtui"),
+    )
+}
 
 /// A ROW NOTHING DRIVES IS RELAUNCHED HERE, on the conversation it already had. Minting a new one
 /// would abandon the human's chat, which is the whole reason the launch is shared with `Enter`.
@@ -817,16 +844,11 @@ fn restarting_an_undriven_row_ends_its_pane_and_starts_the_same_conversation() {
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = crate::tests::FakePane::live(&session, "> working");
 
-    let r = super::restart(
-        &reg,
-        &root,
-        "alpha",
-        &session,
-        &pane,
-        std::path::Path::new("/usr/bin/pmtui"),
-    )
-    .expect("restarted");
-    assert_eq!(r.done, Done::Changed);
+    let r = restart(&reg, &root, &pane).expect("restarted");
+    assert_eq!(
+        r.outcome().map_err(|e| e.message().to_string()),
+        Ok(Done::Changed)
+    );
     assert!(r.pane.is_ok(), "{:?}", r.pane);
     assert_eq!(pane.terminated(), vec![session.clone()], "the pane ended");
     let launches = pane.launches();
@@ -860,16 +882,9 @@ fn restarting_a_driven_row_ends_its_pane_and_wakes_pmd_instead_of_launching() {
         .wake_generation;
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = crate::tests::FakePane::live(&session, "> working");
+    let _pmd = fake_pmd(&reg);
 
-    let r = super::restart(
-        &reg,
-        &root,
-        "alpha",
-        &session,
-        &pane,
-        std::path::Path::new("/usr/bin/pmtui"),
-    )
-    .expect("restarted");
+    let r = restart(&reg, &root, &pane).expect("restarted");
     assert!(r.started.is_none(), "pmd owns this launch");
     assert_eq!(pane.terminated(), vec![session], "the pane still ended");
     assert!(pane.launches().is_empty(), "nothing was launched here");
@@ -880,6 +895,110 @@ fn restarting_a_driven_row_ends_its_pane_and_wakes_pmd_instead_of_launching() {
             > before,
         "pmd was asked to look now"
     );
+}
+
+/// NOTHING WOULD BRING IT BACK, so it REFUSES and the pane is left alone. A driven row's relaunch
+/// is pmd's, and pmd is optional: killing the agent and reporting "pmd was woken" left a remote
+/// autopilot row dead with nothing running and exit 0. The deleted `r` refusal was right about
+/// this case.
+#[test]
+fn restarting_a_driven_row_with_no_pmd_refuses_before_touching_the_pane() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> working");
+
+    let why = restart(&reg, &root, &pane)
+        .map(|_| ())
+        .expect_err("refused");
+    assert!(!why.is_retryable(), "starting a pmd is a human's act");
+    assert!(
+        why.message().contains("no pmd is running"),
+        "the refusal must name what is missing: {}",
+        why.message()
+    );
+    assert!(pane.terminated().is_empty(), "the agent was left alone");
+}
+
+/// A PAUSED ROW ON AUTOPILOT is skipped by pmd (it reconciles the enabled rows), so the same
+/// refusal applies: the wake would be read by nobody.
+#[test]
+fn restarting_a_paused_driven_row_refuses_rather_than_waking_nobody() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    set_enabled(&reg, "alpha", false).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> working");
+    let _pmd = fake_pmd(&reg);
+
+    let why = restart(&reg, &root, &pane)
+        .map(|_| ())
+        .expect_err("refused");
+    assert!(why.message().contains("paused"), "{}", why.message());
+    assert!(pane.terminated().is_empty(), "the agent was left alone");
+}
+
+/// A FAILED RELAUNCH IS NOT "DONE". The pane is already gone by then, so the failure cannot be a
+/// `Refusal` from the call — `outcome` is what carries the family, and a contended `driver.lock`
+/// is the ask-again one.
+#[test]
+fn a_restart_that_could_not_start_the_agent_is_not_reported_as_done() {
+    use crate::app::StandardStart;
+
+    let pane_failed = super::Restarted {
+        done: Done::Changed,
+        pane: Err("tmux said no".into()),
+        started: None,
+    };
+    let why = pane_failed.outcome().map(|_| ()).expect_err("not done");
+    assert!(!why.is_retryable());
+    assert!(why.message().contains("could not stop the agent"));
+
+    let busy = super::Restarted {
+        done: Done::Changed,
+        pane: Ok(()),
+        started: Some(StandardStart::NotStarted(
+            "pmd is already starting this session".into(),
+        )),
+    };
+    let why = busy.outcome().map(|_| ()).expect_err("not done");
+    assert!(
+        why.is_retryable(),
+        "something else is starting it right now"
+    );
+
+    let broken = super::Restarted {
+        done: Done::Changed,
+        pane: Ok(()),
+        started: Some(StandardStart::NotStarted("claude is not on PATH".into())),
+    };
+    assert!(
+        !broken
+            .outcome()
+            .map(|_| ())
+            .expect_err("not done")
+            .is_retryable()
+    );
+
+    // The agent IS running in both of these.
+    for started in [
+        StandardStart::Running,
+        StandardStart::RunningWithWarning("conversation id unrecorded".into()),
+    ] {
+        let ok = super::Restarted {
+            done: Done::Changed,
+            pane: Ok(()),
+            started: Some(started),
+        };
+        assert_eq!(
+            ok.outcome().map_err(|e| e.message().to_string()),
+            Ok(Done::Changed)
+        );
+    }
 }
 
 /// A JOB IS NOT A SESSION, and the refusal is terminal: retrying cannot make it one.
@@ -899,16 +1018,9 @@ fn restarting_a_job_row_is_terminal() {
     registry.save(&reg).unwrap();
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = crate::tests::FakePane::live(&session, "> working");
-    let why = super::restart(
-        &reg,
-        &root,
-        "alpha",
-        &session,
-        &pane,
-        std::path::Path::new("/usr/bin/pmtui"),
-    )
-    .map(|_| ())
-    .expect_err("refused");
+    let why = restart(&reg, &root, &pane)
+        .map(|_| ())
+        .expect_err("refused");
     assert!(!why.is_retryable());
     assert!(pane.terminated().is_empty(), "the pane was left alone");
 }

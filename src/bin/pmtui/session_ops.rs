@@ -161,10 +161,42 @@ pub(crate) struct Restarted {
     pub(crate) started: Option<crate::app::StandardStart>,
 }
 
+impl Restarted {
+    /// WHICH FAMILY THIS OUTCOME IS, because "the pane is dead and nothing started" must never be
+    /// reported as done. A restart ends a pane first, so its failures arrive AFTER the action is
+    /// half taken and cannot be returned as a `Refusal` without losing that half.
+    ///
+    /// Contention on the per-session `driver.lock` is ask-again: something else is starting this
+    /// session right now. Everything else that stopped the agent coming back is terminal.
+    pub(crate) fn outcome(&self) -> Result<Done, Refusal> {
+        use crate::app::StandardStart;
+
+        if let Err(e) = &self.pane {
+            return Err(Refusal::Terminal(format!("could not stop the agent: {e}")));
+        }
+        match &self.started {
+            Some(StandardStart::NotStarted(why)) if why.contains("already starting") => {
+                Err(Refusal::Retryable(format!("could not start it: {why}")))
+            }
+            Some(StandardStart::NotStarted(why)) => {
+                Err(Refusal::Terminal(format!("could not start it: {why}")))
+            }
+            // The agent IS running; the warning is about what was not recorded.
+            Some(StandardStart::Running | StandardStart::RunningWithWarning(_)) | None => {
+                Ok(self.done)
+            }
+        }
+    }
+}
+
 /// Restart the agent of one row WITHOUT changing its tier, its conversation or its goal.
 ///
-/// The one implementation behind the dashboard's `r` on a local row and `pmtui session --restart`
-/// on the host that owns a remote one.
+/// What `pmtui session --restart` runs — and therefore what a REMOTE row's `r` runs, since the
+/// dashboard delegates that.
+///
+/// NOT YET the local `r`: `App::restart_agent` still carries its own copy, which cycles pmd and
+/// words its codex refusal differently. That is drift of exactly the kind this module exists to
+/// prevent, and it is recorded in `docs/decisions.md` rather than left implied.
 ///
 /// WHO RELAUNCHES depends on who drives: for a row pmd drives, the pane is ended and pmd is WOKEN
 /// (`control.json`), because pmd owns that launch and a second launcher would mint a second
@@ -181,6 +213,7 @@ pub(crate) fn restart(
     root: &Path,
     id: &str,
     session: &str,
+    socket: &str,
     driver: &dyn agent_manager::tmux::Driver,
     pmtui_bin: &Path,
 ) -> Result<Restarted, Refusal> {
@@ -216,6 +249,25 @@ pub(crate) fn restart(
         .map(|c| c.autonomy)
         .unwrap_or(Tier::Standard);
     let driven = agent_manager::daemon::pmd_drives_row(mode, Some(tier));
+    // WILL ANYTHING ACTUALLY BRING IT BACK? Checked BEFORE the pane is ended, because a restart
+    // that kills an agent nothing will relaunch is worse than one that refuses. The deleted `r`
+    // refusal ("needs a Pmd there") was right about this case and wrong only about the others.
+    if driven {
+        if !entry.enabled {
+            return Err(Refusal::Terminal(format!(
+                "{id} is paused, so pmd skips it — resume it first; its agent was left alone"
+            )));
+        }
+        let lock = agent_manager::lease::daemon_lock_path(reg_path, socket);
+        // A PROBE THAT FAILED IS NOT A LIVE PMD, and neither is a lock file nobody holds. The
+        // probe's own doc forbids reading an error as "held".
+        if !matches!(agent_manager::lease::is_held(&lock), Ok(Some(true))) {
+            return Err(Refusal::Terminal(format!(
+                "{id} is on autopilot but no pmd is running on {socket} to start it again — \
+                 start pmd there, or turn autopilot off; its agent was left alone"
+            )));
+        }
+    }
 
     let pane = driver.terminate(session).map_err(|e| e.to_string());
     agent_manager::chat_lock::clear(&paths);

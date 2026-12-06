@@ -363,7 +363,7 @@ impl FakePane {
         self.0.launch_envs.lock().unwrap().clone()
     }
     /// Make the NEXT launch of `session` fail with `err` (one-shot).
-    fn arm_launch_error(&self, session: &str, err: tmux::LaunchError) {
+    pub(crate) fn arm_launch_error(&self, session: &str, err: tmux::LaunchError) {
         self.0
             .armed_launch_errors
             .lock()

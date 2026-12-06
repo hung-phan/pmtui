@@ -29,11 +29,14 @@ fn summary() -> SessionSummary {
 /// `parse_document` bug was found, and why the poll must not be raced in a test either.
 fn stub_ssh(dir: &std::path::Path) -> String {
     let path = dir.join("ssh-done");
-    let done = r#"{"command":"session","verb":"v","id":"alpha","state":"done","changed":true,"detail":"alpha: done over there"}"#;
+    // The detail ECHOES THE ARGV, so a delegation test can assert WHICH verb crossed rather than
+    // only that something did — the same stub answered every verb identically, so passing
+    // `--pause` where `--restart` was meant would have passed.
+    let done = r#"{"command":"session","verb":"v","id":"alpha","state":"done","changed":true,"detail":"alpha: done over there"#;
     std::fs::write(
         &path,
         format!(
-            "#!/bin/sh\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*)\necho '{done}'\n;;\nesac\n"
+            "#!/bin/sh\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*)\nprintf '%s [%s]\"}}\\n' '{done}' \"$*\"\n;;\nesac\n"
         ),
     )
     .unwrap();
@@ -66,6 +69,12 @@ fn remote_app() -> (crate::app::App, tempfile::TempDir) {
 /// The status line the stub produces, so each delegation asserts it REACHED the host.
 const DELEGATED: &str = "alpha: done over there";
 
+/// The status a delegation leaves when the far host ran `verb`. The stub echoes its own argv into
+/// the detail, so this asserts WHICH verb crossed the wire.
+fn delegated_with(verb: &str) -> impl Fn(&str) -> bool + '_ {
+    move |status: &str| status.starts_with(DELEGATED) && status.contains(verb)
+}
+
 /// `s`, through the real key handler: a pointer and a keybar chip reach the same place.
 fn press_s(app: &mut crate::app::App) {
     crate::keys::handle_key(
@@ -82,7 +91,7 @@ fn press_s(app: &mut crate::app::App) {
 fn pausing_is_delegated() {
     let (mut app, _d) = remote_app();
     app.pause_session();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
 }
 
 /// `d` — removing a remote session is delegated WITH `--yes`: there is nobody to ask over ssh,
@@ -91,7 +100,7 @@ fn pausing_is_delegated() {
 fn removing_is_delegated() {
     let (mut app, _d) = remote_app();
     app.remove_project("alpha", "pm-alpha-1");
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
 }
 
 /// `m` — the dial lives in the far host's own `config.json`. BOTH directions are reachable: the
@@ -101,12 +110,12 @@ fn the_autonomy_dial_is_delegated_in_both_directions() {
     let (mut app, _d) = remote_app();
     app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
     app.cycle_tier();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
 
     let (mut app, _d) = remote_app();
     app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
     app.cycle_tier();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
 }
 
 /// `R` — the label lives in the far registry. The prompt is LOCAL, so the human renames a remote
@@ -123,7 +132,7 @@ fn renaming_is_delegated_after_a_local_prompt() {
         panic!("the field opened: {:?}", app.mode);
     }
     app.submit_rename();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
     assert!(matches!(app.mode, UiMode::Normal), "the field closed");
 }
 
@@ -146,7 +155,7 @@ fn the_cadence_is_parsed_locally_and_written_remotely() {
         panic!("the field opened: {:?}", app.mode);
     }
     app.submit_cadence_edit();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
     assert!(matches!(app.mode, UiMode::Normal));
 }
 
@@ -187,7 +196,7 @@ fn restarting_confirms_locally_and_is_performed_by_the_host() {
 
     // CONFIRMED: the host performs it, and nothing local is launched under the remote row's id.
     app.restart_agent("alpha");
-    assert_eq!(app.status, DELEGATED, "the far host did the restart");
+    assert!(delegated_with("--restart")(&app.status), "{}", app.status);
     assert!(app.pending_chat.is_none(), "nothing local was launched");
     assert!(app.pending_create_chat.is_none());
 }
@@ -200,7 +209,7 @@ fn forking_an_idle_remote_row_is_performed_by_its_host() {
     // The listing's own idle report, which is what the view-level refusal reads.
     app.projects[0].agent_working = Some(false);
     app.request_fork(false);
-    assert_eq!(app.status, DELEGATED, "the far host did the fork");
+    assert!(delegated_with("--fork")(&app.status), "{}", app.status);
     assert!(app.pending_fork.is_none(), "nothing local was queued");
     assert!(app.pending_chat.is_none());
 }
@@ -218,7 +227,11 @@ fn forking_a_busy_remote_row_is_refused_without_a_round_trip() {
         "the local refusal must name the reason: {}",
         app.status
     );
-    assert_ne!(app.status, DELEGATED, "no round trip was made");
+    assert!(
+        !app.status.starts_with(DELEGATED),
+        "no round trip was made: {}",
+        app.status
+    );
     assert!(app.pending_fork.is_none());
 }
 
@@ -470,7 +483,10 @@ fn a_message_typed_here_is_delivered_over_there() {
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     );
-    assert_eq!(app.status, DELEGATED, "the host reported the delivery");
+    assert!(
+        app.status.starts_with(DELEGATED),
+        "the host reported the delivery"
+    );
 }
 
 // ---- answering a decision that is waiting on another machine ---------------------------
@@ -540,7 +556,10 @@ fn a_remote_decision_is_answered_by_its_host() {
         app.mode
     );
     app.submit_answer();
-    assert_eq!(app.status, DELEGATED, "the host wrote the answer");
+    assert!(
+        app.status.starts_with(DELEGATED),
+        "the host wrote the answer"
+    );
     assert!(matches!(app.mode, UiMode::Normal));
 }
 
@@ -556,7 +575,7 @@ fn a_typed_remote_answer_is_sent_instead_of_the_option() {
         }
     }
     app.submit_answer();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
 }
 
 /// A DECISION ONLY THE PANE CAN TAKE still refuses, and names the attach — the far dashboard
@@ -635,7 +654,7 @@ fn a_paused_remote_row_is_resumed_rather_than_attached() {
         .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
 
     app.request_attach();
-    assert_eq!(app.status, DELEGATED, "the host resumed it");
+    assert!(app.status.starts_with(DELEGATED), "the host resumed it");
     assert!(
         app.pending_remote_attach.is_none(),
         "and no ssh attach was queued"
@@ -669,7 +688,7 @@ fn p_on_a_paused_remote_row_resumes_it_too() {
         crossterm::event::KeyCode::Char('p'),
         crossterm::event::KeyModifiers::NONE,
     );
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
     assert!(app.pending_remote_attach.is_none());
 }
 

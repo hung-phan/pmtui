@@ -833,3 +833,137 @@ fn a_delegated_pause_ends_the_pane() {
     assert_eq!(out.state, "done");
     assert_eq!(pane.terminated(), vec![session], "the agent was stopped");
 }
+
+// ---- the two verbs that act on a terminal -------------------------------------------------
+// These were shipped with no unit test at all, which is how an exit-0-with-a-dead-pane and a
+// usage list that omitted them both got through. Every arm here is a line a caller branches on.
+
+/// BOTH NEW VERBS PARSE, and neither takes a value.
+#[test]
+fn restart_and_fork_parse_and_take_no_value() {
+    assert_eq!(parsed(&["--id", "a", "--restart"]).verb, Verb::Restart);
+    assert_eq!(parsed(&["--id", "a", "--fork"]).verb, Verb::Fork);
+    // Still one verb per invocation, and the list the refusal prints must NAME them — it listed
+    // seven verbs while rejecting an eighth, which reads as "--restart is not a verb".
+    let out = rejected(&["--id", "a", "--restart", "--fork"]);
+    assert_eq!(exit_code(&out), 2);
+    let said = render(&out, false);
+    for verb in ["--restart", "--fork", "--answer"] {
+        assert!(said.contains(verb), "{verb} is missing from {said}");
+    }
+}
+
+/// A RESTART THAT COULD NOT START THE AGENT IS NOT `done`. The pane is ended first, so this is the
+/// one verb whose failure arrives after the action is half taken — and reporting exit 0 told a
+/// caller an agent was running when the pane was dead.
+#[test]
+fn a_restart_whose_launch_failed_is_not_reported_as_done() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+    pane.arm_launch_error(
+        &session,
+        agent_manager::tmux::LaunchError::NotOnPath("claude".into()),
+    );
+    let out = run_verb_on(&reg, &["--id", "alpha", "--restart"], pane.clone());
+    assert_ne!(out.state, "done", "the agent is not running: {out:?}");
+    assert_eq!(
+        exit_code(&out),
+        1,
+        "an engine off PATH is not fixed by asking again"
+    );
+    assert!(out.detail.contains("could not start it"), "{}", out.detail);
+    assert_eq!(
+        out.command, "session",
+        "the skew discriminator survives a failure"
+    );
+    assert_eq!(
+        pane.terminated(),
+        vec![session],
+        "the pane really was ended"
+    );
+}
+
+/// AND A LOST `driver.lock` RACE IS ASK-AGAIN, not a failure: something else is starting this
+/// session right now, so the same call can simply be made again.
+#[test]
+fn a_restart_that_lost_the_start_race_is_retryable() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.daemon_dir()).unwrap();
+    let _held = agent_manager::lease::try_acquire(&paths.daemon_dir().join("driver.lock"))
+        .expect("lockable")
+        .expect("free");
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+    let out = run_verb_on(&reg, &["--id", "alpha", "--restart"], pane);
+    assert_eq!(exit_code(&out), 3, "{out:?}");
+    assert_eq!(out.state, "busy");
+}
+
+/// A DRIVEN ROW WITH NO PMD REFUSES, and the refusal names what is missing. Nothing would read the
+/// wake request, so killing the pane would leave the session dead.
+#[test]
+fn a_restart_of_an_autopilot_row_with_no_pmd_refuses_terminally() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    agent_manager::state::write_text_atomic(&paths.config(), "{\"autonomy\": \"autopilot\"}\n")
+        .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+    let out = run_verb_on(&reg, &["--id", "alpha", "--restart"], pane.clone());
+    assert_eq!(exit_code(&out), 1, "{out:?}");
+    assert!(out.detail.contains("no pmd is running"), "{}", out.detail);
+    assert!(pane.terminated().is_empty(), "the agent was left alone");
+}
+
+/// A FORK OF A SOURCE WITH NO CONVERSATION refuses terminally, and says what to do about it.
+#[test]
+fn a_fork_with_nothing_to_branch_is_terminal() {
+    let (_d, reg) = fixture();
+    let out = run_verb(&reg, &["--id", "alpha", "--fork"]);
+    assert_eq!(exit_code(&out), 1, "{out:?}");
+    assert!(
+        out.detail.contains("no conversation to fork"),
+        "{}",
+        out.detail
+    );
+    assert_eq!(out.verb, "fork");
+}
+
+/// NEITHER VERB WORKS ON A JOB ROW, and both say so terminally rather than acting.
+#[test]
+fn a_job_row_refuses_both_new_verbs() {
+    let (_d, reg) = fixture();
+    let mut registry = Registry::load(&reg).unwrap();
+    registry.projects[0].launch = Some(agent_manager::registry::LaunchRecord {
+        request_id: "r1".into(),
+        args_hash: "h".into(),
+        state: agent_manager::registry::LaunchState::Started,
+        outcome: None,
+        kind: agent_manager::registry::LaunchKind::Job,
+        branch: None,
+        base_commit: None,
+    });
+    registry.save(&reg).unwrap();
+    for verb in ["--restart", "--fork"] {
+        let out = run_verb(&reg, &["--id", "alpha", verb]);
+        assert_eq!(exit_code(&out), 1, "{verb}: {out:?}");
+        assert!(out.detail.contains("job"), "{verb}: {}", out.detail);
+    }
+}
+
+/// AN UNKNOWN ID IS TERMINAL for both, and the document still carries the skew discriminator.
+#[test]
+fn an_unknown_id_refuses_both_new_verbs_with_the_command_field() {
+    let (_d, reg) = fixture();
+    for verb in ["--restart", "--fork"] {
+        let out = run_verb(&reg, &["--id", "ghost", verb]);
+        assert_eq!(exit_code(&out), 1, "{verb}");
+        assert_eq!(out.command, "session");
+    }
+}

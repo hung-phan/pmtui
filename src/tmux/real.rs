@@ -238,6 +238,20 @@ pub(super) fn exact_pane(session: &str) -> String {
     format!("={session}:")
 }
 
+/// Is this `kill-session` stderr a session that is ALREADY GONE rather than a failure to end one?
+///
+/// `terminate` is idempotent by contract, so every "there is nothing there" wording must land
+/// here. The socket case is the one that bit: on a server that was never started tmux says
+/// `error connecting to <socket path> (No such file or directory)` — no server means no session,
+/// so a restart on a host whose tmux is not up was reporting "could not stop the agent" and
+/// (since the exit family became honest) failing the whole verb.
+pub(crate) fn session_already_gone(stderr: &str) -> bool {
+    stderr.contains("no server running")
+        || stderr.contains("can't find session")
+        || stderr.contains("no sessions")
+        || stderr.contains("error connecting to")
+}
+
 /// A tmux I/O failure during an interactive launch, with its whole cause chain. Ambiguous by
 /// construction: once liveness cannot be read, nothing proves whether our argv started.
 fn probe_error(error: anyhow::Error) -> LaunchError {
@@ -799,10 +813,7 @@ impl Driver for TmuxDriver {
             return Ok(());
         }
         let stderr = String::from_utf8_lossy(&out.stderr);
-        if stderr.contains("no server running")
-            || stderr.contains("can't find session")
-            || stderr.contains("no sessions")
-        {
+        if session_already_gone(&stderr) {
             return Ok(());
         }
         bail!("tmux kill-session failed for {session}: {}", stderr.trim())
