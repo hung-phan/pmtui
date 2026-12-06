@@ -176,7 +176,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
                 ..
             } => {
                 render_board(f, app, area);
-                render_goal_field(f, area, id, input, *then_autopilot);
+                render_goal_field(f, area, id, host_of(app, id), input, *then_autopilot);
                 true
             }
             UiMode::EditingCadence {
@@ -187,17 +187,32 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
                 ..
             } => {
                 render_board(f, app, area);
-                render_cadence_field(f, area, id, *current, input, *then_autopilot);
+                render_cadence_field(
+                    f,
+                    area,
+                    id,
+                    host_of(app, id),
+                    *current,
+                    input,
+                    *then_autopilot,
+                );
                 true
             }
             UiMode::Confirming { id, what, .. } => {
                 render_board(f, app, area);
-                render_confirm(f, area, id, *what, confirm_row_is_driven(app, id));
+                render_confirm(
+                    f,
+                    area,
+                    id,
+                    host_of(app, id),
+                    *what,
+                    confirm_row_is_driven(app, id),
+                );
                 true
             }
             UiMode::Renaming { id, current, input } => {
                 render_board(f, app, area);
-                render_rename_field(f, area, id, current.as_deref(), input);
+                render_rename_field(f, area, id, host_of(app, id), current.as_deref(), input);
                 true
             }
             _ => false,
@@ -254,14 +269,14 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
             input,
             then_autopilot,
             ..
-        } => render_cadence_field(f, area, id, *current, input, *then_autopilot),
+        } => render_cadence_field(f, area, id, host_of(app, id), *current, input, *then_autopilot),
         UiMode::EditingGoal {
             id,
             input,
             then_autopilot,
             ..
-        } => render_goal_field(f, area, id, input, *then_autopilot),
-        UiMode::EditingDirective { id, input, .. } => render_directive_field(f, area, id, input),
+        } => render_goal_field(f, area, id, host_of(app, id), input, *then_autopilot),
+        UiMode::EditingDirective { id, input, .. } => render_directive_field(f, area, id, host_of(app, id), input),
         UiMode::Hosts { cursor } => render_hosts(f, app, area, *cursor),
         // Every host field borrows the rename overlay: all three are "one line, Enter saves, Esc
         // cancels". The TITLE is what distinguishes them, so the human can see which they opened.
@@ -278,7 +293,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
             )
         }
         UiMode::Renaming { id, current, input } => {
-            render_rename_field(f, area, id, current.as_deref(), input)
+            render_rename_field(f, area, id, host_of(app, id), current.as_deref(), input)
         }
         UiMode::Switching {
             query,
@@ -293,7 +308,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
                 .set(render_help(f, *scroll, area, &app.status_log))
         }
         UiMode::Confirming { id, what, .. } => {
-            render_confirm(f, area, id, *what, confirm_row_is_driven(app, id))
+            render_confirm(f, area, id, host_of(app, id), *what, confirm_row_is_driven(app, id))
         }
         UiMode::ModelPicker {
             target,
@@ -436,13 +451,17 @@ pub(crate) fn render_detail_with_composer(f: &mut Frame, app: &App, area: Rect) 
     if composer.width > 0 {
         match &app.mode {
             UiMode::Sending { target, input } => {
-                // The target, not the selection: the band names the session Enter delivers to.
-                let label = app
-                    .projects
-                    .iter()
-                    .find(|view| view.id == target.id)
-                    .map_or(target.id.as_str(), ProjectView::label);
-                render_send_field(f, composer, label, input);
+                // The target, not the selection: the band names the session Enter delivers to —
+                // and the MACHINE, because the send is performed by that host's own pmtui.
+                let view = app.projects.iter().find(|view| view.id == target.id);
+                let label = view.map_or(target.id.as_str(), ProjectView::label);
+                render_send_field(
+                    f,
+                    composer,
+                    label,
+                    view.and_then(|v| v.host.as_deref()),
+                    input,
+                );
             }
             _ => {
                 if let Some(view) = app.selected_view() {
@@ -450,6 +469,7 @@ pub(crate) fn render_detail_with_composer(f: &mut Frame, app: &App, area: Rect) 
                         f,
                         composer,
                         view.label(),
+                        view.host.as_deref(),
                         app.message_drafts.get(&view.id),
                         message_route(view),
                     );
@@ -485,6 +505,39 @@ pub(crate) fn render_too_small(f: &mut Frame, area: Rect) {
         .wrap(Wrap { trim: true }),
         row,
     );
+}
+
+/// Columns an overlay gives the host chip, on top of the budget it already spends on the id.
+pub(crate) const OVERLAY_HOST_COLS: usize = 20;
+
+/// The machine a row lives on, or `None` for a local one. What every overlay that ACTS on a
+/// session is given alongside the id, because the keypress reaches that host's own
+/// `registry.json`, `config.json` or pane and `Delete pmtui-9a2adb90?` reads identically either
+/// way.
+pub(crate) fn host_of<'a>(app: &'a App, id: &str) -> Option<&'a str> {
+    app.projects
+        .iter()
+        .find(|view| view.id == id)
+        .and_then(|view| view.host.as_deref())
+}
+
+/// An overlay title that names a session and, when it is elsewhere, the machine: the id truncated
+/// to `id_cols` FIRST, then the chip appended.
+///
+/// THE ORDER IS THE WHOLE POINT. The first cut decorated the id and left each overlay to truncate
+/// the result against its own hand-counted budget (18–28 columns), which put the host at the TAIL —
+/// so it was mangled for an ordinary id (`pmtui-9a2adb90 @d…`) and dropped entirely for a long one,
+/// which is the bug the naming exists to prevent. Found by review, not by a test: every fixture
+/// used a five-column id. See `docs/decisions.md`.
+pub(crate) fn overlay_title(id: &str, host: Option<&str>, id_cols: usize) -> String {
+    match host {
+        Some(host) => format!(
+            "{}{}",
+            truncate(id, id_cols),
+            host_chip(host, OVERLAY_HOST_COLS)
+        ),
+        None => truncate(id, id_cols),
+    }
 }
 
 /// Does pmd drive the row this confirmation is about? Read from the listing, so a remote row

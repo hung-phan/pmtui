@@ -1472,3 +1472,129 @@ fn a_lineage_that_points_in_a_circle_still_places_every_row_once() {
     drawn.sort_unstable();
     assert_eq!(drawn, ["a", "b"], "every row, exactly once");
 }
+
+/// A REMOTE ROW ALWAYS NAMES ITS MACHINE. The chip used to be admitted only if the whole configured
+/// label fit, and an unlabelled devbox ssh target is over fifty columns — so in a real sidebar the
+/// chip was dropped for every remote row and the list said nothing about where a session lived.
+#[test]
+fn a_remote_row_names_its_host_even_in_a_narrow_sidebar() {
+    let mut v = view("prototypes", Posture::Working, vec![]);
+    v.host = Some("phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com".into());
+    v.session_live = true;
+
+    // 36 columns is a realistic sidebar, and far narrower than the 54 the full target wants.
+    let detail = project_row_detail_text_at(&v, 36, 0, ROW_TEST_NOW);
+    // THE TAIL, not the head: every box in this fleet is `dev-dsk-phahng-…` and differs only in
+    // the final segment, so cutting the end would name the one thing they have in common.
+    assert!(
+        detail.contains("@\u{2026}") && detail.contains("b45dcce8"),
+        "a remote row did not name its machine by its distinguishing tail: {detail}"
+    );
+    // The age survives beside it. Both are wanted, so the chip's budget RESERVES the age column
+    // rather than taking the whole line — the chip's ladder ends in a truncation, so handed every
+    // column it would spend them all and the age would be the thing that disappeared.
+    assert!(detail.contains("0s"), "the age was pushed out: {detail}");
+    // Given room, the whole machine name is there.
+    let roomy = project_row_detail_text_at(&v, 60, 0, ROW_TEST_NOW);
+    assert!(
+        roomy.contains("@dev-dsk-phahng-2b-b45dcce8"),
+        "a roomy line still shortened the machine: {roomy}"
+    );
+    // The `user@` and the domain are what went, not the part that identifies the box.
+    assert!(
+        !detail.contains("phahng@dev"),
+        "the login is still taking columns: {detail}"
+    );
+    assert!(
+        !detail.contains("amazon.com"),
+        "the domain is still taking columns: {detail}"
+    );
+    // The state word is still never shed.
+    assert!(detail.contains("working"), "{detail}");
+}
+
+/// A LABEL A HUMAN CHOSE IS LEFT ALONE while it fits — shortening is for the ssh target nobody
+/// picked, not for a name somebody typed. `box.invalid` would otherwise come out as `box`.
+#[test]
+fn a_configured_host_label_is_not_shortened_when_it_fits() {
+    assert_eq!(host_chip("box.invalid", 40), " @box.invalid");
+    assert_eq!(host_chip("devbox", 40), " @devbox");
+    // Only when it cannot fit does the ladder descend, and the last rung truncates rather than
+    // leaving the row silent about its machine.
+    assert_eq!(host_chip("phahng@box.invalid", 12), " @box");
+}
+
+/// WHAT THE CHIP REFUSES TO SAY. Each of these came out of the review: a chip that claims a
+/// machine and names none is worse than the age it displaced, and a wrong name is worse still.
+#[test]
+fn the_host_chip_says_nothing_rather_than_something_wrong() {
+    // TOO NARROW TO NAME ANYTHING: empty, so the row's budget is untouched and the age survives.
+    // The first cut returned `truncate(.., w.max(1))` here — a bare `…` that spent the age's
+    // reserved column to claim a host it could not name.
+    assert_eq!(host_chip("phahng@box.invalid", 4), "");
+    assert_eq!(host_chip("phahng@box.invalid", 0), "");
+
+    // AN IPv4 LITERAL IS NOT DOT-SEPARATED NAMING: `10.0.0.5` shortened to `10` would name a
+    // different machine. It keeps the whole address, or says nothing.
+    // At 20 the WHOLE label fits and the top rung wins, `user@` and all — that is the ladder.
+    assert_eq!(host_chip("user@10.0.0.5", 20), " @user@10.0.0.5");
+    // At 12 it descends, and the address stays whole rather than shortening to `10`.
+    assert_eq!(host_chip("user@10.0.0.5", 12), " @10.0.0.5");
+    // Too narrow to name five characters of it, so nothing at all: see `HOST_CHIP_MIN`.
+    assert_eq!(host_chip("10.0.0.5", 6), "");
+    // Given the floor it keeps the TAIL under an ellipsis — the distinguishing end of an address,
+    // exactly as for a hostname. What it never does is silently drop octets to `@10`.
+    assert_eq!(host_chip("10.0.0.5", 8), " @\u{2026}0.0.5");
+    // A hostname that merely begins with digits still shortens.
+    assert_eq!(host_chip("2b-box.corp.invalid", 10), " @2b-box");
+
+    // A LABEL THAT NAMES NOTHING gets no chip at all, rather than a bare `@`. `hosts` in
+    // `pmtui.json` is hand-edited, so `{"ssh": ""}` is reachable.
+    assert_eq!(host_chip("", 40), "");
+    assert_eq!(host_chip("phahng@", 40), "");
+
+    // THE LAST RUNG KEEPS THE TAIL: a fleet shares its prefix and differs in the final segment,
+    // so cutting the end would name the one thing every box has in common.
+    let narrow = host_chip("phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com", 12);
+    assert!(
+        narrow.ends_with("b45dcce8"),
+        "the distinguishing tail was cut: {narrow}"
+    );
+}
+
+/// THE AGE SURVIVES AT THE NARROWEST WIDTH THE DASHBOARD RUNS AT. The chip's budget reserves the
+/// age column, but the first cut then spent it anyway: the ladder's last rung was
+/// `truncate(.., w.max(1))`, which returns a one-column `…` even when the reserve was zero. Found
+/// by review at a 24-column terminal, where the state line gets 18 columns and exactly 4 are left
+/// after `paused [S]` — so the age was replaced by an ellipsis naming nothing.
+#[test]
+fn a_chip_that_cannot_name_a_machine_does_not_spend_the_ages_column() {
+    let mut v = view("alpha", Posture::Working, vec![]);
+    v.host = Some("phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com".into());
+    v.session_live = true;
+    v.last_activity = Some(1_000_000);
+    let now = 1_000_000 + 2 * 3_600;
+
+    // CALIBRATED AGAINST THE LOCAL ROW rather than against a width I picked: wherever a local row
+    // of the same shape can show its age, the remote one must too. Adding a host must never be
+    // what costs the age.
+    let mut local = v.clone();
+    local.host = None;
+    for content_w in 8u16..=40 {
+        let remote = project_row_detail_text_at(&v, content_w, 0, now);
+        if !project_row_detail_text_at(&local, content_w, 0, now).contains("2h") {
+            continue; // the line is too narrow for an age at all, host or no host
+        }
+        assert!(
+            remote.contains("2h"),
+            "the age was spent on the host chip at {content_w} columns: {remote:?}"
+        );
+        // And whatever columns the chip did take, it named a machine with them.
+        if remote.contains(" @") {
+            assert!(
+                remote.contains("dcce8"),
+                "a chip was drawn that names no machine at {content_w} columns: {remote:?}"
+            );
+        }
+    }
+}

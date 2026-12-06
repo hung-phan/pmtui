@@ -5,10 +5,26 @@
 use crate::*;
 
 /// Remove-confirmation overlay (only shown for a still-live session).
+/// Columns the confirmation spends on the id before it appends the machine. 24 plus a 20-column
+/// chip plus the longest lead-in (`Apply …'s commit to this checkout?`) wraps to a second row of
+/// the seven `overlay_h(4)` grants for a three-line body, which it absorbs.
+const CONFIRM_ID_COLS: usize = 24;
+
 /// `driven` says whether pmd drives THIS row, because the restart arm promises a pmd cycle and a
 /// Standard row never gets one — the dialog said "Stops pmd … restarts pmd" over an action that
 /// does not touch pmd at all, which is the one line a human reads before pressing `y`.
-pub(crate) fn render_confirm(f: &mut Frame, area: Rect, id: &str, what: Confirmable, driven: bool) {
+pub(crate) fn render_confirm(
+    f: &mut Frame,
+    area: Rect,
+    id: &str,
+    host: Option<&str>,
+    what: Confirmable,
+    driven: bool,
+) {
+    // THE SUBJECT OF EVERY ARM BELOW, and the reason the first line's length is now VARIABLE: the
+    // id is truncated to a budget and the machine appended after it, so `@host` is never the part
+    // that gets cut. The column counts in the comments below are for the two FIXED lines.
+    let id = overlay_title(id, host, CONFIRM_ID_COLS);
     // Red, and the only overlay whose accent is not its own idea: `attention`'s Hard
     // hue, because these are the modals that end a running agent.
     let (title, hint) = match what {
@@ -21,8 +37,9 @@ pub(crate) fn render_confirm(f: &mut Frame, area: Rect, id: &str, what: Confirma
         area,
         64,
         // Four, not three: this overlay still `.wrap()`s its prose, and the "still
-        // live" line runs to 54 columns against the 60 it gets — one wrap away from
-        // pushing the last line out.
+        // live" line runs to 54 columns against the 58 it gets — one wrap away from
+        // pushing the last line out. The FIRST line is no longer countable here: it
+        // carries the id and the machine, so it may take a second row of its own.
         overlay_h(4),
         title,
         agent_manager::theme::hard(),
