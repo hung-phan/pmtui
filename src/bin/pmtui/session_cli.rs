@@ -33,6 +33,9 @@ pub(crate) enum Verb {
     /// Restart the agent in place, keeping the tier, the conversation and the goal. On a driven
     /// row the pane is ended and pmd is woken to relaunch; otherwise the launch happens here.
     Restart,
+    /// Branch this session's conversation into a NEW Standard session on this host. The only verb
+    /// that creates a row, so its document carries the child's id.
+    Fork,
     /// Settle one open decision: the stop's id and the answer text, already resolved by the
     /// caller between a typed answer and a listed option.
     Answer {
@@ -52,6 +55,7 @@ impl Verb {
             Self::SetCadence(_) => "cadence",
             Self::Remove => "remove",
             Self::Restart => "restart",
+            Self::Fork => "fork",
             Self::Message(_) => "message",
             Self::Answer { .. } => "answer",
         }
@@ -68,6 +72,7 @@ impl Verb {
             Self::SetCadence(s) => format!("on a {s}s cadence"),
             Self::Remove => "removed".into(),
             Self::Restart => "restarted".into(),
+            Self::Fork => "forked".into(),
             Self::Message(_) => "sent".into(),
             Self::Answer { stop, .. } => format!("answered on {stop}"),
         }
@@ -172,6 +177,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--stop",
     "--remove",
     "--restart",
+    "--fork",
 ];
 
 /// Hand-rolled like the other two surfaces. A repeated or conflicting verb is a usage error,
@@ -298,6 +304,10 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 set(Verb::Restart, &mut verb)?;
                 i += 1;
             }
+            "--fork" => {
+                set(Verb::Fork, &mut verb)?;
+                i += 1;
+            }
             "--cadence" => {
                 let raw = value("seconds, or a duration like 30m")?;
                 let secs = crate::edit::parse_cadence(&raw).map_err(|e| usage("session", e))?;
@@ -400,6 +410,8 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let mut paused_detail: Option<session_ops::Paused> = None;
     // The same, for restart: whether the pane went and who brought it back.
     let mut restarted_detail: Option<session_ops::Restarted> = None;
+    // Set by the fork arm: the id of the session it created.
+    let mut forked_child: Option<String> = None;
     let result = match (&args.verb, root.as_deref()) {
         // PAUSE NEEDS THE ROOT AND A PANE, so it sits with the root-bearing verbs rather than
         // with `--resume`: it writes both switches and ends the agent, which is what the word
@@ -464,6 +476,30 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 done
             })
         }
+        (Verb::Fork, Some(root)) => {
+            let _ = root;
+            let driver = (deps.driver)(&args.socket);
+            let deps_fork = crate::fork_core::ForkDeps {
+                driver: driver.as_ref(),
+                registry: &reg_path,
+                pmtui_bin: (deps.env)("PMTUI_BIN")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::current_exe().ok()),
+                claude_home: None,
+            };
+            match crate::fork_core::fork(&deps_fork, &args.id) {
+                Ok(forked) => {
+                    // THE CHILD'S ID IS THE POINT of this verb, so it goes in the outcome line
+                    // rather than only in the row the caller cannot see.
+                    forked_child = Some(forked.child_id);
+                    Ok(Done::Changed)
+                }
+                // By the VARIANT: a contended input lock, an attached human and a source still
+                // mid-turn are all ask-again; everything else will not work by retrying.
+                Err(r) if r.retryable => Err(Refusal::Retryable(r.message)),
+                Err(r) => Err(Refusal::Terminal(r.message)),
+            }
+        }
         (Verb::Remove, Some(root)) => {
             // Derived the way the dashboard derives it, so the CLI cannot end another terminal.
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
@@ -490,6 +526,9 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 } else if let Err(e) = &p.pane {
                     detail.push_str(&format!(" — but its pane may still be up ({e})"));
                 }
+            }
+            if let Some(child) = &forked_child {
+                detail.push_str(&format!(" into {child}"));
             }
             // WHO BRINGS IT BACK is the half a caller cannot infer: a driven row's launch is
             // pmd's, and saying nothing would read as "restarted and running".
@@ -554,6 +593,9 @@ Verbs (exactly one):
                           goal. A row pmd drives has its pane ended and pmd woken to start it
                           again; any other row is started here. On codex this REFUSES rather than
                           restart a conversation it cannot identify.
+  --fork                  branch its conversation into a NEW Standard session on this host, and
+                          name the child in the outcome. The source is read under its input lock
+                          and never changed; it must be idle and unattached.
   --message <text>        type it into the session's pane, through the same gate as `s`
   --answer <text> --stop <id>
                           settle one open decision. The id is the one `--list` reports under

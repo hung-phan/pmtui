@@ -749,9 +749,10 @@ These controls work on a remote row:
 - `Enter` attaches to the terminal of that session, over ssh. The person detaches with the same
   keys and comes back to the dashboard. The product MUST NOT start a local terminal for a remote
   row;
-- pause, resume, rename, the autonomy dial, the check-in interval, restart and remove are each
-  performed by the host that owns the row. A restart and a removal are confirmed HERE, because the
-  person decides, and performed THERE;
+- pause, resume, rename, the autonomy dial, the check-in interval, restart, fork and remove are
+  each performed by the host that owns the row. A restart and a removal are confirmed HERE,
+  because the person decides, and performed THERE. A fork reads the terminal of the source, so
+  only its own host can make one;
 - a message is typed into the pane by that host, through the same gate as a local message;
 - an open decision is answered. The list of sessions carries each question and its options, so the
   dashboard shows what is asked and the person selects an answer. That host writes the answer; and
@@ -767,7 +768,6 @@ preview.
 
 These controls refuse, and the refusal names the host and the way in:
 
-- fork, because it needs the process that makes child sessions on that host;
 - the decision log, because the log is local and an empty list would look authoritative; and
 - a decision that needs keys in the pane. Only an attach can answer one, and the dashboard on that
   host refuses the same decisions.

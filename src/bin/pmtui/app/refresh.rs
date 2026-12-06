@@ -57,7 +57,7 @@ fn merge_activity(
 
 /// [`merge_activity`] for a caller that ran its own two-capture idle confirmation, so the fork's
 /// source recheck weighs the turn hook exactly as the dashboard row does.
-pub(super) fn confirmed_idle_activity(
+pub(crate) fn confirmed_idle_activity(
     engine: Option<Engine>,
     hook_working: Option<bool>,
 ) -> Option<bool> {

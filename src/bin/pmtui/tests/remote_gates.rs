@@ -192,16 +192,34 @@ fn restarting_confirms_locally_and_is_performed_by_the_host() {
     assert!(app.pending_create_chat.is_none());
 }
 
-/// `f` needs the spawn broker there, so it refuses rather than forking a local conversation.
+/// `f` IS DELEGATED NOW, and only its host can do it: a fork reads the SOURCE'S LIVE PANE under
+/// that machine's input lock, so the far `pmtui session --fork` runs the same `fork_core` there.
 #[test]
-fn forking_refuses() {
+fn forking_an_idle_remote_row_is_performed_by_its_host() {
     let (mut app, _d) = remote_app();
+    // The listing's own idle report, which is what the view-level refusal reads.
+    app.projects[0].agent_working = Some(false);
+    app.request_fork(false);
+    assert_eq!(app.status, DELEGATED, "the far host did the fork");
+    assert!(app.pending_fork.is_none(), "nothing local was queued");
+    assert!(app.pending_chat.is_none());
+}
+
+/// AND THE VIEW-LEVEL REFUSAL STILL COMES FIRST, for either machine: it is computed from the
+/// listing, so a source that is mid-turn or attached is refused HERE rather than after a round
+/// trip that the far host would refuse anyway.
+#[test]
+fn forking_a_busy_remote_row_is_refused_without_a_round_trip() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].agent_working = Some(true);
     app.request_fork(false);
     assert!(
-        app.status.contains("forking a conversation"),
-        "{:?}",
+        app.status.contains("still working"),
+        "the local refusal must name the reason: {}",
         app.status
     );
+    assert_ne!(app.status, DELEGATED, "no round trip was made");
+    assert!(app.pending_fork.is_none());
 }
 
 /// `v` reads a LOCAL ledger, which is empty for a remote row — an authoritative-looking empty

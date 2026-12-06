@@ -36,6 +36,7 @@ mod probe;
 mod seed;
 mod send_keys;
 mod send_message;
+mod session_fork;
 mod session_restart;
 mod session_switcher;
 mod settings_theme;

@@ -208,9 +208,9 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   unreadable ppid) counts as a human.
 - A remote row's WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c` and `s` — both of `s`'s
   branches, the message AND the answer — are DELEGATED to that host's own `pmtui session`, and `Enter` on a
-  PAUSED remote row resumes it rather than attaching. `r` is delegated too, and its confirmation
-  is LOCAL. Two verbs refuse, and the refusal names the host: `f` (needs the spawn broker there)
-  and `v` (reads a local ledger). A decision only the PANE can take refuses too, on `Stop::needs_attach`. The gate is `ProjectView::host`, read in the ACTION and
+  PAUSED remote row resumes it rather than attaching. `r` and `f` are delegated too: `r`'s
+  confirmation is LOCAL, and `f`'s view-level refusal runs locally first, for either machine. ONE
+  verb refuses, and the refusal names the host: `v` (reads a local ledger). A decision only the PANE can take refuses too, on `Stop::needs_attach`. The gate is `ProjectView::host`, read in the ACTION and
   never in the key handler, because every verb is reachable by key, pointer and keybar chip — and a
   missed gate lets `Enter` LAUNCH A LOCAL session under the remote row's id. Every gate site has a
   test in `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.
@@ -479,8 +479,11 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
 - `--restart` IS here (`session_ops::restart`): a driven row's pane is ended and pmd is WOKEN
   through `control.json`, because that launch is pmd's; any other row is launched by
   `launch::start_undriven`, on the conversation `launch::effective_conversation_id` resolves. On
-  codex it REFUSES rather than restart a conversation it cannot identify. `fork` is still not here:
-  it needs the spawn broker.
+  codex it REFUSES rather than restart a conversation it cannot identify.
+- `--fork` IS here too (`fork_core::fork`), and it belongs on THIS surface rather than on `spawn`:
+  a spawn request is claimed by a dashboard's broker, so a fork through it would need a dashboard
+  on the far host. Its `ForkRefusal::retryable` is the 3-vs-1 split — a contended input lock, an
+  attached human and a source mid-turn are ask-again. The outcome names the child.
 - `--remove` is DESTRUCTIVE and needs `--yes`: over ssh there is nobody to ask. It reports
   `changed: false` when a dirty worktree kept the session's state — the row still went.
 - `--answer` takes the stop id as `--stop`, which is not a verb of its own and may be given on
@@ -524,6 +527,11 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
   arithmetic, plus the skill text that documents the limit (a test holds the prose against the
   enforced number). `src/bin/pmtui/message_cli.rs` owns everything with an effect: the registry, the
   pane and the files.
+- `src/bin/pmtui/fork_core.rs`: branching one conversation into a new session — the source checks,
+  the live-pane read under the source's `input.lock`, the staged child, the wait for the CHILD's
+  own identity, the promotion and the cleanup. Shared by `f` and `pmtui session --fork`; nothing
+  about it may be duplicated, because a fork that published the source's id would put two rows on
+  one conversation.
 - `src/bin/pmtui/launch.rs`: starting the interactive agent of a row NOTHING WILL DRIVE — the one
   place outside pmd that starts a session, shared by `n`, `Enter`, `r` and `pmtui session
   --restart`. A second copy would mint a conversation where the other resumes.

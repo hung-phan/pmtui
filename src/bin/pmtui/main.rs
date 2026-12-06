@@ -74,6 +74,7 @@ mod decide;
 mod display;
 mod edit;
 mod event_dispatch;
+mod fork_core;
 mod input;
 mod keys;
 mod launch;
