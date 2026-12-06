@@ -187,30 +187,16 @@ impl App {
         };
     }
 
-    fn refuse_codex_restart(&mut self, id: &str, reason: &str, cycle_daemon: bool) {
-        let daemon = cycle_daemon.then(|| self.ensure_daemon());
-        self.restart_daemon_watch();
-        self.status = match daemon {
-            Some(daemon) => {
-                format!("{id}: {reason}; agent left unchanged; {daemon}")
-            }
-            None => format!("{id}: {reason}; agent left unchanged"),
-        };
-        self.refresh();
-    }
-
     /// Restart the selected project terminal without changing its tier.
     ///
-    /// For an Autopilot row, stop pmd first so it cannot nudge or relaunch during
-    /// teardown, terminate the one unified terminal, then start pmd again. A Standard
-    /// row restarts its terminal directly and leaves any shared daemon alone.
+    /// THE ACTION IS `session_ops::restart`, shared with `pmtui session --restart` so a remote row
+    /// is restarted by exactly this logic running on the host that owns it. What stays here is
+    /// what only a dashboard can do: cycle pmd for a driven row — it may START one, which a CLI
+    /// acting on somebody else's machine may not — plus the status line and the refresh.
     ///
-    /// The registry, tier, control file, and ledger remain intact, so the agent resumes
-    /// its recorded conversation. A Standard Codex row may not have recorded its rollout
-    /// yet; in that case pmtui captures the exact user rollout from the live process and
-    /// persists it before teardown. If that identity cannot be proven, restart refuses
-    /// without touching the pane. A restart may lose an in-flight reply and is therefore
-    /// confirmation-gated.
+    /// For an Autopilot row pmd is stopped first so it cannot nudge or relaunch during teardown,
+    /// then started again before the core runs, which is also how this satisfies the core's
+    /// "nothing would bring it back" refusal.
     pub(crate) fn restart_agent(&mut self, id: &str) {
         self.mode = UiMode::Normal;
         // A REMOTE ROW IS RESTARTED BY ITS OWN HOST, which has the driver, the pmd and the
@@ -220,32 +206,19 @@ impl App {
             return;
         }
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
-        let Some(e) = reg.projects.iter().find(|p| p.id == id) else {
+        let Some(entry) = reg.projects.iter().find(|p| p.id == id) else {
             self.status = format!("{id} is gone from the list — nothing restarted");
             self.refresh();
             return;
         };
-        if self.refuse_unstartable(e) {
-            return;
-        }
-        // Everything owned UP FRONT, so the `reg` borrow is done before the `&mut self` calls.
-        let session = session_name(&e.id, &e.root);
-        let paths = entry_state_paths(e);
-        let (root, engine, mode, worker_model, registry_cid) = (
-            e.root.clone(),
-            e.engine.unwrap_or(Engine::Claude),
-            e.mode,
-            e.worker_model.clone(),
-            e.conversation_id.clone(),
-        );
-        let ledger_cid = job::load(&paths)
-            .ok()
-            .flatten()
-            .and_then(|ledger| ledger.conversation_id);
+        let (root, mode) = (entry.root.clone(), entry.mode);
+        let session = session_name(&entry.id, &entry.root);
         let tier = state::read_json::<Config>(&ProjectPaths::for_session(&root, id).config())
             .map(|c| c.autonomy)
             .unwrap_or(Tier::Standard);
         let cycle_daemon = agent_manager::daemon::pmd_drives_row(mode, Some(tier));
+
+        // ---- the half only a dashboard has: pmd ----------------------------------------
         self.restart_daemon_watch();
         let daemon_before = cycle_daemon.then(|| self.daemon_live());
         let stopped = cycle_daemon && self.stop_daemon();
@@ -256,113 +229,53 @@ impl App {
             self.refresh();
             return;
         }
-        if engine == Engine::Codex {
-            let session_exists = match self.agent_tmux.is_alive(&session) {
-                Ok(alive) => alive,
-                Err(err) => {
-                    self.refuse_codex_restart(
-                        id,
-                        &format!("could not determine whether the Codex pane is live ({err})"),
-                        cycle_daemon,
-                    );
-                    return;
-                }
-            };
-            let alive = if session_exists {
-                match self.agent_tmux.pane_dead(&session) {
-                    Ok(dead) => !dead,
-                    Err(err) => {
-                        self.refuse_codex_restart(
-                            id,
-                            &format!("could not determine whether the Codex pane exited ({err})"),
-                            cycle_daemon,
-                        );
-                        return;
-                    }
-                }
-            } else {
-                false
-            };
-            if alive {
-                let captured = match self.agent_tmux.codex_session_id(&session, &root) {
-                    Ok(Some(id)) => id,
-                    Ok(None) => {
-                        self.refuse_codex_restart(
-                            id,
-                            "could not identify the live Codex conversation",
-                            cycle_daemon,
-                        );
-                        return;
-                    }
-                    Err(err) => {
-                        self.refuse_codex_restart(
-                            id,
-                            &format!("could not identify the live Codex conversation ({err})"),
-                            cycle_daemon,
-                        );
-                        return;
-                    }
-                };
-                if let Some(ledger_id) = ledger_cid.as_deref()
-                    && ledger_id != captured
-                {
-                    self.refuse_codex_restart(
-                        id,
-                        &format!(
-                            "live Codex conversation {captured} does not match ledger id {ledger_id}"
-                        ),
-                        cycle_daemon,
-                    );
-                    return;
-                }
-                if ledger_cid.is_none()
-                    && registry_cid.as_deref() != Some(captured.as_str())
-                    && let Err(err) = self.seed_registry_conversation_id(id, &captured)
-                {
-                    self.refuse_codex_restart(
-                        id,
-                        &format!("could not save the live Codex conversation ({err})"),
-                        cycle_daemon,
-                    );
-                    return;
-                }
-            }
-        }
-        let driver = &*self.agent_tmux;
-        // `terminate` is idempotent on a session that is already gone, so a row whose
-        // agent had already died still gets its daemon back rather than a refusal.
-        let ended = driver.terminate(&session);
-        chat_lock::clear(&paths);
-        // Cycle the daemon ONLY for a driven row (see above). `None` on a Standard row is
-        // what the status reads as "pmd left running".
-        let restarted = cycle_daemon.then(|| self.ensure_daemon());
-        // AND BRING IT BACK, when nobody else will. `r` used to end here: it stopped the agent,
-        // cycled the daemon and returned — which on a Standard row (`pmd_drives_row` is false for one
-        // by design) left the agent dead and the pane empty until the human pressed something else.
-        // User: *"when i press r to restart … it should start the session and render it
-        // immediately"*. On a driven row this returns `None` and pmd does the launch.
-        let started =
-            self.start_after_lifecycle_key(id, &root, engine, mode, worker_model.as_deref());
+        // BACK UP BEFORE THE CORE RUNS, because a driven row's relaunch is pmd's: the core refuses
+        // outright when nothing would read its wake request.
+        let daemon = cycle_daemon.then(|| self.ensure_daemon());
+        let pmd_ready = daemon.as_ref().is_none_or(|d| d.is_up());
+
+        let outcome = crate::session_ops::restart(crate::session_ops::RestartRequest {
+            reg_path: &self.registry_path,
+            root: &root,
+            id,
+            session: &session,
+            driver: &*self.agent_tmux,
+            pmtui_bin: self.pmtui_bin.as_deref().unwrap_or(Path::new("pmtui")),
+            claude_home: self.claude_home.as_deref(),
+            pmd_ready,
+        });
         // Without this the cached sample would report the daemon we just cycled for up to
         // `DAEMON_PROBE_TTL`, so the header would lie about it for a few seconds.
         self.restart_daemon_watch();
-        let started = started.unwrap_or_default();
-        self.status = match ended {
-            Err(err) => format!("{id}: could not stop the agent: {err}"),
-            Ok(()) => match restarted {
-                // DRIVEN row: pmd was cycled. `stop_daemon` reports whether a daemon
-                // was actually there to stop — the difference between "restarted" and
-                // "started for the first time".
-                Some(restarted) if stopped => {
-                    format!("{id} restarting — pmd stopped, pane ended; {restarted}{started}")
+        self.status = match outcome {
+            Err(refusal) => refusal.message().to_string(),
+            Ok(restarted) => {
+                let started = match &restarted.started {
+                    // pmd's launch. `stop_daemon` reports whether a daemon was actually there to
+                    // stop — the difference between "restarted" and "started for the first time".
+                    None if stopped => " — pmd stopped, pane ended, pmd restarting it".to_string(),
+                    None => " — agent stopped (pmd was not running), pmd restarting it".to_string(),
+                    Some(crate::app::StandardStart::Running) => {
+                        self.initial_message_retries.remove(id);
+                        " and started it (Enter attaches)".to_string()
+                    }
+                    Some(crate::app::StandardStart::RunningWithWarning(why)) => {
+                        self.initial_message_retries.remove(id);
+                        format!(" and started it, but {why}")
+                    }
+                    Some(crate::app::StandardStart::NotStarted(why)) => {
+                        format!(" but could not start it: {why}")
+                    }
+                };
+                let daemon = match &daemon {
+                    Some(d) => format!("; {d}"),
+                    None => String::new(),
+                };
+                match restarted.outcome() {
+                    Ok(_) => format!("{id} restarted{started}{daemon}"),
+                    Err(why) => format!("{id}: {}{daemon}", why.message()),
                 }
-                Some(restarted) => {
-                    format!("{id}: agent stopped (pmd was not running); {restarted}{started}")
-                }
-                // STANDARD row: the shared pmd was left alone and this row was
-                // relaunched directly for the human.
-                None => format!("{id} restarted — pane ended, pmd left running{started}"),
-            },
+            }
         };
         self.refresh();
     }

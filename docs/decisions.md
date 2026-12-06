@@ -1300,3 +1300,25 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
 - **Consequence** — a script may branch on `--restart`'s code again: 0 means an agent is running,
   3 means ask again, 1 means it is not coming back by itself. A test holds every arm of
   `outcome` and both pane-untouched refusals.
+
+### `restart_agent` is folded onto the core, and `pmd_ready` is the caller's answer
+
+- **Decision** — `App::restart_agent` now calls `session_ops::restart`, so the claim made two
+  entries above is true: ONE implementation behind the dashboard's `r` (local and remote) and
+  `pmtui session --restart`. The dashboard keeps only what a dashboard alone can do — stop pmd for
+  a driven row so it cannot nudge during teardown, start it again, and write the status line. The
+  "will anything relaunch this" question became a `pmd_ready` parameter rather than a probe inside
+  the core.
+- **Evidence** — the two surfaces genuinely differ in CAPABILITY, which is why the answer belongs
+  to the caller: the dashboard may start a pmd, because a human pressed a key on this machine, and
+  it does (`ensure_daemon`); the CLI may only probe the daemon lease, because starting a daemon on
+  somebody else's machine is a bigger act than `--restart` promises. A probe inside the core would
+  have forced the dashboard to satisfy it by starting pmd BEFORE the teardown it wanted pmd stopped
+  for. 153 lines of `restart_agent` became about 60, and the codex wording, the resume-vs-create
+  probe and the launch now have exactly one copy.
+- **Rejected** — passing a `&dyn Fn() -> bool` so the core could ask lazily: the answer is known
+  before the call at both sites, and an injected closure here buys nothing but a lifetime.
+- **Consequence** — four tests moved to the SHARED wording ("… — not restarted, so the
+  conversation is still in its pane" replaces "agent left unchanged", and a Standard restart's
+  status no longer says "pmd left running" but carries no pmd fragment at all, which is the same
+  fact stated positively). A fix to a restart now lands in one place.

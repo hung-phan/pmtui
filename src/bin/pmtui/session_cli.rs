@@ -463,15 +463,25 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 .map(PathBuf::from)
                 .or_else(|| std::env::current_exe().ok())
                 .unwrap_or_else(|| PathBuf::from("pmtui"));
-            session_ops::restart(
-                &reg_path,
-                std::path::Path::new(root),
-                &args.id,
-                &session,
-                &args.socket,
-                driver.as_ref(),
-                &pmtui_bin,
-            )
+            // THE CLI ONLY PROBES. A pmd on another machine is that machine's to start, so this
+            // reports what is there rather than arranging it.
+            let pmd_ready = matches!(
+                agent_manager::lease::is_held(&agent_manager::lease::daemon_lock_path(
+                    &reg_path,
+                    &args.socket
+                )),
+                Ok(Some(true))
+            );
+            session_ops::restart(session_ops::RestartRequest {
+                reg_path: &reg_path,
+                root: std::path::Path::new(root),
+                id: &args.id,
+                session: &session,
+                driver: driver.as_ref(),
+                pmtui_bin: &pmtui_bin,
+                claude_home: None,
+                pmd_ready,
+            })
             .and_then(|r| {
                 // THE FAMILY COMES FROM THE OUTCOME, not from "the call returned". A restart ends
                 // the pane first, so a failed relaunch is a failure that arrives after the action

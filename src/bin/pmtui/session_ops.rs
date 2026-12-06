@@ -191,12 +191,9 @@ impl Restarted {
 
 /// Restart the agent of one row WITHOUT changing its tier, its conversation or its goal.
 ///
-/// What `pmtui session --restart` runs — and therefore what a REMOTE row's `r` runs, since the
-/// dashboard delegates that.
-///
-/// NOT YET the local `r`: `App::restart_agent` still carries its own copy, which cycles pmd and
-/// words its codex refusal differently. That is drift of exactly the kind this module exists to
-/// prevent, and it is recorded in `docs/decisions.md` rather than left implied.
+/// THE ONE IMPLEMENTATION behind the dashboard's `r` (local and remote) and
+/// `pmtui session --restart`. `App::restart_agent` keeps only what a dashboard alone can do:
+/// cycle pmd for a driven row, and the status line.
 ///
 /// WHO RELAUNCHES depends on who drives: for a row pmd drives, the pane is ended and pmd is WOKEN
 /// (`control.json`), because pmd owns that launch and a second launcher would mint a second
@@ -208,15 +205,32 @@ impl Restarted {
 /// ON CODEX the live rollout is PROVEN first and a restart that cannot prove it REFUSES, pane
 /// untouched: codex has no caller-chosen id, so an unproven restart silently opens a fresh
 /// conversation and the human's is gone with no way back.
-pub(crate) fn restart(
-    reg_path: &Path,
-    root: &Path,
-    id: &str,
-    session: &str,
-    socket: &str,
-    driver: &dyn agent_manager::tmux::Driver,
-    pmtui_bin: &Path,
-) -> Result<Restarted, Refusal> {
+pub(crate) struct RestartRequest<'a> {
+    pub(crate) reg_path: &'a Path,
+    pub(crate) root: &'a Path,
+    pub(crate) id: &'a str,
+    pub(crate) session: &'a str,
+    pub(crate) driver: &'a dyn agent_manager::tmux::Driver,
+    /// What the relaunched pane calls to reach this fleet again.
+    pub(crate) pmtui_bin: &'a Path,
+    /// A dashboard's mirror of `CLAUDE_CONFIG_DIR`; `None` lets the probe read the environment.
+    pub(crate) claude_home: Option<&'a Path>,
+    /// Whether a pmd will relaunch a row pmd drives. THE CALLER'S ANSWER, because the two surfaces
+    /// differ in what they may do about it — see the refusal below.
+    pub(crate) pmd_ready: bool,
+}
+
+pub(crate) fn restart(req: RestartRequest<'_>) -> Result<Restarted, Refusal> {
+    let RestartRequest {
+        reg_path,
+        root,
+        id,
+        session,
+        driver,
+        pmtui_bin,
+        claude_home,
+        pmd_ready,
+    } = req;
     let reg = read(reg_path)?;
     let entry = require_session(&reg, id)?;
     if let Some(why) = crate::app::start_refusal(entry) {
@@ -258,13 +272,14 @@ pub(crate) fn restart(
                 "{id} is paused, so pmd skips it — resume it first; its agent was left alone"
             )));
         }
-        let lock = agent_manager::lease::daemon_lock_path(reg_path, socket);
-        // A PROBE THAT FAILED IS NOT A LIVE PMD, and neither is a lock file nobody holds. The
-        // probe's own doc forbids reading an error as "held".
-        if !matches!(agent_manager::lease::is_held(&lock), Ok(Some(true))) {
+        // `pmd_ready` IS THE CALLER'S ANSWER, because the two surfaces differ in what they may do
+        // about it: the dashboard STARTS a pmd (a human pressed a key on this machine), while the
+        // CLI only probes the daemon lease — starting a daemon on somebody else's machine is a
+        // bigger act than this verb promises.
+        if !pmd_ready {
             return Err(Refusal::Terminal(format!(
-                "{id} is on autopilot but no pmd is running on {socket} to start it again — \
-                 start pmd there, or turn autopilot off; its agent was left alone"
+                "{id} is on autopilot but no pmd is running to start it again — start pmd there, \
+                 or turn autopilot off; its agent was left alone"
             )));
         }
     }
@@ -287,9 +302,9 @@ pub(crate) fn restart(
                 pmtui_bin: Some(pmtui_bin.to_path_buf()),
                 registry: Some(reg_path.to_path_buf()),
             },
-            // The engine's own default location. A dashboard passes its mirror of
-            // `CLAUDE_CONFIG_DIR`; a CLI has only the environment, which the engine reads itself.
-            claude_home: None,
+            // A dashboard passes its mirror of `CLAUDE_CONFIG_DIR`; a CLI passes `None` and the
+            // probe reads the environment itself.
+            claude_home,
             registry: reg_path,
         };
         let existing = crate::launch::effective_conversation_id(reg_path, id, &paths);

@@ -345,9 +345,10 @@ fn restarting_a_standard_row_leaves_the_shared_daemon_alone() {
         "a Standard restart must never probe or signal the shared daemon: {}",
         app.status
     );
-    // And it SAYS so, rather than claiming a pmd cycle it did not perform.
+    // And it SAYS it started the agent, rather than claiming a pmd cycle it did not perform: the
+    // daemon fragment is absent exactly when no daemon was touched.
     assert!(
-        app.status.contains("pmd left running"),
+        !app.status.contains("pmd") && app.status.contains("started it"),
         "a Standard restart leaves pmd running: {}",
         app.status
     );

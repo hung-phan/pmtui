@@ -804,31 +804,33 @@ fn a_contended_answers_inbox_is_retryable_and_writes_nothing() {
 // `pmtui session --restart` runs THIS, so these tests are what stop the verb from reporting a
 // success that did not happen.
 
-const SOCK: &str = "am-restart-test";
-
-/// Hold the daemon lock the way a live pmd holds it, so the "will anything start it again" check
-/// sees one. Returned so the caller keeps it held.
-fn fake_pmd(reg: &std::path::Path) -> agent_manager::lease::ProjectLease {
-    agent_manager::lease::try_acquire(&agent_manager::lease::daemon_lock_path(reg, SOCK))
-        .expect("lockable")
-        .expect("free")
-}
-
+/// A restart with a pmd that WILL relaunch a driven row — the dashboard's case, where
+/// `ensure_daemon` has just run.
 fn restart(
     reg: &std::path::Path,
     root: &std::path::Path,
     pane: &crate::tests::FakePane,
 ) -> Result<super::Restarted, super::Refusal> {
+    restart_with_pmd(reg, root, pane, true)
+}
+
+fn restart_with_pmd(
+    reg: &std::path::Path,
+    root: &std::path::Path,
+    pane: &crate::tests::FakePane,
+    pmd_ready: bool,
+) -> Result<super::Restarted, super::Refusal> {
     let session = agent_manager::tmux::session_name("alpha", root);
-    super::restart(
-        reg,
+    super::restart(super::RestartRequest {
+        reg_path: reg,
         root,
-        "alpha",
-        &session,
-        SOCK,
-        pane,
-        std::path::Path::new("/usr/bin/pmtui"),
-    )
+        id: "alpha",
+        session: &session,
+        driver: pane,
+        pmtui_bin: std::path::Path::new("/usr/bin/pmtui"),
+        claude_home: None,
+        pmd_ready,
+    })
 }
 
 /// A ROW NOTHING DRIVES IS RELAUNCHED HERE, on the conversation it already had. Minting a new one
@@ -882,7 +884,6 @@ fn restarting_a_driven_row_ends_its_pane_and_wakes_pmd_instead_of_launching() {
         .wake_generation;
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = crate::tests::FakePane::live(&session, "> working");
-    let _pmd = fake_pmd(&reg);
 
     let r = restart(&reg, &root, &pane).expect("restarted");
     assert!(r.started.is_none(), "pmd owns this launch");
@@ -910,7 +911,7 @@ fn restarting_a_driven_row_with_no_pmd_refuses_before_touching_the_pane() {
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = crate::tests::FakePane::live(&session, "> working");
 
-    let why = restart(&reg, &root, &pane)
+    let why = restart_with_pmd(&reg, &root, &pane, false)
         .map(|_| ())
         .expect_err("refused");
     assert!(!why.is_retryable(), "starting a pmd is a human's act");
@@ -933,7 +934,6 @@ fn restarting_a_paused_driven_row_refuses_rather_than_waking_nobody() {
     set_enabled(&reg, "alpha", false).unwrap();
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = crate::tests::FakePane::live(&session, "> working");
-    let _pmd = fake_pmd(&reg);
 
     let why = restart(&reg, &root, &pane)
         .map(|_| ())

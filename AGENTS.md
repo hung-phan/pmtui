@@ -481,8 +481,9 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
   `launch::start_undriven`, on the conversation `launch::effective_conversation_id` resolves. On
   codex it REFUSES rather than restart a conversation it cannot identify. It also refuses BEFORE
   ending the pane when nothing would bring the agent back — a driven row that is paused, or whose
-  host has no pmd holding the daemon lease. `App::restart_agent` has NOT been folded onto it yet
-  and is a second implementation; see `docs/decisions.md`.
+  host has no pmd holding the daemon lease. `App::restart_agent` is folded onto it: the dashboard
+  keeps only the pmd cycle (it may START one; a CLI on somebody else's machine may not, so
+  `pmd_ready` is the CALLER's answer) and the status line.
 - A RESTART'S FAMILY COMES FROM `Restarted::outcome`, never from "the call returned": the pane is
   ended first, so a failed relaunch is a failure that arrives half-way. A contended per-session
   `driver.lock` is the 3 family; a dead pane with nothing started is 1.
