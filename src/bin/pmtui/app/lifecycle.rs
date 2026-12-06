@@ -44,46 +44,25 @@ impl App {
             return;
         }
         let (root, session) = (e.root.clone(), session_name(&e.id, &e.root));
-        // DISABLE FIRST, then kill. The other order races the daemon: pmd's sweep runs every 500ms,
-        // so a pane killed while the row is still enabled can be relaunched before the registry
-        // write lands, leaving a "paused" row with a live agent.
-        if let Err(err) = Registry::update(&self.registry_path, |reg| {
-            if let Some(e) = reg.projects.iter_mut().find(|p| p.id == id) {
-                e.enabled = false;
-            }
-        }) {
-            self.status = format!("{id}: could not pause ({err})");
-            return;
-        }
-        // AUTOPILOT OFF, through the same `config.json` the daemon reads and `m` writes — so `m` is
-        // genuinely the thing that starts it again, rather than a dial that was never turned.
-        //
-        // AFTER the registry write, not before: `enabled:false` is what actually stops pmd, so it
-        // goes first and a failure here can only leave a session that is stopped anyway. Reported,
-        // though, and not swallowed — a paused row still reading Autopilot would restart the driving
-        // the moment `Enter` resumed it, which is precisely what the user asked to stop.
-        let cfg_path = ProjectPaths::for_session(&root, &id).config();
-        let dial_off = match state::read_json::<Config>(&cfg_path) {
-            Ok(mut c) if c.autonomy == Tier::Autopilot => {
-                c.autonomy = Tier::Standard;
-                state::write_json_atomic(&cfg_path, &c).map_err(|e| e.to_string())
-            }
-            // Already Standard: nothing to turn off, and no pointless write on the human's file.
-            Ok(_) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        };
-        let ended = self.agent_tmux.terminate(&session);
+        // ONE IMPLEMENTATION, shared with `pmtui session --pause`. Both switches and the pane, in
+        // that order — see `session_ops::pause`. The guards above and the status below stay here,
+        // because they are this surface's; the three writes are not.
+        let paused =
+            crate::session_ops::pause(&self.registry_path, &root, &id, &session, &*self.agent_tmux);
         // The row IS paused (the registry write landed) whatever else failed, so each of these says
         // what did and did not happen rather than implying nothing changed. Autopilot is named
         // first when it is the part that went wrong: it is the half that would come back by itself.
-        self.status = match (dial_off, ended) {
-            (Ok(()), Ok(())) => {
-                format!("{id} paused — autopilot off, agent stopped; Enter resumes")
-            }
-            (Ok(()), Err(err)) => format!("{id} paused, but its pane may still be up ({err})"),
-            (Err(e), _) => {
-                format!("{id} paused, but autopilot could not be turned off ({e}) — m it off")
-            }
+        self.status = match paused {
+            Err(why) => format!("{id}: could not pause ({})", why.message()),
+            Ok(p) => match (p.dial, p.pane) {
+                (Ok(()), Ok(())) => {
+                    format!("{id} paused — autopilot off, agent stopped; Enter resumes")
+                }
+                (Ok(()), Err(err)) => format!("{id} paused, but its pane may still be up ({err})"),
+                (Err(e), _) => {
+                    format!("{id} paused, but autopilot could not be turned off ({e}) — m it off")
+                }
+            },
         };
         self.refresh();
     }

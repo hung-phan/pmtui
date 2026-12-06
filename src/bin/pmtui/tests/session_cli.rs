@@ -734,3 +734,102 @@ fn the_help_names_the_answer_verb() {
     assert!(help.contains("--answer"), "{help}");
     assert!(help.contains("--stop"), "{help}");
 }
+
+/// THE VALUE GUARD TESTS FOR THIS SURFACE'S FLAGS, not for a leading dash.
+///
+/// It exists because `--rename --json` once stored the literal name `"--json"`. But three of
+/// these arguments carry human prose delegated from the dashboard, and a dash test rejected
+/// anything a human began with one: typing `--force a rebuild` into the composer on a remote row
+/// answered `usage_error`, while the identical text on a local row was delivered.
+#[test]
+fn a_value_guard_catches_flags_and_lets_prose_through() {
+    // Every flag this surface knows is still refused as a value.
+    for flag in [
+        "--json",
+        "--id",
+        "--registry",
+        "--socket",
+        "--yes",
+        "--pause",
+        "--resume",
+        "--rename",
+        "--tier",
+        "--cadence",
+        "--message",
+        "--answer",
+        "--stop",
+        "--remove",
+        "--help",
+        "-h",
+    ] {
+        let doc = rejected(&["--id", "a", "--rename", flag]);
+        assert_eq!(exit_code(&doc), 2, "{flag} should not become a name");
+        assert!(doc.detail.contains("the flag"), "{flag}: {}", doc.detail);
+    }
+
+    // PROSE THAT STARTS WITH DASHES TRAVELS, for each of the three that carry it.
+    for words in [
+        vec!["--id", "a", "--message", "--force a rebuild"],
+        vec!["--id", "a", "--rename", "--wip"],
+        vec![
+            "--id",
+            "a",
+            "--answer",
+            "--no, use the other branch",
+            "--stop",
+            "s1",
+        ],
+    ] {
+        let args = parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>())
+            .unwrap_or_else(|doc| panic!("{words:?} refused: {}", doc.detail))
+            .expect("parsed");
+        let carried = match &args.verb {
+            Verb::Message(t) | Verb::Rename(t) => t.clone(),
+            Verb::Answer { text, .. } => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(carried.starts_with("--"), "{words:?} -> {carried:?}");
+    }
+}
+
+/// A DELEGATED PAUSE WRITES ALL THREE and says what it could not finish. Only the registry half
+/// is the outcome; a dial it could not turn off is appended, because the row is paused either way
+/// and that half is the one that comes back by itself on the next resume.
+#[test]
+fn a_delegated_pause_reports_a_dial_it_could_not_turn_off() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    std::fs::write(paths.config(), "{not json").unwrap();
+
+    let out = run_verb_on(
+        &reg,
+        &["--id", "alpha", "--pause"],
+        crate::tests::FakePane::default(),
+    );
+    assert_eq!(
+        (out.state, out.changed),
+        ("done", true),
+        "the row is paused"
+    );
+    assert!(
+        out.detail.contains("autopilot could not be turned off"),
+        "{}",
+        out.detail
+    );
+    assert!(!Registry::load(&reg).unwrap().projects[0].enabled);
+}
+
+/// A pause ENDS THE AGENT'S PANE too, through the injected driver.
+#[test]
+fn a_delegated_pause_ends_the_pane() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> working");
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--pause"], pane.clone());
+    assert_eq!(out.state, "done");
+    assert_eq!(pane.terminated(), vec![session], "the agent was stopped");
+}

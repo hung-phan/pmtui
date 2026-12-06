@@ -145,6 +145,29 @@ pub(crate) fn render(out: &Output, json: bool) -> String {
     }
 }
 
+/// EVERY ARGUMENT THIS SURFACE ACCEPTS. The value guard tests against this rather than against a
+/// leading dash, so a flag cannot be swallowed as a missing value while human prose that happens
+/// to start with `--` still travels. Add a new argument here in the same commit that parses it, or
+/// the guard stops protecting it.
+const KNOWN_FLAGS: &[&str] = &[
+    "-h",
+    "--help",
+    "--json",
+    "--id",
+    "--registry",
+    "--socket",
+    "--yes",
+    "--pause",
+    "--resume",
+    "--rename",
+    "--tier",
+    "--cadence",
+    "--message",
+    "--answer",
+    "--stop",
+    "--remove",
+];
+
 /// Hand-rolled like the other two surfaces. A repeated or conflicting verb is a usage error,
 /// never last-one-wins.
 pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
@@ -164,11 +187,17 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
         let value = |what: &str| -> Result<String, Output> {
             match argv.get(i + 1) {
                 None => Err(usage("session", format!("{arg} needs {what}"))),
-                // A flag-shaped value is a MISSING value: `--rename --json` once stored the
-                // literal name `"--json"`. An empty name stays expressible, so nothing is lost.
-                Some(v) if v.starts_with("--") => Err(usage(
+                // A value that is one of THIS SURFACE'S OWN FLAGS is a MISSING value:
+                // `--rename --json` once stored the literal name `"--json"`.
+                //
+                // Tested against the flag LIST, not against a leading dash. Three of these
+                // arguments carry human prose delegated from the dashboard (`--message`,
+                // `--rename`, `--answer`), and a dash test rejected anything a human began with
+                // one: typing `--force a rebuild` into the composer on a remote row answered
+                // `usage_error` while the identical text on a local row was delivered.
+                Some(v) if KNOWN_FLAGS.contains(&v.as_str()) => Err(usage(
                     "session",
-                    format!("{arg} needs {what}, but was followed by {v:?}"),
+                    format!("{arg} needs {what}, but was followed by the flag {v:?}"),
                 )),
                 Some(v) => Ok(v.clone()),
             }
@@ -357,8 +386,30 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
         }
     };
 
+    // Set by the pause arm, so its two best-effort halves can be reported beside the outcome.
+    let mut paused_detail: Option<session_ops::Paused> = None;
     let result = match (&args.verb, root.as_deref()) {
-        (Verb::Pause, _) => session_ops::set_enabled(&reg_path, &args.id, false),
+        // PAUSE NEEDS THE ROOT AND A PANE, so it sits with the root-bearing verbs rather than
+        // with `--resume`: it writes both switches and ends the agent, which is what the word
+        // means on the dashboard. Writing only the registry half reported "paused" over a far
+        // agent that was still running.
+        (Verb::Pause, Some(root)) => {
+            let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
+            let driver = (deps.driver)(&args.socket);
+            session_ops::pause(
+                &reg_path,
+                std::path::Path::new(root),
+                &args.id,
+                &session,
+                driver.as_ref(),
+            )
+            .map(|p| {
+                // The outcome is the REGISTRY half; the other two are reported beside it.
+                let done = p.done;
+                paused_detail = Some(p);
+                done
+            })
+        }
         (Verb::Resume, _) => session_ops::set_enabled(&reg_path, &args.id, true),
         (Verb::Rename(n), _) => session_ops::rename(&reg_path, &args.id, n),
         (_, None) => Err(Refusal::Terminal(format!(
@@ -393,7 +444,17 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
 
     match result {
         Ok(done) => {
-            let detail = session_ops::describe(&args.id, &args.verb.past_tense(), &done);
+            let mut detail = session_ops::describe(&args.id, &args.verb.past_tense(), &done);
+            // WHAT DID NOT HAPPEN, named. The row is paused either way, so this is appended to the
+            // outcome rather than turned into a failure — and autopilot comes first, because it is
+            // the half that would come back by itself on the next resume.
+            if let Some(p) = &paused_detail {
+                if let Err(e) = &p.dial {
+                    detail.push_str(&format!(" — but autopilot could not be turned off ({e})"));
+                } else if let Err(e) = &p.pane {
+                    detail.push_str(&format!(" — but its pane may still be up ({e})"));
+                }
+            }
             out(args, verb_name, State::Done(done), detail)
         }
         Err(r) if r.is_retryable() => out(args, verb_name, State::Busy, r.message().to_string()),

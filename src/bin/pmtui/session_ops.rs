@@ -16,7 +16,7 @@ use agent_manager::state::{self, ProjectPaths, Tier};
 
 /// `AlreadyThere` is a SUCCESS: it is the outcome the caller asked for, and failing on it would
 /// make every retry an error.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Done {
     /// The files changed.
     Changed,
@@ -101,6 +101,54 @@ pub(crate) fn set_enabled(path: &Path, id: &str, enabled: bool) -> Result<Done, 
     })
     .map_err(refuse)?;
     Ok(Done::Changed)
+}
+
+/// What a pause finished, and what it could not.
+///
+/// The REGISTRY half is the outcome (`Done`); these two are reported beside it, because the row is
+/// paused whatever they did and a caller must be able to say which half failed.
+#[derive(Debug)]
+pub(crate) struct Paused {
+    pub(crate) done: Done,
+    /// Autopilot could not be turned off — the half that would come back BY ITSELF the moment the
+    /// row is resumed, so every caller names it first.
+    pub(crate) dial: Result<(), String>,
+    /// The agent's pane could not be ended.
+    pub(crate) pane: Result<(), String>,
+}
+
+/// PAUSE WRITES BOTH SWITCHES AND ENDS THE AGENT. Neither switch alone is enough — see
+/// `docs/decisions.md`, "`p` writes both switches" — and a delegated pause that wrote only
+/// `registry.enabled` left the far agent running with autopilot still armed while reporting the
+/// same word the local one does.
+///
+/// IDEMPOTENT, because this is also the CLI's `--pause` and a retry must not be an error: a row
+/// already disabled still has its dial checked and its pane ended.
+///
+/// ORDER IS LOAD-BEARING: `enabled:false` first, because that is what actually stops the daemon,
+/// so a failure in either half below can only leave a session that is stopped anyway.
+pub(crate) fn pause(
+    reg_path: &Path,
+    root: &Path,
+    id: &str,
+    session: &str,
+    driver: &dyn agent_manager::tmux::Driver,
+) -> Result<Paused, Refusal> {
+    let done = set_enabled(reg_path, id, false)?;
+    let config = ProjectPaths::for_session(root, id).config();
+    let dial = match state::read_json::<agent_manager::state::Config>(&config) {
+        Ok(mut cfg) if cfg.autonomy == Tier::Autopilot => {
+            cfg.autonomy = Tier::Standard;
+            state::write_json_atomic(&config, &cfg).map_err(|e| e.to_string())
+        }
+        // Already Standard, or never written: nothing to turn off, and no pointless write on a
+        // human's file.
+        Ok(_) => Ok(()),
+        Err(_) if !config.exists() => Ok(()),
+        Err(e) => Err(e.to_string()),
+    };
+    let pane = driver.terminate(session).map_err(|e| e.to_string());
+    Ok(Paused { done, dial, pane })
 }
 
 /// Through the registry's own normaliser, so the CLI cannot store a name the dashboard rejects.

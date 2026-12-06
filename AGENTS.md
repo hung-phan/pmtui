@@ -220,6 +220,12 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   `window-size latest` before `attach-session`, because the far pmtui's preview fit left that
   window on `window-size manual`. Measured at 100x150 against a 160x45 client.
 - A REMOTE CAPTURE PASSES `-e`, like `capture_tail_styled`, or the transcript renders flat.
+- A DELEGATED PAUSE WRITES BOTH SWITCHES AND ENDS THE AGENT. `session_ops::pause` is the ONE
+  implementation, shared by `p` and `--pause`; writing only `registry.enabled` reported "paused"
+  over a far agent still running with autopilot armed. It is IDEMPOTENT, because `--pause` must be
+  retry-safe: an already-disabled row still has its dial checked and its pane ended.
+- THE VALUE GUARD TESTS `KNOWN_FLAGS`, never a leading dash. `--message`, `--rename` and
+  `--answer` carry human prose, and a dash test refused anything a human began with one.
 - A DELEGATED VERB CARRIES `--socket` as well as `--registry`. `session_argv` was the one form
   that dropped it, so a host on a non-default socket had `--message` probe the wrong tmux server
   and `--remove` terminate a pane there while purging the real session's state.

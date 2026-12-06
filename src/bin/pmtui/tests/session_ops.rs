@@ -684,3 +684,91 @@ fn an_unreadable_ledger_is_reported_not_read_as_empty() {
         why.message()
     );
 }
+
+// ---- pause writes BOTH switches and ends the agent ------------------------------------
+
+/// NEITHER SWITCH ALONE IS ENOUGH (`docs/decisions.md`, "`p` writes both switches"). A delegated
+/// pause that wrote only `registry.enabled` left the far agent running with autopilot still
+/// armed, and reported the same word the local one does — so a remote row read "paused" while its
+/// agent kept working and the next resume would restart the driving.
+#[test]
+fn pause_writes_both_switches_and_ends_the_agent() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> working");
+
+    let p = super::pause(&reg, &root, "alpha", &session, &pane).expect("paused");
+    assert_eq!(p.done, Done::Changed);
+    assert!(p.dial.is_ok(), "{:?}", p.dial);
+    assert!(p.pane.is_ok(), "{:?}", p.pane);
+
+    // 1. the registry switch pmd reads
+    assert!(!Registry::load(&reg).unwrap().projects[0].enabled);
+    // 2. the dial, in the session's own config, so `m` is what starts it again
+    let cfg = agent_manager::state::read_json::<agent_manager::state::Config>(&paths.config())
+        .expect("config");
+    assert_eq!(cfg.autonomy, Tier::Standard, "autopilot was turned off");
+    // 3. the agent's pane
+    assert_eq!(pane.terminated(), vec![session]);
+}
+
+/// IDEMPOTENT, because this is also `pmtui session --pause` and a retry must not be an error: a
+/// row already disabled still has its dial checked and its pane ended.
+#[test]
+fn pausing_an_already_paused_row_still_finishes_the_other_two_halves() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    set_enabled(&reg, "alpha", false).unwrap();
+    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still going");
+
+    let p = super::pause(&reg, &root, "alpha", &session, &pane).expect("paused");
+    assert_eq!(p.done, Done::AlreadyThere, "the registry already said so");
+    let cfg = agent_manager::state::read_json::<agent_manager::state::Config>(&paths.config())
+        .expect("config");
+    assert_eq!(
+        cfg.autonomy,
+        Tier::Standard,
+        "the dial was still turned off"
+    );
+    assert_eq!(pane.terminated(), vec![session], "and the pane still ended");
+}
+
+/// A SESSION WITH NO CONFIG YET has no dial to turn off, and that is not a failure — a fresh
+/// remote row is exactly that.
+#[test]
+fn pausing_a_session_with_no_config_is_not_a_dial_failure() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let p = super::pause(&reg, &root, "alpha", &session, &FakePane::default()).expect("paused");
+    assert!(p.dial.is_ok(), "{:?}", p.dial);
+}
+
+/// A CORRUPT config is REPORTED rather than silently left armed: the row is paused either way, so
+/// the caller names the half that failed instead of failing the pause.
+#[test]
+fn a_corrupt_config_is_reported_beside_the_pause() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    std::fs::write(paths.config(), "{not json").unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+
+    let p = super::pause(&reg, &root, "alpha", &session, &FakePane::default()).expect("paused");
+    assert_eq!(p.done, Done::Changed, "the row is paused regardless");
+    assert!(p.dial.is_err(), "and the dial half is named");
+}
+
+/// A ROW THAT IS GONE refuses, terminally: there is nothing to pause and no root to write under.
+#[test]
+fn pausing_a_missing_row_is_terminal() {
+    let (_d, reg, root) = fixture();
+    let why = super::pause(&reg, &root, "ghost", "pm-ghost-1", &FakePane::default())
+        .expect_err("refused");
+    assert!(!why.is_retryable());
+}

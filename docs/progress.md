@@ -51,11 +51,15 @@ probe tests. It CLEARED `reflow_line_cols`/`truncate_cols` of panics, dropped te
 infinite loops, and cleared the ssh quoting including `attach_argv`'s unquoted `;`. Local after my
 fixes: lib 1243/0, bin 1292/0, integration 16/0, clippy 0.
 
-**Follow-ups, open** — the reviewer's remaining findings: a delegated `p` writes only
-`registry.enabled` while local `p` also kills the pane and the dial, in identical words; a dead far
-pane renders "loading from the host…" forever; delegated prose beginning with `--` is rejected as a
-usage error; `config.json`/`control.json`/`answers.json` take no write lease, which matters now
-that two pmtui processes write them. It also disputes my explanation of the Ctrl+Q fix — the
+**Fixed since** — the delegated pause now writes all three (`session_ops::pause`, one
+implementation shared with the dashboard's `p`, idempotent for retry-safety), and the value guard
+tests `KNOWN_FLAGS` rather than a leading dash, so `--force a rebuild` is delivered instead of
+answered with `usage_error`. Both reproduced against a scratch registry first.
+
+**Follow-ups, open** — a dead far pane renders "loading from the host…" forever (`has_session_argv`
+has no caller, and the listing's `live` is already in hand);
+`config.json`/`control.json`/`answers.json` take no write lease, which matters now that two pmtui
+processes write them — a lost `append_answer` silently drops a human's answer. It also disputes my explanation of the Ctrl+Q fix — the
 multiplexing and the repaint landed in ONE commit, so the clean frame I measured cannot be
 attributed to either, and its lead (ControlPersist forking a master into pmtui's process group
 without setsid) is untested.

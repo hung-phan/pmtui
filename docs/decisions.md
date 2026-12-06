@@ -553,6 +553,38 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
 - **Consequence** — a new remote command that attaches must carry the same prefix. The `;` and the
   `|| true` are the only unquoted shell in that script, and a test pins that.
 
+### A delegated pause writes both switches and ends the agent (2026-12-06)
+
+- **Decision** — `session_ops::pause` does all three writes (registry `enabled`, the session's
+  `config.autonomy`, the pane) and is the ONE implementation, called by the dashboard's `p` and by
+  `pmtui session --pause`. It is idempotent, and reports the two best-effort halves beside the
+  registry outcome rather than failing on them.
+- **Evidence** — `--pause` called `set_enabled`, which is the registry half alone (its own doc says
+  so). `docs/decisions.md`'s "`p` writes both switches" already states "Neither switch alone is
+  enough" — so a delegated pause left the far agent running with autopilot still armed, and
+  `session_ops::describe` gave it the SAME word the local three-part pause uses, which made the two
+  indistinguishable to a human. Found by an independent reviewer agent.
+- **Rejected** — leaving the CLI registry-only and renaming its outcome: the dashboard delegates
+  `p` to it, so the key would mean two different things depending on which machine the row is on.
+  Also rejected: keeping two implementations — that is precisely the drift `session_ops` exists to
+  prevent, and the wording had already drifted.
+- **Consequence** — `--pause` now needs the row's root and a driver, so it sits with the
+  root-bearing verbs; a row with no root answers "is gone from the list" rather than half-pausing.
+
+### The value guard tests this surface's flags, not a leading dash (2026-12-06)
+
+- **Decision** — `session_cli::KNOWN_FLAGS` lists every argument the surface accepts, and a value
+  is refused only when it IS one of them.
+- **Evidence** — the guard existed because `--rename --json` once stored the literal name
+  `"--json"`, and it tested `v.starts_with("--")`. But `--message`, `--rename` and `--answer`
+  carry human prose delegated from the dashboard: typing `--force a rebuild` into the composer on
+  a remote row answered `usage_error` with `--message needs the message text`, while the identical
+  text on a LOCAL row was delivered. Reproduced against a scratch registry before and after.
+- **Rejected** — a `--` terminator: it needs parse support on both sides and a human would still
+  have to know about it. The flag list is the thing the guard was actually about.
+- **Consequence** — a new argument must be added to `KNOWN_FLAGS` in the commit that parses it, or
+  the guard stops protecting it. A test asserts every listed flag is still refused as a value.
+
 ### A send is routed by its target's host, never by its id (2026-12-05)
 
 - **Decision** — `send::SendTarget` carries `host: Option<String>`, resolved once when the field
