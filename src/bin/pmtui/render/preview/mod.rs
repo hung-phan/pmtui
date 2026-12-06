@@ -54,6 +54,10 @@ pub(crate) struct PreviewCapture {
     pub(crate) id: String,
     pub(crate) depth: usize,
     pub(crate) driven: bool,
+    /// Part of the key for the same reason `driven` is: it decides the Empty message. A remote
+    /// row's pane can be declared gone between two frames, and a cached "loading…" would outlive
+    /// the fact that produced it.
+    pub(crate) gone: bool,
     pub(crate) at: std::time::Instant,
     pub(crate) log: PreviewLog,
 }
@@ -139,6 +143,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
     let capture_depth =
         usize::from(area.height.saturating_sub(2)) + app.detail_scroll + PREVIEW_SCROLLBACK;
     let driven = agent_manager::daemon::pmd_drives_row(v.mode, v.tier);
+    let gone = remote_pane_gone(app, v);
     let fresh = {
         let c = app.preview_capture.borrow();
         c.as_ref()
@@ -146,6 +151,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                 pc.id == v.id
                     && pc.depth == capture_depth
                     && pc.driven == driven
+                    && pc.gone == gone
                     && pc.at.elapsed() < PREVIEW_CAPTURE_TTL
             })
             .map(|pc| pc.log.clone())
@@ -171,11 +177,21 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                     // A PANE THAT IS NOT THERE IS NOT LOADING. The background fetch keeps its
                     // last text on a failed capture (deliberately — a pane that could not be read
                     // has not gone blank), so a row whose terminal is gone had NOTHING to keep and
-                    // sat on "loading" for as long as it was selected. The listing already says
-                    // whether it is live, so say that instead of a promise that never resolves.
-                    None if !v.session_live => PreviewLog::Empty(
-                        "no agent running there — press Enter to resume it, or attach",
-                    ),
+                    // sat on "loading" for as long as it was selected.
+                    //
+                    // The ANSWER COMES FROM THE CAPTURE, not from the listing's `live`: that flag
+                    // is computed from `$TMUX` on the far side and arrives `false` for every row
+                    // (see `RemoteFleet::pane_gone`), so reading it here told a running session it
+                    // was not running.
+                    None if gone => PreviewLog::Empty(if v.enabled {
+                        // ENABLED AND GONE: there is no key here that starts it. `Enter` on an
+                        // enabled remote row attaches, and attaching to a session that is not
+                        // there is not a way out — `r` is one of the three verbs that still
+                        // refuse on a remote row.
+                        "no agent running there — its host has not started it"
+                    } else {
+                        "no agent running there — press Enter to resume it"
+                    }),
                     None => PreviewLog::Empty("loading from the host…"),
                 },
                 None => PreviewLog::Empty("agent-loop sessions only"),
@@ -184,6 +200,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                 id: v.id.clone(),
                 depth: capture_depth,
                 driven,
+                gone,
                 at: std::time::Instant::now(),
                 log: log.clone(),
             });
@@ -302,12 +319,30 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
 /// The last capture of a REMOTE session's pane, or `None` until the background fetch lands. The tmux
 /// session name is COMPUTED from the id and root the listing carries (`session_name` is pure).
 fn remote_pane_log(app: &crate::app::App, v: &agent_manager::view::ProjectView) -> Option<String> {
+    let (host, session) = remote_pane(app, v)?;
+    app.remote
+        .preview(&host, &session)
+        .filter(|text| !text.trim().is_empty())
+}
+
+/// Has the far tmux said this row's pane does not exist? `false` while nothing is known, so a
+/// first look still says "loading" rather than declaring a session dead.
+fn remote_pane_gone(app: &crate::app::App, v: &agent_manager::view::ProjectView) -> bool {
+    remote_pane(app, v).is_some_and(|(host, session)| app.remote.pane_gone(&host, &session))
+}
+
+/// The configured host and the far tmux session name for a remote row.
+fn remote_pane(
+    app: &crate::app::App,
+    v: &agent_manager::view::ProjectView,
+) -> Option<(agent_manager::remote::RemoteHost, String)> {
     let host_label = v.host.as_deref()?;
     let host = app
         .remote
         .hosts()
         .iter()
-        .find(|h| h.display() == host_label)?;
+        .find(|h| h.display() == host_label)?
+        .clone();
     let root = app
         .remote
         .snapshot(&host.ssh)
@@ -316,7 +351,5 @@ fn remote_pane_log(app: &crate::app::App, v: &agent_manager::view::ProjectView) 
         .find(|s| s.id == v.id)?
         .root;
     let session = agent_manager::tmux::session_name(&v.id, std::path::Path::new(&root));
-    app.remote
-        .preview(host, &session)
-        .filter(|text| !text.trim().is_empty())
+    Some((host, session))
 }

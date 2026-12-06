@@ -755,7 +755,10 @@ These controls work on a remote row:
 - an open decision is answered. The list of sessions carries each question and its options, so the
   dashboard shows what is asked and the person selects an answer. That host writes the answer; and
 - the preview shows the pane of that agent, in the colours of that agent. The first frame says that
-  it is loading, because the read is in the background.
+  it is loading, because the read is in the background. If the terminal of that session is gone,
+  the preview says that instead. It MUST NOT say that it is loading, because that read never
+  completes. A paused row is told that `Enter` resumes it. A row that is not paused is told that
+  its host has not started it, because an attach cannot start one.
 
 An attach gives the window to the terminal of the person. The product MUST set the size of the
 window before it attaches, because the dashboard on that host makes the window the size of its own

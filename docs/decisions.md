@@ -1138,3 +1138,48 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   cleanup on exit; `host.rs` stays a command builder. Before touching `restore_tui` or the run
   loop's clear, run that acceptance test — it fails on exactly that regression, and it needs no
   remote host.
+
+### A remote pane's liveness comes from the capture's exit code, never from the listing's `live`
+
+- **Decision** — what an empty remote preview says is chosen by `RemoteFleet::pane_gone`, which
+  reads the exit code of the `capture-pane` the preview already runs: `0` is text, `255` or a
+  signal is an unreachable host, and any other code is the far tmux answering "no such session".
+  The listing's `SessionSummary::live` is NOT read for this. An enabled row whose pane is gone is
+  told its host has not started it; only a PAUSED one is told to press Enter.
+- **Evidence** — `message_cli::run_list` takes its driver from `$TMUX`, so `live` is computed only
+  when the lister has a pane of its own. `RemoteHost::list_argv` runs through `batch()`: a
+  non-interactive `ssh host -- pmtui message --list --json`, which has no `$TMUX`. Measured
+  against the real dev desktop: ten rows, every one `live: false`, including `prototypes` whose
+  pane was visibly rendering its transcript in the dashboard at that moment. The first version of
+  this fix read `live` and so told every running remote session it was not running; its two tests
+  passed only because the fixture hand-wrote `"live":true`, a value real ssh output cannot emit.
+  An independent review caught it, and the measurement above is what settled it.
+  The Enter advice was wrong for the same arm: `app::enter` delegates `--resume` only when
+  `!v.enabled`, so an enabled row's Enter attaches — to a session that is not there.
+- **Rejected** — passing `--socket` to the far `message --list` so it could answer truthfully: a
+  host running an older pmtui would reject the unknown flag, and the whole listing — every row from
+  that host — would vanish rather than one field being wrong. Also rejected: one
+  `has_session_argv` probe per row per poll, which is N ssh round trips every two seconds for a
+  fact the capture already carries.
+- **Consequence** — `live` stays in the published summary (it is truthful for a reader inside
+  tmux) with that limit in its doc comment. Nothing else in the remote path may read it. A future
+  "is it live" need over ssh must come from a command whose exit code answers, not from a field.
+
+### The answers lock sits in agent-writable space, and that is not a new exposure
+
+- **Decision** — `answers.json.write.lock` stays beside the file it protects, inside
+  `.project-state/sessions/<seg>/`, which is writable by that session's own agent
+  (`purge.rs` states this). It is not moved outside, and the lease is not weakened.
+- **Evidence** — an agent holding that `flock` would make every human answer to it spend the 2s
+  budget and refuse. But `state::read_json_or` propagates a parse error, so the same agent can
+  already deny its own answer channel by writing one invalid byte into `answers.json`: the append
+  fails before any lock exists. The lock adds a second way to do what was already possible, not a
+  new class of exposure. Raised by an independent review, which was right about the mechanism.
+- **Rejected** — keying the lock off the registry path to get it out of that directory:
+  `append_answer` is given a `ProjectPaths` and nothing else, and threading the registry through
+  the state layer to defend against a threat that already has a cheaper route is cost without a
+  gain. Also rejected: proceeding unlocked after the budget, which restores the lost update in
+  exactly the case the lock exists for.
+- **Consequence** — if a session's own agent ever becomes a trust boundary worth defending here,
+  the fix is the whole directory, not this one file. `lease::try_acquire` opens with
+  `create(true).write(true)` and follows symlinks; nothing is ever written through that handle.

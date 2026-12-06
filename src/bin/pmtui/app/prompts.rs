@@ -274,9 +274,26 @@ impl App {
         };
         // Append to the per-session answers.json so `JobScheduler::on_blocked` observes
         // the answer at/after the park's `since` and resumes the loop.
-        match state::append_answer(&entry_state_paths(entry), &ans) {
+        match state::try_append_answer(&entry_state_paths(entry), &ans) {
             Ok(()) => self.status = format!("answered {stop_id}"),
-            Err(e) => self.status = format!("answer failed: {e}"),
+            // A CONTENDED INBOX MUST NOT EAT THE PROSE. The inbox has a second writer now (a far
+            // dashboard's delegated `--answer`), and a status line is where a human's typed
+            // sentence went to die: the mode has already left `Answering` by here. Reopen on the
+            // SAME stop with the text seeded, the way `NeedText` above does, so Enter retries it.
+            Err(e) if e.is_retryable() => {
+                self.status = format!("{stop_id}: {e} — press Enter to try again");
+                let mut input = Field::new();
+                input.insert_str(&ans.answer);
+                self.mode = UiMode::Answering {
+                    input,
+                    choice,
+                    scroll: 0,
+                };
+                self.return_to_board_after_answer = return_to_board;
+                self.answering_stop_id = Some(stop_id);
+                return;
+            }
+            Err(e) => self.status = format!("{id}: could not answer {stop_id}: {e}"),
         }
         self.refresh();
     }

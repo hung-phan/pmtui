@@ -86,6 +86,12 @@ pub struct SessionSummary {
     pub cadence_s: Option<u64>,
 
     /// Its agent's pane is up, so a message could land.
+    ///
+    /// ONLY MEANINGFUL FROM INSIDE TMUX. `message_cli::run_list` takes the socket from `$TMUX`, so
+    /// a reader with no pane of its own — every `ssh host -- pmtui message --list` — gets `false`
+    /// for every row, including a running one. A remote dashboard asks its own `capture-pane`
+    /// instead (`remote::fleet::pane_gone`). Measured: a session visibly rendering its transcript
+    /// was reported `live: false` over ssh.
     pub live: bool,
     /// A human is in that pane, so nothing else may type into it.
     pub attached: bool,

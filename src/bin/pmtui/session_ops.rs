@@ -258,8 +258,17 @@ pub(crate) fn answer(root: &Path, id: &str, stop_id: &str, text: &str) -> Result
         answered_by: "user".to_string(),
         answered_at: agent_manager::clock::Clock::now(&agent_manager::clock::SystemClock),
     };
-    // By the VARIANT: a contended inbox is ask-again, an unwritable one is not.
-    state::try_append_answer(&paths, &record).map_err(refuse)?;
+    // By the VARIANT, and NAMING WHAT FAILED: a contended inbox is ask-again, an unwritable one is
+    // not, and either way a bare `write /…/answers.json: …` left both surfaces without the session
+    // or the stop it is about.
+    state::try_append_answer(&paths, &record).map_err(|e| {
+        let said = format!("{id}: could not answer {stop_id}: {e}");
+        if e.is_retryable() {
+            Refusal::Retryable(said)
+        } else {
+            Refusal::Terminal(said)
+        }
+    })?;
     Ok(Done::Changed)
 }
 

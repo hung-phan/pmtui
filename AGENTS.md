@@ -224,7 +224,12 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
 - AN ATTACH HANDS THE SIZE BACK FIRST, remote as well as local: `attach_argv` sets
   `window-size latest` before `attach-session`, because the far pmtui's preview fit left that
   window on `window-size manual`. Measured at 100x150 against a 160x45 client.
-- A REMOTE CAPTURE PASSES `-e`, like `capture_tail_styled`, or the transcript renders flat.
+- A REMOTE CAPTURE PASSES `-e`, like `capture_tail_styled`, or the transcript renders flat. Its
+  EXIT CODE is also the only honest answer to "is that pane there" (`RemoteFleet::pane_gone`:
+  255/signal is an unreachable host, any other non-zero is the far tmux refusing). NEVER read the
+  listing's `live` for it — that is computed from `$TMUX`, which `batch()`'s ssh never has, so it
+  arrives `false` for every row and told running sessions they were stopped. And only a PAUSED
+  remote row may be told to press Enter: on an enabled one Enter attaches.
 - A DELEGATED PAUSE WRITES BOTH SWITCHES AND ENDS THE AGENT. `session_ops::pause` is the ONE
   implementation, shared by `p` and `--pause`; writing only `registry.enabled` reported "paused"
   over a far agent still running with autopilot armed. It is IDEMPOTENT, because `--pause` must be

@@ -765,37 +765,66 @@ fn a_stop_on_another_machines_row_does_not_refuse_this_one() {
 /// A PANE THAT IS NOT THERE IS NOT LOADING. The background fetch keeps its last text on a failed
 /// capture — a pane that could not be read has not gone blank — so a row whose terminal is GONE
 /// had nothing to keep and sat on "loading from the host…" for as long as it stayed selected.
-/// Most of a real fleet is in exactly that state: nine of the user's ten remote rows report
-/// `live: false`.
+/// Nine of the ten rows on the author's own devbox are in exactly that state.
+///
+/// THE SIGNAL IS THE CAPTURE'S EXIT CODE, not the listing's `live` flag. An earlier version of
+/// this fix read `live`, which is computed from `$TMUX` on the far side and so arrives `false`
+/// for EVERY row — it told a running session it was not running, and passed its test only because
+/// the fixture hand-wrote a value real ssh output cannot emit.
 #[test]
-fn a_remote_row_with_no_live_pane_says_so_rather_than_loading_forever() {
-    let doc = LISTING.replace("\"live\":true", "\"live\":false");
-    let s = parse_listing(&doc).unwrap().remove(0);
-    assert!(!s.live, "the listing says the pane is gone");
-    let mut v = remote_view("devbox", &s);
-    v.host = Some("devbox".into());
-    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
-    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+fn a_remote_row_whose_far_tmux_refused_the_pane_says_so_rather_than_loading_forever() {
+    let (mut app, _d) = remote_app();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    app.projects[0].enabled = false;
+    app.remote.seed_pane_gone_for_test(&host.ssh, &session);
 
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
-    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
-    let screen = crate::tests::screen_text(&terminal);
+    let screen = draw(&app);
     assert!(
         !screen.contains("loading from the host"),
         "a dead pane must not promise a load that never comes: {screen}"
     );
-    assert!(screen.contains("no agent running there"), "{screen}");
+    assert!(
+        screen.contains("no agent running there") && screen.contains("Enter to resume"),
+        "a paused row's way back is Enter: {screen}"
+    );
 }
 
-/// A LIVE row with no capture YET still says loading: that one does resolve, a moment later.
+/// AN ENABLED ROW WHOSE PANE IS GONE HAS NO KEY HERE. `Enter` on an enabled remote row attaches,
+/// and attaching to a session that is not there is not a way out — `r` is one of the three verbs
+/// that still refuse on a remote row. So that row must not be told to press Enter.
 #[test]
-fn a_live_remote_row_still_says_loading_until_its_capture_lands() {
+fn an_enabled_remote_row_with_no_pane_is_not_told_to_press_enter() {
     let (app, _d) = remote_app();
-    assert!(app.projects[0].session_live, "the fixture is live");
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
-    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    assert!(app.projects[0].enabled, "the fixture row is enabled");
+    app.remote.seed_pane_gone_for_test(&host.ssh, &session);
+
+    let screen = draw(&app);
+    assert!(screen.contains("no agent running there"), "{screen}");
     assert!(
-        crate::tests::screen_text(&terminal).contains("loading from the host"),
-        "a live pane's capture is on its way"
+        !screen.contains("Enter to resume"),
+        "Enter attaches on an enabled row, so it cannot be offered as the fix: {screen}"
     );
+}
+
+/// UNTIL THE FAR TMUX HAS ANSWERED, it says loading — that one does resolve, a moment later. This
+/// is the case the `live`-based version got wrong for every running session.
+#[test]
+fn a_remote_row_says_loading_until_its_capture_answers() {
+    let (app, _d) = remote_app();
+    let screen = draw(&app);
+    assert!(
+        screen.contains("loading from the host"),
+        "nothing is known about this pane yet: {screen}"
+    );
+    assert!(!screen.contains("no agent running there"), "{screen}");
+}
+
+/// One frame of the dashboard, as text.
+fn draw(app: &crate::app::App) -> String {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    terminal.draw(|f| crate::render::render(f, app)).unwrap();
+    crate::tests::screen_text(&terminal)
 }

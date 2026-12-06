@@ -5,8 +5,14 @@
 //! test beside `session::took_the_terminal` proves the flag is armed and consumed; it says nothing
 //! about the screen, and the screen is the whole complaint — "it displays some weird thing and I
 //! cannot interact further". ratatui rewrites only CHANGED cells, so a child's last bytes survive
-//! a redraw unless something clears first, and a mode the child left set (G1 charset, a scroll
-//! region, a hidden cursor) survives everything until it is reset by name.
+//! a redraw unless something clears first, and a mode the child left set (a shifted-in G1 charset,
+//! a scroll region) survives everything until it is reset by name.
+//!
+//! WHAT THIS ATTRIBUTES, exactly, each checked by deleting it: the two clears (the frame loses the
+//! dashboard's own chrome) and `ESC [ r` (the pane stays scrolling in rows 1..9). The charset and
+//! cursor resets in `RESET_INHERITED_MODES` are defensive and NOT attributed — removing either
+//! leaves this test passing, even with the child shifting into G1. They stay because the bug
+//! report described box-drawing glyphs, but do not claim this test defends them.
 //!
 //! Driven through `$EDITOR`, which is the cheapest of the dozen handoffs: no engine, no network and
 //! no re-exec afterwards, so what is observed is the repaint and nothing else.
@@ -29,8 +35,16 @@ const SCRIBBLE: &str = "ZZ-CHILD-SCRIBBLE-ZZ";
 /// terminal in modes it never restores, and exits 0 having saved a buffer.
 ///
 /// The escapes are the ones `RESET_INHERITED_MODES` answers: `ESC ) 0` puts the line-drawing set in
-/// G1, `ESC [ 2 ; 10 r` leaves a scroll region, and `ESC [ ? 25 l` hides the cursor. A child that
-/// exits mid-screen leaves exactly this.
+/// G1 AND `SO` shifts into it — a child that only loads G1 without shifting leaves nothing to see,
+/// which is why the shift is here — plus `ESC [ 2 ; 10 r` for a scroll region and `ESC [ ? 25 l`
+/// for a hidden cursor. A child that exits mid-screen leaves exactly this.
+///
+/// ONE of the three is attributable: delete `ESC [ r` and the pane is still scrolling in rows 1..9
+/// when this test looks. The other two are not, measured by deleting each: the cursor because
+/// ratatui hides it on every draw (so `hidden` is the baseline and there is nothing to restore),
+/// and the charset because the dashboard's own letters come back readable even with G1 shifted in
+/// and `ESC ) B` removed. The shift is still sent, so a future change that makes the charset
+/// matter will have a child that provokes it.
 fn scribbling_editor(root: &Path) -> std::path::PathBuf {
     let script = root.join("editor.sh");
     std::fs::write(
@@ -39,7 +53,7 @@ fn scribbling_editor(root: &Path) -> std::path::PathBuf {
             "#!/bin/sh\n\
              printf '\\033[2J\\033[H'\n\
              printf '{SCRIBBLE} {SCRIBBLE} {SCRIBBLE}\\n'\n\
-             printf '\\033)0\\033[2;10r\\033[?25l'\n\
+             printf '\\033)0\\033[2;10r\\033[?25l\\016'\n\
              printf 'typed in the editor\\n' > \"$1\"\n\
              exit 0\n"
         ),
@@ -58,9 +72,12 @@ fn a_frame_after_a_foreground_child_carries_none_of_its_output() {
         return;
     }
 
+    // DECLARED BEFORE THE SOCKETS, so reverse-drop kills the servers (and with them pmtui) BEFORE
+    // the root is deleted. The other order deletes the tree under a live dashboard, whose next
+    // atomic write does `create_dir_all` and leaves a directory the `TempDir` has forgotten.
+    let dir = tempfile::tempdir().expect("scratch root");
     let host = TmuxSocket::new("am-handoff");
     let inner = TmuxSocket::new("am-handoff-inner");
-    let dir = tempfile::tempdir().expect("scratch root");
     let registry = dir.path().join("registry.json");
     seed_standard_loop_session(&registry, dir.path(), "alpha");
     let editor = scribbling_editor(dir.path());
@@ -127,8 +144,9 @@ fn a_frame_after_a_foreground_child_carries_none_of_its_output() {
         driver.capture_tail("ui", 40).unwrap_or_default()
     );
 
-    // AND THE FRAME IS THE DASHBOARD'S OWN. Captured with escapes so a mode the child left set
-    // would be visible, not just its glyphs.
+    // AND THE FRAME IS THE DASHBOARD'S OWN. `capture_tail` strips escapes, so these are the
+    // CHARACTERS tmux stored in the grid: this catches the clears, and would catch a charset the
+    // dashboard's own letters came back translated by.
     let frame = driver.capture_tail("ui", 40).expect("capture the frame");
     assert!(
         !frame.contains(SCRIBBLE),
@@ -136,12 +154,13 @@ fn a_frame_after_a_foreground_child_carries_none_of_its_output() {
     );
     assert!(
         frame.contains("SESSIONS") && frame.contains("alpha"),
-        "the dashboard did not repaint its own chrome: {frame}"
+        "the dashboard did not repaint its own chrome in its own charset: {frame}"
     );
 
-    // The pane is not left scrolling inside the child's region, and its cursor state is the
-    // dashboard's own again. Asked of TMUX rather than of the capture, because a scroll region and
-    // a hidden cursor are pane state and leave no glyph behind.
+    // The pane is not left scrolling inside the child's region. Asked of TMUX rather than of the
+    // capture, because a scroll region leaves no glyph behind. The cursor half of this comparison
+    // is a baseline check only: ratatui hides the cursor on every draw, so `hidden` is where the
+    // dashboard sits anyway and the child's `ESC [ ? 25 l` changes nothing to restore.
     assert_eq!(
         pane_modes(host.name()),
         before,

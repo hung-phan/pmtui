@@ -473,3 +473,42 @@ fn relabelling_a_host_changes_what_the_rows_show() {
     fleet.relabel("nobody.invalid", Some("x".into()));
     assert_eq!(fleet.hosts().len(), 1);
 }
+
+/// THE EXIT CODE IS THE ONLY HONEST SIGNAL about a far pane, and the two failures are different
+/// facts. The listing's own `live` flag cannot answer this: it is computed from `$TMUX`, which an
+/// ssh command never has, so it arrives `false` even for a session that is visibly running.
+#[test]
+fn a_capture_tells_a_missing_pane_from_an_unreachable_host_by_the_exit_code() {
+    use crate::remote::fleet::{Capture, classify_capture};
+
+    assert!(matches!(
+        classify_capture(Some(0), b"rows"),
+        Capture::Text(t) if t == "rows"
+    ));
+    // tmux ran and refused: that IS an answer about the pane.
+    assert!(matches!(classify_capture(Some(1), b""), Capture::NoPane));
+    // 255 is ssh's own, and a signal killed our side — neither says anything about the pane.
+    assert!(matches!(
+        classify_capture(Some(255), b""),
+        Capture::Unreachable
+    ));
+    assert!(matches!(classify_capture(None, b""), Capture::Unreachable));
+}
+
+/// NOTHING KNOWN IS NOT "GONE": a host that has never answered must not have its rows declared
+/// dead, which is what reading the listing's `live` did.
+#[test]
+fn a_pane_is_not_gone_until_the_far_tmux_has_refused_it() {
+    let fleet = RemoteFleet::spawn(Vec::new());
+    let host = RemoteHost::new("devbox");
+    assert!(
+        !fleet.pane_gone(&host, "pm-alpha-1234"),
+        "an unasked pane is unknown, not gone"
+    );
+    fleet.seed_pane_gone_for_test(&host.ssh, "pm-alpha-1234");
+    assert!(fleet.pane_gone(&host, "pm-alpha-1234"));
+    assert!(
+        !fleet.pane_gone(&host, "pm-beta-1234"),
+        "the answer is per pane"
+    );
+}

@@ -236,8 +236,9 @@ pub enum UpdateError {
         path: std::path::PathBuf,
         waited_ms: u128,
     },
-    /// The registry could not be read or written: corrupt JSON, a permissions fault, a full disk.
-    /// Retrying does not fix it, and a corrupt file was deliberately NOT overwritten.
+    /// The FILE could not be read or written: corrupt JSON, a permissions fault, a full disk.
+    /// Retrying does not fix it, and a corrupt file was deliberately NOT overwritten. Shared with
+    /// `state::try_append_answer`, so "the file" is the registry or a session's answers inbox.
     Unreadable(anyhow::Error),
 }
 
