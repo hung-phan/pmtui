@@ -168,6 +168,14 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                 // the BACKGROUND (ssh outlasts a frame), so the first look says "loading".
                 None if v.host.is_some() => match remote_pane_log(app, v) {
                     Some(text) => PreviewLog::Pane(text),
+                    // A PANE THAT IS NOT THERE IS NOT LOADING. The background fetch keeps its
+                    // last text on a failed capture (deliberately — a pane that could not be read
+                    // has not gone blank), so a row whose terminal is gone had NOTHING to keep and
+                    // sat on "loading" for as long as it was selected. The listing already says
+                    // whether it is live, so say that instead of a promise that never resolves.
+                    None if !v.session_live => PreviewLog::Empty(
+                        "no agent running there — press Enter to resume it, or attach",
+                    ),
                     None => PreviewLog::Empty("loading from the host…"),
                 },
                 None => PreviewLog::Empty("agent-loop sessions only"),

@@ -258,8 +258,8 @@ pub(crate) fn answer(root: &Path, id: &str, stop_id: &str, text: &str) -> Result
         answered_by: "user".to_string(),
         answered_at: agent_manager::clock::Clock::now(&agent_manager::clock::SystemClock),
     };
-    state::append_answer(&paths, &record)
-        .map_err(|e| Refusal::Terminal(format!("could not answer {stop_id}: {e:#}")))?;
+    // By the VARIANT: a contended inbox is ask-again, an unwritable one is not.
+    state::try_append_answer(&paths, &record).map_err(refuse)?;
     Ok(Done::Changed)
 }
 

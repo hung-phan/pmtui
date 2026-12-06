@@ -130,10 +130,15 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   `pmtui.json` preferences.
 - `control.json` carries human cadence and immediate-wake requests. pmd consumes those requests and
   updates its ledger.
-- Every registry mutation goes through `Registry::update`, which holds the
-  `lease::registry_write_lock_path` write lease (keyed by the registry path alone). A contended lock
-  (`Ok(None)`) REFUSES the action; an unlockable path (`Err`) proceeds unlocked. Budget 100 × 20ms.
-  Never hand-roll load → mutate → save: that is a lost update.
+- Every registry mutation goes through `Registry::update`, which holds the `lease::write_lock_path`
+  write lease (keyed by the protected file's path alone). A contended lock (`Ok(None)`) REFUSES the
+  action; an unlockable path (`Err`) proceeds unlocked. Budget 100 × 20ms. Never hand-roll
+  load → mutate → save: that is a lost update.
+- "ONE pmtui" IS A DASHBOARD, NOT A PROCESS. A delegated verb runs a second pmtui on the owning
+  host, so `answers.json` has two writers and takes the same lease (`state::try_append_answer`, and
+  contention is the 3 family). `config.json` and `control.json` deliberately do NOT — three of
+  config's writes span a human prompt, and both files' lost updates are visible on the next frame.
+  See `docs/decisions.md` before leasing either.
 - One pmd owns a tmux socket. Another registry must use another socket.
 - One pmtui owns a registry/socket pair. Confirmed takeover replaces only that dashboard and must
   preserve pmd plus every project terminal.

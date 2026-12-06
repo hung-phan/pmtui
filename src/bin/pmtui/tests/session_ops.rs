@@ -197,7 +197,7 @@ fn a_corrupt_registry_refuses_every_verb() {
 #[test]
 fn a_contended_lease_is_retryable_and_writes_nothing() {
     let (_d, reg, _root) = fixture();
-    let lock = agent_manager::lease::registry_write_lock_path(&reg);
+    let lock = agent_manager::lease::write_lock_path(&reg);
     let held =
         agent_manager::lease::acquire_with_retry(&lock, 5, std::time::Duration::from_millis(5))
             .expect("lockable")
@@ -524,7 +524,7 @@ fn an_unwritable_root_is_terminal_for_every_file_verb() {
 #[test]
 fn a_contended_lease_is_retryable_for_rename_and_remove_too() {
     let (_d, reg, root) = fixture();
-    let lock = agent_manager::lease::registry_write_lock_path(&reg);
+    let lock = agent_manager::lease::write_lock_path(&reg);
     let held =
         agent_manager::lease::acquire_with_retry(&lock, 5, std::time::Duration::from_millis(5))
             .expect("lockable")
@@ -771,4 +771,31 @@ fn pausing_a_missing_row_is_terminal() {
     let why = super::pause(&reg, &root, "ghost", "pm-ghost-1", &FakePane::default())
         .expect_err("refused");
     assert!(!why.is_retryable());
+}
+
+/// TWO WRITERS, NOT TWO DASHBOARDS: a dashboard delegating `--answer` to the host that owns the
+/// row means that host runs a second pmtui PROCESS writing the same `answers.json`, and the loser
+/// of a load-mutate-save race loses a human's typed prose with nothing on screen to say so. So a
+/// contended inbox is the RETRYABLE family and writes nothing — asserted against a really-held
+/// lock, like the registry's own.
+#[test]
+fn a_contended_answers_inbox_is_retryable_and_writes_nothing() {
+    let (_d, _reg, root) = fixture();
+    let paths = blocked(&root, "alpha", "stop-1");
+    let lock = agent_manager::lease::write_lock_path(&paths.answers());
+    let held =
+        agent_manager::lease::acquire_with_retry(&lock, 5, std::time::Duration::from_millis(5))
+            .expect("lockable")
+            .expect("free");
+
+    let why = super::answer(&root, "alpha", "stop-1", "left").expect_err("refused while held");
+    assert!(why.is_retryable(), "contention is ask-again, not give-up");
+    assert!(!paths.answers().exists(), "nothing was written");
+
+    drop(held);
+    assert_eq!(
+        super::answer(&root, "alpha", "stop-1", "left").unwrap(),
+        Done::Changed,
+        "the same call succeeds once the lease frees"
+    );
 }

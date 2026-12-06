@@ -761,3 +761,41 @@ fn a_stop_on_another_machines_row_does_not_refuse_this_one() {
         );
     }
 }
+
+/// A PANE THAT IS NOT THERE IS NOT LOADING. The background fetch keeps its last text on a failed
+/// capture — a pane that could not be read has not gone blank — so a row whose terminal is GONE
+/// had nothing to keep and sat on "loading from the host…" for as long as it stayed selected.
+/// Most of a real fleet is in exactly that state: nine of the user's ten remote rows report
+/// `live: false`.
+#[test]
+fn a_remote_row_with_no_live_pane_says_so_rather_than_loading_forever() {
+    let doc = LISTING.replace("\"live\":true", "\"live\":false");
+    let s = parse_listing(&doc).unwrap().remove(0);
+    assert!(!s.live, "the listing says the pane is gone");
+    let mut v = remote_view("devbox", &s);
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+    let screen = crate::tests::screen_text(&terminal);
+    assert!(
+        !screen.contains("loading from the host"),
+        "a dead pane must not promise a load that never comes: {screen}"
+    );
+    assert!(screen.contains("no agent running there"), "{screen}");
+}
+
+/// A LIVE row with no capture YET still says loading: that one does resolve, a moment later.
+#[test]
+fn a_live_remote_row_still_says_loading_until_its_capture_lands() {
+    let (app, _d) = remote_app();
+    assert!(app.projects[0].session_live, "the fixture is live");
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+    assert!(
+        crate::tests::screen_text(&terminal).contains("loading from the host"),
+        "a live pane's capture is on its way"
+    );
+}
