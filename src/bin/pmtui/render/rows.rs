@@ -335,6 +335,52 @@ pub(crate) fn project_row_line(v: &ProjectView, content_w: u16, depth: usize) ->
     Line::from(spans)
 }
 
+/// Columns a chip needs before it can name anything: ` @`, the ellipsis, and FIVE of the name.
+/// Below this it is EMPTY rather than a stub, because `@\u{2026}e8` claims a machine, names none, and
+/// spends the columns the age had reserved. Five is what distinguishes two boxes in one fleet,
+/// whose names differ only in a trailing hash (`\u{2026}dcce8`). Review found both halves of this: the
+/// first cut had no floor at all, and a floor of three still drew `@\u{2026}e8` at 24 columns.
+const HOST_CHIP_MIN: usize = 8;
+
+/// The chip naming the machine a row lives on, in the WIDEST form that fits `w` columns: the host
+/// label as configured, then the same without any `user@`, then its first dot-separated component,
+/// and a TAIL-KEEPING truncation as the last rung. Empty when `w` cannot hold a name at all.
+///
+/// A LADDER rather than a drop, and that is the whole point. An unlabelled devbox target
+/// (`phahng@dev-dsk-….us-west-2.amazon.com`) is over fifty columns, so the old `if left >= w` was
+/// false in every sidebar and the chip vanished for EVERY remote row. A configured label is left
+/// ALONE whenever it fits, so shortening never mangles a name a human chose.
+///
+/// The last rung keeps the TAIL ([`truncate_left`]): every box in a fleet shares its prefix
+/// (`dev-dsk-phahng-…`) and differs in the final segment, so cutting the end names the one thing
+/// they have in common. See `docs/decisions.md`.
+pub(crate) fn host_chip(host: &str, w: usize) -> String {
+    let without_user = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    // AN IPv4 LITERAL HAS NO FIRST COMPONENT WORTH KEEPING: `10.0.0.5` would shorten to `10`,
+    // which names a different machine from the one the row is on.
+    let dotted_name = !without_user.is_empty()
+        && !without_user
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    let shortest = if dotted_name {
+        without_user
+            .split_once('.')
+            .map_or(without_user, |(c, _)| c)
+    } else {
+        without_user
+    };
+    if shortest.is_empty() || w < HOST_CHIP_MIN {
+        return String::new();
+    }
+    for form in [host, without_user, shortest] {
+        let chip = format!(" @{form}");
+        if text_cols(&chip) <= w {
+            return chip;
+        }
+    }
+    format!(" @{}", truncate_left(shortest, w.saturating_sub(2)))
+}
+
 /// The row's SECOND line: the state word, the `[A]`/`[S]` tag, the host chip, `user`, the cadence,
 /// the engine, and the age flush RIGHT — dim, hanging under the name.
 ///
@@ -374,16 +420,16 @@ pub(crate) fn project_row_detail(
     left = left.saturating_sub(u16::try_from(text_cols(&tag)).unwrap_or(0));
     spans.push(Span::styled(tag, tier_style(v.tier)));
 
-    // WHICH MACHINE IT IS ON, ranked FIRST among the admitted items: it is the only one that changes
-    // what the keys do — a remote row has no local pmd and no pane this process may type into. Local
-    // rows carry no chip, so "no host" stays the quiet default on a list that is usually all local.
+    // WHICH MACHINE IT IS ON, and NEVER SHED: it is the only item that changes what the keys do —
+    // a remote row has no local pmd and no pane this process may type into. Local rows carry no
+    // chip, so "no host" stays the quiet default on a list that is usually all local.
     if let Some(host) = &v.host {
-        let chip = format!(" @{host}");
-        let w = u16::try_from(text_cols(&chip)).unwrap_or(u16::MAX);
-        if left >= w {
-            left -= w;
-            spans.push(Span::styled(chip, attention::chip_brand()));
-        }
+        // The AGE COLUMN IS RESERVED out of the chip's budget. Both are wanted, and the chip's own
+        // ladder ends in a truncation — so handed the whole line it takes every column and the age
+        // disappears instead, on a list the human sorts by how recently a session moved.
+        let chip = host_chip(host, usize::from(left.saturating_sub(ROW_AGE_COL_W)));
+        left = left.saturating_sub(u16::try_from(text_cols(&chip)).unwrap_or(0));
+        spans.push(Span::styled(chip, attention::chip_brand()));
     }
     // From here everything is ADMITTED against the room left, in priority order. A live chat REPL
     // PARKS pmd's poll (`chat_lock::is_active`), so it is the reason nothing is advancing.

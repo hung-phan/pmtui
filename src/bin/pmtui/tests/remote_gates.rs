@@ -1012,3 +1012,100 @@ fn a_local_row_with_no_terminal_still_reads_offline() {
     assert!(crate::render::terminal_known_gone(&v));
     assert!(crate::render::row_offline(&v));
 }
+
+/// EVERY OVERLAY THAT ACTS ON A SESSION NAMES THE MACHINE. `Delete alpha?` reads identically
+/// whether `y` ends a session here or on a devbox, and these overlays write to the OWNING host's
+/// `registry.json`, `config.json` or pane — so the id alone is not enough to decide by.
+///
+/// A REALISTIC ID AND A REAL TARGET, both deliberately. Every overlay truncates the id against its
+/// own hand-counted budget, so the first version of this test — a five-column id and a six-column
+/// label — passed while the chip was in fact mangled for an ordinary id and dropped entirely for a
+/// long one. The fixtures here are the shapes that found that.
+#[test]
+fn an_overlay_acting_on_a_remote_row_names_its_host() {
+    use crate::mode::Confirmable;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    // A session id is the project FOLDER NAME, sanitized and uncapped, so a long one is ordinary.
+    for id in ["alpha", "my-long-session-name-here"] {
+        let cases: Vec<(&str, UiMode)> = vec![
+            (
+                "remove",
+                UiMode::Confirming {
+                    id: id.into(),
+                    session: "pm-alpha-0000".into(),
+                    what: Confirmable::Remove,
+                },
+            ),
+            (
+                "restart",
+                UiMode::Confirming {
+                    id: id.into(),
+                    session: "pm-alpha-0000".into(),
+                    what: Confirmable::Restart,
+                },
+            ),
+            (
+                "rename",
+                UiMode::Renaming {
+                    id: id.into(),
+                    current: None,
+                    input: crate::input::Field::default(),
+                },
+            ),
+            (
+                "cadence",
+                UiMode::EditingCadence {
+                    id: id.into(),
+                    root: std::path::PathBuf::from("/w/alpha"),
+                    current: 1800,
+                    input: crate::input::Field::default(),
+                    then_autopilot: false,
+                },
+            ),
+        ];
+        for (what, mode) in cases {
+            let (mut app, _dir) = remote_app();
+            app.projects[0].id = id.to_string();
+            app.mode = mode;
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+            let screen = crate::tests::screen_text(&terminal);
+            // COUNTED, not merely found: the sessions list behind the overlay carries its own
+            // `@devbox` chip, so a bare `contains` passes without the overlay naming anything —
+            // measured, the first version of this test did. Two occurrences means the overlay
+            // added one of its own. Counting rather than matching `{id} @devbox` because a long id
+            // is TRUNCATED and the chip appended after it, which is the fix: the host is never the
+            // part that gets cut.
+            assert_eq!(
+                screen.matches("@devbox").count(),
+                2,
+                "the {what} overlay did not name the machine it acts on, for id {id:?}: {screen}"
+            );
+        }
+    }
+}
+
+/// THE RENAME OVERLAY'S `current:` LINE IS THE NAME, NOT THE TITLE. It reports the display name,
+/// and the note beside it says an empty save restores the id — so a decorated id made it misreport
+/// both. Found by review: the host was being threaded in as the `id` argument itself.
+#[test]
+fn the_rename_overlay_does_not_put_the_host_in_the_current_name() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let (mut app, _dir) = remote_app();
+    app.mode = UiMode::Renaming {
+        id: "alpha".into(),
+        current: None,
+        input: crate::input::Field::default(),
+    };
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+    let screen = crate::tests::screen_text(&terminal);
+    assert!(
+        screen.contains("current: alpha") && !screen.contains("current: alpha @"),
+        "the current NAME carries the machine: {screen}"
+    );
+}

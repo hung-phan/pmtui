@@ -299,14 +299,33 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   FIRST, because `resize_window` flips tmux to `window-size manual`; the run loop forgets the fit so
   the next frame re-fits.
 - A SESSION IS THREE LINES. Identity = glyph + name only, never shortened. The state line is
-  indented `ROW_DETAIL_INDENT` (4) and carries the state word, `[A]`/`[S]`, the cadence, the engine,
-  the `user` chip and the age flush RIGHT; only the age is admitted against the room left, the state
-  word and tier tag are never shed, the engine yields its columns to the age, and the cadence is
+  indented `ROW_DETAIL_INDENT` (4) and carries the state word, `[A]`/`[S]`, the `@host` chip, the
+  `user` chip, the cadence, the engine and the age flush RIGHT; the state word and tier tag are
+  never shed, the host chip is shed only when it cannot name a machine, the rest are admitted
+  against the room left, the engine yields its columns to the age, and the cadence is
   drawn only when `pmd_drives_row` (a remote row gets it from the listing's `cadence_s`, never from
   THIS machine's default — that printed our heartbeat as theirs). The blank line
   separates sessions and doubles as the section gap, and `sessions_full_height` must agree item for
   item. The selection band and `row_hits` cover both content lines, not the blank. An attention row
   and the selection are never scrolled out of sight.
+- THE HOST CHIP IS A LADDER, NOT AN ADMISSION (`render::host_chip`): the label, then without
+  `user@`, then its first dot component, then a TAIL-KEEPING `truncate_left` — and its budget
+  RESERVES `ROW_AGE_COL_W`. An unlabelled devbox target is 54 columns, so the old `if left >= w`
+  dropped it for EVERY remote row and no row said where it lived. A configured label is left alone
+  while it fits; an IPv4 literal is never shortened by component (`10.0.0.5` would become `10`);
+  and below `HOST_CHIP_MIN` (8) the chip is EMPTY, because a stub that names no machine still
+  spends the age's reserved column. `RemoteHost::display` stays the MATCH KEY and is never
+  shortened: two targets can share a short name, and a collision there routes a delegated verb to
+  the wrong machine.
+- AN OVERLAY THAT ACTS ON A SESSION NAMES ITS HOST, and it truncates the ID FIRST and appends the
+  chip after (`render::overlay_title`). Decorating the id and letting the overlay truncate the
+  result put the host at the TAIL of a hand-counted 18–28 column budget, so it was mangled for an
+  ordinary id and dropped for a long one. Covered: both confirmations, cadence, rename, goal,
+  directive, the composer band and shelf, and the answer title. NOT the model picker — `e`/`w`
+  read the LOCAL registry and refuse a remote row before it opens, which is the "a prompt is
+  local" family, so fix that gate before adding the chip there. A test must COUNT the chip
+  (two occurrences, one being the row behind the overlay): a bare `contains` passes with the fix
+  reverted, measured.
 - GROUPED BY URGENCY, INDENTED BY LINEAGE — different axes. `RowGroup` (`NeedsYou → Autopilot →
   Standard → Paused`) owns the sections; `arrange_lineage` settles order WITHIN one section and
   `row_depth` counts only ancestors in the SAME section. The tie (`└ `) is drawn BEFORE the glyph

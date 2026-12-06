@@ -13,14 +13,17 @@ pub(crate) fn render_rename_field(
     f: &mut Frame,
     area: Rect,
     id: &str,
+    host: Option<&str>,
     current: Option<&str>,
     input: &Field,
 ) {
     render_one_line_field(
         f,
         area,
-        &format!("Rename \u{b7} {}", truncate(id, 24)),
+        &format!("Rename \u{b7} {}", overlay_title(id, host, 24)),
         "enter save \u{b7} empty restores id \u{b7} esc cancel",
+        // THE ID, NOT THE TITLE: this line reports the current display NAME, and the note beside it
+        // says an empty save restores the id — so decorating it with `@host` made it misreport both.
         &format!("current: {}", current.unwrap_or(id)),
         "display only; runtime id and terminal stay unchanged",
         input,
@@ -69,6 +72,7 @@ pub(crate) fn render_cadence_field(
     f: &mut Frame,
     area: Rect,
     id: &str,
+    host: Option<&str>,
     current: u64,
     input: &Field,
     then_autopilot: bool,
@@ -82,9 +86,12 @@ pub(crate) fn render_cadence_field(
         &if then_autopilot {
             // "check-in", the one word this UI uses for the interval — the field said "heartbeat" while
             // its own status line, the preview and the keybar all said something else.
-            format!("Autopilot \u{b7} check-in for {}", truncate(id, 18))
+            format!(
+                "Autopilot \u{b7} check-in for {}",
+                overlay_title(id, host, 18)
+            )
         } else {
-            format!("Cadence \u{b7} {}", truncate(id, 24))
+            format!("Cadence \u{b7} {}", overlay_title(id, host, 24))
         },
         agent_manager::theme::accent(),
         if then_autopilot {
@@ -148,6 +155,7 @@ pub(crate) fn render_goal_field(
     f: &mut Frame,
     area: Rect,
     id: &str,
+    host: Option<&str>,
     input: &Composer,
     then_autopilot: bool,
 ) {
@@ -164,7 +172,7 @@ pub(crate) fn render_goal_field(
     // wheel — and `esc` has to name what it is declining, not just that it closes something.
     let (title, keys) = if then_autopilot {
         (
-            format!("Autopilot \u{b7} goal for {}", truncate(id, 20)),
+            format!("Autopilot \u{b7} goal for {}", overlay_title(id, host, 20)),
             // SHORT ENOUGH TO SURVIVE. `draw_overlay_frame` drops a hint it cannot draw whole, and
             // the first version of this line (with "empty keeps this goal") was 83 columns against a
             // 72-column frame — so it silently vanished, which a test caught only because it
@@ -173,7 +181,7 @@ pub(crate) fn render_goal_field(
         )
     } else {
         (
-            format!("Goal \u{b7} {}", truncate(id, 24)),
+            format!("Goal \u{b7} {}", overlay_title(id, host, 24)),
             "enter save \u{b7} ^J newline \u{b7} ^X^E $EDITOR \u{b7} ^X^D clear \u{b7} esc cancel",
         )
     };
@@ -238,9 +246,15 @@ fn draw_buffer_and_note(f: &mut Frame, inner: Rect, input: &Composer, note: &str
 /// seeded buffer and bottom-pinned note, with no autopilot variant (setting a directive never flips
 /// the dial) and a distinct `^X^R` = rescind in its key line. Drawn in MAGENTA to read as a different
 /// kind of setting from the cyan goal/cadence fields.
-pub(crate) fn render_directive_field(f: &mut Frame, area: Rect, id: &str, input: &Composer) {
+pub(crate) fn render_directive_field(
+    f: &mut Frame,
+    area: Rect,
+    id: &str,
+    host: Option<&str>,
+    input: &Composer,
+) {
     let want_rows = input.line_count().clamp(1, GOAL_EDIT_LINES) + 2;
-    let title = format!("Directive \u{b7} {}", truncate(id, 22));
+    let title = format!("Directive \u{b7} {}", overlay_title(id, host, 22));
     // SHORT ENOUGH to survive a 72-column frame (`draw_overlay_frame` drops a hint it cannot draw
     // whole). `^J` newline is the one key this line has no room for; the note below names the
     // outcomes instead, and `?` documents the readline map once for all three prose fields.

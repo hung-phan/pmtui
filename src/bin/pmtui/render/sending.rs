@@ -18,10 +18,11 @@ pub(crate) fn render_send_shelf(
     f: &mut Frame,
     area: Rect,
     id: &str,
+    host: Option<&str>,
     draft: Option<&Composer>,
     route: MessageRoute,
 ) {
-    let title = format!(" Message \u{b7} {} ", truncate(id, 28));
+    let title = format!(" Message \u{b7} {} ", overlay_title(id, host, 28));
     let block = Block::bordered()
         .border_type(BorderType::Plain)
         .border_style(attention::rule())
@@ -62,12 +63,18 @@ pub(crate) fn render_send_shelf(
 /// Send field (`s`) — an inline dashboard band that leaves the session list and transcript
 /// visible while the human composes the next turn. `label` is the target's display label,
 /// the same one its row and the dormant shelf show, so the band names where Enter delivers.
-pub(crate) fn render_send_field(f: &mut Frame, area: Rect, label: &str, input: &Composer) {
+pub(crate) fn render_send_field(
+    f: &mut Frame,
+    area: Rect,
+    label: &str,
+    host: Option<&str>,
+    input: &Composer,
+) {
     let block = Block::bordered()
         .border_type(BorderType::Plain)
         .border_style(Style::default().fg(agent_manager::theme::rule()))
         .title(Line::styled(
-            format!(" Message \u{b7} {} ", truncate(label, 28)),
+            format!(" Message \u{b7} {} ", overlay_title(label, host, 28)),
             Style::default()
                 .fg(agent_manager::theme::accent())
                 .add_modifier(Modifier::BOLD),

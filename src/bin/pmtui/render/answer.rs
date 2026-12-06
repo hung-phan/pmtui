@@ -5,6 +5,11 @@
 
 use crate::*;
 
+/// Columns the answer overlay spends on the session label before it appends the machine. The
+/// overlay is the widest of them and its title rides the border, so this leaves room for a
+/// 20-column chip inside the frame rather than letting ratatui clip the chip away.
+const ANSWER_LABEL_COLS: usize = 28;
+
 fn wrapped_option_rows(index: usize, option: &str, selected: bool, width: usize) -> Vec<String> {
     let marker = if selected { "▸ " } else { "  " };
     let prefix = format!("{marker}{} ", index + 1);
@@ -80,7 +85,13 @@ pub(crate) fn render_answer(
             area,
             88,
             overlay_h(want_rows),
-            &format!("Answer \u{b7} {}", v.label()),
+            // The MACHINE too: the answer is appended to that host's own `answers.json`. This title
+            // has no truncation of its own and rides the block border, so the label takes a budget
+            // here — otherwise the chip is what ratatui silently clips off the end.
+            &format!(
+                "Answer \u{b7} {}",
+                crate::render::overlay_title(v.label(), v.host.as_deref(), ANSWER_LABEL_COLS)
+            ),
             agent_manager::theme::soft(),
             // The hint teaches the interaction, because a cursor you can move is not
             // discoverable from a static screenshot.
