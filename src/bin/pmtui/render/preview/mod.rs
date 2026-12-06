@@ -272,6 +272,10 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
         inner_w,
         tail_h,
         app.detail_scroll,
+        // WRAP A WINDOW THIS DASHBOARD CANNOT RESIZE. A local pane is fitted above
+        // (`fit_agent_pane`); another machine's belongs to that machine's dashboard, so its rows
+        // arrive at ITS width and truncating them lost the right-hand side of every one.
+        v.host.is_some(),
     );
     // Recorded for `handle_key` to clamp against, the same arrangement `render_wake_view` uses.
     app.detail_max.set(detail_max);

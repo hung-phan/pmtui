@@ -553,6 +553,62 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
 - **Consequence** — a new remote command that attaches must carry the same prefix. The `;` and the
   `|| true` are the only unquoted shell in that script, and a test pins that.
 
+### Every ssh form shares one connection (2026-12-05)
+
+- **Decision** — `host::multiplex` adds `ControlMaster=auto`, `ControlPath=<dir>/%C` and
+  `ControlPersist=300` to every ssh invocation, including the attach. `RemoteFleet` creates the
+  directory. `POLL_INTERVAL` 5s → 2s and `PREVIEW_TTL` 4s → 700ms followed.
+- **Evidence** — measured against a real dev desktop: `ssh … true` took **1.86s** cold and
+  **0.10s** over a held-open master, three runs each. Every poll, every preview fetch and every
+  delegated keypress paid the cold number, which is what a human reported as lag — and it also
+  forced the TTLs up, so a remote transcript was 4s stale where a local one is 400ms.
+- **Rejected** — forwarding the far tmux socket with `ssh -L` and running a local `tmux -S`
+  client: tmux's protocol passes FILE DESCRIPTORS over that socket (`SCM_RIGHTS`, the client hands
+  the server its tty), and ssh forwards a byte stream and drops ancillary data, so the client
+  cannot hand over a terminal. It would also couple the two tmux versions. Also rejected FOR NOW:
+  one long-lived `pmtui` on the far side over a single ssh pipe — the right end state, and it
+  could push instead of being polled, but it is a wire protocol with versioning, lifecycle and
+  reconnection to own, and multiplexing already buys 18x.
+- **Consequence** — the first call per host still pays a handshake. `%C` is ssh's own hash, so one
+  socket per (user, host, port) and no socket named after text a human typed. A UNIX socket
+  address is ~104 bytes, and ssh FAILS the connection on a longer path, so `control_path` refuses
+  over 90 and `multiplex` then returns nothing at all: slower beats broken.
+
+### A pane this dashboard cannot resize is wrapped (2026-12-05)
+
+- **Decision** — `reflow_line_cols` wraps a remote pane's rows to `preview_text_cols` instead of
+  truncating them, chosen by `v.host.is_some()`. Wrapping happens inside `pane_window`, BEFORE the
+  tail/scroll window.
+- **Evidence** — the far session's window was **184 columns** (that dashboard fits it to its own
+  preview) against a 95-column preview here, so `clamp_line_cols` cut every row and took Claude's
+  box-drawing with it — reported as "weird character". A local pane does not have this problem
+  because `fit_agent_pane` resizes it to the budget first.
+- **Rejected** — resizing the far window: it belongs to that machine's dashboard, which re-fits it
+  on every frame its own preview draws that row, so the two would flap. Also rejected: truncating
+  on grapheme boundaries only — it stops the halved characters but still loses the right-hand side
+  of every row, which is most of a 184-column transcript.
+- **Consequence** — a remote transcript costs more vertical room (a 184-column rule becomes two
+  rows). `want` counts SCREEN rows, so wrapping must precede the window or the tail overflows its
+  region.
+
+### A frame after a foreground child repaints twice (2026-12-05)
+
+- **Decision** — `restore_tui` writes `RESET_INHERITED_MODES` (both character sets back to ASCII,
+  the scroll region back to full, the cursor shown) before its clear, and
+  `with_terminal_handoff` arms `session::took_the_terminal`, which the run loop consumes to clear
+  once more before the NEXT draw.
+- **Evidence** — reproduced after Ctrl+Q from a remote attach: the dashboard came back dropping
+  characters at intervals ("test" read as " est") and showing a row as `paused [S]` while the host
+  reported `enabled=true, autopilot, needs you` — so stale cells, not state. `restore_tui`'s own
+  clear is not enough because a child's last bytes can still be in the tty's queue and land on the
+  fresh frame, and ratatui then writes only the cells it believes CHANGED.
+- **Rejected** — clearing on every frame (a full repaint per frame, for one frame's problem), and
+  a flag on `App` (a dozen sites hand the terminal over and any one could forget it; the terminal
+  is process-global as the flag now is).
+- **Consequence** — one extra full repaint per handoff. `RESET_INHERITED_MODES` is for modes pmtui
+  never SETS, so its own `Enable*`/`Disable*` pairs cannot undo them; add to it rather than to
+  `suspend_tui`'s symmetry.
+
 ### A listing carries each decision, not just that one exists (2026-12-05)
 
 - **Decision** — `SessionSummary` carries `stops`, so `message --list --json` reports each open

@@ -1175,3 +1175,34 @@ fn editor_temp_write_failure_stops_before_terminal_handoff() {
     assert!(handoff.events.is_empty());
     assert!(!editor_ran.get());
 }
+
+/// EVERY HANDOFF ARMS THE REPAINT, and asking disarms it.
+///
+/// `restore_tui` already clears, but a child's last bytes can still be in the tty's queue and
+/// land on the fresh frame — and ratatui then rewrites only the cells it believes changed, so
+/// that scribble would stay until something else happened to touch those cells. A human saw it
+/// after Ctrl+Q from a remote session: characters dropped at intervals, and a row showing state
+/// the host did not report. The flag lives in the handoff module rather than on `App` because a
+/// dozen sites hand the terminal over and any one of them could forget it.
+#[test]
+fn a_handoff_arms_a_repaint_that_is_consumed_once() {
+    use crate::session::took_the_terminal;
+
+    // Drain whatever earlier tests in this binary left armed: the flag is process-global, as the
+    // terminal is.
+    let _ = took_the_terminal();
+    assert!(!took_the_terminal(), "disarmed to begin with");
+
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, _root) = reg_with_agent_loop(dir.path(), "bot");
+    let mut app = pane_app(&reg_path, FakePane::default());
+    app.pending_remote_attach = Some(crate::app::remote_ops::RemoteAttach {
+        label: "alpha".into(),
+        argv: vec!["/usr/bin/true".into()],
+    });
+    let mut handoff = RecordingHandoff::default();
+    drain_terminal_requests(&mut app, &mut handoff, "true");
+
+    assert!(took_the_terminal(), "the attach armed it");
+    assert!(!took_the_terminal(), "and asking consumed it");
+}

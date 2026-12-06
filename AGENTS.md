@@ -219,6 +219,20 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   `window-size latest` before `attach-session`, because the far pmtui's preview fit left that
   window on `window-size manual`. Measured at 100x150 against a 160x45 client.
 - A REMOTE CAPTURE PASSES `-e`, like `capture_tail_styled`, or the transcript renders flat.
+- EVERY ssh FORM SHARES ONE CONNECTION (`host::multiplex`: `ControlMaster=auto` +
+  `ControlPersist`). Measured 1.86s cold vs 0.10s over a held-open master, and every poll, preview
+  fetch and delegated keypress pays it — which is why `POLL_INTERVAL` and `PREVIEW_TTL` are now
+  about freshness rather than about what a handshake costs. An over-long `ControlPath` omits the
+  options ENTIRELY rather than breaking the connection.
+- A REMOTE PANE IS WRAPPED, NOT TRUNCATED (`reflow_line_cols`, chosen by `v.host.is_some()`). A
+  local pane is fitted to `preview_text_cols`; another machine's window belongs to ITS dashboard,
+  which re-fits it, so we cannot. Wrap BEFORE the window or `tail_h` counts source rows while the
+  screen counts wrapped ones.
+- AFTER A FOREGROUND CHILD, REPAINT AGAIN. `restore_tui` resets the modes pmtui does NOT own
+  (`RESET_INHERITED_MODES`) and clears, but a child's last bytes can land on the fresh frame and
+  ratatui rewrites only CHANGED cells, so the scribble would stay. `session::took_the_terminal`
+  is armed by `with_terminal_handoff` itself — never by a caller, because a dozen sites hand the
+  terminal over.
 - `Stop::needs_attach` is DISPLAY-ONLY and the one field on that struct no file writer sets. It is
   filled from `OpenStop::requires_attach` — the ONE predicate for "only the pane can settle this",
   so the dashboard, the projection and the listing cannot drift into three answers.

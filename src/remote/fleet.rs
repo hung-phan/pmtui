@@ -17,7 +17,11 @@ use crate::remote::host::{CONNECT_TIMEOUT_S, RemoteHost};
 use crate::view::SessionSummary;
 
 /// How often each host is asked for its session list.
-pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
+///
+/// Was 5s, when every poll paid a whole ssh handshake. With the connection shared
+/// (`host::multiplex`) a listing costs ~0.1s measured, so the interval is now about how fresh a
+/// row should be rather than about what a handshake costs.
+pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Two polls plus the timeout, so one slow poll does not flicker a host to stale.
 pub const STALE_AFTER: Duration =
@@ -74,8 +78,13 @@ struct PreviewSlot {
     inflight: bool,
 }
 
-/// Longer than the local preview's TTL: each refresh costs an ssh round trip.
-pub const PREVIEW_TTL: Duration = Duration::from_secs(4);
+/// How long a remote pane's capture is reused before the next draw re-fetches it.
+///
+/// Was 4s, which made a remote transcript ten times staler than a local one (400ms) and felt
+/// laggy to watch. A capture over the SHARED connection measured ~0.1s, so this is now the local
+/// TTL plus a margin for the round trip rather than a budget for a handshake. Still well above
+/// the frame rate, so the extra animation frames reuse the cache as they do locally.
+pub const PREVIEW_TTL: Duration = Duration::from_millis(700);
 
 /// How many rows of a remote pane to capture.
 const PREVIEW_LINES: u16 = 200;
@@ -97,10 +106,18 @@ impl RemoteFleet {
             snapshots: Arc::new(Mutex::new(BTreeMap::new())),
             previews: Arc::new(Mutex::new(BTreeMap::new())),
         };
+        Self::ensure_control_dir();
         for host in hosts {
             Self::poll(Arc::clone(&fleet.snapshots), host);
         }
         fleet
+    }
+
+    /// ssh will not create its own `ControlPath` directory, and a missing one costs the
+    /// multiplexing silently. Made here because this is where the first ssh of the process is
+    /// about to run; a failure is ignored, since the only consequence is a slower connection.
+    fn ensure_control_dir() {
+        let _ = std::fs::create_dir_all(crate::remote::host::control_dir());
     }
 
     /// Detached, so the dashboard can exit while a poll waits out an unreachable host.
@@ -130,6 +147,7 @@ impl RemoteFleet {
     /// Start polling one more host. Each thread owns a single host, so adding a host is adding a
     /// thread; respawning the fleet would leak every existing one.
     pub fn add(&mut self, host: RemoteHost) {
+        Self::ensure_control_dir();
         Self::poll(Arc::clone(&self.snapshots), host.clone());
         self.hosts.push(host);
     }

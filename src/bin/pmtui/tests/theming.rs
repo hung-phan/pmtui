@@ -158,7 +158,7 @@ fn agent_output_resets_to_the_theme_not_the_terminal() {
         "plain agent text\n",
         "\u{1b}[39m\u{1b}[49mexplicitly default\n",
     );
-    let (lines, _) = pane_window(capture, 8, 0);
+    let (lines, _) = pane_window(capture, 8, 0, None);
     let spans: Vec<Span> = lines
         .iter()
         .flat_map(|line| line.spans.iter().cloned())

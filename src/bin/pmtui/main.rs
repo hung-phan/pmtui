@@ -648,6 +648,13 @@ fn run_loop(app: &mut App, mut frame: impl FnMut(&mut App) -> Result<bool>) -> R
 fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
     let mut last_refresh = std::time::Instant::now();
     loop {
+        // A CHILD'S LAST BYTES CAN LAND AFTER ITS RESTORE. `restore_tui` clears, but output still
+        // in the tty's queue is written over the fresh frame, and ratatui then only rewrites the
+        // cells it believes changed — so the scribble stays. One more clear on the frame AFTER a
+        // handoff repairs it. See `docs/decisions.md`.
+        if crate::session::took_the_terminal() {
+            terminal.clear()?;
+        }
         terminal.draw(|f| render(f, app))?;
         // AFTER the draw, because the frame above is the one that says "checking…": a check blocks
         // this loop for as long as `install.sh` takes, and a dashboard that stops repainting with no
