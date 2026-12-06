@@ -1617,7 +1617,7 @@ pub(crate) fn summary_for_host_list() -> agent_manager::view::SessionSummary {
     let doc = r#"{"registry":"/r","sessions":[
       {"id":"alpha","name":"alpha","root":"/w/alpha","engine":"claude","job":false,
        "enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,
-       "next_action":"","working_confirmed":false,"attached":false,"live":true,"self":false}]}"#;
+       "next_action":"","working_confirmed":false,"attached":false,"live":false,"self":false}]}"#;
     agent_manager::remote::fleet::parse_listing(doc)
         .expect("the shipped document shape parses")
         .remove(0)

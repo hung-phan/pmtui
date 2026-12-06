@@ -53,9 +53,17 @@ pub(crate) fn fork_refusal(view: &ProjectView) -> Option<String> {
             view.id
         ));
     }
-    // A REMOTE SOURCE IS JUDGED BY ITS TURN-END SIGNAL ALONE, which crosses ssh truthfully; its
-    // liveness flag does not, and reading it let a busy remote source past this gate.
-    if !crate::render::terminal_known_gone(view) && view.agent_working != Some(false) {
+    // BUSY MEANS THE HOST SAID SO, for a remote row. Its liveness flag cannot cross ssh, and its
+    // turn-end signal is `None` for every Standard row and every non-Monitoring run — so a gate
+    // reading "not known idle" refused `f` on nearly every remote row with a message no human
+    // action clears. Measured on a real fleet: a PAUSED remote row answered "still working; fork
+    // once it is idle". A remote source that is not positively working is handed to its host,
+    // which runs the real two-capture idle check under its own `input.lock`.
+    let busy = match view.host {
+        Some(_) => view.agent_working == Some(true),
+        None => view.session_live && view.agent_working != Some(false),
+    };
+    if busy {
         return Some(format!("{}: still working; fork once it is idle", view.id));
     }
     None

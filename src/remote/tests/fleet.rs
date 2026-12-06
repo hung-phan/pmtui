@@ -11,7 +11,7 @@ const LISTING: &str = r#"{
   "sessions": [
     {"id":"alpha","root":"/w/alpha","engine":"claude","job":false,"enabled":true,
      "mode":"agent_loop","state":"needs you","needs_you":true,"next_action":"you drive it",
-     "working_confirmed":false,"attached":false,"live":true,"self":false}
+     "working_confirmed":false,"attached":false,"live":false,"self":false}
   ]
 }"#;
 

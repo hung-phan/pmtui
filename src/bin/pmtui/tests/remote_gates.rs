@@ -952,8 +952,53 @@ fn a_remote_row_the_host_says_is_working_is_not_called_offline() {
     terminal.draw(|f| crate::render::render(f, &app)).unwrap();
     let screen = crate::tests::screen_text(&terminal);
     assert!(
-        !screen.contains("terminal offline") && !screen.contains("offline ["),
-        "the frame still calls it offline: {screen}"
+        !screen.contains("offline ["),
+        "the row still calls it offline: {screen}"
+    );
+
+    // AND THE TASK CARD, which is the other place the cue is drawn — only in Board mode, so a
+    // Normal-mode frame could never have shown it and asserting there proved nothing.
+    app.mode = UiMode::Board;
+    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+    let board = crate::tests::screen_text(&terminal);
+    assert!(
+        !board.contains("terminal offline"),
+        "the card still leads with OFFLINE: {board}"
+    );
+}
+
+/// THE VALUE THE WIRE ACTUALLY SENDS IS `None`. A remote Standard row's turn-end signal is absent
+/// (`read_agent_loop` forces `working: None` off a Monitoring run), so every gate must read that as
+/// NOT KNOWN rather than as working:
+///
+/// - `f` must be DELEGATED, not refused. A gate that refused "still working" on a row nobody can
+///   prove is working printed a message no human action clears — measured on a real fleet, where a
+///   PAUSED remote row said exactly that.
+/// - the glyph must not claim RUNNING, because it means working, not merely alive.
+#[test]
+fn a_remote_row_with_no_turn_signal_is_neither_busy_nor_running() {
+    let (mut app, _d) = remote_app();
+    // The real-fleet case: a PAUSED remote row, which is what said "still working" out loud.
+    let v = &mut app.projects[0];
+    v.enabled = false;
+    v.tier = Some(agent_manager::state::Tier::Standard);
+    v.agent_working = None;
+    assert!(
+        crate::app::fork_refusal(&app.projects[0]).is_none(),
+        "an unknown source is the host's to judge: {:?}",
+        crate::app::fork_refusal(&app.projects[0])
+    );
+
+    // And the GLYPH, on a row the registry calls running: unknown must not read the same as
+    // working, or every remote Standard row wears the running glyph forever.
+    let mut unknown = app.projects[0].clone();
+    unknown.enabled = true;
+    let mut working = unknown.clone();
+    working.agent_working = Some(true);
+    assert_ne!(
+        crate::display::status_glyph(&unknown).0,
+        crate::display::status_glyph(&working).0,
+        "unknown must not look like working"
     );
 }
 

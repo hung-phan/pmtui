@@ -94,6 +94,12 @@ pub struct SessionSummary {
     /// was reported `live: false` over ssh.
     pub live: bool,
     /// A human is in that pane, so nothing else may type into it.
+    ///
+    /// SAME LIMIT AS [`SessionSummary::live`], which it is computed from: an ssh reader gets
+    /// `false` for every row, so a remote row never shows the attach chip even when somebody IS
+    /// attached there. That is an OMISSION rather than a false claim, which is why it is recorded
+    /// here instead of fixed: the far host's own gate still refuses a send or a fork into an
+    /// attached pane, so no action is taken on the wrong answer.
     pub attached: bool,
 }
 

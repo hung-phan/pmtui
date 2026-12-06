@@ -426,7 +426,12 @@ impl App {
         let live = self
             .projects
             .iter()
-            .filter(|view| view.spawned_by.is_some() && view.session_live)
+            // EXEMPT FROM `terminal_known_gone` ON PURPOSE: this counts what THIS dashboard's
+            // broker launched, and a remote row's children belong to that host's broker and its
+            // own ceiling. A remote row's `session_live` is always false, which keeps it out of
+            // this budget — the answer we want, so the flag is not consulted for a judgement
+            // about the row itself.
+            .filter(|view| view.host.is_none() && view.spawned_by.is_some() && view.session_live)
             .count();
         spawn::MAX_LIVE_CHILDREN.saturating_sub(live + self.spawn.jobs.len())
     }
