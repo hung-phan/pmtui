@@ -363,11 +363,14 @@ fn reflow_line_cols(line: Line<'_>, budget: usize) -> Vec<Line<'_>> {
                 used = 0;
                 continue;
             }
+            // The TAIL is owned rather than re-borrowed. Matching on the `Cow` to keep a borrowed
+            // tail borrowed left an arm no caller could reach — `styled_lines` always borrows the
+            // capture — and `truncate_cols` already allocates the head, so this adds no new class
+            // of cost. Only the wrap path pays it, and only for a pane this dashboard cannot
+            // resize.
+            let tail = rest[taken..].to_string();
             row.push(Span::styled(head, span.style));
-            rest = match rest {
-                std::borrow::Cow::Borrowed(s) => std::borrow::Cow::Borrowed(&s[taken..]),
-                std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(s[taken..].to_string()),
-            };
+            rest = std::borrow::Cow::Owned(tail);
             out.push(Line::from(std::mem::take(&mut row)));
             used = 0;
         }
