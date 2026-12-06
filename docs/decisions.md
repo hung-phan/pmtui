@@ -1340,3 +1340,28 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
 - **Consequence** — a test holds both wordings against both tiers. The one-line rule for this
   overlay stands: its prose is measured against the 60 columns the frame gives the body (58 and
   55 here), because a wrap mid-phrase has shipped before.
+
+### One predicate owns "this terminal is gone", and it is never true for a remote row
+
+- **Decision** — `render::terminal_known_gone(v)` is `v.host.is_none() && !v.session_live`, and the
+  four places that judged a row by its liveness flag now go through it: `row_offline`, the Task
+  card's OFFLINE cue, the Standard row's running-vs-idle bucket, and `fork_refusal`'s "still
+  working" gate. A remote row's terminal is UNKNOWN, never known-gone.
+- **Evidence** — the user reported it on their own fleet: "prototypes report wrong status while
+  prototypes is still running fine … it mentions terminal offline". The devbox reported
+  `enabled: true, tier: autopilot, state: monitoring, working: true` — and `live: false`, because
+  the far `message --list` computes `live` from `$TMUX` and an ssh command has none. `row_offline`
+  read that flag, so every working remote session landed under PAUSED / OFFLINE wearing the offline
+  cue. This is the SECOND bug from the same false flag (the first declared a running session's
+  preview dead), and both were hidden by one test fixture that hand-wrote `"live":true`, which no
+  real host can emit — that fixture now carries `false`, like the wire.
+- **Rejected** — setting `session_live: true` for a remote row in `remote::view`: it would read as
+  "the pane is up", which is a lie in the other direction, and a genuinely dead far pane would
+  then look alive. Also rejected again: making the far side answer truthfully (a `--socket` on
+  `message --list` breaks an older host's whole listing) or probing `has-session` per row per poll
+  (N round trips every two seconds for a fact the preview's own capture already carries).
+- **Consequence** — AGENTS.md's rule "NEVER read the listing's `live`" now has one enforcement
+  point instead of four honour-system call sites. A new reader of `session_live` must go through
+  `terminal_known_gone` or state why it is exempt. Verified on the real fleet: `prototypes` sits
+  under AUTOPILOT as `monitoring [A] @devbox` with its live transcript, and the nine genuinely
+  paused rows stay paused.

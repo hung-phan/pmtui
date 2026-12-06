@@ -53,7 +53,9 @@ pub(crate) fn fork_refusal(view: &ProjectView) -> Option<String> {
             view.id
         ));
     }
-    if view.session_live && view.agent_working != Some(false) {
+    // A REMOTE SOURCE IS JUDGED BY ITS TURN-END SIGNAL ALONE, which crosses ssh truthfully; its
+    // liveness flag does not, and reading it let a busy remote source past this gate.
+    if !crate::render::terminal_known_gone(view) && view.agent_working != Some(false) {
         return Some(format!("{}: still working; fork once it is idle", view.id));
     }
     None

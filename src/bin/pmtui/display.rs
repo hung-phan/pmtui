@@ -134,7 +134,9 @@ pub(crate) fn status_category(v: &ProjectView) -> u8 {
         // a working or not-yet-classified live pane is running. `refresh` classifies the pane's
         // CONTENT into `agent_working` using the same stability gate pmd uses for a driven row.
         // A blocked ask already won above via `needs_attention()`.
-        if !v.session_live || v.agent_working == Some(false) {
+        // `terminal_known_gone`, not `!session_live`: a remote row's liveness flag is always
+        // false, and bucketing on it put every working remote session in the idle lane.
+        if crate::render::terminal_known_gone(v) || v.agent_working == Some(false) {
             2
         } else {
             1

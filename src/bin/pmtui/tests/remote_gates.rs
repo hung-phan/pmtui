@@ -15,7 +15,7 @@ use crate::mode::UiMode;
 const LISTING: &str = r#"{"registry":"/r/registry.json","sessions":[
   {"id":"alpha","name":"alpha","root":"/w/alpha","engine":"claude","job":false,
    "enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,
-   "next_action":"","working_confirmed":false,"attached":false,"live":true,"self":false}]}"#;
+   "next_action":"","working_confirmed":false,"attached":false,"live":false,"self":false}]}"#;
 
 fn summary() -> SessionSummary {
     parse_listing(LISTING).unwrap().remove(0)
@@ -496,7 +496,7 @@ fn needy_listing() -> &'static str {
     r#"{"registry":"/r/registry.json","sessions":[
       {"id":"alpha","name":"alpha","root":"/w/alpha","engine":"claude","job":false,
        "enabled":true,"mode":"agent_loop","tier":"autopilot","state":"needs you","needs_you":true,
-       "next_action":"answer it","working_confirmed":false,"attached":false,"live":true,
+       "next_action":"answer it","working_confirmed":false,"attached":false,"live":false,
        "self":false,
        "stops":[{"id":"stop-1","kind":"publish","risk_class":"hard",
                  "question":"ship 0.3.1 now?","options":["yes, ship it","no, wait"],
@@ -916,4 +916,54 @@ fn the_fork_action_checks_the_host_itself_not_only_the_key() {
         "the action delegated: {}",
         app.status
     );
+}
+
+/// A WORKING REMOTE ROW IS NOT "TERMINAL OFFLINE". The listing's `live` is computed from `$TMUX` on
+/// the far side, so it is false for every row that crossed ssh — and `row_offline` read it, which
+/// put a session that was monitoring and mid-turn under PAUSED / OFFLINE with the offline cue on
+/// it. The user found this on a real fleet: "prototypes reports wrong status while prototypes is
+/// still running fine".
+#[test]
+fn a_remote_row_the_host_says_is_working_is_not_called_offline() {
+    let (mut app, _d) = remote_app();
+    // What the devbox actually reports for a healthy autopilot session.
+    let v = &mut app.projects[0];
+    v.enabled = true;
+    v.tier = Some(agent_manager::state::Tier::Autopilot);
+    v.posture = agent_manager::view::Posture::Monitoring;
+    v.agent_working = Some(true);
+    assert!(!v.session_live, "live is always false over ssh");
+
+    assert!(
+        !crate::render::terminal_known_gone(&app.projects[0]),
+        "a remote row's terminal is UNKNOWN, never known-gone"
+    );
+    assert!(
+        !crate::render::row_offline(&app.projects[0]),
+        "a working remote row must not read offline"
+    );
+    assert_eq!(
+        crate::render::row_group(&app.projects[0]),
+        crate::render::RowGroup::Autopilot,
+        "it belongs with the sessions pmd drives, not the paused ones"
+    );
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+    let screen = crate::tests::screen_text(&terminal);
+    assert!(
+        !screen.contains("terminal offline") && !screen.contains("offline ["),
+        "the frame still calls it offline: {screen}"
+    );
+}
+
+/// AND A LOCAL ROW IS STILL JUDGED, because for one the flag is real: pmtui asked its own tmux.
+#[test]
+fn a_local_row_with_no_terminal_still_reads_offline() {
+    let mut v = crate::tests::agent_loop_view("local");
+    v.host = None;
+    v.enabled = true;
+    v.session_live = false;
+    assert!(crate::render::terminal_known_gone(&v));
+    assert!(crate::render::row_offline(&v));
 }
