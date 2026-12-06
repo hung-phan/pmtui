@@ -26,6 +26,36 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-06 — v0.3.2 is out: remote control, end to end
+
+**What changed** — #50 squash-merged to main as `58313e5`, the bump to 0.3.2 merged as #51
+(`0b40ed1`), and `v0.3.2` is tagged and released: four platform tarballs plus `checksums.txt`, not
+a draft, not a prerelease. `install.sh --check` answers `latest=v0.3.2`, which is the only
+authority on versions this project recognises.
+
+**Why** — the human chose "merge #50 and cut v0.3.2, and prune the four merged branches on origin
+too" over continuing with more work.
+
+**Evidence** — main's own ci went fully green on `0b40ed1` (audit, build-lint, the 95%-per-file
+coverage gate, real-tmux, verify) BEFORE the tag, so the release workflow's gate — `verify` passed
+on the tagged commit, the manifest version equals the tag, the commit came through main — was
+satisfied rather than raced. The release run then succeeded end to end, and the installer reports
+the new version as latest.
+
+What shipped, in one place: a remote row takes pause, resume, rename, the autonomy dial, the
+cadence, a message, an answer, remove, restart and fork, each performed by the host that owns the
+pane; one ssh connection per host (1.86s cold against 0.10s multiplexed); a far pane wrapped rather
+than truncated, in its own colours, and honest when the far tmux reports it gone; `answers.json`
+under a write lease; the post-handoff repaint; and `d` reaching its confirmation on a remote row at
+all. Only `v` refuses, because the decision log is local.
+
+**Follow-ups** — branches and worktrees are clean on both sides: local `main` only, origin `main`
+only. Two pieces I would offer next: `v` over ssh, which needs the far host to publish its ledger,
+and a persistent far-side pmtui over one ssh pipe, which is a better end state than one command per
+keypress.
+
+---
+
 ## 2026-12-06 — Using `r` and `f` as a user found a dialog that promised the wrong thing
 
 **What changed** — the restart confirmation now says what will happen to the selected row:
