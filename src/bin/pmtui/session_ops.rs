@@ -388,6 +388,8 @@ pub(crate) fn send_message(
     let row = require_session(&reg, id)?;
 
     let target = crate::send::SendTarget {
+        // This core runs ON the owning host, so the pane is always local to it.
+        host: None,
         id: row.id.clone(),
         root: row.root.clone(),
         session: agent_manager::tmux::session_name(&row.id, &row.root),

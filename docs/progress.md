@@ -26,6 +26,46 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-06 — An independent review found 6 real defects in the remote path
+
+**What changed** — an independent reviewer agent audited `main...remote-transport`. It returned 14
+findings and cleared the code I was least sure of. Fixed so far, each verified by me first:
+
+- A PAUSED REMOTE ROW COULD NEVER BE RESUMED. `request_attach` returned into an ssh attach before
+  the `!enabled -> resume` branch, and `--resume` had no caller at all. SPEC promised resume.
+- `session_argv` dropped `--socket`, so a host on a non-default socket had `--message` probe the
+  wrong tmux server and `--remove` terminate a pane there while purging the real session's state.
+- `SendTarget` now carries its `host`. An id is not unique across a fleet, and routing by id let
+  `plan_send` skip every LOCAL gate for a local row sharing a remote row's id.
+- The `ControlPath` guard measured the template, not the 40-character `%C` expansion.
+- `update_argv` had no multiplexing while a test claimed every form did — it was omitted from the
+  test's own loop.
+- AGENTS.md and SPEC both listed only `r`/`v` as refusing on a remote row; `f` refuses too.
+
+**Why** — the goal asks for outside verification so I do not grade my own work kindly. It was
+worth it: two of these (the resume gap and the id routing) are user-visible, and the id one breaks
+a stated pane-input invariant.
+
+**Evidence** — reviewer ran fmt/clippy/the full suite itself and proved two findings with throwaway
+probe tests. It CLEARED `reflow_line_cols`/`truncate_cols` of panics, dropped text and reachable
+infinite loops, and cleared the ssh quoting including `attach_argv`'s unquoted `;`. Local after my
+fixes: lib 1243/0, bin 1292/0, integration 16/0, clippy 0.
+
+**Follow-ups, open** — the reviewer's remaining findings: a delegated `p` writes only
+`registry.enabled` while local `p` also kills the pane and the dial, in identical words; a dead far
+pane renders "loading from the host…" forever; delegated prose beginning with `--` is rejected as a
+usage error; `config.json`/`control.json`/`answers.json` take no write lease, which matters now
+that two pmtui processes write them. It also disputes my explanation of the Ctrl+Q fix — the
+multiplexing and the repaint landed in ONE commit, so the clean frame I measured cannot be
+attributed to either, and its lead (ControlPersist forking a master into pmtui's process group
+without setsid) is untested.
+
+**A process mistake of mine** — `git add -A` while the reviewer agent was editing the tree swept
+its temporary probe tests into commit `5e0c40c`; `d9fa289` removed them. Net correct and the
+squash-merge collapses it, but do not stage everything while an agent holds the repo.
+
+---
+
 ## 2026-12-05 — The lag was the ssh handshake; three remote fixes measured on the real host
 
 **What changed**

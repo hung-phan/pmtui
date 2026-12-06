@@ -363,6 +363,8 @@ fn target_of(entry: &agent_manager::registry::ProjectEntry) -> SendTarget {
         .ok()
         .map(|config| config.autonomy);
     SendTarget {
+        // `message --to` resolves a peer in ONE registry, which is one machine's.
+        host: None,
         id: entry.id.clone(),
         root: entry.root.clone(),
         session: tmux::session_name(&entry.id, &entry.root),

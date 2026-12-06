@@ -43,17 +43,6 @@ pub(crate) fn is_remote(view: &ProjectView) -> bool {
     view.host.is_some()
 }
 
-impl App {
-    /// The host label of the row with this id, or `None` for a local row. By ID rather than the
-    /// selection, because a send is planned against a target that outlives the keypress.
-    pub(crate) fn remote_host_of(&self, id: &str) -> Option<String> {
-        self.projects
-            .iter()
-            .find(|v| v.id == id)
-            .and_then(|v| v.host.clone())
-    }
-}
-
 /// Drained by the run loop with the real terminal.
 pub(crate) struct RemoteAttach {
     /// What to call the session in the status line afterwards.
@@ -417,10 +406,11 @@ impl App {
         t: &crate::send::SendTarget,
         text: &str,
     ) -> anyhow::Result<Option<String>> {
-        let Some(view) = self.projects.iter().find(|v| v.id == t.id) else {
-            return Ok(None);
-        };
-        let Some(host_label) = view.host.clone() else {
+        // THE TARGET SAYS WHICH MACHINE, not a lookup by id. Two rows can share an id — the same
+        // project checked out on a laptop and a devbox — and finding one by id alone delivered to
+        // whichever the list happened to hold first. `Ok(None)` is a LOCAL target, which the
+        // caller then types itself.
+        let Some(host_label) = t.host.clone() else {
             return Ok(None);
         };
         let Some(host) = self

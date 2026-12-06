@@ -799,6 +799,7 @@ fn terminal_request_drain_handles_every_request_type() {
     app.pending_send = Some(SendReq {
         target: SendTarget {
             id: "bot".into(),
+            host: None,
             root,
             session: "pm-chat".into(),
             agent_loop: true,

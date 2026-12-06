@@ -649,3 +649,115 @@ fn a_running_remote_row_still_attaches() {
     app.request_attach();
     assert!(app.pending_remote_attach.is_some(), "{:?}", app.status);
 }
+
+/// TWO MACHINES CAN HOLD THE SAME SESSION ID — the same project checked out on a laptop and a
+/// devbox — so a send must be routed by the TARGET'S OWN host, never by a lookup on the id.
+///
+/// With an id-only lookup, `plan_send` saw "this id is remote" and returned `Send` immediately
+/// for the LOCAL row too: no pane probe, no attached-human gate, no unsent-draft gate, no chat
+/// lock. Then the delivery picked whichever row the list held first. Either the text went to the
+/// other machine, or it was typed into the local pane with no gate at all — the one thing
+/// `send_decision` exists to prevent.
+#[test]
+fn a_local_row_sharing_an_id_with_a_remote_one_keeps_every_local_gate() {
+    let s = summary();
+    let mut remote = remote_view("devbox", &s);
+    remote.host = Some("devbox".into());
+    // The LOCAL row of the same name, listed FIRST so an id-only lookup would still find the
+    // remote one and mis-route.
+    let mut local = remote_view("devbox", &s);
+    local.host = None;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = crate::tests::app_with(vec![local, remote], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(dir.path()),
+    };
+    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
+
+    // A LOCAL target of that id is NOT delegated, whatever the other row says.
+    let local_target = crate::send::SendTarget {
+        id: "alpha".into(),
+        host: None,
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    assert_eq!(
+        app.deliver_remote(&local_target, "hi").unwrap(),
+        None,
+        "a local target is the caller's to type"
+    );
+
+    // And its plan still goes through the real gate, which refuses: no pane is alive here.
+    match app.plan_send(&local_target, "hi") {
+        crate::send::SendPlan::Refuse(why) => {
+            assert!(
+                !why.contains("sent to"),
+                "a refusal, not a delegation: {why}"
+            )
+        }
+        crate::send::SendPlan::Send(receipt) => {
+            panic!("the local gate was skipped: {receipt}")
+        }
+    }
+
+    // The REMOTE target of the same id still delegates.
+    let remote_target = crate::send::SendTarget {
+        host: Some("devbox".into()),
+        ..local_target.clone()
+    };
+    assert!(
+        app.deliver_remote(&remote_target, "hi").unwrap().is_some(),
+        "the remote one is its host's to deliver"
+    );
+}
+
+/// A DECISION OPEN ON THE OTHER MACHINE'S ROW must not refuse a send to this pane. The stop check
+/// matched on the id alone, so two rows of one name shared each other's refusals.
+#[test]
+fn a_stop_on_another_machines_row_does_not_refuse_this_one() {
+    let s = summary();
+    let mut remote = remote_view("devbox", &s);
+    remote.host = Some("devbox".into());
+    remote.tier = Some(agent_manager::state::Tier::Autopilot);
+    remote.stops = vec![agent_manager::state::Stop {
+        id: "stop-1".into(),
+        kind: "ambiguity".into(),
+        risk_class: agent_manager::state::RiskClass::Low,
+        question: "which?".into(),
+        options: vec![],
+        context_ref: None,
+        status: "awaiting_reply".into(),
+        needs_attach: false,
+    }];
+    let mut local = remote_view("devbox", &s);
+    local.host = None;
+
+    let mut app = crate::tests::app_with(vec![local, remote], UiMode::Normal);
+    let local_target = crate::send::SendTarget {
+        id: "alpha".into(),
+        host: None,
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    if let crate::send::SendPlan::Refuse(why) = app.plan_send(&local_target, "hi") {
+        assert!(
+            !why.contains("stop open"),
+            "refused for the OTHER machine's decision: {why}"
+        );
+    }
+}
