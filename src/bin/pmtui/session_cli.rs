@@ -551,24 +551,17 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             }
             // WHO BRINGS IT BACK is the half a caller cannot infer: a driven row's launch is
             // pmd's, and saying nothing would read as "restarted and running".
+            //
+            // ONLY THE SUCCESSES ARE HERE. A pane that could not be ended and a relaunch that
+            // failed are `Err` from `Restarted::outcome`, so they never reach this formatting —
+            // arms for them were dead code that read as if they could.
             if let Some(r) = &restarted_detail {
-                if let Err(e) = &r.pane {
-                    detail.push_str(&format!(" — but its pane could not be ended ({e})"));
-                }
                 detail.push_str(match &r.started {
                     None => " — pmd was woken to start it",
-                    Some(crate::app::StandardStart::Running) => " and started again",
-                    Some(crate::app::StandardStart::RunningWithWarning(_)) => " and started again",
-                    Some(crate::app::StandardStart::NotStarted(_)) => "",
+                    Some(_) => " and started again",
                 });
-                match &r.started {
-                    Some(crate::app::StandardStart::RunningWithWarning(why)) => {
-                        detail.push_str(&format!(" — but {why}"));
-                    }
-                    Some(crate::app::StandardStart::NotStarted(why)) => {
-                        detail.push_str(&format!(" — but could not start it: {why}"));
-                    }
-                    _ => {}
+                if let Some(crate::app::StandardStart::RunningWithWarning(why)) = &r.started {
+                    detail.push_str(&format!(" — but {why}"));
                 }
             }
             out(args, verb_name, State::Done(done), detail)

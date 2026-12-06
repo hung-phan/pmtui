@@ -901,3 +901,19 @@ fn d_on_a_remote_row_opens_the_confirm_rather_than_saying_it_is_gone() {
         other => panic!("d did not reach its confirmation: {other:?}"),
     }
 }
+
+/// THE GATE IS ON THE ACTION. `request_fork` queues the work for the NEXT frame, and a refresh
+/// between those two frames can move the selection — so `fork_selected` checks the host itself.
+/// Without that, a local row carrying the same id (the same project checked out on a laptop and a
+/// devbox) would be forked under the remote row's gesture.
+#[test]
+fn the_fork_action_checks_the_host_itself_not_only_the_key() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].agent_working = Some(false);
+    app.fork_selected();
+    assert!(
+        delegated_with("--fork")(&app.status),
+        "the action delegated: {}",
+        app.status
+    );
+}
