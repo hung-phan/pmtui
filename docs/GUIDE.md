@@ -354,9 +354,21 @@ comes back. `d` removes a host, with no confirmation — nothing of yours is des
 are that machine's, and re-adding is one keypress. The third column is the last poll's answer: a
 session count, or why it could not be read.
 
-The target is passed to `ssh` as-is, so the port, the user and `ControlPersist` belong in your
-`~/.ssh/config`. Without `ControlPersist` every poll pays a fresh handshake; with it, the fleet
-costs about nothing.
+The target is passed to `ssh` as-is, so a port or a `Host` alias belongs in your `~/.ssh/config` —
+`user@host` works here directly.
+
+**Connections are shared, and you don't have to configure that.** pmtui puts
+`ControlMaster=auto` and `ControlPersist` on every ssh call itself, so the first one per host pays
+a handshake and everything after it rides a local socket under
+`$XDG_RUNTIME_DIR/agent-manager/ssh` (or `~/.cache/agent-manager/ssh`). Measured on a real
+dev desktop: **1.86 s cold, 0.09 s shared** — and a poll, a preview refresh and every delegated
+keypress each used to pay the cold number, which is what made watching a remote session feel
+laggy. You do not need `ControlPersist` in your own config for this; if you have it, no harm.
+
+One consequence worth knowing: if your ssh needs a passphrase or a touch, the FIRST call after
+pmtui starts is the one that needs it, and polls run under `BatchMode=yes` so they cannot prompt.
+Unlock your key before adding the host, or attach once with `Enter` — an attach may prompt, and it
+leaves the shared connection open behind it.
 
 ```
   Setting        Value                      What it does
