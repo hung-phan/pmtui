@@ -240,10 +240,14 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
     // PREVIEW when the terminal is wide enough for one), and a 1-line keybar.
     // `Min(0)` on the body means the two fixed 1-row bars can never starve it.
     // NO VERDICT ROW. One used to sit above the body naming WHICH sessions need you, on the
-    // theory that the status bar carries the COUNT and the names are what the count cannot. They
-    // are not: the `NEEDS YOU (n)` group two rows below lists exactly those sessions, sorted the
-    // same way, so the row spent a screen row restating its own neighbour. With a single needy
-    // session it read as the same fact three times — the chip, the row, and the group.
+    // theory that the status bar carries the COUNT and the names are what the count cannot. It
+    // spent a screen row restating its own neighbour: with a single needy session the same fact
+    // read three times — the chip, the row, and the `NEEDS YOU` group.
+    //
+    // THAT GROUP IS GONE and the reasoning is thinner for it: a needy row is now FIRST inside its
+    // machine's section with the count on that header, which is an accounting rather than the
+    // sorted list of names the group was. Re-adding the row still needs a measurement of a human
+    // missing a session, not this comment's absence of one. See `docs/decisions.md`.
     let areas = dashboard_areas(area);
 
     render_status_bar(f, app, areas.status);

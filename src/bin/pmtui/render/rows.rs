@@ -34,30 +34,35 @@ pub(crate) const ROW_MAX_INDENT: usize = 2;
 /// [`ROW_FIXED_W`] and every trailing admission threshold are unchanged by the indent.
 pub(crate) const ROW_INDENT_W: usize = 2;
 
-/// Which section of the SESSIONS list a row belongs to.
+/// Which section of the SESSIONS list a row belongs to: THE MACHINE IT LIVES ON. `None` is this
+/// one.
 ///
-/// Attention and unavailable terminals are view-level states around the actual operating mode;
-/// the `[A]`/`[S]` tag remains visible in every group. Routine live rows use
-/// [`agent_manager::daemon::pmd_drives_row`], the same ownership predicate as the daemon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RowGroup {
-    /// The session is blocked on a human decision or intervention.
-    NeedsYou,
-    /// pmd drives it right now.
-    Autopilot,
-    /// Nothing drives it; the human does.
-    Standard,
-    /// The operator paused it, or its expected terminal is unavailable.
-    Paused,
+/// The sections used to be urgency (`NeedsYou → Autopilot → Standard → Paused`), which made the
+/// list answer "what is wrong" and nothing else. With a fleet the first question became "whose
+/// box is this", a session's STATE is already on its own second line in its own colour, and the
+/// four sections scattered one machine's sessions across all of them. State is now carried by the
+/// row; the section carries the machine. See `docs/decisions.md`.
+pub(crate) fn row_group(v: &ProjectView) -> Option<&str> {
+    v.host.as_deref()
 }
 
-/// The sections, in the order they are laid out and sorted.
-pub(crate) const ROW_GROUPS: [RowGroup; 4] = [
-    RowGroup::NeedsYou,
-    RowGroup::Autopilot,
-    RowGroup::Standard,
-    RowGroup::Paused,
-];
+/// The sections present in `views`, in the order they are drawn: THIS MACHINE first, then each
+/// host by name.
+///
+/// Derived from the rows rather than from the configured host list, so a host with nothing on it
+/// draws no empty section and an unreachable one keeps its rows (`RemoteFleet` holds its last
+/// answer). The order matches [`row_order`]'s first key exactly — `Option<&str>` orders `None`
+/// before `Some`, which is local-first for free — because the sort and the screen must agree or
+/// `j`/`k` walk a different list than the eye does.
+pub(crate) fn row_groups(views: &[ProjectView]) -> Vec<Option<String>> {
+    let groups: Vec<Option<String>> = views
+        .iter()
+        .map(|v| v.host.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    groups
+}
 
 /// Is this row's own terminal KNOWN to be gone?
 ///
@@ -73,34 +78,15 @@ pub(crate) fn terminal_known_gone(v: &ProjectView) -> bool {
 }
 
 /// An enabled row whose terminal is gone and that is not waiting on the human: it cannot be
-/// working, so the row reads `offline` and sits with the paused rows. A Task card leads with the
-/// same OFFLINE cue.
+/// working, so the row reads `offline`. A Task card leads with the same OFFLINE cue.
 pub(crate) fn row_offline(v: &ProjectView) -> bool {
     v.enabled && terminal_known_gone(v) && !v.posture.needs_attention()
 }
 
-/// Which section `v` belongs to. Pure over the view, so the sort and the render cannot disagree.
-pub(crate) fn row_group(v: &ProjectView) -> RowGroup {
-    if !v.enabled {
-        // An explicit pause remains authoritative even if the frozen posture still needs attention.
-        RowGroup::Paused
-    } else if v.posture.needs_attention() {
-        // Human-owned work outranks operating mode and terminal availability.
-        RowGroup::NeedsYou
-    } else if row_offline(v) {
-        // Unavailable automation outranks routine mode; the `[A]`/`[S]` tag keeps the mode.
-        RowGroup::Paused
-    } else if agent_manager::daemon::pmd_drives_row(v.mode, v.tier) {
-        RowGroup::Autopilot
-    } else {
-        RowGroup::Standard
-    }
-}
-
 /// How many of `row`'s ancestors are in `members` — its drawn indent level.
 ///
-/// An ancestor OUTSIDE the group does not count, which keeps a needy child flush at the top of
-/// `NEEDS YOU` rather than indented under a parent that is not there. Bounded by `members.len()`
+/// An ancestor OUTSIDE the group does not count, so a row never indents under a parent that is not
+/// on the screen above it. Bounded by `members.len()`
 /// so a lineage pointing in a circle costs one pass instead of hanging the frame.
 pub(crate) fn row_depth(views: &[ProjectView], members: &[usize], row: usize) -> usize {
     let mut depth = 0;
@@ -121,14 +107,15 @@ pub(crate) fn row_depth(views: &[ProjectView], members: &[usize], row: usize) ->
 /// The indices of `views`, grouped as the list draws them and with each child directly after its
 /// own parent.
 ///
-/// The groups stay exactly as [`row_order`] put them — urgency first — and this settles order only
-/// WITHIN one group, so a needy child whose parent is on Autopilot still sits at the top of
-/// `NEEDS YOU`. A member whose parent is not in the group is a root here.
+/// The groups stay exactly as [`row_order`] put them — one machine at a time — and this settles
+/// order only WITHIN one group. A member whose parent is not in the group is a root here, which in
+/// practice means a child always indents under its parent: a spawn happens on the parent's own
+/// machine, so the two are never in different sections.
 pub(crate) fn lineage_order(views: &[ProjectView]) -> Vec<usize> {
     let mut order = Vec::with_capacity(views.len());
-    for group in ROW_GROUPS {
+    for group in row_groups(views) {
         let members: Vec<usize> = (0..views.len())
-            .filter(|i| row_group(&views[*i]) == group)
+            .filter(|i| row_group(&views[*i]) == group.as_deref())
             .collect();
         let mut placed = vec![false; members.len()];
         for (n, &i) in members.iter().enumerate() {
@@ -187,80 +174,108 @@ pub(crate) fn arrange_lineage(views: &mut Vec<ProjectView>) {
     }
 }
 
-impl RowGroup {
-    /// Sort key — the index in [`ROW_GROUPS`].
-    pub(crate) fn order(self) -> usize {
-        ROW_GROUPS
-            .iter()
-            .position(|g| *g == self)
-            .unwrap_or(usize::MAX)
+/// The header line for one machine's section: the machine, how many sessions it holds, and how
+/// many of them want a human.
+///
+/// THE NEEDY COUNT IS WHY THIS IS NOT JUST A NAME. Dropping the `NEEDS YOU` section removed the
+/// only place needy sessions were NAMED (`docs/decisions.md`, "No VERDICT row", whose consequence
+/// was that the group ordering carried discoverability), so the count moves here, in the attention
+/// colour, and the row keeps its own word and hue.
+///
+/// BOTH ARMS HONOUR `w`, which the first cut got wrong twice over. The name is what shortens and
+/// the count is what stays, so the tail is sized FIRST — but `THIS MACHINE (n)` was a fixed literal
+/// that ignored the budget entirely, so at `MIN_W` (24) the count was clipped away by ratatui on
+/// the one section every user has. And the host arm leaned on [`host_chip`], which returns EMPTY
+/// below its floor, so a narrow remote section was headed `" (3)"` and named no machine at all.
+/// Found by review; see `docs/decisions.md`.
+pub(crate) fn group_header(group: Option<&str>, n: usize, needy: usize, w: u16) -> Line<'static> {
+    let tail = (needy > 0).then(|| format!(" \u{b7} {needy} need you"));
+    // What the NAME itself gets: the line, minus the count's tail, minus the ` ({n})` below.
+    let for_name = usize::from(w)
+        .saturating_sub(tail.as_deref().map_or(0, text_cols))
+        .saturating_sub(n.to_string().len() + 3);
+    let name = match group {
+        // Named rather than left blank: with one remote host configured, an unlabelled section
+        // and a labelled one read as "sessions" and "that other box".
+        None => truncate("THIS MACHINE", for_name),
+        // `truncate_left`, NOT `host_chip`: a header must name its machine at every width, and a
+        // name has no floor below which saying nothing is better — this is the only place the
+        // machine appears in the narrow tier, where no preview is drawn.
+        Some(host) => format!(
+            "@{}",
+            truncate_left(host_name(host), for_name.saturating_sub(1))
+        ),
+    };
+    let head = format!("{name} ({n})");
+    // THE BACKSTOP, for a width that cannot hold the count at all: below about twenty columns the
+    // tail alone is wider than the line, and no shortening of the NAME can recover that. `MIN_W`
+    // is 24 so no supported terminal reaches it, but the function's contract is "never wider than
+    // `w`" and a render that overflows is clipped silently by ratatui.
+    if text_cols(&head) + tail.as_deref().map_or(0, text_cols) > usize::from(w) {
+        return Line::styled(
+            truncate(
+                &format!("{head}{}", tail.unwrap_or_default()),
+                usize::from(w),
+            ),
+            group_style(group),
+        );
     }
-
-    /// The user's own word for this section.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            RowGroup::NeedsYou => "NEEDS YOU",
-            RowGroup::Autopilot => "AUTOPILOT",
-            RowGroup::Standard => "STANDARD",
-            RowGroup::Paused => "PAUSED / OFFLINE",
-        }
-    }
-
-    /// A short operational hint that recedes beside the group name and count.
-    pub(crate) fn hint(self) -> &'static str {
-        match self {
-            RowGroup::NeedsYou => "action needed",
-            RowGroup::Autopilot => "pmd drives",
-            RowGroup::Standard => "you drive",
-            RowGroup::Paused => "not running",
-        }
-    }
-
-    fn style(self) -> Style {
-        match self {
-            RowGroup::NeedsYou => Style::default()
+    let mut spans = vec![Span::styled(head, group_style(group))];
+    if let Some(tail) = tail {
+        spans.push(Span::styled(
+            tail,
+            Style::default()
                 .fg(agent_manager::theme::soft())
                 .add_modifier(Modifier::BOLD),
-            RowGroup::Autopilot => attention::pane_title(),
-            RowGroup::Standard => Style::default()
-                .fg(attention::text())
-                .add_modifier(Modifier::BOLD),
-            RowGroup::Paused => Style::default()
-                .fg(agent_manager::theme::rule())
-                .add_modifier(Modifier::BOLD),
-        }
+        ));
     }
+    Line::from(spans)
+}
 
-    /// The header line for a section holding `n` rows, fitted to `w` columns.
-    ///
-    /// A LADDER rather than a truncation, for the same reason the trailing row items are admitted
-    /// whole: `AUTOPILOT (2) · pmd dri` is worse than `AUTOPILOT (2)`, because a clipped hint reads
-    /// as a clipped row. The name+count is never dropped — at the pane's floor it always fits (the
-    /// longest is 20 columns of a 36-column inner width).
-    pub(crate) fn header(self, n: usize, w: u16) -> Line<'static> {
-        let head = format!("{} ({n})", self.name());
-        let tail = format!(" · {}", self.hint());
-        let mut spans = vec![Span::styled(head.clone(), self.style())];
-        if text_cols(&head) + text_cols(&tail) <= usize::from(w) {
-            // The hint RECEDES: it restates in words what the name already said, and the rows
-            // under it are what the eye should land on.
-            spans.push(Span::styled(tail, attention::text_dim()));
-        }
-        Line::from(spans)
+/// This machine reads as the page's own text; another machine wears the brand hue its row chips do,
+/// so a section and the rows under it are visibly the same fleet.
+fn group_style(group: Option<&str>) -> Style {
+    match group {
+        None => Style::default()
+            .fg(attention::text())
+            .add_modifier(Modifier::BOLD),
+        Some(_) => attention::pane_title(),
     }
 }
 
-/// The list's row order: SECTION first, then posture, display label, and stable id.
+/// The list's row order: THE MACHINE first, then most recently active, then display label and
+/// stable id.
 ///
-/// Section first is what keeps `j`/`k` walking down the list the way it is drawn.
+/// Machine first is what keeps `j`/`k` walking down the list the way it is drawn.
 /// [`render_sessions`] groups independently — it is pure over whatever vec it is handed, so it
 /// cannot draw a duplicate header for an unsorted list — which makes this the only thing tying
 /// keyboard order to screen order. `the_sort_and_the_screen_agree_on_row_order` asserts they do.
+///
+/// WAITING ON A HUMAN COMES FIRST INSIDE ITS MACHINE, and that one key is the whole implementation
+/// of "a row a human must act on is never one they must go looking for".
+///
+/// It is NOT a refinement I preferred: `ls.select` is the list's only scroll control, so ratatui
+/// scrolls to the SELECTION and to nothing else. The old urgency sections made a needy row visible
+/// by putting it at the top of the list — structure, not a guard — and grouping by machine deleted
+/// that structure. Review caught me citing a "never scroll an attention row out of sight" guard
+/// that has never existed in code: with twelve sessions and the needy one least recently active,
+/// it sorted LAST in its section and left the screen with nothing naming it. Sorting it first is
+/// the cheap structural answer; an offset nudge against the viewport would be a second scroll
+/// authority fighting `ls.select`. See `docs/decisions.md`.
+///
+/// The other keys fall out of the standard orderings, which is why they are spelled this way:
+/// `Option` puts `None` before `Some`, so a local row sorts above every remote one, and
+/// `Reverse(Option<Epoch>)` puts the LARGEST timestamp first and `None` LAST — a row that has
+/// never reported has no claim on the top of the list.
 pub(crate) fn row_order(a: &ProjectView, b: &ProjectView) -> std::cmp::Ordering {
-    row_group(a)
-        .order()
-        .cmp(&row_group(b).order())
-        .then_with(|| a.posture.sort_rank().cmp(&b.posture.sort_rank()))
+    a.host
+        .cmp(&b.host)
+        .then_with(|| {
+            b.posture
+                .needs_attention()
+                .cmp(&a.posture.needs_attention())
+        })
+        .then_with(|| std::cmp::Reverse(a.last_activity).cmp(&std::cmp::Reverse(b.last_activity)))
         .then_with(|| a.label().cmp(b.label()))
         .then_with(|| a.id.cmp(&b.id))
 }
@@ -355,20 +370,8 @@ const HOST_CHIP_MIN: usize = 8;
 /// (`dev-dsk-phahng-…`) and differs in the final segment, so cutting the end names the one thing
 /// they have in common. See `docs/decisions.md`.
 pub(crate) fn host_chip(host: &str, w: usize) -> String {
-    let without_user = host.rsplit_once('@').map_or(host, |(_, h)| h);
-    // AN IPv4 LITERAL HAS NO FIRST COMPONENT WORTH KEEPING: `10.0.0.5` would shorten to `10`,
-    // which names a different machine from the one the row is on.
-    let dotted_name = !without_user.is_empty()
-        && !without_user
-            .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
-    let shortest = if dotted_name {
-        without_user
-            .split_once('.')
-            .map_or(without_user, |(c, _)| c)
-    } else {
-        without_user
-    };
+    let without_user = host_without_user(host);
+    let shortest = host_name(host);
     if shortest.is_empty() || w < HOST_CHIP_MIN {
         return String::new();
     }
@@ -381,8 +384,32 @@ pub(crate) fn host_chip(host: &str, w: usize) -> String {
     format!(" @{}", truncate_left(shortest, w.saturating_sub(2)))
 }
 
-/// The row's SECOND line: the state word, the `[A]`/`[S]` tag, the host chip, `user`, the cadence,
-/// the engine, and the age flush RIGHT — dim, hanging under the name.
+/// `host` with any `user@` dropped.
+fn host_without_user(host: &str) -> &str {
+    host.rsplit_once('@').map_or(host, |(_, h)| h)
+}
+
+/// The SHORTEST form of `host` that still names the machine: no `user@`, and only the first
+/// dot-separated component — except for an IPv4 literal, where `10.0.0.5` shortened to `10` would
+/// name a different machine. Shared by [`host_chip`] and [`group_header`], so a chip and a header
+/// cannot disagree about what a machine is called.
+pub(crate) fn host_name(host: &str) -> &str {
+    let without_user = host_without_user(host);
+    let dotted_name = !without_user.is_empty()
+        && !without_user
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    if dotted_name {
+        without_user
+            .split_once('.')
+            .map_or(without_user, |(c, _)| c)
+    } else {
+        without_user
+    }
+}
+
+/// The row's SECOND line: the state word, the `[A]`/`[S]` tag, `user`, the cadence, the engine,
+/// and the age flush RIGHT — dim, hanging under the name. NOT the machine: its section says that.
 ///
 /// `v.enabled == false` dims the whole row at the caller, so this builds no dim-specific style.
 pub(crate) fn project_row_detail(
@@ -413,24 +440,19 @@ pub(crate) fn project_row_detail(
     left = left.saturating_sub(u16::try_from(text_cols(&word)).unwrap_or(0));
     spans.push(Span::styled(word, status_style(v)));
 
-    // THE TIER TAG IS NEVER SHED EITHER, and it is a pinned invariant rather than a judgement: it
-    // stays visible in every group, because two of the four groups (NEEDS YOU, PAUSED/OFFLINE) mix
-    // driven and human-driven rows and the section header cannot say which a row is.
+    // THE TIER TAG IS NEVER SHED EITHER, and it is a pinned invariant rather than a judgement: a
+    // section is a MACHINE, so its header says nothing about what drives the rows under it and the
+    // tag is the only place a row's own autonomy dial appears.
     let tag = format!(" [{}]", tier_tag(v.tier));
     left = left.saturating_sub(u16::try_from(text_cols(&tag)).unwrap_or(0));
     spans.push(Span::styled(tag, tier_style(v.tier)));
 
-    // WHICH MACHINE IT IS ON, and NEVER SHED: it is the only item that changes what the keys do —
-    // a remote row has no local pmd and no pane this process may type into. Local rows carry no
-    // chip, so "no host" stays the quiet default on a list that is usually all local.
-    if let Some(host) = &v.host {
-        // The AGE COLUMN IS RESERVED out of the chip's budget. Both are wanted, and the chip's own
-        // ladder ends in a truncation — so handed the whole line it takes every column and the age
-        // disappears instead, on a list the human sorts by how recently a session moved.
-        let chip = host_chip(host, usize::from(left.saturating_sub(ROW_AGE_COL_W)));
-        left = left.saturating_sub(u16::try_from(text_cols(&chip)).unwrap_or(0));
-        spans.push(Span::styled(chip, attention::chip_brand()));
-    }
+    // NO MACHINE ON THE ROW. Its SECTION is its machine, named once in the header above it, so a
+    // chip here repeated a 27-column name on every one of ten rows and left nothing for the
+    // cadence or the engine — seen on the real fleet, which is why it went. The host is named in
+    // three places that do not overlap: the section header, the preview head of the selected row
+    // (for when a long section is scrolled past its own header), and any overlay that acts on the
+    // session. See `docs/decisions.md`.
     // From here everything is ADMITTED against the room left, in priority order. A live chat REPL
     // PARKS pmd's poll (`chat_lock::is_active`), so it is the reason nothing is advancing.
     if v.human_attached && left >= ROW_CHAT_W {
@@ -518,10 +540,7 @@ fn flatten(line: &Line<'static>) -> String {
 /// for. MUST AGREE WITH [`render_sessions`] ITEM FOR ITEM: one header per non-empty group plus
 /// THREE per project (identity line, state line, and the blank before the next session).
 pub(crate) fn sessions_full_height(projects: &[ProjectView]) -> u16 {
-    let groups = ROW_GROUPS
-        .iter()
-        .filter(|group| projects.iter().any(|view| row_group(view) == **group))
-        .count();
+    let groups = row_groups(projects).len();
     let items = projects.len().saturating_mul(3).saturating_add(groups);
     u16::try_from(items).unwrap_or(u16::MAX).saturating_add(2)
 }
@@ -546,26 +565,38 @@ pub(crate) fn render_sessions(f: &mut Frame, app: &App, area: Rect) {
     // 8 = 2 borders + 4 inner padding (two columns each side) + 2 selection marker.
     let content_w = area.width.saturating_sub(8);
     let now = SystemClock.now();
-    // SECTIONED by attention, availability, then driver (see [`RowGroup`]). Grouped HERE over whatever
-    // order `app.projects` is in rather than by trusting the vec to be sorted; `refresh` sorts by the
-    // same key so keyboard order matches screen order. Headers are LIST ITEMS so they scroll with the
-    // rows, and are never selectable — `sel_item` below maps `app.selected` to its item index.
-    let mut items: Vec<ListItem> = Vec::with_capacity(app.projects.len() + ROW_GROUPS.len());
+    // ONE SECTION PER MACHINE (see [`row_group`]), newest-active first inside each. Grouped HERE over
+    // whatever order `app.projects` is in rather than by trusting the vec to be sorted; `refresh` sorts
+    // by the same key so keyboard order matches screen order. Headers are LIST ITEMS so they scroll with
+    // the rows, and are never selectable — `sel_item` below maps `app.selected` to its item index.
+    let groups = row_groups(&app.projects);
+    let mut items: Vec<ListItem> = Vec::with_capacity(app.projects.len() + groups.len());
     // Parallel to `items`: which `projects` index each list item is, or `None` for a header. Used
     // AFTER the render to turn the list's scroll offset into a screen-row → project-index map for
     // click-to-select (see `app.row_hits`).
     let mut item_to_proj: Vec<Option<usize>> = Vec::with_capacity(items.capacity());
     let mut sel_item = None;
-    for group in ROW_GROUPS {
+    for group in &groups {
         let members: Vec<usize> = (0..app.projects.len())
-            .filter(|i| row_group(&app.projects[*i]) == group)
+            .filter(|i| row_group(&app.projects[*i]) == group.as_deref())
             .collect();
         if members.is_empty() {
             continue;
         }
+        // The one thing the section says beyond its name, and the replacement for the retired
+        // `NEEDS YOU` section: how many of these want a human.
+        let needy = members
+            .iter()
+            .filter(|&&i| app.projects[i].posture.needs_attention())
+            .count();
         // NO SEPARATE SECTION BLANK: every row owns the blank under it (below), so the gap before a
         // header is the previous section's last row's own spacer — one blank, and every band is uniform.
-        items.push(ListItem::new(group.header(members.len(), content_w)));
+        items.push(ListItem::new(group_header(
+            group.as_deref(),
+            members.len(),
+            needy,
+            content_w,
+        )));
         item_to_proj.push(None); // a header is not selectable
         for &i in &members {
             let v = &app.projects[i];

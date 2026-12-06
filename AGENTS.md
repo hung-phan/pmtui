@@ -299,20 +299,21 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   FIRST, because `resize_window` flips tmux to `window-size manual`; the run loop forgets the fit so
   the next frame re-fits.
 - A SESSION IS THREE LINES. Identity = glyph + name only, never shortened. The state line is
-  indented `ROW_DETAIL_INDENT` (4) and carries the state word, `[A]`/`[S]`, the `@host` chip, the
+  indented `ROW_DETAIL_INDENT` (4) and carries the state word, `[A]`/`[S]`, the
   `user` chip, the cadence, the engine and the age flush RIGHT; the state word and tier tag are
-  never shed, the host chip is shed only when it cannot name a machine, the rest are admitted
+  never shed, the rest are admitted
   against the room left, the engine yields its columns to the age, and the cadence is
   drawn only when `pmd_drives_row` (a remote row gets it from the listing's `cadence_s`, never from
   THIS machine's default — that printed our heartbeat as theirs). The blank line
   separates sessions and doubles as the section gap, and `sessions_full_height` must agree item for
-  item. The selection band and `row_hits` cover both content lines, not the blank. An attention row
-  and the selection are never scrolled out of sight.
-- THE HOST CHIP IS A LADDER, NOT AN ADMISSION (`render::host_chip`): the label, then without
+  item. The selection band and `row_hits` cover both content lines, not the blank.
+- THE HOST CHIP IS A LADDER (`render::host_chip`), used by the section header, the preview head and
+  the overlays — each with its OWN column budget, never the pane's full width (handing it the width
+  let the top rung win and then be clipped). The rungs: the label, then without
   `user@`, then its first dot component, then a TAIL-KEEPING `truncate_left` — and its budget
-  RESERVES `ROW_AGE_COL_W`. An unlabelled devbox target is 54 columns, so the old `if left >= w`
-  dropped it for EVERY remote row and no row said where it lived. A configured label is left alone
-  while it fits; an IPv4 literal is never shortened by component (`10.0.0.5` would become `10`);
+  An unlabelled devbox target is 54 columns, so an `if left >= w` admission drops it
+  entirely. A configured label is left alone while it fits; an IPv4 literal is never shortened by
+  component (`10.0.0.5` would become `10`);
   and below `HOST_CHIP_MIN` (8) the chip is EMPTY, because a stub that names no machine still
   spends the age's reserved column. `RemoteHost::display` stays the MATCH KEY and is never
   shortened: two targets can share a short name, and a collision there routes a delegated verb to
@@ -326,13 +327,34 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   local" family, so fix that gate before adding the chip there. A test must COUNT the chip
   (two occurrences, one being the row behind the overlay): a bare `contains` passes with the fix
   reverted, measured.
-- GROUPED BY URGENCY, INDENTED BY LINEAGE — different axes. `RowGroup` (`NeedsYou → Autopilot →
-  Standard → Paused`) owns the sections; `arrange_lineage` settles order WITHIN one section and
+- GROUPED BY MACHINE, ORDERED BY LAST ACTIVE, INDENTED BY LINEAGE. `row_group` is
+  `v.host.as_deref()` and `row_groups` lists the sections present (this machine first, then each
+  host by name); `row_order` is host, then NEEDS-ATTENTION, then `Reverse(last_activity)`, then
+  label, then id — the host and activity keys fall out of the standard orderings, so `None` sorts
+  local-first and a never-reported row sorts LAST.
+- "AN ATTENTION ROW IS NEVER SCROLLED OUT OF SIGHT" WAS NEVER IMPLEMENTED, and is not promised.
+  `ls.select` is the list's ONLY scroll control and ratatui scrolls to the SELECTION alone; the old
+  urgency sections put a needy row at the top of the LIST, which is not the screen. Measured: eight
+  sessions in the 15-row stacked tier with the selection below the needy row scrolls that row AND
+  its header away. What IS held: `row_order`'s attention key puts it first inside its machine, its
+  header counts it, and the status bar counts the fleet's at every width. Do not re-add that claim
+  without a scroll authority that can satisfy it — and note a short viewport cannot hold two rows
+  far apart, so it is unachievable in general.
+- `arrange_lineage` settles order WITHIN one section and
   `row_depth` counts only ancestors in the SAME section. The tie (`└ `) is drawn BEFORE the glyph
   out of the 16-column name field, so `ROW_FIXED_W` and every trailing admission threshold are
   unchanged, and the indent caps at `ROW_MAX_INDENT`. `refresh` runs `sort_by(row_order)` then
   `arrange_lineage`; that one vec is what ties `j`/`k` to the screen.
-- No VERDICT row: the `NEEDS YOU (n)` group is the only place needy sessions are named.
+- No VERDICT row. The needy COUNT lives on each machine's section header and is UNSHEDDABLE —
+  `group_header` sizes the `\u{b7} N need you` tail FIRST and the machine name takes what is left.
+  That count is what replaced the retired `NEEDS YOU` section, whose ordering `docs/decisions.md`
+  records as load-bearing for discoverability, so a change that drops it removes the only
+  accounting of needy sessions in the list.
+- A ROW NEVER NAMES ITS MACHINE: its SECTION does. The host appears in exactly three
+  non-overlapping places — the section header, the PREVIEW HEAD of the selected row (which is what
+  answers "which machine" once a long section is scrolled past its header), and any overlay that
+  acts on the session. A chip on the row is 27 columns of repetition that evicts the engine and the
+  cadence; measured on a ten-session fleet.
 - Chrome takes every colour from the active theme. Add a ROLE in `src/theme.rs` rather than a colour
   at a render site, and carry severity by glyph, word and badge as well as hue. EVERY CELL is the
   theme's: repaint the theme's pair over any rect a widget `Clear`s, and read an agent's own
