@@ -967,3 +967,91 @@ fn an_unknown_id_refuses_both_new_verbs_with_the_command_field() {
         assert_eq!(out.command, "session");
     }
 }
+
+/// THE SUCCESS PATH of `--restart`, which only the acceptance test covered: the pane ends, the
+/// agent is launched again, and the outcome says both in the shared vocabulary.
+#[test]
+fn a_restart_that_worked_says_what_it_did() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+    let out = run_verb_on(&reg, &["--id", "alpha", "--restart"], pane.clone());
+    assert_eq!((out.state, out.changed), ("done", true), "{out:?}");
+    assert_eq!(exit_code(&out), 0);
+    assert_eq!(out.verb, "restart");
+    assert!(
+        out.detail.contains("restarted") && out.detail.contains("started again"),
+        "{}",
+        out.detail
+    );
+    assert_eq!(pane.terminated(), vec![session], "the pane really ended");
+    assert_eq!(pane.launches().len(), 1, "and the agent came back");
+}
+
+/// THE SUCCESS PATH of `--fork`, including the one thing this verb exists to report: the id of the
+/// session it created.
+///
+/// On CODEX, deliberately: a claude source's "has this conversation ever run" probe reads
+/// `$CLAUDE_CONFIG_DIR`/`$HOME`, which is the developer's own store and would make this test pass
+/// or fail per machine. Codex has no such probe, and its identity comes from the pane — which is
+/// what the fake answers here, with a DIFFERENT id for the child than for the source.
+#[test]
+fn a_fork_that_worked_names_the_child_it_created() {
+    const SOURCE: &str = "11111111-2222-4333-8444-555555555555";
+    const CHILD: &str = "99999999-8888-4777-8666-555555555555";
+
+    let (_d, reg) = fixture();
+    let mut registry = Registry::load(&reg).unwrap();
+    registry.projects[0].engine = Some(agent_manager::registry::Engine::Codex);
+    registry.projects[0].conversation_id = Some(SOURCE.into());
+    registry.save(&reg).unwrap();
+    let root = registry.projects[0].root.clone();
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    agent_manager::state::write_text_atomic(&paths.config(), "{\"autonomy\": \"standard\"}\n")
+        .unwrap();
+
+    let source_session = agent_manager::tmux::session_name("alpha", &root);
+    let child_session = agent_manager::tmux::session_name("alpha-fork", &root);
+    // A REAL IDLE CODEX FRAME, the same one the fork tests use: the idle gate reads the pane's
+    // shape, and "> idle" is not one.
+    const IDLE_CODEX_PANE: &str = "\u{2022} Earlier answer\n\n\u{203a} Ask Codex to do anything\n\n  gpt-5 \u{b7} 100% context left\n";
+    let pane = crate::tests::FakePane::live(&source_session, IDLE_CODEX_PANE).with(|inner| {
+        inner
+            .codex_session_ids
+            .insert(source_session.clone(), SOURCE.into());
+        inner
+            .codex_session_ids
+            .insert(child_session.clone(), CHILD.into());
+    });
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--fork"], pane.clone());
+    assert_eq!(exit_code(&out), 0, "{out:?}");
+    assert_eq!(out.verb, "fork");
+    assert!(
+        out.detail.contains("forked") && out.detail.contains("into alpha-fork"),
+        "the child's id is the point of this verb: {}",
+        out.detail
+    );
+    // The child's row carries ITS OWN conversation, not the source's.
+    let after = Registry::load(&reg).unwrap();
+    let child = after
+        .projects
+        .iter()
+        .find(|p| p.id != "alpha")
+        .expect("the child row");
+    assert_eq!(child.conversation_id.as_deref(), Some(CHILD));
+    assert_eq!(child.forked_from.as_deref(), Some("alpha"));
+    assert!(child.enabled);
+    assert!(
+        pane.launches().iter().any(|(s, ..)| s == &child_session),
+        "the child was launched: {:?}",
+        pane.launches()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "the source was left running: {:?}",
+        pane.terminated()
+    );
+}

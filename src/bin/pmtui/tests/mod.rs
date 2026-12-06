@@ -164,7 +164,7 @@ mod update;
 mod wake;
 
 #[derive(Default)]
-struct PaneInner {
+pub(crate) struct PaneInner {
     alive: std::sync::Mutex<std::collections::HashSet<String>>,
     fail_alive: bool,
     fail_alive_for: std::collections::HashSet<String>,
@@ -220,7 +220,7 @@ struct PaneInner {
     pane_dead: bool,
     fail_pane_dead: bool,
     /// Exact live Codex rollout IDs, keyed by tmux session.
-    codex_session_ids: std::collections::HashMap<String, String>,
+    pub(crate) codex_session_ids: std::collections::HashMap<String, String>,
     /// Sessions whose exact Codex rollout probe returns an error.
     fail_codex_probe: std::collections::HashSet<String>,
     /// Fault injection for a child that exits during launch before identity capture.
@@ -404,7 +404,7 @@ impl FakePane {
         }))
     }
     /// Adjust one field of an otherwise-sendable pane.
-    fn with(mut self, f: impl FnOnce(&mut PaneInner)) -> Self {
+    pub(crate) fn with(mut self, f: impl FnOnce(&mut PaneInner)) -> Self {
         let inner = std::sync::Arc::get_mut(&mut self.0).expect("uniquely owned");
         f(inner);
         self
