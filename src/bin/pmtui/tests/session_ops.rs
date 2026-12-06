@@ -1024,3 +1024,50 @@ fn restarting_a_job_row_is_terminal() {
     assert!(!why.is_retryable());
     assert!(pane.terminated().is_empty(), "the pane was left alone");
 }
+
+/// A DRIVEN RESTART WHOSE WAKE CANNOT BE WRITTEN must say so rather than report a restart. The
+/// pane is already ended by then — pmd is the only thing that would bring it back, and a wake
+/// request that was not written is one nobody will read.
+#[test]
+fn a_driven_restart_that_cannot_write_the_wake_says_so() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    // UNPARSEABLE control.json: `start_driving_now` reads before it writes, so this is the
+    // failure a full disk or a half-written file produces.
+    std::fs::write(paths.control(), "{not json").unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> working");
+
+    let why = restart(&reg, &root, &pane)
+        .map(|_| ())
+        .expect_err("refused");
+    assert!(
+        why.message().contains("could not wake pmd"),
+        "{}",
+        why.message()
+    );
+}
+
+/// PAUSE REPORTS THE DIAL IT COULD NOT TURN. The row is paused either way — the registry switch is
+/// the outcome — but an autopilot dial left on comes back by itself on the next resume, so the
+/// caller has to be able to say it.
+#[test]
+fn pause_reports_a_dial_it_could_not_turn_off() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    // A DIRECTORY where the config file belongs: the read succeeds from the autopilot write above,
+    // and the write back cannot land.
+    std::fs::remove_file(paths.config()).unwrap();
+    std::fs::create_dir(paths.config()).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> working");
+
+    let p = super::pause(&reg, &root, "alpha", &session, &pane).expect("paused");
+    assert_eq!(p.done, Done::Changed, "the registry switch still went");
+    assert!(p.dial.is_err(), "and the dial failure is reported");
+    assert_eq!(pane.terminated(), vec![session], "the pane still ended");
+}
