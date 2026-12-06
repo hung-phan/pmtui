@@ -47,7 +47,9 @@ fn r_always_confirms_and_the_confirm_names_what_it_costs() {
     for line in [
         "Confirm restart",
         "Restart bot's agent?",
-        "Stops pmd",
+        // THIS FIXTURE IS A STANDARD ROW, which is the case the test below is about: pmd is not
+        // cycled for one, and this line used to promise that it was.
+        "starts the agent again",
         "same conversation",
         // On ONE row: at this width the frame gives the body 60 columns, and the first
         // draft of this line wrapped mid-phrase.
@@ -345,9 +347,10 @@ fn restarting_a_standard_row_leaves_the_shared_daemon_alone() {
         "a Standard restart must never probe or signal the shared daemon: {}",
         app.status
     );
-    // And it SAYS so, rather than claiming a pmd cycle it did not perform.
+    // And it SAYS it started the agent, rather than claiming a pmd cycle it did not perform: the
+    // daemon fragment is absent exactly when no daemon was touched.
     assert!(
-        app.status.contains("pmd left running"),
+        !app.status.contains("pmd") && app.status.contains("started it"),
         "a Standard restart leaves pmd running: {}",
         app.status
     );
@@ -356,4 +359,37 @@ fn restarting_a_standard_row_leaves_the_shared_daemon_alone() {
         "a Standard restart must not report a daemon cycle: {}",
         app.status
     );
+}
+
+/// THE DIALOG MUST NOT PROMISE A PMD CYCLE IT WILL NOT DO. `r` on a Standard row never touches
+/// pmd — `pmd_drives_row` is false for one by design, which is the whole point of the test above —
+/// and the overlay still read "Stops pmd, ends the agent + chat panes, restarts pmd". Found by
+/// pressing `r` in a real dashboard, which is the only place that line is ever read.
+#[test]
+fn the_restart_confirmation_only_mentions_pmd_when_pmd_is_cycled() {
+    for (tier, mentions_pmd) in [(Tier::Autopilot, true), (Tier::Standard, false)] {
+        let mut view = agent_loop_view("bot");
+        view.tier = Some(tier);
+        let mut app = app_with(vec![view], UiMode::Normal);
+        app.mode = UiMode::Confirming {
+            id: "bot".into(),
+            session: "pm-bot-1".into(),
+            what: Confirmable::Restart,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|f| render(f, &app)).expect("render");
+        let screen = screen_text(&terminal);
+        assert!(screen.contains("Confirm restart"), "{screen}");
+        assert_eq!(
+            screen.contains("Stops pmd"),
+            mentions_pmd,
+            "{tier:?} row said the wrong thing: {screen}"
+        );
+        if !mentions_pmd {
+            assert!(
+                screen.contains("starts the agent again"),
+                "a Standard restart says what it really does: {screen}"
+            );
+        }
+    }
 }

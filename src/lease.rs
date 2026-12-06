@@ -136,14 +136,17 @@ pub fn spawn_broker_lock_path(registry: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(name)
 }
 
-/// `<registry>.write.lock`: held only across ONE read-modify-write of the registry file.
+/// `<file>.write.lock`: held only across ONE read-modify-write of that file — the registry
+/// ([`crate::registry::Registry::update`]) and a session's answers inbox
+/// ([`crate::state::append_answer`]), both of which have two writer PROCESSES since a dashboard
+/// can delegate a verb to another host's own `pmtui session`.
 ///
-/// Keyed by the registry ALONE because the FILE is what is protected — two dashboards on one
+/// Keyed by the FILE's path ALONE, because the file is what is protected — two dashboards on one
 /// registry under different sockets must contend for it, which is exactly the case the
-/// per-`(registry, socket)` singleton misses. Beside the registry file, so every spelling of its
-/// path names one lock. Why a THIRD registry lock is needed: [`crate::registry::Registry::update`].
-pub fn registry_write_lock_path(registry: &Path) -> std::path::PathBuf {
-    let mut name = registry.as_os_str().to_os_string();
+/// per-`(registry, socket)` singleton misses. It sits beside the file, so every spelling of that
+/// path names one lock.
+pub fn write_lock_path(file: &Path) -> std::path::PathBuf {
+    let mut name = file.as_os_str().to_os_string();
     name.push(".write.lock");
     std::path::PathBuf::from(name)
 }

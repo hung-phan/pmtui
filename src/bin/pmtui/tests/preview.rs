@@ -32,7 +32,7 @@ fn every_autopilot_event_kind_uses_the_shared_decision_tone() {
 /// A wrapper in the render module until every production caller started passing a scroll offset, at
 /// which point it was a function kept alive only by the tests that called it. It lives here now.
 fn pane_tail(capture: &str, want: usize) -> Vec<Line<'_>> {
-    pane_window(capture, want, 0).0
+    pane_window(capture, want, 0, None).0
 }
 
 #[test]

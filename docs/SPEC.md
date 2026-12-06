@@ -749,13 +749,18 @@ These controls work on a remote row:
 - `Enter` attaches to the terminal of that session, over ssh. The person detaches with the same
   keys and comes back to the dashboard. The product MUST NOT start a local terminal for a remote
   row;
-- pause, resume, rename, the autonomy dial, the check-in interval and remove are each performed by
-  the host that owns the row;
+- pause, resume, rename, the autonomy dial, the check-in interval, restart, fork and remove are
+  each performed by the host that owns the row. A restart and a removal are confirmed HERE,
+  because the person decides, and performed THERE. A fork reads the terminal of the source, so
+  only its own host can make one;
 - a message is typed into the pane by that host, through the same gate as a local message;
 - an open decision is answered. The list of sessions carries each question and its options, so the
   dashboard shows what is asked and the person selects an answer. That host writes the answer; and
 - the preview shows the pane of that agent, in the colours of that agent. The first frame says that
-  it is loading, because the read is in the background.
+  it is loading, because the read is in the background. If the terminal of that session is gone,
+  the preview says that instead. It MUST NOT say that it is loading, because that read never
+  completes. A paused row is told that `Enter` resumes it. A row that is not paused is told that
+  its host has not started it, because an attach cannot start one.
 
 An attach gives the window to the terminal of the person. The product MUST set the size of the
 window before it attaches, because the dashboard on that host makes the window the size of its own
@@ -763,7 +768,6 @@ preview.
 
 These controls refuse, and the refusal names the host and the way in:
 
-- restart, because it needs a driver and a terminal on that host;
 - the decision log, because the log is local and an empty list would look authoritative; and
 - a decision that needs keys in the pane. Only an attach can answer one, and the dashboard on that
   host refuses the same decisions.

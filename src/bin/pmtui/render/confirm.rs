@@ -5,7 +5,10 @@
 use crate::*;
 
 /// Remove-confirmation overlay (only shown for a still-live session).
-pub(crate) fn render_confirm(f: &mut Frame, area: Rect, id: &str, what: Confirmable) {
+/// `driven` says whether pmd drives THIS row, because the restart arm promises a pmd cycle and a
+/// Standard row never gets one — the dialog said "Stops pmd … restarts pmd" over an action that
+/// does not touch pmd at all, which is the one line a human reads before pressing `y`.
+pub(crate) fn render_confirm(f: &mut Frame, area: Rect, id: &str, what: Confirmable, driven: bool) {
     // Red, and the only overlay whose accent is not its own idea: `attention`'s Hard
     // hue, because these are the modals that end a running agent.
     let (title, hint) = match what {
@@ -53,9 +56,13 @@ pub(crate) fn render_confirm(f: &mut Frame, area: Rect, id: &str, what: Confirma
                     .add_modifier(Modifier::BOLD),
             ),
             // Names the CHAT explicitly: it is a second claude the human may be in the middle
-            // of, and it is not obvious that "restart the agent" reaches it. 58 columns against
-            // the 60 the frame gives this body.
-            Line::raw("Stops pmd, ends the agent + chat panes, restarts pmd."),
+            // of, and it is not obvious that "restart the agent" reaches it. Both lines are
+            // inside the 60 columns the frame gives this body (58 and 55).
+            Line::raw(if driven {
+                "Stops pmd, ends the agent + chat panes, restarts pmd."
+            } else {
+                "Ends the agent + chat panes and starts the agent again."
+            }),
             // 57 columns against the 60 the frame gives it. The first draft ran to 61
             // and wrapped onto a second row mid-phrase ("a reply in flight is / lost"),
             // which a real render caught and no unit test would have.

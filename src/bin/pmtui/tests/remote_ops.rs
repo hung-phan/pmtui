@@ -370,6 +370,7 @@ fn a_remote_message_is_delivered_by_its_host() {
     let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
     let target = crate::send::SendTarget {
         id: "alpha".into(),
+        host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
         session: "pm-alpha-1".into(),
         agent_loop: true,
@@ -392,6 +393,7 @@ fn a_local_target_is_not_delegated() {
     let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
     let target = crate::send::SendTarget {
         id: "alpha".into(),
+        host: None,
         root: std::path::PathBuf::from("/w/alpha"),
         session: "pm-alpha-1".into(),
         agent_loop: true,
@@ -475,6 +477,7 @@ fn an_attach_with_nothing_selected_is_a_no_op() {
 fn a_remote_message_needs_a_configured_host_that_has_answered() {
     let target = crate::send::SendTarget {
         id: "alpha".into(),
+        host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
         session: "pm-alpha-1".into(),
         agent_loop: true,
@@ -501,13 +504,28 @@ fn a_remote_message_needs_a_configured_host_that_has_answered() {
         "{why:#}"
     );
 
-    // A target that is not a row at all is not ours to deliver.
+    // A TARGET NAMING A HOST IS THAT HOST'S, even when no row currently matches the id — the
+    // row may have scrolled out or the poll may be mid-refresh, and the far host is the authority
+    // on whether the session exists. It answers "no such session"; what must NOT happen is
+    // falling back to typing into a LOCAL pane of the same name, which is what a lookup by id
+    // used to do.
     let mut app = app_on_host("devbox");
     let other = crate::send::SendTarget {
         id: "nobody".into(),
         ..target.clone()
     };
-    assert_eq!(app.deliver_remote(&other, "hi").unwrap(), None);
+    let why = app
+        .deliver_remote(&other, "hi")
+        .expect_err("still delegated");
+    assert!(format!("{why:#}").contains("devbox"), "{why:#}");
+
+    // A target with NO host is the caller's to type, whatever rows exist.
+    let mut app = app_on_host("devbox");
+    let local = crate::send::SendTarget {
+        host: None,
+        ..target.clone()
+    };
+    assert_eq!(app.deliver_remote(&local, "hi").unwrap(), None);
 }
 
 /// A REFUSED SEND IS NEVER REPORTED AS DELIVERED, and an old host is told to update.
@@ -516,6 +534,7 @@ fn a_refused_remote_message_is_an_error() {
     let d = tempfile::tempdir().unwrap();
     let target = crate::send::SendTarget {
         id: "alpha".into(),
+        host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
         session: "pm-alpha-1".into(),
         agent_loop: true,
@@ -559,6 +578,7 @@ fn a_silent_but_successful_send_is_still_reported() {
     let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
     let target = crate::send::SendTarget {
         id: "alpha".into(),
+        host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
         session: "pm-alpha-1".into(),
         agent_loop: true,

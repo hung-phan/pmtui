@@ -29,11 +29,14 @@ fn summary() -> SessionSummary {
 /// `parse_document` bug was found, and why the poll must not be raced in a test either.
 fn stub_ssh(dir: &std::path::Path) -> String {
     let path = dir.join("ssh-done");
-    let done = r#"{"command":"session","verb":"v","id":"alpha","state":"done","changed":true,"detail":"alpha: done over there"}"#;
+    // The detail ECHOES THE ARGV, so a delegation test can assert WHICH verb crossed rather than
+    // only that something did — the same stub answered every verb identically, so passing
+    // `--pause` where `--restart` was meant would have passed.
+    let done = r#"{"command":"session","verb":"v","id":"alpha","state":"done","changed":true,"detail":"alpha: done over there"#;
     std::fs::write(
         &path,
         format!(
-            "#!/bin/sh\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*)\necho '{done}'\n;;\nesac\n"
+            "#!/bin/sh\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*)\nprintf '%s [%s]\"}}\\n' '{done}' \"$*\"\n;;\nesac\n"
         ),
     )
     .unwrap();
@@ -66,6 +69,12 @@ fn remote_app() -> (crate::app::App, tempfile::TempDir) {
 /// The status line the stub produces, so each delegation asserts it REACHED the host.
 const DELEGATED: &str = "alpha: done over there";
 
+/// The status a delegation leaves when the far host ran `verb`. The stub echoes its own argv into
+/// the detail, so this asserts WHICH verb crossed the wire.
+fn delegated_with(verb: &str) -> impl Fn(&str) -> bool + '_ {
+    move |status: &str| status.starts_with(DELEGATED) && status.contains(verb)
+}
+
 /// `s`, through the real key handler: a pointer and a keybar chip reach the same place.
 fn press_s(app: &mut crate::app::App) {
     crate::keys::handle_key(
@@ -82,7 +91,7 @@ fn press_s(app: &mut crate::app::App) {
 fn pausing_is_delegated() {
     let (mut app, _d) = remote_app();
     app.pause_session();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
 }
 
 /// `d` — removing a remote session is delegated WITH `--yes`: there is nobody to ask over ssh,
@@ -91,7 +100,7 @@ fn pausing_is_delegated() {
 fn removing_is_delegated() {
     let (mut app, _d) = remote_app();
     app.remove_project("alpha", "pm-alpha-1");
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
 }
 
 /// `m` — the dial lives in the far host's own `config.json`. BOTH directions are reachable: the
@@ -101,12 +110,12 @@ fn the_autonomy_dial_is_delegated_in_both_directions() {
     let (mut app, _d) = remote_app();
     app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
     app.cycle_tier();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
 
     let (mut app, _d) = remote_app();
     app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
     app.cycle_tier();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
 }
 
 /// `R` — the label lives in the far registry. The prompt is LOCAL, so the human renames a remote
@@ -123,7 +132,7 @@ fn renaming_is_delegated_after_a_local_prompt() {
         panic!("the field opened: {:?}", app.mode);
     }
     app.submit_rename();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
     assert!(matches!(app.mode, UiMode::Normal), "the field closed");
 }
 
@@ -146,7 +155,7 @@ fn the_cadence_is_parsed_locally_and_written_remotely() {
         panic!("the field opened: {:?}", app.mode);
     }
     app.submit_cadence_edit();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
     assert!(matches!(app.mode, UiMode::Normal));
 }
 
@@ -164,30 +173,66 @@ fn enter_attaches_over_ssh() {
     assert!(app.pending_create_chat.is_none());
 }
 
-/// `r` needs a `Driver` and a `Pmd` on the far side, so it refuses and names the host.
+/// `r` IS DELEGATED NOW. The confirmation is local — a restart throws away the turn in flight,
+/// which is the human's call either way — and the far host runs the same `session_ops::restart`.
+/// `begin_restart` must build that prompt WITHOUT the local registry: a remote row is not in it,
+/// and the shared lookup answered "gone from the list".
 #[test]
-fn restarting_refuses() {
+fn restarting_confirms_locally_and_is_performed_by_the_host() {
     let (mut app, _d) = remote_app();
     app.begin_restart();
     assert!(
-        app.status.contains("restarting an agent"),
-        "{:?}",
+        !app.status.contains("gone from the list"),
+        "a remote row is not in this registry, and that is not an error: {}",
         app.status
     );
-    assert!(app.status.contains("devbox"), "{:?}", app.status);
-    assert!(matches!(app.mode, UiMode::Normal), "no confirmation opened");
+    match &app.mode {
+        UiMode::Confirming { id, what, .. } => {
+            assert_eq!(id, "alpha");
+            assert!(matches!(what, crate::mode::Confirmable::Restart));
+        }
+        other => panic!("r did not reach its confirmation: {other:?}"),
+    }
+
+    // CONFIRMED: the host performs it, and nothing local is launched under the remote row's id.
+    app.restart_agent("alpha");
+    assert!(delegated_with("--restart")(&app.status), "{}", app.status);
+    assert!(app.pending_chat.is_none(), "nothing local was launched");
+    assert!(app.pending_create_chat.is_none());
 }
 
-/// `f` needs the spawn broker there, so it refuses rather than forking a local conversation.
+/// `f` IS DELEGATED NOW, and only its host can do it: a fork reads the SOURCE'S LIVE PANE under
+/// that machine's input lock, so the far `pmtui session --fork` runs the same `fork_core` there.
 #[test]
-fn forking_refuses() {
+fn forking_an_idle_remote_row_is_performed_by_its_host() {
     let (mut app, _d) = remote_app();
+    // The listing's own idle report, which is what the view-level refusal reads.
+    app.projects[0].agent_working = Some(false);
+    app.request_fork(false);
+    assert!(delegated_with("--fork")(&app.status), "{}", app.status);
+    assert!(app.pending_fork.is_none(), "nothing local was queued");
+    assert!(app.pending_chat.is_none());
+}
+
+/// AND THE VIEW-LEVEL REFUSAL STILL COMES FIRST, for either machine: it is computed from the
+/// listing, so a source that is mid-turn or attached is refused HERE rather than after a round
+/// trip that the far host would refuse anyway.
+#[test]
+fn forking_a_busy_remote_row_is_refused_without_a_round_trip() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].agent_working = Some(true);
     app.request_fork(false);
     assert!(
-        app.status.contains("forking a conversation"),
-        "{:?}",
+        app.status.contains("still working"),
+        "the local refusal must name the reason: {}",
         app.status
     );
+    assert!(
+        !app.status.starts_with(DELEGATED),
+        "no round trip was made: {}",
+        app.status
+    );
+    assert!(app.pending_fork.is_none());
 }
 
 /// `v` reads a LOCAL ledger, which is empty for a remote row — an authoritative-looking empty
@@ -438,7 +483,10 @@ fn a_message_typed_here_is_delivered_over_there() {
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     );
-    assert_eq!(app.status, DELEGATED, "the host reported the delivery");
+    assert!(
+        app.status.starts_with(DELEGATED),
+        "the host reported the delivery"
+    );
 }
 
 // ---- answering a decision that is waiting on another machine ---------------------------
@@ -508,7 +556,10 @@ fn a_remote_decision_is_answered_by_its_host() {
         app.mode
     );
     app.submit_answer();
-    assert_eq!(app.status, DELEGATED, "the host wrote the answer");
+    assert!(
+        app.status.starts_with(DELEGATED),
+        "the host wrote the answer"
+    );
     assert!(matches!(app.mode, UiMode::Normal));
 }
 
@@ -524,7 +575,7 @@ fn a_typed_remote_answer_is_sent_instead_of_the_option() {
         }
     }
     app.submit_answer();
-    assert_eq!(app.status, DELEGATED);
+    assert!(app.status.starts_with(DELEGATED));
 }
 
 /// A DECISION ONLY THE PANE CAN TAKE still refuses, and names the attach — the far dashboard
@@ -576,4 +627,293 @@ fn a_remote_decision_answered_elsewhere_is_reported() {
     app.projects[0].stops.clear();
     app.submit_answer();
     assert!(app.status.contains("already answered"), "{:?}", app.status);
+}
+
+/// A PAUSED REMOTE ROW RESUMES, which is what `Enter` means on a paused row locally — and `p`
+/// routes here for exactly that. Landing in an ssh attach instead left such a row with NOTHING
+/// that could resume it: `p` pauses what is already paused, and no verb delegated `--resume`.
+#[test]
+fn a_paused_remote_row_is_resumed_rather_than_attached() {
+    let doc = LISTING.replace("\"enabled\":true", "\"enabled\":false");
+    let s = parse_listing(&doc).unwrap().remove(0);
+    assert!(!s.enabled, "the listing says paused");
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = remote_view("devbox", &s);
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(dir.path()),
+    };
+    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
+
+    app.request_attach();
+    assert!(app.status.starts_with(DELEGATED), "the host resumed it");
+    assert!(
+        app.pending_remote_attach.is_none(),
+        "and no ssh attach was queued"
+    );
+}
+
+/// `p` ON A PAUSED REMOTE ROW goes through the same route, because `p` is bound to the attach
+/// action on a paused row — through the real key handler, since that binding is the whole reason
+/// the defect was reachable.
+#[test]
+fn p_on_a_paused_remote_row_resumes_it_too() {
+    let doc = LISTING.replace("\"enabled\":true", "\"enabled\":false");
+    let s = parse_listing(&doc).unwrap().remove(0);
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = remote_view("devbox", &s);
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(dir.path()),
+    };
+    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
+
+    crate::keys::handle_key(
+        &mut app,
+        crossterm::event::KeyCode::Char('p'),
+        crossterm::event::KeyModifiers::NONE,
+    );
+    assert!(app.status.starts_with(DELEGATED));
+    assert!(app.pending_remote_attach.is_none());
+}
+
+/// A RUNNING remote row still attaches: the resume arm must not swallow the ordinary case.
+#[test]
+fn a_running_remote_row_still_attaches() {
+    let (mut app, _d) = remote_app();
+    assert!(app.projects[0].enabled, "the fixture is running");
+    app.request_attach();
+    assert!(app.pending_remote_attach.is_some(), "{:?}", app.status);
+}
+
+/// TWO MACHINES CAN HOLD THE SAME SESSION ID — the same project checked out on a laptop and a
+/// devbox — so a send must be routed by the TARGET'S OWN host, never by a lookup on the id.
+///
+/// With an id-only lookup, `plan_send` saw "this id is remote" and returned `Send` immediately
+/// for the LOCAL row too: no pane probe, no attached-human gate, no unsent-draft gate, no chat
+/// lock. Then the delivery picked whichever row the list held first. Either the text went to the
+/// other machine, or it was typed into the local pane with no gate at all — the one thing
+/// `send_decision` exists to prevent.
+#[test]
+fn a_local_row_sharing_an_id_with_a_remote_one_keeps_every_local_gate() {
+    let s = summary();
+    let mut remote = remote_view("devbox", &s);
+    remote.host = Some("devbox".into());
+    // The LOCAL row of the same name, listed FIRST so an id-only lookup would still find the
+    // remote one and mis-route.
+    let mut local = remote_view("devbox", &s);
+    local.host = None;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = crate::tests::app_with(vec![local, remote], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(dir.path()),
+    };
+    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
+
+    // A LOCAL target of that id is NOT delegated, whatever the other row says.
+    let local_target = crate::send::SendTarget {
+        id: "alpha".into(),
+        host: None,
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    assert_eq!(
+        app.deliver_remote(&local_target, "hi").unwrap(),
+        None,
+        "a local target is the caller's to type"
+    );
+
+    // And its plan still goes through the real gate, which refuses: no pane is alive here.
+    match app.plan_send(&local_target, "hi") {
+        crate::send::SendPlan::Refuse(why) => {
+            assert!(
+                !why.contains("sent to"),
+                "a refusal, not a delegation: {why}"
+            )
+        }
+        crate::send::SendPlan::Send(receipt) => {
+            panic!("the local gate was skipped: {receipt}")
+        }
+    }
+
+    // The REMOTE target of the same id still delegates.
+    let remote_target = crate::send::SendTarget {
+        host: Some("devbox".into()),
+        ..local_target.clone()
+    };
+    assert!(
+        app.deliver_remote(&remote_target, "hi").unwrap().is_some(),
+        "the remote one is its host's to deliver"
+    );
+}
+
+/// A DECISION OPEN ON THE OTHER MACHINE'S ROW must not refuse a send to this pane. The stop check
+/// matched on the id alone, so two rows of one name shared each other's refusals.
+#[test]
+fn a_stop_on_another_machines_row_does_not_refuse_this_one() {
+    let s = summary();
+    let mut remote = remote_view("devbox", &s);
+    remote.host = Some("devbox".into());
+    remote.tier = Some(agent_manager::state::Tier::Autopilot);
+    remote.stops = vec![agent_manager::state::Stop {
+        id: "stop-1".into(),
+        kind: "ambiguity".into(),
+        risk_class: agent_manager::state::RiskClass::Low,
+        question: "which?".into(),
+        options: vec![],
+        context_ref: None,
+        status: "awaiting_reply".into(),
+        needs_attach: false,
+    }];
+    let mut local = remote_view("devbox", &s);
+    local.host = None;
+
+    let mut app = crate::tests::app_with(vec![local, remote], UiMode::Normal);
+    let local_target = crate::send::SendTarget {
+        id: "alpha".into(),
+        host: None,
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    if let crate::send::SendPlan::Refuse(why) = app.plan_send(&local_target, "hi") {
+        assert!(
+            !why.contains("stop open"),
+            "refused for the OTHER machine's decision: {why}"
+        );
+    }
+}
+
+/// A PANE THAT IS NOT THERE IS NOT LOADING. The background fetch keeps its last text on a failed
+/// capture — a pane that could not be read has not gone blank — so a row whose terminal is GONE
+/// had nothing to keep and sat on "loading from the host…" for as long as it stayed selected.
+/// Nine of the ten rows on the author's own devbox are in exactly that state.
+///
+/// THE SIGNAL IS THE CAPTURE'S EXIT CODE, not the listing's `live` flag. An earlier version of
+/// this fix read `live`, which is computed from `$TMUX` on the far side and so arrives `false`
+/// for EVERY row — it told a running session it was not running, and passed its test only because
+/// the fixture hand-wrote a value real ssh output cannot emit.
+#[test]
+fn a_remote_row_whose_far_tmux_refused_the_pane_says_so_rather_than_loading_forever() {
+    let (mut app, _d) = remote_app();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    app.projects[0].enabled = false;
+    app.remote.seed_pane_gone_for_test(&host.ssh, &session);
+
+    let screen = draw(&app);
+    assert!(
+        !screen.contains("loading from the host"),
+        "a dead pane must not promise a load that never comes: {screen}"
+    );
+    assert!(
+        screen.contains("no agent running there") && screen.contains("Enter to resume"),
+        "a paused row's way back is Enter: {screen}"
+    );
+}
+
+/// AN ENABLED ROW WHOSE PANE IS GONE HAS NO KEY HERE. `Enter` on an enabled remote row attaches,
+/// and attaching to a session that is not there is not a way out — `r` is one of the three verbs
+/// that still refuse on a remote row. So that row must not be told to press Enter.
+#[test]
+fn an_enabled_remote_row_with_no_pane_is_not_told_to_press_enter() {
+    let (app, _d) = remote_app();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    assert!(app.projects[0].enabled, "the fixture row is enabled");
+    app.remote.seed_pane_gone_for_test(&host.ssh, &session);
+
+    let screen = draw(&app);
+    assert!(screen.contains("no agent running there"), "{screen}");
+    assert!(
+        !screen.contains("Enter to resume"),
+        "Enter attaches on an enabled row, so it cannot be offered as the fix: {screen}"
+    );
+}
+
+/// UNTIL THE FAR TMUX HAS ANSWERED, it says loading — that one does resolve, a moment later. This
+/// is the case the `live`-based version got wrong for every running session.
+#[test]
+fn a_remote_row_says_loading_until_its_capture_answers() {
+    let (app, _d) = remote_app();
+    let screen = draw(&app);
+    assert!(
+        screen.contains("loading from the host"),
+        "nothing is known about this pane yet: {screen}"
+    );
+    assert!(!screen.contains("no agent running there"), "{screen}");
+}
+
+/// One frame of the dashboard, as text.
+fn draw(app: &crate::app::App) -> String {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    terminal.draw(|f| crate::render::render(f, app)).unwrap();
+    crate::tests::screen_text(&terminal)
+}
+
+/// `d` ON A REMOTE ROW MUST REACH ITS CONFIRM. The prompt is local and the removal is delegated,
+/// but `begin_delete` looks the row up in THIS machine's registry to name the pane — and a remote
+/// row is not in it. That is the shape of bug the remote invariants call out by name: the shared
+/// path answers "gone from the list" and the delegating action below never runs.
+#[test]
+fn d_on_a_remote_row_opens_the_confirm_rather_than_saying_it_is_gone() {
+    let (mut app, _d) = remote_app();
+    app.begin_delete();
+    assert!(
+        !app.status.contains("gone from the list"),
+        "a remote row is not in the local registry, and that is not an error: {}",
+        app.status
+    );
+    match &app.mode {
+        UiMode::Confirming { id, what, .. } => {
+            assert_eq!(id, "alpha");
+            assert!(matches!(what, crate::mode::Confirmable::Remove));
+        }
+        other => panic!("d did not reach its confirmation: {other:?}"),
+    }
+}
+
+/// THE GATE IS ON THE ACTION. `request_fork` queues the work for the NEXT frame, and a refresh
+/// between those two frames can move the selection — so `fork_selected` checks the host itself.
+/// Without that, a local row carrying the same id (the same project checked out on a laptop and a
+/// devbox) would be forked under the remote row's gesture.
+#[test]
+fn the_fork_action_checks_the_host_itself_not_only_the_key() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].agent_working = Some(false);
+    app.fork_selected();
+    assert!(
+        delegated_with("--fork")(&app.status),
+        "the action delegated: {}",
+        app.status
+    );
 }

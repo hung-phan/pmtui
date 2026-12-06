@@ -211,3 +211,12 @@ fn fork_handles_missing_optional_text_and_reservation_or_staging_failures() {
         "an unstaged reservation must not become invisible preserved state"
     );
 }
+
+/// `f` WITH NOTHING SELECTED says so, rather than failing silently on an empty list.
+#[test]
+fn fork_with_nothing_selected_names_the_key() {
+    let mut app = crate::tests::app_with(Vec::new(), crate::mode::UiMode::Normal);
+    app.request_fork(false);
+    assert!(app.status.contains("no session selected"), "{}", app.status);
+    assert!(app.pending_fork.is_none(), "nothing was queued");
+}

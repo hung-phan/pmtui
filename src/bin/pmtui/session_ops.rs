@@ -16,7 +16,7 @@ use agent_manager::state::{self, ProjectPaths, Tier};
 
 /// `AlreadyThere` is a SUCCESS: it is the outcome the caller asked for, and failing on it would
 /// make every retry an error.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Done {
     /// The files changed.
     Changed,
@@ -101,6 +101,287 @@ pub(crate) fn set_enabled(path: &Path, id: &str, enabled: bool) -> Result<Done, 
     })
     .map_err(refuse)?;
     Ok(Done::Changed)
+}
+
+/// What a pause finished, and what it could not.
+///
+/// The REGISTRY half is the outcome (`Done`); these two are reported beside it, because the row is
+/// paused whatever they did and a caller must be able to say which half failed.
+#[derive(Debug)]
+pub(crate) struct Paused {
+    pub(crate) done: Done,
+    /// Autopilot could not be turned off — the half that would come back BY ITSELF the moment the
+    /// row is resumed, so every caller names it first.
+    pub(crate) dial: Result<(), String>,
+    /// The agent's pane could not be ended.
+    pub(crate) pane: Result<(), String>,
+}
+
+/// PAUSE WRITES BOTH SWITCHES AND ENDS THE AGENT. Neither switch alone is enough — see
+/// `docs/decisions.md`, "`p` writes both switches" — and a delegated pause that wrote only
+/// `registry.enabled` left the far agent running with autopilot still armed while reporting the
+/// same word the local one does.
+///
+/// IDEMPOTENT, because this is also the CLI's `--pause` and a retry must not be an error: a row
+/// already disabled still has its dial checked and its pane ended.
+///
+/// ORDER IS LOAD-BEARING: `enabled:false` first, because that is what actually stops the daemon,
+/// so a failure in either half below can only leave a session that is stopped anyway.
+pub(crate) fn pause(
+    reg_path: &Path,
+    root: &Path,
+    id: &str,
+    session: &str,
+    driver: &dyn agent_manager::tmux::Driver,
+) -> Result<Paused, Refusal> {
+    let done = set_enabled(reg_path, id, false)?;
+    let config = ProjectPaths::for_session(root, id).config();
+    let dial = match state::read_json::<agent_manager::state::Config>(&config) {
+        Ok(mut cfg) if cfg.autonomy == Tier::Autopilot => {
+            cfg.autonomy = Tier::Standard;
+            state::write_json_atomic(&config, &cfg).map_err(|e| e.to_string())
+        }
+        // Already Standard, or never written: nothing to turn off, and no pointless write on a
+        // human's file.
+        Ok(_) => Ok(()),
+        Err(_) if !config.exists() => Ok(()),
+        Err(e) => Err(e.to_string()),
+    };
+    let pane = driver.terminate(session).map_err(|e| e.to_string());
+    Ok(Paused { done, dial, pane })
+}
+
+/// What a restart did, so a caller can report the parts that are not the outcome.
+pub(crate) struct Restarted {
+    pub(crate) done: Done,
+    /// The pane teardown. A pane that was already gone is `Ok`: `terminate` is idempotent, so a
+    /// row whose agent had died still gets restarted rather than refused.
+    pub(crate) pane: Result<(), String>,
+    /// How it came back. `None` means pmd owns the launch and was woken to do it.
+    pub(crate) started: Option<crate::app::StandardStart>,
+}
+
+impl Restarted {
+    /// WHICH FAMILY THIS OUTCOME IS, because "the pane is dead and nothing started" must never be
+    /// reported as done. A restart ends a pane first, so its failures arrive AFTER the action is
+    /// half taken and cannot be returned as a `Refusal` without losing that half.
+    ///
+    /// Contention on the per-session `driver.lock` is ask-again: something else is starting this
+    /// session right now. Everything else that stopped the agent coming back is terminal.
+    pub(crate) fn outcome(&self) -> Result<Done, Refusal> {
+        use crate::app::StandardStart;
+
+        if let Err(e) = &self.pane {
+            return Err(Refusal::Terminal(format!("could not stop the agent: {e}")));
+        }
+        match &self.started {
+            Some(StandardStart::NotStarted(why)) if why.contains("already starting") => {
+                Err(Refusal::Retryable(format!("could not start it: {why}")))
+            }
+            Some(StandardStart::NotStarted(why)) => {
+                Err(Refusal::Terminal(format!("could not start it: {why}")))
+            }
+            // The agent IS running; the warning is about what was not recorded.
+            Some(StandardStart::Running | StandardStart::RunningWithWarning(_)) | None => {
+                Ok(self.done)
+            }
+        }
+    }
+}
+
+/// Restart the agent of one row WITHOUT changing its tier, its conversation or its goal.
+///
+/// THE ONE IMPLEMENTATION behind the dashboard's `r` (local and remote) and
+/// `pmtui session --restart`. `App::restart_agent` keeps only what a dashboard alone can do:
+/// cycle pmd for a driven row, and the status line.
+///
+/// WHO RELAUNCHES depends on who drives: for a row pmd drives, the pane is ended and pmd is WOKEN
+/// (`control.json`), because pmd owns that launch and a second launcher would mint a second
+/// conversation. For a row nothing drives, this launches it directly through
+/// [`crate::launch::start_undriven`], on the conversation
+/// [`crate::launch::effective_conversation_id`] resolves — the same rule `Enter` uses, so a
+/// restart never abandons the human's chat.
+///
+/// ON CODEX the live rollout is PROVEN first and a restart that cannot prove it REFUSES, pane
+/// untouched: codex has no caller-chosen id, so an unproven restart silently opens a fresh
+/// conversation and the human's is gone with no way back.
+pub(crate) struct RestartRequest<'a> {
+    pub(crate) reg_path: &'a Path,
+    pub(crate) root: &'a Path,
+    pub(crate) id: &'a str,
+    pub(crate) session: &'a str,
+    pub(crate) driver: &'a dyn agent_manager::tmux::Driver,
+    /// What the relaunched pane calls to reach this fleet again.
+    pub(crate) pmtui_bin: &'a Path,
+    /// A dashboard's mirror of `CLAUDE_CONFIG_DIR`; `None` lets the probe read the environment.
+    pub(crate) claude_home: Option<&'a Path>,
+    /// Whether a pmd will relaunch a row pmd drives. THE CALLER'S ANSWER, because the two surfaces
+    /// differ in what they may do about it — see the refusal below.
+    pub(crate) pmd_ready: bool,
+}
+
+pub(crate) fn restart(req: RestartRequest<'_>) -> Result<Restarted, Refusal> {
+    let RestartRequest {
+        reg_path,
+        root,
+        id,
+        session,
+        driver,
+        pmtui_bin,
+        claude_home,
+        pmd_ready,
+    } = req;
+    let reg = read(reg_path)?;
+    let entry = require_session(&reg, id)?;
+    if let Some(why) = crate::app::start_refusal(entry) {
+        return Err(Refusal::Terminal(why));
+    }
+    let engine = entry
+        .engine
+        .unwrap_or(agent_manager::registry::Engine::Claude);
+    let (mode, model) = (entry.mode, entry.worker_model.clone());
+    let registry_cid = entry.conversation_id.clone();
+    let paths = ProjectPaths::for_session(root, id);
+    let ledger_cid = agent_manager::job::load(&paths)
+        .ok()
+        .flatten()
+        .and_then(|l| l.conversation_id);
+
+    if engine == agent_manager::registry::Engine::Codex {
+        prove_codex_conversation(
+            reg_path,
+            id,
+            session,
+            root,
+            driver,
+            ledger_cid.as_deref(),
+            registry_cid.as_deref(),
+        )?;
+    }
+
+    let tier = state::read_json::<agent_manager::state::Config>(&paths.config())
+        .map(|c| c.autonomy)
+        .unwrap_or(Tier::Standard);
+    let driven = agent_manager::daemon::pmd_drives_row(mode, Some(tier));
+    // WILL ANYTHING ACTUALLY BRING IT BACK? Checked BEFORE the pane is ended, because a restart
+    // that kills an agent nothing will relaunch is worse than one that refuses. The deleted `r`
+    // refusal ("needs a Pmd there") was right about this case and wrong only about the others.
+    if driven {
+        if !entry.enabled {
+            return Err(Refusal::Terminal(format!(
+                "{id} is paused, so pmd skips it — resume it first; its agent was left alone"
+            )));
+        }
+        // `pmd_ready` IS THE CALLER'S ANSWER, because the two surfaces differ in what they may do
+        // about it: the dashboard STARTS a pmd (a human pressed a key on this machine), while the
+        // CLI only probes the daemon lease — starting a daemon on somebody else's machine is a
+        // bigger act than this verb promises.
+        if !pmd_ready {
+            return Err(Refusal::Terminal(format!(
+                "{id} is on autopilot but no pmd is running to start it again — start pmd there, \
+                 or turn autopilot off; its agent was left alone"
+            )));
+        }
+    }
+
+    let pane = driver.terminate(session).map_err(|e| e.to_string());
+    agent_manager::chat_lock::clear(&paths);
+
+    let started = if driven {
+        // pmd's launch, so ASK IT TO LOOK NOW rather than at the next cadence. Its own ledger is
+        // untouched: `control.json` is the human-owned request file it already consumes.
+        crate::edit::start_driving_now(&paths)
+            .map_err(|e| Refusal::Terminal(format!("{id}: could not wake pmd: {e:#}")))?;
+        None
+    } else {
+        let deps = crate::launch::UndrivenLaunch {
+            driver,
+            env: agent_manager::tmux::ManagedEnv {
+                session_id: id.to_string(),
+                state_dir: paths.state_dir(),
+                pmtui_bin: Some(pmtui_bin.to_path_buf()),
+                registry: Some(reg_path.to_path_buf()),
+            },
+            // A dashboard passes its mirror of `CLAUDE_CONFIG_DIR`; a CLI passes `None` and the
+            // probe reads the environment itself.
+            claude_home,
+            registry: reg_path,
+        };
+        let existing = crate::launch::effective_conversation_id(reg_path, id, &paths);
+        Some(crate::launch::start_undriven(
+            &deps,
+            id,
+            root,
+            engine,
+            existing,
+            model.as_deref(),
+            None,
+        ))
+    };
+    Ok(Restarted {
+        done: Done::Changed,
+        pane,
+        started,
+    })
+}
+
+/// REFUSE a codex restart that cannot prove which conversation is live, and record the proof when
+/// it is the only copy. Returns `Ok(())` when the pane is not live — there is nothing to lose.
+///
+/// A live pane's rollout id must agree with the ledger's if the ledger has one; if only the live
+/// process knows it, it is written to the registry BEFORE the pane is torn down.
+fn prove_codex_conversation(
+    reg_path: &Path,
+    id: &str,
+    session: &str,
+    root: &Path,
+    driver: &dyn agent_manager::tmux::Driver,
+    ledger_cid: Option<&str>,
+    registry_cid: Option<&str>,
+) -> Result<(), Refusal> {
+    let refuse_codex = |why: String| {
+        Refusal::Terminal(format!(
+            "{id}: {why} — not restarted, so the conversation is still in its pane"
+        ))
+    };
+    let exists = driver.is_alive(session).map_err(|e| {
+        refuse_codex(format!(
+            "could not determine whether the Codex pane is live ({e})"
+        ))
+    })?;
+    let alive = if exists {
+        !driver.pane_dead(session).map_err(|e| {
+            refuse_codex(format!(
+                "could not determine whether the Codex pane exited ({e})"
+            ))
+        })?
+    } else {
+        false
+    };
+    if !alive {
+        return Ok(());
+    }
+    let captured = driver
+        .codex_session_id(session, root)
+        .map_err(|e| {
+            refuse_codex(format!(
+                "could not identify the live Codex conversation ({e})"
+            ))
+        })?
+        .ok_or_else(|| refuse_codex("could not identify the live Codex conversation".into()))?;
+    if let Some(ledger_id) = ledger_cid
+        && ledger_id != captured
+    {
+        return Err(refuse_codex(format!(
+            "live Codex conversation {captured} does not match ledger id {ledger_id}"
+        )));
+    }
+    if ledger_cid.is_none() && registry_cid != Some(captured.as_str()) {
+        crate::launch::seed_conversation_id(reg_path, id, &captured).map_err(|e| {
+            refuse_codex(format!("could not save the live Codex conversation ({e})"))
+        })?;
+    }
+    Ok(())
 }
 
 /// Through the registry's own normaliser, so the CLI cannot store a name the dashboard rejects.
@@ -210,8 +491,17 @@ pub(crate) fn answer(root: &Path, id: &str, stop_id: &str, text: &str) -> Result
         answered_by: "user".to_string(),
         answered_at: agent_manager::clock::Clock::now(&agent_manager::clock::SystemClock),
     };
-    state::append_answer(&paths, &record)
-        .map_err(|e| Refusal::Terminal(format!("could not answer {stop_id}: {e:#}")))?;
+    // By the VARIANT, and NAMING WHAT FAILED: a contended inbox is ask-again, an unwritable one is
+    // not, and either way a bare `write /…/answers.json: …` left both surfaces without the session
+    // or the stop it is about.
+    state::try_append_answer(&paths, &record).map_err(|e| {
+        let said = format!("{id}: could not answer {stop_id}: {e}");
+        if e.is_retryable() {
+            Refusal::Retryable(said)
+        } else {
+            Refusal::Terminal(said)
+        }
+    })?;
     Ok(Done::Changed)
 }
 
@@ -388,6 +678,8 @@ pub(crate) fn send_message(
     let row = require_session(&reg, id)?;
 
     let target = crate::send::SendTarget {
+        // This core runs ON the owning host, so the pane is always local to it.
+        host: None,
         id: row.id.clone(),
         root: row.root.clone(),
         session: agent_manager::tmux::session_name(&row.id, &row.root),

@@ -28,9 +28,27 @@ fn restore_tui(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     std::io::stdout().execute(EnterAlternateScreen)?;
     let _ = std::io::stdout().execute(EnableMouseCapture);
     let _ = std::io::stdout().execute(EnableBracketedPaste);
+    // THE MODES WE DO NOT OWN, reset before the first frame. The toggles above are pmtui's own;
+    // these are ones a child can leave behind and pmtui never sets, so nothing else would ever
+    // put them back. A remote attach made this visible: after Ctrl+Q the dashboard came back
+    // dropping characters at intervals ("test" read as " est") and showing cells from the frame
+    // before — see `docs/decisions.md`.
+    let _ = std::io::stdout().write_all(RESET_INHERITED_MODES.as_bytes());
+    let _ = std::io::stdout().flush();
     terminal.clear()?;
+    // A CLEAR IS NOT ENOUGH ON ITS OWN. ratatui writes only the cells it believes CHANGED, so
+    // anything the child scribbled after our clear is never repaired: it stays until something
+    // else happens to write that cell. `terminal.clear()` resets that belief, and the caller
+    // repaints again on the next tick for the bytes that were still in flight.
     Ok(())
 }
+
+/// Terminal state a CHILD can leave on and pmtui never turns on, so pmtui's own re-assertions
+/// cannot undo it. In order: both character sets back to ASCII (`ESC ( B`, `ESC ) B` — a child
+/// that drew a box with DEC Special Graphics leaves `q` rendering as `─`, which is exactly the
+/// "weird characters" shape), the scroll region back to the whole screen, and the cursor shown.
+#[cfg(not(test))]
+const RESET_INHERITED_MODES: &str = "\u{1b}(B\u{1b})B\u{1b}[r\u{1b}[?25h";
 
 pub(crate) trait TerminalHandoff {
     fn suspend(&mut self) -> Result<()>;
@@ -65,7 +83,24 @@ fn with_terminal_handoff(
     handoff.suspend()?;
     let result = child();
     handoff.restore()?;
+    TOOK_THE_TERMINAL.store(true, std::sync::atomic::Ordering::Relaxed);
     Ok(result)
+}
+
+/// A child has had the terminal since this was last asked.
+///
+/// SET HERE, not by the callers: there are a dozen handoff sites and a flag any of them could
+/// forget is a flag that will be forgotten. Process-global because the terminal is — one pmtui,
+/// one screen — and `App` holds no terminal of its own.
+static TOOK_THE_TERMINAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a child has had the terminal since the last call, clearing the answer.
+///
+/// The run loop asks on the frame AFTER a handoff and clears again if so: `restore_tui` already
+/// cleared, but a child's last bytes can still be in the tty's queue and land on the fresh frame,
+/// and ratatui then rewrites only the cells it believes changed — so that scribble would stay.
+pub(crate) fn took_the_terminal() -> bool {
+    TOOK_THE_TERMINAL.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn attach_with_terminal_handoff(

@@ -466,8 +466,13 @@ fn codex_restart_refuses_unreadable_liveness_and_dead_pane_probes() {
         app.restart_agent("bot");
 
         assert!(pane.terminated().is_empty());
+        // THE SHARED WORDING, because `session_ops::restart` owns it now and says what the old
+        // "agent left unchanged" only implied: the conversation is still where the human left it.
         assert!(
-            app.status.contains("could not determine") && app.status.contains("left unchanged"),
+            app.status.contains("could not determine")
+                && app
+                    .status
+                    .contains("not restarted, so the conversation is still in its pane"),
             "{}",
             app.status
         );
@@ -818,7 +823,10 @@ fn r_on_standard_codex_refuses_to_kill_when_the_live_id_cannot_be_proven() {
     );
     assert!(pane.launches().is_empty());
     assert!(
-        app.status.contains("could not identify") && app.status.contains("left unchanged"),
+        app.status.contains("could not identify")
+            && app
+                .status
+                .contains("not restarted, so the conversation is still in its pane"),
         "{}",
         app.status
     );
@@ -853,7 +861,7 @@ fn autopilot_codex_restart_refuses_when_live_id_is_unavailable() {
     assert!(
         app.status
             .contains("could not identify the live Codex conversation")
-            && app.status.contains("left unchanged"),
+            && app.status.contains("not restarted"),
         "{}",
         app.status
     );
@@ -886,7 +894,10 @@ fn r_on_standard_codex_refuses_a_live_id_that_disagrees_with_the_ledger() {
     assert!(pane.terminated().is_empty());
     assert!(pane.launches().is_empty());
     assert!(
-        app.status.contains("does not match ledger id") && app.status.contains("left unchanged"),
+        app.status.contains("does not match ledger id")
+            && app
+                .status
+                .contains("not restarted, so the conversation is still in its pane"),
         "{}",
         app.status
     );

@@ -553,6 +553,116 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
 - **Consequence** — a new remote command that attaches must carry the same prefix. The `;` and the
   `|| true` are the only unquoted shell in that script, and a test pins that.
 
+### A delegated pause writes both switches and ends the agent (2026-12-06)
+
+- **Decision** — `session_ops::pause` does all three writes (registry `enabled`, the session's
+  `config.autonomy`, the pane) and is the ONE implementation, called by the dashboard's `p` and by
+  `pmtui session --pause`. It is idempotent, and reports the two best-effort halves beside the
+  registry outcome rather than failing on them.
+- **Evidence** — `--pause` called `set_enabled`, which is the registry half alone (its own doc says
+  so). `docs/decisions.md`'s "`p` writes both switches" already states "Neither switch alone is
+  enough" — so a delegated pause left the far agent running with autopilot still armed, and
+  `session_ops::describe` gave it the SAME word the local three-part pause uses, which made the two
+  indistinguishable to a human. Found by an independent reviewer agent.
+- **Rejected** — leaving the CLI registry-only and renaming its outcome: the dashboard delegates
+  `p` to it, so the key would mean two different things depending on which machine the row is on.
+  Also rejected: keeping two implementations — that is precisely the drift `session_ops` exists to
+  prevent, and the wording had already drifted.
+- **Consequence** — `--pause` now needs the row's root and a driver, so it sits with the
+  root-bearing verbs; a row with no root answers "is gone from the list" rather than half-pausing.
+
+### The value guard tests this surface's flags, not a leading dash (2026-12-06)
+
+- **Decision** — `session_cli::KNOWN_FLAGS` lists every argument the surface accepts, and a value
+  is refused only when it IS one of them.
+- **Evidence** — the guard existed because `--rename --json` once stored the literal name
+  `"--json"`, and it tested `v.starts_with("--")`. But `--message`, `--rename` and `--answer`
+  carry human prose delegated from the dashboard: typing `--force a rebuild` into the composer on
+  a remote row answered `usage_error` with `--message needs the message text`, while the identical
+  text on a LOCAL row was delivered. Reproduced against a scratch registry before and after.
+- **Rejected** — a `--` terminator: it needs parse support on both sides and a human would still
+  have to know about it. The flag list is the thing the guard was actually about.
+- **Consequence** — a new argument must be added to `KNOWN_FLAGS` in the commit that parses it, or
+  the guard stops protecting it. A test asserts every listed flag is still refused as a value.
+
+### A send is routed by its target's host, never by its id (2026-12-05)
+
+- **Decision** — `send::SendTarget` carries `host: Option<String>`, resolved once when the field
+  opens, and `plan_send`/`deliver_remote` read it. `App::remote_host_of` is gone. The stop check
+  in `plan_send` and the answer overlay in `prompts.rs` key on `(host, id)` from ONE view.
+- **Evidence** — an id is not unique across a fleet: the same project checked out on two machines
+  gives two rows the same id, which `tests/remote_gates.rs` already knew for the SELECTION ("two
+  machines can hold the same session id"). `remote_host_of(&t.id)` matched on id alone, and
+  `plan_send` returned `SendPlan::Send` the moment it answered `Some` — so pressing `s` on the
+  LOCAL row skipped `send_decision`, the pane probe, the attached-human gate, the unsent-draft
+  gate and the chat lock, and the delivery then picked whichever row the list held first. Found by
+  an independent reviewer agent reading this diff; the local gates are exactly what AGENTS.md's
+  "Pane input" section exists to protect.
+- **Rejected** — keying the lookup on `(host, id)` but leaving it a lookup: the target already
+  resolves everything else ONCE at open precisely so a selection change cannot re-target the send,
+  and a lookup at delivery reintroduces that. Also rejected: treating a host-bearing target with
+  no matching row as local — the far host is the authority on whether that session exists, and
+  falling back to a local pane of the same name is the defect.
+- **Consequence** — a target naming a host is delegated even when no row matches its id; the far
+  host answers "no such session". Any new field on `SendTarget` must be decided at open, not
+  derived at delivery.
+
+### Every ssh form shares one connection (2026-12-05)
+
+- **Decision** — `host::multiplex` adds `ControlMaster=auto`, `ControlPath=<dir>/%C` and
+  `ControlPersist=300` to every ssh invocation, including the attach. `RemoteFleet` creates the
+  directory. `POLL_INTERVAL` 5s → 2s and `PREVIEW_TTL` 4s → 700ms followed.
+- **Evidence** — measured against a real dev desktop: `ssh … true` took **1.86s** cold and
+  **0.10s** over a held-open master, three runs each. Every poll, every preview fetch and every
+  delegated keypress paid the cold number, which is what a human reported as lag — and it also
+  forced the TTLs up, so a remote transcript was 4s stale where a local one is 400ms.
+- **Rejected** — forwarding the far tmux socket with `ssh -L` and running a local `tmux -S`
+  client: tmux's protocol passes FILE DESCRIPTORS over that socket (`SCM_RIGHTS`, the client hands
+  the server its tty), and ssh forwards a byte stream and drops ancillary data, so the client
+  cannot hand over a terminal. It would also couple the two tmux versions. Also rejected FOR NOW:
+  one long-lived `pmtui` on the far side over a single ssh pipe — the right end state, and it
+  could push instead of being polled, but it is a wire protocol with versioning, lifecycle and
+  reconnection to own, and multiplexing already buys 18x.
+- **Consequence** — the first call per host still pays a handshake. `%C` is ssh's own hash, so one
+  socket per (user, host, port) and no socket named after text a human typed. A UNIX socket
+  address is ~104 bytes, and ssh FAILS the connection on a longer path, so `control_path` refuses
+  over 90 and `multiplex` then returns nothing at all: slower beats broken.
+
+### A pane this dashboard cannot resize is wrapped (2026-12-05)
+
+- **Decision** — `reflow_line_cols` wraps a remote pane's rows to `preview_text_cols` instead of
+  truncating them, chosen by `v.host.is_some()`. Wrapping happens inside `pane_window`, BEFORE the
+  tail/scroll window.
+- **Evidence** — the far session's window was **184 columns** (that dashboard fits it to its own
+  preview) against a 95-column preview here, so `clamp_line_cols` cut every row and took Claude's
+  box-drawing with it — reported as "weird character". A local pane does not have this problem
+  because `fit_agent_pane` resizes it to the budget first.
+- **Rejected** — resizing the far window: it belongs to that machine's dashboard, which re-fits it
+  on every frame its own preview draws that row, so the two would flap. Also rejected: truncating
+  on grapheme boundaries only — it stops the halved characters but still loses the right-hand side
+  of every row, which is most of a 184-column transcript.
+- **Consequence** — a remote transcript costs more vertical room (a 184-column rule becomes two
+  rows). `want` counts SCREEN rows, so wrapping must precede the window or the tail overflows its
+  region.
+
+### A frame after a foreground child repaints twice (2026-12-05)
+
+- **Decision** — `restore_tui` writes `RESET_INHERITED_MODES` (both character sets back to ASCII,
+  the scroll region back to full, the cursor shown) before its clear, and
+  `with_terminal_handoff` arms `session::took_the_terminal`, which the run loop consumes to clear
+  once more before the NEXT draw.
+- **Evidence** — reproduced after Ctrl+Q from a remote attach: the dashboard came back dropping
+  characters at intervals ("test" read as " est") and showing a row as `paused [S]` while the host
+  reported `enabled=true, autopilot, needs you` — so stale cells, not state. `restore_tui`'s own
+  clear is not enough because a child's last bytes can still be in the tty's queue and land on the
+  fresh frame, and ratatui then writes only the cells it believes CHANGED.
+- **Rejected** — clearing on every frame (a full repaint per frame, for one frame's problem), and
+  a flag on `App` (a dozen sites hand the terminal over and any one could forget it; the terminal
+  is process-global as the flag now is).
+- **Consequence** — one extra full repaint per handoff. `RESET_INHERITED_MODES` is for modes pmtui
+  never SETS, so its own `Enable*`/`Disable*` pairs cannot undo them; add to it rather than to
+  `suspend_tui`'s symmetry.
+
 ### A listing carries each decision, not just that one exists (2026-12-05)
 
 - **Decision** — `SessionSummary` carries `stops`, so `message --list --json` reports each open
@@ -978,3 +1088,255 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   could not be reached at all (no `ManagedEnv`), a session child can, and the reason to keep
   results flowing through the hub is that nobody watches two children talking. When a rule's
   wording changes, the test that pins it changes in the same commit.
+
+### A delegated write means two writer PROCESSES, and only the answers inbox gets a lease
+
+- **Decision** — `answers.json` is written under `lease::write_lock_path` across its whole
+  read-modify-write (`state::try_append_answer`), and a contended inbox is the RETRYABLE family.
+  `config.json` and `control.json` are deliberately LEFT unleased. `lease::registry_write_lock_path`
+  is renamed `write_lock_path`: the lock was always keyed by the protected file's path alone, and
+  the registry is no longer the only file that needs one.
+- **Evidence** — "one pmtui owns a registry" is about DASHBOARDS, not processes. A dashboard
+  delegating a verb runs a second pmtui process on the owning host (`pmtui session --answer`), so
+  that host now has two writers of the same file. `append_answer`'s own doc comment asserted the
+  opposite — "pmtui is the sole writer of `answers.json` ... so rewriting the pruned set here is
+  race-free" — which stopped being true the moment `--answer` shipped. The loser of the race drops
+  a human's typed prose with nothing on screen to say so, and the pruning rewrite means the whole
+  file, not one entry, is at stake.
+- **Rejected** — leasing `config.json` too. Three of its five read-modify-writes span a human
+  prompt (`m` into Autopilot asks for the goal and writes on submit, `src/bin/pmtui/app/
+  autopilot.rs`), so the lease would be held across a keystroke-paced wait — a lease that can be
+  held for a minute is worse than the update it protects. `control.json`'s two writes are tight,
+  but both losses are VISIBLE and recoverable: a dropped `human_cadence_s` leaves the old cadence
+  drawn on the row, and a dropped `wake_generation` bump means the session waits for its normal
+  cadence, so the human presses the key again. A lost answer is neither.
+- **Consequence** — a new writer of `answers.json` goes through `append_answer`/`try_append_answer`,
+  never through `read_json_or` + `write_json_atomic`. Any future delegated verb that writes
+  `config.json` or `control.json` re-opens the rejection above, and the measurement it needs is
+  whether that write can be made prompt-free.
+
+### The post-handoff repaint is what fixes the Ctrl+Q screen, measured by removing it
+
+- **Decision** — the repaint in `session::restore_tui` plus the run loop's
+  `session::took_the_terminal()` clear is the mechanism behind "after Ctrl+Q the dashboard came
+  back wrong". The competing explanation — an ssh `ControlPersist` master left in pmtui's process
+  group, holding its terminal — is REFUTED, so multiplexing gets no credit for that fix.
+- **Evidence** — both halves measured on 2026-12-06, because the two changes shipped in one commit
+  and neither could be credited by reasoning. (a) A master established exactly as `remote::host`
+  establishes one, by an `ssh -t` client running on a real tty (`/dev/ttys003`, pgid 2306), persists
+  as `pid 2481, ppid 1, pgid 2481, tty ??`: its own session, reparented to init, controlling
+  terminal RELEASED. It can neither write pmtui's terminal nor receive its terminal signals.
+  (b) `tests/integration/terminal_handoff.rs` drives a real pmtui in a real pane, hands the
+  terminal to an `$EDITOR` that clears the screen, prints a marker and leaves `ESC ) 0`,
+  `ESC [ 2;10 r` and `ESC [ ? 25 l` set. It passes as shipped; with the reset and both clears
+  removed it fails on the dashboard's OWN chrome being absent from the frame — the screen stays as
+  the child left it, which is the "cannot interact further" report exactly.
+- **Rejected** — leaving the attribution open. The honest cost of not knowing is that a later
+  change can "simplify away" whichever half was load-bearing; one of the two had to be named by
+  experiment, and removing a candidate is cheaper than reproducing a remote attach.
+- **Consequence** — the ssh master needs no `setsid` wrapper, no process-group handling and no
+  cleanup on exit; `host.rs` stays a command builder. Before touching `restore_tui` or the run
+  loop's clear, run that acceptance test — it fails on exactly that regression, and it needs no
+  remote host.
+
+### A remote pane's liveness comes from the capture's exit code, never from the listing's `live`
+
+- **Decision** — what an empty remote preview says is chosen by `RemoteFleet::pane_gone`, which
+  reads the exit code of the `capture-pane` the preview already runs: `0` is text, `255` or a
+  signal is an unreachable host, and any other code is the far tmux answering "no such session".
+  The listing's `SessionSummary::live` is NOT read for this. An enabled row whose pane is gone is
+  told its host has not started it; only a PAUSED one is told to press Enter.
+- **Evidence** — `message_cli::run_list` takes its driver from `$TMUX`, so `live` is computed only
+  when the lister has a pane of its own. `RemoteHost::list_argv` runs through `batch()`: a
+  non-interactive `ssh host -- pmtui message --list --json`, which has no `$TMUX`. Measured
+  against the real dev desktop: ten rows, every one `live: false`, including `prototypes` whose
+  pane was visibly rendering its transcript in the dashboard at that moment. The first version of
+  this fix read `live` and so told every running remote session it was not running; its two tests
+  passed only because the fixture hand-wrote `"live":true`, a value real ssh output cannot emit.
+  An independent review caught it, and the measurement above is what settled it.
+  The Enter advice was wrong for the same arm: `app::enter` delegates `--resume` only when
+  `!v.enabled`, so an enabled row's Enter attaches — to a session that is not there.
+- **Rejected** — passing `--socket` to the far `message --list` so it could answer truthfully: a
+  host running an older pmtui would reject the unknown flag, and the whole listing — every row from
+  that host — would vanish rather than one field being wrong. Also rejected: one
+  `has_session_argv` probe per row per poll, which is N ssh round trips every two seconds for a
+  fact the capture already carries.
+- **Consequence** — `live` stays in the published summary (it is truthful for a reader inside
+  tmux) with that limit in its doc comment. Nothing else in the remote path may read it. A future
+  "is it live" need over ssh must come from a command whose exit code answers, not from a field.
+
+### The answers lock sits in agent-writable space, and that is not a new exposure
+
+- **Decision** — `answers.json.write.lock` stays beside the file it protects, inside
+  `.project-state/sessions/<seg>/`, which is writable by that session's own agent
+  (`purge.rs` states this). It is not moved outside, and the lease is not weakened.
+- **Evidence** — an agent holding that `flock` would make every human answer to it spend the 2s
+  budget and refuse. But `state::read_json_or` propagates a parse error, so the same agent can
+  already deny its own answer channel by writing one invalid byte into `answers.json`: the append
+  fails before any lock exists. The lock adds a second way to do what was already possible, not a
+  new class of exposure. Raised by an independent review, which was right about the mechanism.
+- **Rejected** — keying the lock off the registry path to get it out of that directory:
+  `append_answer` is given a `ProjectPaths` and nothing else, and threading the registry through
+  the state layer to defend against a threat that already has a cheaper route is cost without a
+  gain. Also rejected: proceeding unlocked after the budget, which restores the lost update in
+  exactly the case the lock exists for.
+- **Consequence** — if a session's own agent ever becomes a trust boundary worth defending here,
+  the fix is the whole directory, not this one file. `lease::try_acquire` opens with
+  `create(true).write(true)` and follows symlinks; nothing is ever written through that handle.
+
+### `r` is delegated, and the launch it needs became a free function
+
+- **Decision** — `pmtui session --restart` exists, and the dashboard's `r` on a remote row is
+  delegated to it. `session_ops::restart` is the ONE implementation: it refuses an unstartable row,
+  proves a live codex conversation, ends the pane, clears the chat lock, and then either wakes pmd
+  (for a row pmd drives, because that launch is pmd's) or launches the agent itself. The launch
+  moved out of `App` into `src/bin/pmtui/launch.rs` (`start_undriven`, `seed_conversation_id`,
+  `effective_conversation_id`) so a CLI with no dashboard runs exactly what `n`, `Enter` and `r`
+  run.
+- **Evidence** — the human asked for `r` and `f` on a remote row rather than the refusals. The
+  obstacle `AGENTS.md` recorded ("restart and fork need a `Pmd` or the spawn broker, and a core
+  taking six injected dependencies is the App method with extra steps") turned out to be four
+  values, not six: a driver, a `ManagedEnv`, `claude_home` and a registry path — all of which a
+  CLI builds from `--registry` and `--socket`. Two of the three paths need no pmd at all: a driven
+  row's relaunch is a `control.json` wake, and an undriven row's is the shared launch.
+  `tests/integration/session_restart.rs` proves it against real tmux — two restarts, the pane's pid
+  changes, and both launches carry the SAME conversation id — and fails when the launch is skipped.
+- **Rejected** — cycling pmd from the CLI the way the dashboard's `r` does. The dashboard stops pmd
+  so it cannot nudge a dying pane; a CLI stopping another machine's daemon to restart one row is a
+  far bigger act than the verb promises, and pmd's own next sweep is what relaunches a driven row
+  anyway. Also rejected: a `wait_pane_gone` guard after `terminate`. I added one on the theory that
+  `kill-session` returns before the session is destroyed and the relaunch would read `AlreadyAlive`
+  — then traced it and found `terminate=Ok` with `is_alive=false` immediately. The failure was my
+  test restarting before the first engine had written its argv. A guard with no measurement behind
+  it is exactly what this file exists to prevent, so it went.
+- **Consequence** — `launch.rs` is now the one place a session is started outside pmd. A second
+  copy of it would mean a remote restart that mints a conversation where the local one resumes.
+  `r` no longer appears in the refusal lists.
+
+### A confirmation is LOCAL, so it may not read the local registry either
+
+- **Decision** — `ConfirmTarget` (`app/remote_ops.rs`) resolves the selected row for a confirmation
+  on either machine: from the registry for a local row, from the fleet's own listing for a remote
+  one. `begin_delete` and `begin_restart` both use it.
+- **Evidence** — written as a test first, and it failed: `d` on a remote row answered "alpha is
+  gone from the list" and never opened its confirmation, so a remote session could not be closed
+  from the dashboard at all — even though `remove_project` had delegated `--remove --yes` correctly
+  since v0.3.0. This is the FOURTH bug of the shape the remote invariants name: a prompt that is
+  built from state only this machine has. The far tmux name is computed from the listing's root
+  (`session_name` is pure) and is unused on the delegated path, so a host that has not answered yet
+  still confirms.
+- **Rejected** — giving the confirm state an `Option<host>` instead: the handler below it already
+  routes by `ProjectView::host`, and a second copy of "which machine" is how the two drift.
+- **Consequence** — any new confirmation goes through `confirm_target`. A remote-gates test exists
+  for both keys.
+
+### `f` is delegated too, and a fork is a SESSION verb rather than a spawn request
+
+- **Decision** — `pmtui session --fork` branches a session's conversation into a new Standard
+  session ON THAT HOST, and the dashboard's `f` on a remote row is delegated to it.
+  `src/bin/pmtui/fork_core.rs` is the one implementation, shared with the dashboard's own `f`. The
+  view-level refusal still runs LOCALLY first, for either machine. The outcome line names the
+  child, because the id is the point of the verb and the caller cannot see the row.
+- **Evidence** — the alternative was the spawn surface (`pmtui spawn`), which is where sessions are
+  normally created. It is the wrong one: a spawn request is claimed by the dashboard's spawn
+  BROKER, so a fork through it would need a dashboard running on the far host, while
+  `pmtui session --fork` does the work itself. A fork is also an action ON an existing session —
+  it reads that session's live pane under that session's input lock — which is exactly what the
+  session surface is for. The refusal `f` used to give ("needs the spawn broker there") named a
+  dependency the delegated form does not have.
+- **Rejected** — forking locally from a remote source's conversation id. A fork must read the
+  SOURCE'S LIVE PANE (a Standard codex session's only record of its rollout is its own process),
+  hold that session's `input.lock` for the whole wait, and launch the child beside it. None of
+  that is possible from another machine.
+- **Consequence** — `fork_core::fork` returns a typed `ForkRefusal` whose `retryable` flag is the
+  CLI's 3-vs-1 split: a contended input lock, an attached human and a source still mid-turn are
+  ask-again; a missing conversation, a ledger/registry disagreement and an unprovable child
+  identity are not. `tests/integration/session_fork.rs` holds the whole contract against real
+  tmux, and fails when the child's row is published with the source's conversation id instead of
+  its own. `f` leaves the refusal lists; only `v` remains.
+
+### The local `r` is still a second restart implementation, and that is recorded rather than implied
+
+- **Decision** — `session_ops::restart` is what `pmtui session --restart` runs, and therefore what
+  a REMOTE row's `r` runs. `App::restart_agent` keeps its own body for a LOCAL row. The doc
+  comments, `AGENTS.md` and the commit that claimed "one implementation behind both" were wrong,
+  and they now say what is true instead.
+- **Evidence** — an independent review grepped it: no `session_ops::restart` call exists in the
+  dashboard's local path, and the two had already drifted — the codex refusal reads
+  "…; agent left unchanged" locally and "… — not restarted, so the conversation is still in its
+  pane" remotely; the local path cycles pmd while the core wakes it; the local path passes
+  `claude_home` to the resume probe and the core passes `None`; `start_after_lifecycle_key` skips
+  the launch when the pane is already alive and the core launches unconditionally. That is the
+  exact failure mode the shared-core rule exists to prevent, caught one commit after it shipped.
+- **Rejected** — folding `restart_agent` onto the core in the same breath as the review fixes. It
+  is a 153-line method with its own tests pinning the pmd cycle and its status wording, and the
+  honest sequence is: stop claiming otherwise, fix the behaviour the review found wrong, then
+  unify under its own tests. Also rejected: deleting the claim without recording the drift, which
+  would leave the next reader to rediscover it.
+- **Consequence** — the next change here folds `restart_agent` onto `session_ops::restart`, with
+  the dashboard keeping only `ensure_daemon` for a driven row (which is also how it satisfies the
+  core's new "nothing would bring it back" refusal), the status line and the refresh. Until then,
+  a fix to one restart path must be applied to both.
+
+### A restart's exit family comes from the outcome, not from the call
+
+- **Decision** — `Restarted::outcome` maps a finished restart to the 0/3/1 families: a pane that
+  could not be ended, or a relaunch that failed, is NOT `done`. A contended per-session
+  `driver.lock` is the 3 family. `session_ops::restart` also refuses BEFORE touching the pane when
+  nothing would relaunch the row: a driven row that is paused (pmd reconciles enabled rows only),
+  or one whose host has no pmd holding `lease::daemon_lock_path`.
+- **Evidence** — the review found `--restart` answering exit 0 with `changed: true` while the pane
+  was dead and nothing was running: `Restarted.done` was hard-coded `Done::Changed`, so a
+  `NotStarted` launch, a failed `terminate` and a lost `driver.lock` race all reported success. And
+  the driven arm wrote a `wake_generation` bump without asking whether any pmd would read it — on a
+  host with no pmd (pmd is optional, and the remote listing works without one) `r` killed the agent
+  and said "pmd was woken to start it". The refusal this branch deleted ("`r` needs a `Pmd` there")
+  was right about that one case.
+- **Rejected** — starting a pmd from the CLI to make the driven arm work. Starting a daemon on
+  another machine is a bigger act than the verb promises; the dashboard does it locally through
+  `ensure_daemon` because a human pressed a key there. Also rejected: returning the failure as a
+  `Refusal` from `restart` itself — the pane is already gone by then, and the caller must still be
+  able to say so.
+- **Consequence** — a script may branch on `--restart`'s code again: 0 means an agent is running,
+  3 means ask again, 1 means it is not coming back by itself. A test holds every arm of
+  `outcome` and both pane-untouched refusals.
+
+### `restart_agent` is folded onto the core, and `pmd_ready` is the caller's answer
+
+- **Decision** — `App::restart_agent` now calls `session_ops::restart`, so the claim made two
+  entries above is true: ONE implementation behind the dashboard's `r` (local and remote) and
+  `pmtui session --restart`. The dashboard keeps only what a dashboard alone can do — stop pmd for
+  a driven row so it cannot nudge during teardown, start it again, and write the status line. The
+  "will anything relaunch this" question became a `pmd_ready` parameter rather than a probe inside
+  the core.
+- **Evidence** — the two surfaces genuinely differ in CAPABILITY, which is why the answer belongs
+  to the caller: the dashboard may start a pmd, because a human pressed a key on this machine, and
+  it does (`ensure_daemon`); the CLI may only probe the daemon lease, because starting a daemon on
+  somebody else's machine is a bigger act than `--restart` promises. A probe inside the core would
+  have forced the dashboard to satisfy it by starting pmd BEFORE the teardown it wanted pmd stopped
+  for. 153 lines of `restart_agent` became about 60, and the codex wording, the resume-vs-create
+  probe and the launch now have exactly one copy.
+- **Rejected** — passing a `&dyn Fn() -> bool` so the core could ask lazily: the answer is known
+  before the call at both sites, and an injected closure here buys nothing but a lifetime.
+- **Consequence** — four tests moved to the SHARED wording ("… — not restarted, so the
+  conversation is still in its pane" replaces "agent left unchanged", and a Standard restart's
+  status no longer says "pmd left running" but carries no pmd fragment at all, which is the same
+  fact stated positively). A fix to a restart now lands in one place.
+
+### The restart confirmation says what will happen to THIS row
+
+- **Decision** — the confirm overlay's restart line is chosen by whether pmd drives the selected
+  row: "Stops pmd, ends the agent + chat panes, restarts pmd." for a driven one, "Ends the agent +
+  chat panes and starts the agent again." for any other. `render_confirm` takes a `driven` flag,
+  read from the LISTING (`confirm_row_is_driven`), so a remote row answers for its own machine.
+- **Evidence** — found by pressing `r` on a Standard row in a real dashboard, which is the only
+  place that line is ever read: it promised a pmd cycle over an action that never touches pmd —
+  `pmd_drives_row` is false for a Standard row by design, and `restarting_a_standard_row_leaves_
+  the_shared_daemon_alone` exists to keep it that way. The existing overlay test asserted
+  "Stops pmd" against its own STANDARD fixture, so the lie was pinned by a passing test.
+- **Rejected** — dropping the pmd sentence entirely. It is the part a human most needs on an
+  Autopilot row: `r` there stops the daemon that drives every other Autopilot session, and the
+  dialog is where that is disclosed.
+- **Consequence** — a test holds both wordings against both tiers. The one-line rule for this
+  overlay stands: its prose is measured against the 60 columns the frame gives the body (58 and
+  55 here), because a wrap mid-phrase has shipped before.

@@ -20,6 +20,13 @@ pub(crate) struct SendReq {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SendTarget {
     pub(crate) id: String,
+    /// WHICH MACHINE this id belongs to: `None` for a row on this one. Carried on the TARGET
+    /// rather than looked up from the id at delivery, because an id is not unique across a fleet
+    /// — the same project checked out on two machines gives two rows the same id — and a lookup
+    /// by id alone then picked whichever the list happened to hold first. That skipped every
+    /// local pane gate for a LOCAL row, which is the one thing `send_decision` exists to do. One
+    /// resolution when the field opens, the same rule the rest of this struct follows.
+    pub(crate) host: Option<String>,
     /// The PROJECT ROOT (the path the human entered on create), from which the
     /// interlock rebuilds the per-session state dir and the `pmchat-…` name.
     pub(crate) root: PathBuf,

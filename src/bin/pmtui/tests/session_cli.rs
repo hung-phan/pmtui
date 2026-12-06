@@ -734,3 +734,324 @@ fn the_help_names_the_answer_verb() {
     assert!(help.contains("--answer"), "{help}");
     assert!(help.contains("--stop"), "{help}");
 }
+
+/// THE VALUE GUARD TESTS FOR THIS SURFACE'S FLAGS, not for a leading dash.
+///
+/// It exists because `--rename --json` once stored the literal name `"--json"`. But three of
+/// these arguments carry human prose delegated from the dashboard, and a dash test rejected
+/// anything a human began with one: typing `--force a rebuild` into the composer on a remote row
+/// answered `usage_error`, while the identical text on a local row was delivered.
+#[test]
+fn a_value_guard_catches_flags_and_lets_prose_through() {
+    // Every flag this surface knows is still refused as a value.
+    for flag in [
+        "--json",
+        "--id",
+        "--registry",
+        "--socket",
+        "--yes",
+        "--pause",
+        "--resume",
+        "--rename",
+        "--tier",
+        "--cadence",
+        "--message",
+        "--answer",
+        "--stop",
+        "--remove",
+        "--help",
+        "-h",
+    ] {
+        let doc = rejected(&["--id", "a", "--rename", flag]);
+        assert_eq!(exit_code(&doc), 2, "{flag} should not become a name");
+        assert!(doc.detail.contains("the flag"), "{flag}: {}", doc.detail);
+    }
+
+    // PROSE THAT STARTS WITH DASHES TRAVELS, for each of the three that carry it.
+    for words in [
+        vec!["--id", "a", "--message", "--force a rebuild"],
+        vec!["--id", "a", "--rename", "--wip"],
+        vec![
+            "--id",
+            "a",
+            "--answer",
+            "--no, use the other branch",
+            "--stop",
+            "s1",
+        ],
+    ] {
+        let args = parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>())
+            .unwrap_or_else(|doc| panic!("{words:?} refused: {}", doc.detail))
+            .expect("parsed");
+        let carried = match &args.verb {
+            Verb::Message(t) | Verb::Rename(t) => t.clone(),
+            Verb::Answer { text, .. } => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(carried.starts_with("--"), "{words:?} -> {carried:?}");
+    }
+}
+
+/// A DELEGATED PAUSE WRITES ALL THREE and says what it could not finish. Only the registry half
+/// is the outcome; a dial it could not turn off is appended, because the row is paused either way
+/// and that half is the one that comes back by itself on the next resume.
+#[test]
+fn a_delegated_pause_reports_a_dial_it_could_not_turn_off() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    std::fs::write(paths.config(), "{not json").unwrap();
+
+    let out = run_verb_on(
+        &reg,
+        &["--id", "alpha", "--pause"],
+        crate::tests::FakePane::default(),
+    );
+    assert_eq!(
+        (out.state, out.changed),
+        ("done", true),
+        "the row is paused"
+    );
+    assert!(
+        out.detail.contains("autopilot could not be turned off"),
+        "{}",
+        out.detail
+    );
+    assert!(!Registry::load(&reg).unwrap().projects[0].enabled);
+}
+
+/// A pause ENDS THE AGENT'S PANE too, through the injected driver.
+#[test]
+fn a_delegated_pause_ends_the_pane() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> working");
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--pause"], pane.clone());
+    assert_eq!(out.state, "done");
+    assert_eq!(pane.terminated(), vec![session], "the agent was stopped");
+}
+
+// ---- the two verbs that act on a terminal -------------------------------------------------
+// These were shipped with no unit test at all, which is how an exit-0-with-a-dead-pane and a
+// usage list that omitted them both got through. Every arm here is a line a caller branches on.
+
+/// BOTH NEW VERBS PARSE, and neither takes a value.
+#[test]
+fn restart_and_fork_parse_and_take_no_value() {
+    assert_eq!(parsed(&["--id", "a", "--restart"]).verb, Verb::Restart);
+    assert_eq!(parsed(&["--id", "a", "--fork"]).verb, Verb::Fork);
+    // Still one verb per invocation, and the list the refusal prints must NAME them — it listed
+    // seven verbs while rejecting an eighth, which reads as "--restart is not a verb".
+    let out = rejected(&["--id", "a", "--restart", "--fork"]);
+    assert_eq!(exit_code(&out), 2);
+    let said = render(&out, false);
+    for verb in ["--restart", "--fork", "--answer"] {
+        assert!(said.contains(verb), "{verb} is missing from {said}");
+    }
+}
+
+/// A RESTART THAT COULD NOT START THE AGENT IS NOT `done`. The pane is ended first, so this is the
+/// one verb whose failure arrives after the action is half taken — and reporting exit 0 told a
+/// caller an agent was running when the pane was dead.
+#[test]
+fn a_restart_whose_launch_failed_is_not_reported_as_done() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+    pane.arm_launch_error(
+        &session,
+        agent_manager::tmux::LaunchError::NotOnPath("claude".into()),
+    );
+    let out = run_verb_on(&reg, &["--id", "alpha", "--restart"], pane.clone());
+    assert_ne!(out.state, "done", "the agent is not running: {out:?}");
+    assert_eq!(
+        exit_code(&out),
+        1,
+        "an engine off PATH is not fixed by asking again"
+    );
+    assert!(out.detail.contains("could not start it"), "{}", out.detail);
+    assert_eq!(
+        out.command, "session",
+        "the skew discriminator survives a failure"
+    );
+    assert_eq!(
+        pane.terminated(),
+        vec![session],
+        "the pane really was ended"
+    );
+}
+
+/// AND A LOST `driver.lock` RACE IS ASK-AGAIN, not a failure: something else is starting this
+/// session right now, so the same call can simply be made again.
+#[test]
+fn a_restart_that_lost_the_start_race_is_retryable() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.daemon_dir()).unwrap();
+    let _held = agent_manager::lease::try_acquire(&paths.daemon_dir().join("driver.lock"))
+        .expect("lockable")
+        .expect("free");
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+    let out = run_verb_on(&reg, &["--id", "alpha", "--restart"], pane);
+    assert_eq!(exit_code(&out), 3, "{out:?}");
+    assert_eq!(out.state, "busy");
+}
+
+/// A DRIVEN ROW WITH NO PMD REFUSES, and the refusal names what is missing. Nothing would read the
+/// wake request, so killing the pane would leave the session dead.
+#[test]
+fn a_restart_of_an_autopilot_row_with_no_pmd_refuses_terminally() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    agent_manager::state::write_text_atomic(&paths.config(), "{\"autonomy\": \"autopilot\"}\n")
+        .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+    let out = run_verb_on(&reg, &["--id", "alpha", "--restart"], pane.clone());
+    assert_eq!(exit_code(&out), 1, "{out:?}");
+    assert!(out.detail.contains("no pmd is running"), "{}", out.detail);
+    assert!(pane.terminated().is_empty(), "the agent was left alone");
+}
+
+/// A FORK OF A SOURCE WITH NO CONVERSATION refuses terminally, and says what to do about it.
+#[test]
+fn a_fork_with_nothing_to_branch_is_terminal() {
+    let (_d, reg) = fixture();
+    let out = run_verb(&reg, &["--id", "alpha", "--fork"]);
+    assert_eq!(exit_code(&out), 1, "{out:?}");
+    assert!(
+        out.detail.contains("no conversation to fork"),
+        "{}",
+        out.detail
+    );
+    assert_eq!(out.verb, "fork");
+}
+
+/// NEITHER VERB WORKS ON A JOB ROW, and both say so terminally rather than acting.
+#[test]
+fn a_job_row_refuses_both_new_verbs() {
+    let (_d, reg) = fixture();
+    let mut registry = Registry::load(&reg).unwrap();
+    registry.projects[0].launch = Some(agent_manager::registry::LaunchRecord {
+        request_id: "r1".into(),
+        args_hash: "h".into(),
+        state: agent_manager::registry::LaunchState::Started,
+        outcome: None,
+        kind: agent_manager::registry::LaunchKind::Job,
+        branch: None,
+        base_commit: None,
+    });
+    registry.save(&reg).unwrap();
+    for verb in ["--restart", "--fork"] {
+        let out = run_verb(&reg, &["--id", "alpha", verb]);
+        assert_eq!(exit_code(&out), 1, "{verb}: {out:?}");
+        assert!(out.detail.contains("job"), "{verb}: {}", out.detail);
+    }
+}
+
+/// AN UNKNOWN ID IS TERMINAL for both, and the document still carries the skew discriminator.
+#[test]
+fn an_unknown_id_refuses_both_new_verbs_with_the_command_field() {
+    let (_d, reg) = fixture();
+    for verb in ["--restart", "--fork"] {
+        let out = run_verb(&reg, &["--id", "ghost", verb]);
+        assert_eq!(exit_code(&out), 1, "{verb}");
+        assert_eq!(out.command, "session");
+    }
+}
+
+/// THE SUCCESS PATH of `--restart`, which only the acceptance test covered: the pane ends, the
+/// agent is launched again, and the outcome says both in the shared vocabulary.
+#[test]
+fn a_restart_that_worked_says_what_it_did() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+    let out = run_verb_on(&reg, &["--id", "alpha", "--restart"], pane.clone());
+    assert_eq!((out.state, out.changed), ("done", true), "{out:?}");
+    assert_eq!(exit_code(&out), 0);
+    assert_eq!(out.verb, "restart");
+    assert!(
+        out.detail.contains("restarted") && out.detail.contains("started again"),
+        "{}",
+        out.detail
+    );
+    assert_eq!(pane.terminated(), vec![session], "the pane really ended");
+    assert_eq!(pane.launches().len(), 1, "and the agent came back");
+}
+
+/// THE SUCCESS PATH of `--fork`, including the one thing this verb exists to report: the id of the
+/// session it created.
+///
+/// On CODEX, deliberately: a claude source's "has this conversation ever run" probe reads
+/// `$CLAUDE_CONFIG_DIR`/`$HOME`, which is the developer's own store and would make this test pass
+/// or fail per machine. Codex has no such probe, and its identity comes from the pane — which is
+/// what the fake answers here, with a DIFFERENT id for the child than for the source.
+#[test]
+fn a_fork_that_worked_names_the_child_it_created() {
+    const SOURCE: &str = "11111111-2222-4333-8444-555555555555";
+    const CHILD: &str = "99999999-8888-4777-8666-555555555555";
+
+    let (_d, reg) = fixture();
+    let mut registry = Registry::load(&reg).unwrap();
+    registry.projects[0].engine = Some(agent_manager::registry::Engine::Codex);
+    registry.projects[0].conversation_id = Some(SOURCE.into());
+    registry.save(&reg).unwrap();
+    let root = registry.projects[0].root.clone();
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    agent_manager::state::write_text_atomic(&paths.config(), "{\"autonomy\": \"standard\"}\n")
+        .unwrap();
+
+    let source_session = agent_manager::tmux::session_name("alpha", &root);
+    let child_session = agent_manager::tmux::session_name("alpha-fork", &root);
+    // A REAL IDLE CODEX FRAME, the same one the fork tests use: the idle gate reads the pane's
+    // shape, and "> idle" is not one.
+    const IDLE_CODEX_PANE: &str = "\u{2022} Earlier answer\n\n\u{203a} Ask Codex to do anything\n\n  gpt-5 \u{b7} 100% context left\n";
+    let pane = crate::tests::FakePane::live(&source_session, IDLE_CODEX_PANE).with(|inner| {
+        inner
+            .codex_session_ids
+            .insert(source_session.clone(), SOURCE.into());
+        inner
+            .codex_session_ids
+            .insert(child_session.clone(), CHILD.into());
+    });
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--fork"], pane.clone());
+    assert_eq!(exit_code(&out), 0, "{out:?}");
+    assert_eq!(out.verb, "fork");
+    assert!(
+        out.detail.contains("forked") && out.detail.contains("into alpha-fork"),
+        "the child's id is the point of this verb: {}",
+        out.detail
+    );
+    // The child's row carries ITS OWN conversation, not the source's.
+    let after = Registry::load(&reg).unwrap();
+    let child = after
+        .projects
+        .iter()
+        .find(|p| p.id != "alpha")
+        .expect("the child row");
+    assert_eq!(child.conversation_id.as_deref(), Some(CHILD));
+    assert_eq!(child.forked_from.as_deref(), Some("alpha"));
+    assert!(child.enabled);
+    assert!(
+        pane.launches().iter().any(|(s, ..)| s == &child_session),
+        "the child was launched: {:?}",
+        pane.launches()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "the source was left running: {:?}",
+        pane.terminated()
+    );
+}

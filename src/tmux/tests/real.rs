@@ -1562,3 +1562,25 @@ fn codex_proc_probe_refuses_two_distinct_user_rollouts() {
         "{err:#}"
     );
 }
+
+/// `terminate` IS IDEMPOTENT BY CONTRACT, so every "there is nothing there" wording tmux has must
+/// read as success. The socket case is the one that bit: on a server that was never started tmux
+/// answers `error connecting to <path> (No such file or directory)`, and a restart on a host whose
+/// tmux is not up reported "could not stop the agent" — which, once the exit family became honest,
+/// failed the whole verb for a session that simply was not running.
+#[test]
+fn a_kill_session_on_a_server_that_is_not_there_is_not_a_failure() {
+    use crate::tmux::real::session_already_gone;
+
+    for gone in [
+        "no server running on /tmp/tmux-504/pmd",
+        "can't find session: pm-alpha-1234",
+        "no sessions",
+        "error connecting to /private/tmp/tmux-504/am-restart-1 (No such file or directory)",
+    ] {
+        assert!(session_already_gone(gone), "{gone}");
+    }
+    for real_failure in ["permission denied", "lost server", ""] {
+        assert!(!session_already_gone(real_failure), "{real_failure:?}");
+    }
+}

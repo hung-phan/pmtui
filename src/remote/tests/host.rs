@@ -1,6 +1,31 @@
 //! The remote command lines, and the quoting that is this module's reason to exist.
 
+use std::path::Path;
+
 use crate::remote::host::{RemoteHost, remote_command};
+
+/// The argv with the shared-connection options dropped, so a test asserts on the part this
+/// module decides rather than on the machine's `$HOME`. Their own test is below.
+fn without_multiplexing(argv: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut skip_next = false;
+    for word in argv {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if word.starts_with("ControlMaster=")
+            || word.starts_with("ControlPath=")
+            || word.starts_with("ControlPersist=")
+        {
+            out.pop();
+            continue;
+        }
+        let _ = &mut skip_next;
+        out.push(word);
+    }
+    out
+}
 
 fn host() -> RemoteHost {
     RemoteHost::new("devbox")
@@ -10,7 +35,7 @@ fn host() -> RemoteHost {
 #[test]
 fn a_listing_is_batch_mode_and_time_limited() {
     assert_eq!(
-        host().list_argv(),
+        without_multiplexing(host().list_argv()),
         [
             "ssh",
             "-o",
@@ -51,7 +76,7 @@ fn a_single_quote_is_closed_escaped_and_reopened() {
 /// prefix-match a different session.
 #[test]
 fn a_capture_targets_the_exact_pane() {
-    let argv = host().capture_argv("pm-alpha-1234abcd", 40);
+    let argv = without_multiplexing(host().capture_argv("pm-alpha-1234abcd", 40));
     assert_eq!(
         argv.last().unwrap(),
         "'tmux' '-L' 'pmd' 'capture-pane' '-p' '-e' '-t' '=pm-alpha-1234abcd:' '-S' '-40'",
@@ -66,7 +91,7 @@ fn a_capture_targets_the_exact_pane() {
 /// a 100x150 window on a 160x45 terminal, with the composer about a hundred rows off screen.
 #[test]
 fn an_attach_carries_a_tty_and_may_prompt() {
-    let argv = host().attach_argv("pm-alpha-1234abcd");
+    let argv = without_multiplexing(host().attach_argv("pm-alpha-1234abcd"));
     assert_eq!(
         argv,
         [
@@ -137,7 +162,10 @@ fn a_liveness_probe_anchors_exactly() {
 fn an_update_runs_the_published_installer_on_the_host() {
     let argv = host().update_argv("https://example.invalid/install.sh");
     assert_eq!(argv[0], "ssh");
-    assert_eq!(argv[1], "-t", "a human watches this one");
+    assert!(
+        argv.contains(&"-t".to_string()),
+        "a human watches this one: {argv:?}"
+    );
     assert_eq!(
         argv.last().unwrap(),
         "curl -fsSL 'https://example.invalid/install.sh' | bash -s -- --update --if-newer -y"
@@ -157,16 +185,31 @@ fn an_installer_url_cannot_inject_remote_shell() {
 }
 
 /// A lifecycle verb is DELEGATED to the owning host's own pmtui, which writes under its own
-/// registry lease. The registry path travels explicitly: the far host may not use the default.
+/// registry lease. The registry path AND THE SOCKET travel explicitly: the far host may use
+/// neither default, and a verb that touches a pane on the wrong tmux server either refuses
+/// forever or acts on a same-named session that is not the one asked about.
 #[test]
-fn a_lifecycle_verb_is_delegated_with_its_registry() {
+fn a_lifecycle_verb_is_delegated_with_its_registry_and_socket() {
     let argv = host().session_argv("alpha", "/home/me/.config/pmd/registry.json", &["--pause"]);
     assert_eq!(
         argv.last().unwrap(),
         "'pmtui' 'session' '--id' 'alpha' '--registry' '/home/me/.config/pmd/registry.json' \
-         '--pause' '--json'"
+         '--socket' 'pmd' '--pause' '--json'"
     );
     assert!(argv.contains(&"BatchMode=yes".to_string()), "unattended");
+
+    // A HOST ON ITS OWN SOCKET carries that one, the way `capture_argv` and `attach_argv` do.
+    let mut h = host();
+    h.socket = "otherpmd".into();
+    let verb = h.session_argv("alpha", "/r", &["--remove", "--yes"]);
+    assert!(
+        verb.last().unwrap().contains("'--socket' 'otherpmd'"),
+        "{:?}",
+        verb.last()
+    );
+    for other in [h.capture_argv("pm-a-1", 10), h.attach_argv("pm-a-1")] {
+        assert!(other.join(" ").contains("otherpmd"), "{other:?}");
+    }
 }
 
 /// A verb carrying free text (a name) stays one remote word.
@@ -220,4 +263,81 @@ fn a_target_reaches_ssh_verbatim() {
         let at = argv.iter().position(|w| w == target).unwrap();
         assert_eq!(argv[at + 1], "--", "{argv:?}");
     }
+}
+
+/// EVERY FORM SHARES ONE CONNECTION. Measured against a real dev desktop: a cold `ssh … true`
+/// took 1.86s and the same call over a held-open master took 0.10s — and every poll, every
+/// preview fetch and every delegated keypress pays that, which is the lag a human reported.
+#[test]
+fn every_ssh_form_shares_one_connection() {
+    let h = host();
+    for argv in [
+        h.list_argv(),
+        h.capture_argv("pm-a-1", 40),
+        h.attach_argv("pm-a-1"),
+        h.session_argv("a", "/r", &["--pause"]),
+        h.send_argv("a", "hi"),
+        // `update_argv` BELONGS IN THIS LOOP. It was the one form with no multiplexing, and
+        // leaving it out let the claim "every ssh form shares one connection" pass its own test
+        // while being untrue.
+        h.update_argv("https://example.invalid/install.sh"),
+    ] {
+        let joined = argv.join(" ");
+        assert!(joined.contains("ControlMaster=auto"), "{joined}");
+        assert!(joined.contains("ControlPersist="), "{joined}");
+        assert!(joined.contains("ControlPath="), "{joined}");
+    }
+}
+
+/// THE SOCKET PATH IS ssh's OWN HASH of the destination (`%C`), so one connection per
+/// (user, host, port) and no socket named after a target a human typed.
+#[test]
+fn the_control_path_is_hashed_and_length_checked() {
+    use crate::remote::host::{control_dir_from, control_path, multiplex};
+
+    let dir = control_dir_from(
+        None,
+        Some(std::ffi::OsStr::new("/home/me")),
+        Path::new("/tmp"),
+    );
+    assert_eq!(dir, Path::new("/home/me/.cache/agent-manager/ssh"));
+    assert_eq!(
+        control_path(&dir).as_deref(),
+        Some("/home/me/.cache/agent-manager/ssh/%C")
+    );
+
+    // `$XDG_RUNTIME_DIR` wins: tmpfs, per-user, cleared on logout.
+    assert_eq!(
+        control_dir_from(
+            Some(std::ffi::OsStr::new("/run/user/1000")),
+            Some(std::ffi::OsStr::new("/home/me")),
+            Path::new("/tmp")
+        ),
+        Path::new("/run/user/1000/agent-manager/ssh")
+    );
+    // With neither, the temp dir — never the current directory.
+    assert_eq!(
+        control_dir_from(None, None, Path::new("/tmp")),
+        Path::new("/tmp/agent-manager-ssh")
+    );
+
+    // MEASURED AGAINST THE EXPANSION, not the template. `%C` is two characters and becomes a
+    // 40-character digest, so checking the template admitted paths about 37 bytes too long for a
+    // UNIX socket address (~104 on macOS, ~108 on Linux). A directory of 60 bytes is fine; one of
+    // 70 is not, and both are far shorter than the template check would have rejected.
+    let ok = std::path::PathBuf::from(format!("/{}", "d".repeat(55)));
+    assert_eq!(ok.as_os_str().len(), 56);
+    assert!(control_path(&ok).is_some(), "56 + 1 + 40 = 97 fits");
+
+    let too_deep = std::path::PathBuf::from(format!("/{}", "d".repeat(70)));
+    assert_eq!(
+        control_path(&too_deep),
+        None,
+        "71 + 1 + 40 = 112 is past a sun_path, even though the TEMPLATE is only 74 characters"
+    );
+    assert!(
+        multiplex(&too_deep).is_empty(),
+        "no options at all: without a usable socket there is nothing to share"
+    );
+    assert!(!multiplex(&dir).is_empty());
 }

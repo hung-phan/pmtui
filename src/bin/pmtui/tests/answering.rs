@@ -433,3 +433,62 @@ fn answer_overlay_never_retargets_input_to_a_replacement_stop() {
     );
     assert!(!paths.answers().exists());
 }
+
+/// A CONTENDED INBOX MUST NOT EAT THE HUMAN'S PROSE. The inbox has a second writer now — a far
+/// dashboard's delegated `--answer` runs its own pmtui on this host — and the submit path had
+/// already left `UiMode::Answering` by the time the write was attempted, so a lost race put the
+/// typed sentence in a status line and nowhere else. Asserted against a really-held lock.
+#[test]
+fn a_contended_answers_inbox_reopens_the_overlay_with_the_text_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
+    let session_paths = ProjectPaths::for_session(&root, "bot");
+    set_tier(&session_paths, Tier::Autopilot);
+    let mut l = AgentLoopState::fresh(Engine::Claude, Some(300), 1000);
+    l.run = job::JobRun::Blocked {
+        stop_ids: vec!["stop-1".into()],
+        since: 1000,
+    };
+    l.open_stops = vec![open_stop("stop-1", pmstate::StopKind::Ambiguity)];
+    job::save(&session_paths, &l).unwrap();
+
+    let lock = agent_manager::lease::write_lock_path(&session_paths.answers());
+    let held =
+        agent_manager::lease::acquire_with_retry(&lock, 5, std::time::Duration::from_millis(5))
+            .expect("lockable")
+            .expect("free");
+
+    let mut app = loop_app(&reg_path);
+    app.mode = UiMode::Answering {
+        input: "use channel b".into(),
+        choice: 0,
+        scroll: 0,
+    };
+    app.submit_answer();
+
+    assert!(
+        !session_paths.answers().exists(),
+        "nothing was written while the lease was held"
+    );
+    match &app.mode {
+        UiMode::Answering { input, .. } => assert_eq!(
+            input.as_str(),
+            "use channel b",
+            "the human's own words are still in the field"
+        ),
+        other => panic!("the overlay closed and took the prose with it: {other:?}"),
+    }
+    assert_eq!(app.answering_stop_id.as_deref(), Some("stop-1"));
+    assert!(
+        app.status.contains("try again"),
+        "the status must say a retry is the fix: {}",
+        app.status
+    );
+
+    // AND ENTER RETRIES IT once the lease frees — the same submit, the same text.
+    drop(held);
+    app.submit_answer();
+    let answers: Vec<Answer> = state::read_json(&session_paths.answers()).unwrap();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].answer, "use channel b");
+}

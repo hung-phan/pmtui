@@ -51,6 +51,83 @@ fn default_ssh() -> String {
     "ssh".to_string()
 }
 
+/// How long a shared ssh connection outlives the command that opened it, in seconds. Longer than
+/// the poll interval by a wide margin, so a steady fleet pays ONE handshake per host per session.
+const CONTROL_PERSIST_S: u32 = 300;
+
+/// The longest EXPANDED `ControlPath` worth writing. A UNIX socket address holds about 104 bytes
+/// on macOS and 108 on Linux; over that, ssh logs an error and continues on a direct connection,
+/// so the cost is the multiplexing rather than the command. Measured against the expansion and
+/// not the template: `%C` becomes a 40-character digest, so checking `dir/%C` admitted paths
+/// about 37 bytes too long.
+///
+/// 100 leaves margin under the tighter of the two platforms: macOS's `sun_path` is 104 bytes
+/// INCLUDING the terminator, so 103 characters is the hard ceiling there.
+const CONTROL_PATH_MAX: usize = 100;
+
+/// Characters ssh expands `%C` into — a hex digest. Counted instead of the token, because the
+/// token is 2 characters and the socket it opens is 40.
+const CONTROL_HASH_LEN: usize = 40;
+
+/// The directory ssh keeps its control sockets in. ssh does not create it, so `RemoteFleet` does.
+///
+/// `$XDG_RUNTIME_DIR` first (tmpfs, per-user, cleared on logout — what it is for), then
+/// `~/.cache`, then the temp dir. Mirrors `lease`'s own root choice.
+pub fn control_dir() -> std::path::PathBuf {
+    control_dir_from(
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+        &std::env::temp_dir(),
+    )
+}
+
+pub(crate) fn control_dir_from(
+    runtime: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+    temp: &std::path::Path,
+) -> std::path::PathBuf {
+    if let Some(dir) = runtime.filter(|s| !s.is_empty()) {
+        return std::path::PathBuf::from(dir).join("agent-manager/ssh");
+    }
+    if let Some(home) = home.filter(|s| !s.is_empty()) {
+        return std::path::PathBuf::from(home).join(".cache/agent-manager/ssh");
+    }
+    temp.join("agent-manager-ssh")
+}
+
+/// The `-o ControlPath=…` template, or `None` when the path would be too long for a UNIX socket.
+///
+/// `%C` is ssh's own hash of the destination, so one socket per (user, host, port) and no name
+/// built from a target a human typed.
+pub(crate) fn control_path(dir: &std::path::Path) -> Option<String> {
+    let path = dir.join("%C");
+    let path = path.to_str()?;
+    // What ssh will actually bind: the template with `%C` (2 chars) replaced by its digest.
+    let expanded = path.len() - "%C".len() + CONTROL_HASH_LEN;
+    (expanded <= CONTROL_PATH_MAX).then(|| path.to_string())
+}
+
+/// SHARE ONE CONNECTION PER HOST. Measured against a real dev desktop: a cold `ssh … true` took
+/// 1.86s and the same call over a held-open master took 0.10s — and every poll, every preview
+/// fetch and every delegated keypress pays that. `auto` means "use the master if there is one,
+/// become it otherwise", so no separate master process has to be managed.
+///
+/// Omitted entirely when [`control_path`] refuses: without a usable socket path there is nothing
+/// to share, and ssh would log an error for every call.
+pub(crate) fn multiplex(dir: &std::path::Path) -> Vec<String> {
+    match control_path(dir) {
+        None => Vec::new(),
+        Some(path) => vec![
+            "-o".to_string(),
+            "ControlMaster=auto".to_string(),
+            "-o".to_string(),
+            format!("ControlPath={path}"),
+            "-o".to_string(),
+            format!("ControlPersist={CONTROL_PERSIST_S}"),
+        ],
+    }
+}
+
 fn is_default_ssh(v: &str) -> bool {
     v == "ssh"
 }
@@ -138,7 +215,21 @@ impl RemoteHost {
     /// explicitly from the path that host's own `message --list` reported, so a session under a
     /// non-default registry is still resolved in the right fleet.
     pub fn session_argv(&self, id: &str, registry: &str, verb: &[&str]) -> Vec<String> {
-        let mut words: Vec<&str> = vec![&self.bin, "session", "--id", id, "--registry", registry];
+        // `--socket` TOO. Without it the far CLI falls back to the default and a host configured
+        // on another socket had `--message` probe the wrong tmux server — refusing forever, or
+        // typing into a same-named session on the default one — and `--remove` terminate a pane
+        // on the wrong server while purging the real session's state. `capture_argv` and
+        // `attach_argv` already honoured `self.socket`; this was the one form that did not.
+        let mut words: Vec<&str> = vec![
+            &self.bin,
+            "session",
+            "--id",
+            id,
+            "--registry",
+            registry,
+            "--socket",
+            &self.socket,
+        ];
         words.extend_from_slice(verb);
         words.push("--json");
         self.batch(&words)
@@ -154,13 +245,10 @@ impl RemoteHost {
             "curl -fsSL {} | bash -s -- --update --if-newer -y",
             shq(installer_url)
         );
-        vec![
-            self.ssh_bin.clone(),
-            "-t".to_string(),
-            self.ssh.clone(),
-            "--".to_string(),
-            script,
-        ]
+        let mut argv = vec![self.ssh_bin.clone()];
+        argv.extend(multiplex(&control_dir()));
+        argv.extend(["-t".to_string(), self.ssh.clone(), "--".to_string(), script]);
+        argv
     }
 
     /// A foreground, tty-bearing attach, with the dashboard's screen suspended around it.
@@ -197,19 +285,24 @@ impl RemoteHost {
         // The `;` is OURS, not data, which is why it is outside the quoting: each command's own
         // words are already quoted exactly once. `|| true` on the resize so a session that will
         // not take the option still attaches — a wrong size beats no attach.
-        vec![
-            self.ssh_bin.clone(),
+        let mut argv = vec![self.ssh_bin.clone()];
+        // The SAME shared connection the polls use: an attach then costs no handshake, and if it
+        // is the first call it leaves a master behind for them.
+        argv.extend(multiplex(&control_dir()));
+        argv.extend([
             "-t".to_string(),
             self.ssh.clone(),
             "--".to_string(),
             format!("{size} || true ; {attach}"),
-        ]
+        ]);
+        argv
     }
 
     /// An unattended invocation: never blocks on a prompt, gives up rather than hangs.
     fn batch(&self, words: &[&str]) -> Vec<String> {
-        vec![
-            self.ssh_bin.clone(),
+        let mut argv = vec![self.ssh_bin.clone()];
+        argv.extend(multiplex(&control_dir()));
+        argv.extend([
             "-o".to_string(),
             "BatchMode=yes".to_string(),
             "-o".to_string(),
@@ -217,7 +310,8 @@ impl RemoteHost {
             self.ssh.clone(),
             "--".to_string(),
             remote_command(words),
-        ]
+        ]);
+        argv
     }
 }
 

@@ -5,9 +5,9 @@
 //! `Enter` able to LAUNCH A LOCAL SESSION under the remote row's id, since the launch path reads
 //! a missing local tmux session as "start it".
 //!
-//! Most verbs are DELEGATED to the owning host's `pmtui session`. `restart`, `fork` and `v`
-//! still refuse: the first two need a `Driver`/`Pmd` or the spawn broker there, and `v` reads a
-//! local ledger that is empty for a remote row — an authoritative-looking empty list.
+//! Nearly every verb is DELEGATED to the owning host's `pmtui session`, including `restart` and
+//! `fork`: both act on that machine's pane, so that machine runs them. Only `v` still refuses —
+//! it reads a local ledger that is empty for a remote row, an authoritative-looking empty list.
 
 use agent_manager::view::ProjectView;
 
@@ -41,17 +41,6 @@ pub(crate) fn refusal(view: &ProjectView, what: &str) -> Option<String> {
 /// Whether this row lives on another machine.
 pub(crate) fn is_remote(view: &ProjectView) -> bool {
     view.host.is_some()
-}
-
-impl App {
-    /// The host label of the row with this id, or `None` for a local row. By ID rather than the
-    /// selection, because a send is planned against a target that outlives the keypress.
-    pub(crate) fn remote_host_of(&self, id: &str) -> Option<String> {
-        self.projects
-            .iter()
-            .find(|v| v.id == id)
-            .and_then(|v| v.host.clone())
-    }
 }
 
 /// Drained by the run loop with the real terminal.
@@ -148,7 +137,20 @@ impl App {
     /// Run INLINE: one round trip is ~300ms and this answers a keypress, so pausing briefly is
     /// honest feedback. The poll is threaded because it runs unbidden; this does not.
     pub(crate) fn delegate_if_remote(&mut self, verb: &[&str]) -> bool {
-        let Some(view) = self.selected_view() else {
+        let Some(id) = self.selected_view().map(|view| view.id.clone()) else {
+            return false;
+        };
+        self.delegate_for_id(&id, verb)
+    }
+
+    /// [`App::delegate_if_remote`] for a row named by ID rather than by the selection.
+    ///
+    /// A CONFIRMATION CAPTURES ITS ROW. `r` and `d` open an overlay and act when the human
+    /// answers it, and a poll between those two moments can drop that row from the listing and
+    /// leave the selection clamped onto a DIFFERENT one — which would delegate the verb to the
+    /// wrong session, on the wrong host. The confirmed id is the authority.
+    pub(crate) fn delegate_for_id(&mut self, id: &str, verb: &[&str]) -> bool {
+        let Some(view) = self.projects.iter().find(|view| view.id == id) else {
             return false;
         };
         let Some(host_label) = view.host.clone() else {
@@ -417,10 +419,11 @@ impl App {
         t: &crate::send::SendTarget,
         text: &str,
     ) -> anyhow::Result<Option<String>> {
-        let Some(view) = self.projects.iter().find(|v| v.id == t.id) else {
-            return Ok(None);
-        };
-        let Some(host_label) = view.host.clone() else {
+        // THE TARGET SAYS WHICH MACHINE, not a lookup by id. Two rows can share an id — the same
+        // project checked out on a laptop and a devbox — and finding one by id alone delivered to
+        // whichever the list happened to hold first. `Ok(None)` is a LOCAL target, which the
+        // caller then types itself.
+        let Some(host_label) = t.host.clone() else {
             return Ok(None);
         };
         let Some(host) = self
@@ -455,5 +458,48 @@ impl App {
                  or could not be reached"
             ),
         }
+    }
+}
+
+/// What a confirmation is about to act on: the row's id and the tmux session name its handler
+/// needs.
+pub(crate) enum ConfirmTarget {
+    /// A row in THIS machine's registry.
+    Local { id: String, session: String },
+    /// A row another host owns. The name is computed from the listing's own root rather than read
+    /// from a registry this machine does not have.
+    Remote { id: String, session: String },
+    /// Selected a moment ago, not in the list now.
+    Gone(String),
+}
+
+impl App {
+    /// Resolve the selected row for a confirmation, FOR EITHER MACHINE.
+    ///
+    /// A REMOTE ROW IS NOT IN THIS REGISTRY. The shared "find it in `registry.json`" step answers
+    /// "gone from the list" for one, which stops the prompt before the delegating action below it
+    /// can run — the bug shape the remote invariants name, and the reason `d` could not close a
+    /// remote session at all. The far session name is computed (`session_name` is pure) and is
+    /// unused on the delegated path anyway, so a host that has not answered yet still confirms.
+    pub(crate) fn confirm_target(&self) -> Option<ConfirmTarget> {
+        let view = self.selected_view()?;
+        let id = view.id.clone();
+        if let Some(host) = view.host.clone() {
+            let session = self
+                .remote_session_root(&host, &id)
+                .map(|(_, root)| {
+                    agent_manager::tmux::session_name(&id, std::path::Path::new(&root))
+                })
+                .unwrap_or_else(|| id.clone());
+            return Some(ConfirmTarget::Remote { id, session });
+        }
+        let reg = Registry::load(&self.registry_path).unwrap_or_default();
+        Some(match reg.projects.iter().find(|p| p.id == id) {
+            Some(e) => ConfirmTarget::Local {
+                session: agent_manager::tmux::session_name(&e.id, &e.root),
+                id,
+            },
+            None => ConfirmTarget::Gone(id),
+        })
     }
 }

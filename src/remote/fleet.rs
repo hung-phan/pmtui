@@ -17,7 +17,11 @@ use crate::remote::host::{CONNECT_TIMEOUT_S, RemoteHost};
 use crate::view::SessionSummary;
 
 /// How often each host is asked for its session list.
-pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
+///
+/// Was 5s, when every poll paid a whole ssh handshake. With the connection shared
+/// (`host::multiplex`) a listing costs ~0.1s measured, so the interval is now about how fresh a
+/// row should be rather than about what a handshake costs.
+pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Two polls plus the timeout, so one slow poll does not flicker a host to stale.
 pub const STALE_AFTER: Duration =
@@ -72,10 +76,18 @@ struct PreviewSlot {
     /// Without this, a cache miss spawns a thread every frame and the ssh connections pile up
     /// faster than they finish.
     inflight: bool,
+    /// THE FAR TMUX ANSWERED, AND SAID THERE IS NO SUCH PANE — told from an unreachable host by
+    /// the exit code, never by the empty capture both produce. See [`Capture`].
+    gone: bool,
 }
 
-/// Longer than the local preview's TTL: each refresh costs an ssh round trip.
-pub const PREVIEW_TTL: Duration = Duration::from_secs(4);
+/// How long a remote pane's capture is reused before the next draw re-fetches it.
+///
+/// Was 4s, which made a remote transcript ten times staler than a local one (400ms) and felt
+/// laggy to watch. A capture over the SHARED connection measured ~0.1s, so this is now the local
+/// TTL plus a margin for the round trip rather than a budget for a handshake. Still well above
+/// the frame rate, so the extra animation frames reuse the cache as they do locally.
+pub const PREVIEW_TTL: Duration = Duration::from_millis(700);
 
 /// How many rows of a remote pane to capture.
 const PREVIEW_LINES: u16 = 200;
@@ -97,10 +109,18 @@ impl RemoteFleet {
             snapshots: Arc::new(Mutex::new(BTreeMap::new())),
             previews: Arc::new(Mutex::new(BTreeMap::new())),
         };
+        Self::ensure_control_dir();
         for host in hosts {
             Self::poll(Arc::clone(&fleet.snapshots), host);
         }
         fleet
+    }
+
+    /// ssh will not create its own `ControlPath` directory, and a missing one costs the
+    /// multiplexing silently. Made here because this is where the first ssh of the process is
+    /// about to run; a failure is ignored, since the only consequence is a slower connection.
+    fn ensure_control_dir() {
+        let _ = std::fs::create_dir_all(crate::remote::host::control_dir());
     }
 
     /// Detached, so the dashboard can exit while a poll waits out an unreachable host.
@@ -130,6 +150,7 @@ impl RemoteFleet {
     /// Start polling one more host. Each thread owns a single host, so adding a host is adding a
     /// thread; respawning the fleet would leak every existing one.
     pub fn add(&mut self, host: RemoteHost) {
+        Self::ensure_control_dir();
         Self::poll(Arc::clone(&self.snapshots), host.clone());
         self.hosts.push(host);
     }
@@ -183,20 +204,38 @@ impl RemoteFleet {
             let (host, session) = (host.clone(), session.to_string());
             let previews = Arc::clone(&self.previews);
             std::thread::spawn(move || {
-                let text = capture(&host, &session);
+                let outcome = capture(&host, &session);
                 if let Ok(mut map) = previews.lock() {
                     let slot = map.entry(key).or_default();
                     slot.inflight = false;
                     // A failed capture keeps the previous text: a pane that could not be read
                     // has not gone blank, and blanking it reads as an agent that stopped.
-                    if let Some(text) = text {
-                        slot.text = Some(text);
+                    if let Capture::Text(text) = &outcome {
+                        slot.text = Some(text.clone());
                     }
+                    slot.gone = matches!(outcome, Capture::NoPane);
                     slot.at = Some(Instant::now());
                 }
             });
         }
         slot.text.clone()
+    }
+
+    /// Has the far tmux told us this pane does not exist?
+    ///
+    /// Read ONLY to choose what an empty preview says, and deliberately not from the listing's own
+    /// `live` flag: that is computed from `$TMUX` on the far side (`message_cli::run_list`), which
+    /// an ssh command never has, so it arrives `false` for every row — including a running one.
+    /// Measured against a real host: a session whose pane was visibly rendering its transcript was
+    /// reported `live: false`. The capture this preview already runs is the only answer that
+    /// crosses with the truth in it.
+    pub fn pane_gone(&self, host: &RemoteHost, session: &str) -> bool {
+        let key = format!("{}\0{session}", host.ssh);
+        self.previews
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&key).map(|slot| slot.gone))
+            .unwrap_or(false)
     }
 
     /// Seed a host's snapshot as if a poll had answered, for tests that must get past the
@@ -215,6 +254,16 @@ impl RemoteFleet {
     /// Seed one pane's last capture, as if the background fetch had landed. The fetch is a
     /// thread, so a renderer's first look at a real host always says "loading"; this is how a
     /// test reaches the frame AFTER that.
+    /// Seed one pane as DECLARED GONE by the far tmux, as if a capture had come back refused.
+    #[cfg(any(test, debug_assertions))]
+    pub fn seed_pane_gone_for_test(&self, ssh: &str, session: &str) {
+        if let Ok(mut map) = self.previews.lock() {
+            let slot = map.entry(format!("{ssh}\0{session}")).or_default();
+            slot.gone = true;
+            slot.at = Some(Instant::now());
+        }
+    }
+
     #[cfg(any(test, debug_assertions))]
     pub fn seed_preview_for_test(&self, ssh: &str, session: &str, text: &str) {
         if let Ok(mut map) = self.previews.lock() {
@@ -296,11 +345,35 @@ pub fn short_error(stderr: &str) -> String {
 }
 
 /// One `capture-pane` over ssh. `None` when the pane could not be read at all.
-fn capture(host: &RemoteHost, session: &str) -> Option<String> {
+/// What one `capture-pane` over ssh established. The two failures are DIFFERENT facts and the
+/// preview says different things about them, so they are not one `None`.
+pub(super) enum Capture {
+    /// The pane's rows, colours and all.
+    Text(String),
+    /// The far tmux RAN and refused: no such session. `ssh` reports its own failures as 255, and a
+    /// remote command's exit code otherwise, so a non-255 failure is the far end's answer.
+    NoPane,
+    /// Nothing was established: ssh could not connect, authenticate or spawn.
+    Unreachable,
+}
+
+fn capture(host: &RemoteHost, session: &str) -> Capture {
     let argv = host.capture_argv(session, PREVIEW_LINES);
-    let out = Command::new(&argv[0]).args(&argv[1..]).output().ok()?;
-    if !out.status.success() {
-        return None;
+    let Ok(out) = Command::new(&argv[0]).args(&argv[1..]).output() else {
+        return Capture::Unreachable;
+    };
+    classify_capture(out.status.code(), &out.stdout)
+}
+
+/// Which [`Capture`] an exit code means. Pure, because the whole point of the distinction is the
+/// code and a test must be able to state it without a host.
+pub(super) fn classify_capture(code: Option<i32>, stdout: &[u8]) -> Capture {
+    match code {
+        Some(0) => Capture::Text(String::from_utf8_lossy(stdout).into_owned()),
+        // 255 is SSH'S OWN failure code; anything else came back from the far shell, so the host
+        // answered and tmux is what refused. A signal (`None`) killed our side and is not an
+        // answer about the pane.
+        Some(255) | None => Capture::Unreachable,
+        Some(_) => Capture::NoPane,
     }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }

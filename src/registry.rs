@@ -223,8 +223,8 @@ pub struct Registry {
 ///
 /// Generous because non-blocking flock with a fixed delay is UNFAIR — roughly one waiter is
 /// admitted per round, so N contending writers need N rounds. Reaching 2s means a wedged holder.
-const WRITE_LOCK_TRIES: u32 = 100;
-const WRITE_LOCK_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
+pub(crate) const WRITE_LOCK_TRIES: u32 = 100;
+pub(crate) const WRITE_LOCK_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Why a registry write did not happen. The VARIANT is the contract; the message is for humans.
 /// A corrupt file is deliberately NOT overwritten.
@@ -236,8 +236,9 @@ pub enum UpdateError {
         path: std::path::PathBuf,
         waited_ms: u128,
     },
-    /// The registry could not be read or written: corrupt JSON, a permissions fault, a full disk.
-    /// Retrying does not fix it, and a corrupt file was deliberately NOT overwritten.
+    /// The FILE could not be read or written: corrupt JSON, a permissions fault, a full disk.
+    /// Retrying does not fix it, and a corrupt file was deliberately NOT overwritten. Shared with
+    /// `state::try_append_answer`, so "the file" is the registry or a session's answers inbox.
     Unreadable(anyhow::Error),
 }
 
@@ -313,7 +314,7 @@ impl Registry {
         path: &Path,
         f: impl FnOnce(&mut Registry),
     ) -> std::result::Result<(), UpdateError> {
-        let lock = crate::lease::registry_write_lock_path(path);
+        let lock = crate::lease::write_lock_path(path);
         let _lease =
             match crate::lease::acquire_with_retry(&lock, WRITE_LOCK_TRIES, WRITE_LOCK_DELAY) {
                 Ok(Some(lease)) => Some(lease),
