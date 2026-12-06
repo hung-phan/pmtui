@@ -134,11 +134,15 @@ pub(crate) fn status_category(v: &ProjectView) -> u8 {
         // a working or not-yet-classified live pane is running. `refresh` classifies the pane's
         // CONTENT into `agent_working` using the same stability gate pmd uses for a driven row.
         // A blocked ask already won above via `needs_attention()`.
-        if !v.session_live || v.agent_working == Some(false) {
-            2
-        } else {
-            1
-        }
+        // A REMOTE ROW IS RUNNING ONLY IF ITS HOST SAYS SO. Its liveness flag cannot cross ssh,
+        // so reading "not known idle" as running stamped `●` on every remote Standard row forever,
+        // including one whose pane died an hour ago — and the glyph means WORKING, not merely
+        // alive. A local row keeps its own rule exactly: the pane is this machine's to see.
+        let idle = match v.host {
+            Some(_) => v.agent_working != Some(true),
+            None => !v.session_live || v.agent_working == Some(false),
+        };
+        if idle { 2 } else { 1 }
     } else if v.posture == Posture::Monitoring && v.agent_working == Some(false) {
         // A DRIVEN session idle at its prompt between nudges is genuinely idle right now (`○`), per
         // the live turn-end signal; it flips back to `●` when the next turn starts.

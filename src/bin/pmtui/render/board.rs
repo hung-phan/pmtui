@@ -300,7 +300,9 @@ fn render_board_card(f: &mut Frame, view: &ProjectView, selected: bool, area: Re
 fn board_card_context(view: &ProjectView, width: usize) -> Line<'static> {
     let mut spans = Vec::new();
     let mut room = width;
-    if view.enabled && !view.session_live {
+    // The same predicate the row uses: a remote card must not lead with OFFLINE because its
+    // liveness flag could not cross ssh.
+    if view.enabled && crate::render::terminal_known_gone(view) {
         let offline = truncate("terminal offline", room);
         room = room.saturating_sub(text_cols(&offline));
         spans.push(Span::styled(

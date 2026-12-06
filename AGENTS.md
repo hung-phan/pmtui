@@ -581,3 +581,9 @@ not retain historical branches for removed modes or session families.
 
 Do not commit or push unless asked. Work on a branch rather than directly on `main`. Never discard
 unrelated user changes.
+
+`main`'s ruleset requires VERIFIED SIGNATURES, so an unsigned commit makes a green PR unmergeable
+with only "the base branch policy prohibits the merge" to go on. Check with
+`git log --format='%h %G?'`. Signing needs the key registered on GitHub a SECOND time, as a
+*signing* key — an authentication key of the same bytes does not count, and the commit then reads
+`UNKNOWN_KEY`.

@@ -26,6 +26,69 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-06 — The offline fix was half-wrong, and a review plus the real fleet caught it
+
+**What changed** — the first cut of the "terminal offline" fix routed four readers through
+`terminal_known_gone`. Two of them needed the opposite reading, and an independent review found
+both before they shipped:
+
+- `fork_refusal` became "refuse unless positively idle". A remote row's `working` is `None` for
+  every Standard row and every non-Monitoring run, so `f` was refused on nearly every remote row
+  with "still working; fork once it is idle" — a message no human action clears. It now refuses
+  only on `agent_working == Some(true)` and hands everything else to the host, which runs the real
+  two-capture idle check under its own `input.lock`.
+- `display::status_category` became "running unless positively idle", stamping the running glyph on
+  every remote Standard row forever — including one whose pane died an hour ago, which AGENTS.md
+  forbids by name ("the status glyph means working, not merely alive"). It now reads `Some(true)`
+  only. That call site had no bug behind it: the reported row was on autopilot and never took that
+  arm, so I had changed more than the symptom needed.
+
+**Evidence** — measured on the real fleet both ways. Before: `f` on a paused remote row answered
+"agent-manager-2: still working; fork once it is idle". After: the same keypress delegates, the
+host answers with its own reason, and its failed fork discarded its staged row — the far listing
+still shows ten sessions with no `*-fork` leftovers. Two new tests pin the `None` case the wire
+actually sends, and the Board cue is now asserted in Board mode, where it is drawn; in Normal mode
+the old assertion could never have failed.
+
+Four more fixtures that hand-wrote `"live":true` now carry `false`. `docs/SPEC.md` says the offline
+guarantee is about this machine only, and AGENTS.md carries the new invariant with the one exempt
+reader named.
+
+**Follow-ups** — two gaps recorded rather than fixed: an unselected remote row with a dead pane
+still shows its host's last state, because only the preview's own capture knows and only for the
+selected row; and `attached` cannot cross ssh, so the attach chip never appears for a remote row.
+
+---
+
+## 2026-12-06 — "prototypes reports wrong status": the same false flag, a second time
+
+**What changed** — `render::terminal_known_gone` is the ONE predicate for "this row's terminal is
+gone", and it is never true for a remote row. `row_offline`, the Task card's OFFLINE cue, the
+Standard row's running-vs-idle bucket and `fork_refusal`'s "still working" gate all read it now
+instead of `session_live` directly.
+
+**Why** — the user found it on their own fleet: a session that was monitoring and mid-turn read
+"terminal offline" and sat under PAUSED / OFFLINE. The devbox reports it correctly
+(`enabled: true, autopilot, monitoring, working: true`); what it cannot report over ssh is `live`,
+which the far `message --list` computes from `$TMUX`. So `live` is false for every remote row, and
+four places were judging rows by it.
+
+**Evidence** — this is the SECOND bug from that flag; the first made a running session's preview
+say "no agent running there", and an independent review caught it one release earlier. Both were
+hidden by the same fixture, which hand-wrote `"live":true` — a value no real host can produce. The
+fixture now carries `false`, like the wire, and two tests pin the behaviour: a remote row the host
+calls working is not offline and groups under AUTOPILOT, while a local row with no terminal still
+reads offline, because for one the flag is real. Verified against the live devbox: `prototypes` now
+renders `● monitoring [A] @devbox` under AUTOPILOT with its transcript in the preview, the header
+counts `● 1 running · ○ 9 idle`, and the nine genuinely paused rows stay paused. Suite: lib 1246,
+bin 1329, clippy clean.
+
+**Follow-ups** — the lesson is the fixture, not the flag: a test value that the real wire cannot
+emit hid two user-visible bugs across two releases. Anything only a remote host can produce needs
+a wire check, not a hand-written fixture.
+
+---
+
 ## 2026-12-06 — v0.3.2 is out: remote control, end to end
 
 **What changed** — #50 squash-merged to main as `58313e5`, the bump to 0.3.2 merged as #51

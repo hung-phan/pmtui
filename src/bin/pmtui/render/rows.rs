@@ -59,11 +59,24 @@ pub(crate) const ROW_GROUPS: [RowGroup; 4] = [
     RowGroup::Paused,
 ];
 
+/// Is this row's own terminal KNOWN to be gone?
+///
+/// NEVER TRUE FOR A REMOTE ROW. `session_live` is the listing's `live`, which the far
+/// `message --list` computes from `$TMUX` — an ssh command has none, so it arrives `false` for
+/// every row on another host, INCLUDING ONE THAT IS WORKING. Reading it marked a healthy remote
+/// session "terminal offline" and filed it under PAUSED; the user found `prototypes` reported that
+/// while it was monitoring and mid-turn. What a far host reports truthfully is its state and its
+/// engine's turn-end signal; whether the pane exists is answered per row, when it is looked at, by
+/// the preview's own capture (`RemoteFleet::pane_gone`). See `docs/decisions.md`.
+pub(crate) fn terminal_known_gone(v: &ProjectView) -> bool {
+    v.host.is_none() && !v.session_live
+}
+
 /// An enabled row whose terminal is gone and that is not waiting on the human: it cannot be
 /// working, so the row reads `offline` and sits with the paused rows. A Task card leads with the
 /// same OFFLINE cue.
 pub(crate) fn row_offline(v: &ProjectView) -> bool {
-    v.enabled && !v.session_live && !v.posture.needs_attention()
+    v.enabled && terminal_known_gone(v) && !v.posture.needs_attention()
 }
 
 /// Which section `v` belongs to. Pure over the view, so the sort and the render cannot disagree.

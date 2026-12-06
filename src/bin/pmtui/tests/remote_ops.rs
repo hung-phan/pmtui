@@ -10,7 +10,7 @@ fn summary() -> SessionSummary {
     let doc = r#"{"registry":"/r","sessions":[
       {"id":"alpha","name":"alpha","root":"/w/alpha","engine":"claude","job":false,
        "enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,
-       "next_action":"","working_confirmed":false,"attached":false,"live":true,"self":false}]}"#;
+       "next_action":"","working_confirmed":false,"attached":false,"live":false,"self":false}]}"#;
     parse_listing(doc).unwrap().remove(0)
 }
 
