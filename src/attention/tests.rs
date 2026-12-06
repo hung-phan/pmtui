@@ -12,6 +12,7 @@ fn stop(kind: &str, risk_class: RiskClass) -> Stop {
         options: Vec::new(),
         context_ref: None,
         status: "open".into(),
+        needs_attach: false,
     }
 }
 

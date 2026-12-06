@@ -81,6 +81,14 @@ impl OpenStop {
         self.pane_dialog.is_some() || is_legacy_pane_dialog_id(&self.id)
     }
 
+    /// THE ONE PREDICATE for "only an attach can settle this": a pane dialog that pmd has HELD,
+    /// or one whose options the dashboard cannot press. Lives here so the dashboard, the display
+    /// projection and the published listing cannot drift into three answers.
+    pub fn requires_attach(&self) -> bool {
+        self.is_pane_dialog()
+            && (self.status == StopStatus::Held || !self.dashboard_answerable_dialog())
+    }
+
     pub fn dashboard_answerable_dialog(&self) -> bool {
         self.pane_dialog
             .as_ref()

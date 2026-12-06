@@ -178,6 +178,43 @@ pub(crate) fn set_cadence(
     }
 }
 
+/// Answer one open decision, the way the dashboard's `s` does: append to the session's own
+/// `answers.json`, which is what `JobScheduler::on_blocked` reads to resume the loop.
+///
+/// THE ANSWER TEXT ARRIVES RESOLVED. The caller picked between a typed answer and a listed option
+/// (`resolve_answer`), because only the caller knows which the human meant; this writes what it
+/// was given. What it still checks is that the stop is OPEN here — a second answer to a settled
+/// question is a stale overlay, not an instruction.
+pub(crate) fn answer(root: &Path, id: &str, stop_id: &str, text: &str) -> Result<Done, Refusal> {
+    if text.trim().is_empty() {
+        return Err(Refusal::Terminal(format!(
+            "{id}: an answer for {stop_id} cannot be empty"
+        )));
+    }
+    let paths = ProjectPaths::for_session(root, id);
+    // The ledger is the authority on what is open. A stop this host has already settled is
+    // terminal: asking again cannot make it open.
+    let open = agent_manager::job::load(&paths)
+        .map_err(|e| Refusal::Terminal(format!("could not read {id}'s ledger: {e:#}")))?
+        .map(|ledger| ledger.open_stops)
+        .unwrap_or_default();
+    if !open.iter().any(|stop| stop.id == stop_id) {
+        return Err(Refusal::Terminal(format!(
+            "{stop_id} is not an open question on {id} — it may already be answered"
+        )));
+    }
+    let record = agent_manager::state::Answer {
+        stop_id: stop_id.to_string(),
+        answer: text.to_string(),
+        note: None,
+        answered_by: "user".to_string(),
+        answered_at: agent_manager::clock::Clock::now(&agent_manager::clock::SystemClock),
+    };
+    state::append_answer(&paths, &record)
+        .map_err(|e| Refusal::Terminal(format!("could not answer {stop_id}: {e:#}")))?;
+    Ok(Done::Changed)
+}
+
 /// ONE vocabulary for both surfaces: the status line and the JSON `detail`.
 pub(crate) fn describe(id: &str, what: &str, done: &Done) -> String {
     match done {

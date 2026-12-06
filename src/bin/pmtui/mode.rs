@@ -85,6 +85,18 @@ impl AuditTab {
     }
 }
 
+/// WHICH host field is open. The index is into `Settings::hosts`, resolved again on submit
+/// because the list can be edited while a field is up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostEdit {
+    /// Add a host that is not there yet.
+    New,
+    /// Replace host `n`'s ssh target.
+    Target(usize),
+    /// Set host `n`'s label — what the rows show instead of the target.
+    Label(usize),
+}
+
 #[derive(Debug)]
 pub(crate) enum UiMode {
     Normal,
@@ -124,14 +136,19 @@ pub(crate) enum UiMode {
         current: Option<String>,
         input: Field,
     },
-    /// Typing an ssh target to add to `pmtui.json`'s host list.
+    /// The configured remote hosts, as a list: add, change a target, set a label, remove.
     ///
-    /// A one-line [`Field`] rather than a form: the other three `RemoteHost` fields have good
-    /// defaults (the label falls back to the target, the socket to `pmd`, the binary to `pmtui`),
-    /// and the target itself belongs in `~/.ssh/config` with the port and the user anyway. A
-    /// four-field form would be a whole surface to earn.
-    AddingHost {
+    /// A LIST, not a form. The surface exists because a write-only field was not enough — there
+    /// was no way to see what was configured, fix a typo or drop a host short of editing
+    /// `pmtui.json` by hand. Each edit is still ONE one-line field, so no form had to be earned.
+    Hosts {
+        cursor: usize,
+    },
+    /// One host field: a new target, a replacement target, or a label. [`HostEdit`] says which,
+    /// so one mode and one renderer serve all three.
+    EditingHost {
         input: Field,
+        edit: HostEdit,
     },
     /// The create form named a directory that does not exist, and this asks whether to CREATE it.
     /// `submit_create` rejects a missing path (canonicalize fails), which is what catches a typo —

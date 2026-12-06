@@ -54,11 +54,16 @@ fn a_capture_targets_the_exact_pane() {
     let argv = host().capture_argv("pm-alpha-1234abcd", 40);
     assert_eq!(
         argv.last().unwrap(),
-        "'tmux' '-L' 'pmd' 'capture-pane' '-p' '-t' '=pm-alpha-1234abcd:' '-S' '-40'"
+        "'tmux' '-L' 'pmd' 'capture-pane' '-p' '-e' '-t' '=pm-alpha-1234abcd:' '-S' '-40'",
+        "`-e` keeps the agent's own colours, exactly as the local capture does"
     );
 }
 
 /// An attach is the one form a human is watching, so it carries a tty and is ALLOWED to prompt.
+///
+/// AND IT HANDS THE SIZE BACK FIRST. The far dashboard fits that window to its own preview with
+/// `resize-window`, which leaves tmux on `window-size manual`; attaching without undoing it showed
+/// a 100x150 window on a 160x45 terminal, with the composer about a hundred rows off screen.
 #[test]
 fn an_attach_carries_a_tty_and_may_prompt() {
     let argv = host().attach_argv("pm-alpha-1234abcd");
@@ -69,9 +74,19 @@ fn an_attach_carries_a_tty_and_may_prompt() {
             "-t",
             "devbox",
             "--",
-            "'tmux' '-L' 'pmd' 'attach-session' '-t' '=pm-alpha-1234abcd:'",
+            "'tmux' '-L' 'pmd' 'set-option' '-t' 'pm-alpha-1234abcd' 'window-size' 'latest' \
+             || true ; 'tmux' '-L' 'pmd' 'attach-session' '-t' '=pm-alpha-1234abcd:'",
         ]
     );
+    // The size command targets the session by its PLAIN name: `set-option` rejects the `=name:`
+    // anchor, which is the same split `TmuxDriver::set_window_size_auto` makes.
+    let script = argv.last().unwrap();
+    assert!(
+        script.contains("'set-option' '-t' 'pm-alpha-1234abcd' 'window-size' 'latest'"),
+        "{script}"
+    );
+    // The `;` and the `|| true` are OURS, so they are the only unquoted shell left in the script.
+    assert!(script.contains(" || true ; "), "{script}");
     assert!(
         !argv.iter().any(|a| a == "BatchMode=yes"),
         "a human can answer a passphrase; a poll cannot"
@@ -184,4 +199,25 @@ fn a_host_round_trips_with_and_without_a_custom_ssh() {
     let text = serde_json::to_string(&custom).unwrap();
     assert!(text.contains("/usr/local/bin/ssh"), "{text}");
     assert_eq!(serde_json::from_str::<RemoteHost>(&text).unwrap(), custom);
+}
+
+/// THE TARGET IS WHATEVER SSH ACCEPTS, passed as one argv element exactly as typed — `user@host`,
+/// a bare host, or an `ssh://` url. Nothing here parses it: a user, a port or an alias from
+/// `~/.ssh/config` is ssh's business, not this module's.
+#[test]
+fn a_target_reaches_ssh_verbatim() {
+    for target in [
+        "devbox",
+        "me@dev-dsk.example.com",
+        "ssh://me@dev-dsk.example.com:2222",
+    ] {
+        let argv = RemoteHost::new(target).list_argv();
+        assert!(
+            argv.iter().any(|w| w == target),
+            "{target} is one argv word: {argv:?}"
+        );
+        // And it is the DESTINATION, directly before the `--` that ends ssh's own options.
+        let at = argv.iter().position(|w| w == target).unwrap();
+        assert_eq!(argv[at + 1], "--", "{argv:?}");
+    }
 }

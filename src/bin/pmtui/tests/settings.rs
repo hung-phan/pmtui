@@ -831,8 +831,8 @@ fn the_fleet_rows_report_what_is_configured() {
     }
 }
 
-/// `Remote hosts` → Enter opens the one-line field, types a target, and `Enter` saves it. `Esc`
-/// drops it. The field is the composer's sibling, so the same editing keys work.
+/// `Remote hosts` → Enter opens the LIST; `a` there opens the one-line field, and `Enter` saves.
+/// The field is the composer's sibling, so the same editing keys work.
 #[test]
 fn the_hosts_row_adds_a_target_through_its_field() {
     let dir = tempfile::tempdir().unwrap();
@@ -846,8 +846,10 @@ fn the_hosts_row_adds_a_target_through_its_field() {
         open: None,
     };
     handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(matches!(app.mode, UiMode::Hosts { .. }), "{:?}", app.mode);
+    handle_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
     assert!(
-        matches!(app.mode, UiMode::AddingHost { .. }),
+        matches!(app.mode, UiMode::EditingHost { .. }),
         "{:?}",
         app.mode
     );
@@ -862,12 +864,103 @@ fn the_hosts_row_adds_a_target_through_its_field() {
     assert_eq!(app.remote.hosts().len(), 1);
     assert_eq!(app.remote.hosts()[0].ssh, "box.invalid");
 
-    // Esc drops the next one.
+    // Esc drops the next one and lands back on the LIST, not the dashboard.
     app.begin_add_host();
     handle_key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
     handle_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    assert!(matches!(app.mode, UiMode::Normal));
+    assert!(matches!(app.mode, UiMode::Hosts { .. }), "{:?}", app.mode);
     assert_eq!(app.remote.hosts().len(), 1, "nothing was added");
+
+    // And Esc from the LIST goes back to Settings, where it was opened from.
+    handle_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(
+        matches!(app.mode, UiMode::Settings { .. }),
+        "{:?}",
+        app.mode
+    );
+}
+
+/// THE LIST IS EDITABLE, which is the whole reason it exists: a write-only field left no way to
+/// fix a typo or drop a host short of hand-editing `pmtui.json`.
+#[test]
+fn a_host_can_be_relabelled_retargeted_and_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    app.settings_path = dir.path().join("pmtui.json");
+    app.begin_add_host();
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        input.insert_str("box.invalid");
+    }
+    app.submit_host_edit();
+    assert!(matches!(app.mode, UiMode::Hosts { cursor: 0 }));
+
+    // `r` SEEDS nothing (there is no label yet) and sets one; the rows show it at once, so the
+    // FLEET's copy has to change too — a frame reads the host out of the fleet.
+    handle_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    for c in "devbox".chars() {
+        handle_key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.remote.hosts()[0].display(), "devbox");
+    assert_eq!(app.settings.hosts[0].label.as_deref(), Some("devbox"));
+
+    // An EMPTY label clears it, and the host shows its target again.
+    handle_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        assert_eq!(
+            input.as_str(),
+            "devbox",
+            "seeded with the label it replaces"
+        );
+        for _ in 0..6 {
+            input.backspace();
+        }
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.remote.hosts()[0].display(), "box.invalid");
+
+    // `e` SEEDS the target, so a typo is edited rather than retyped.
+    handle_key(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        assert_eq!(input.as_str(), "box.invalid");
+        for _ in 0..11 {
+            input.backspace();
+        }
+        input.insert_str("other.invalid");
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.remote.hosts().len(), 1, "retarget is not an add");
+    assert_eq!(app.remote.hosts()[0].ssh, "other.invalid");
+
+    // `d` drops it, with no confirmation: nothing of the human's is destroyed.
+    handle_key(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
+    assert!(app.remote.is_empty(), "its rows leave the list");
+    assert!(app.settings.hosts.is_empty(), "and it is forgotten");
+    assert!(app.status.contains("removed"), "{:?}", app.status);
+
+    // The saved file agrees, so a restart does not bring it back.
+    let saved = std::fs::read_to_string(&app.settings_path).unwrap();
+    assert!(!saved.contains("other.invalid"), "{saved}");
+}
+
+/// Every key in the list says what it did when there is NO host to act on — the recurring bug in
+/// this UI is a key that looks broken.
+#[test]
+fn the_empty_host_list_answers_every_key() {
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    app.begin_hosts();
+    for (key, expect) in [
+        (KeyCode::Char('e'), "ssh target"),
+        (KeyCode::Char('r'), "labels a host"),
+        (KeyCode::Char('d'), "removes a host"),
+    ] {
+        app.status = String::new();
+        handle_key(&mut app, key, KeyModifiers::NONE);
+        assert!(app.status.contains(expect), "{key:?}: {:?}", app.status);
+    }
+    // Moving on an empty list is inert rather than a panic or a wrapped cursor.
+    handle_key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert!(matches!(app.mode, UiMode::Hosts { cursor: 0 }));
 }
 
 /// `Host updates` → Enter queues the installer runs; with no hosts it says so instead.
@@ -889,4 +982,191 @@ fn the_host_updates_row_acts_in_one_keypress() {
         "an acting row opens no list: {:?}",
         app.mode
     );
+}
+
+/// THE LIST SHOWS WHAT IS CONFIGURED AND WHETHER IT ANSWERS — the fact the one-line Settings
+/// value could not carry, and the reason a write-only field was not enough.
+#[test]
+fn the_host_list_draws_each_host_with_its_state() {
+    use agent_manager::remote::{RemoteFleet, RemoteHost};
+
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    let mut named = RemoteHost::new("me@dev-dsk.example.com");
+    named.label = Some("devbox".into());
+    let bare = RemoteHost::new("192.168.1.40");
+    app.settings.hosts = vec![named.clone(), bare.clone()];
+    app.remote = RemoteFleet::spawn(vec![named.clone(), bare.clone()]);
+    // One host has answered; the other has not, which must read as "connecting" rather than as
+    // a host with no sessions.
+    app.remote.seed_for_test(
+        &named.ssh,
+        "/r/registry.json",
+        vec![crate::tests::summary_for_host_list()],
+    );
+    app.begin_hosts();
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render hosts");
+    let screen = screen_text(&terminal);
+    assert!(screen.contains("Remote hosts"), "{screen}");
+    assert!(screen.contains("devbox"), "the label: {screen}");
+    assert!(
+        screen.contains("me@dev-dsk.example.com"),
+        "and the target it stands for: {screen}"
+    );
+    assert!(screen.contains("1 session"), "what it answered: {screen}");
+    assert!(
+        screen.contains("connecting"),
+        "a host that has not answered says so: {screen}"
+    );
+    // The keybar names every key of this surface, which is why the help overlay does not.
+    for key in ["a", "e", "r", "d"] {
+        assert!(screen.contains(key), "{key} missing: {screen}");
+    }
+}
+
+/// With nothing configured the list says what to press rather than drawing an empty box.
+#[test]
+fn an_empty_host_list_says_how_to_add_one() {
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    app.begin_hosts();
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render hosts");
+    let screen = screen_text(&terminal);
+    assert!(screen.contains("no hosts yet"), "{screen}");
+    assert!(screen.contains("press a to add one"), "{screen}");
+}
+
+/// EVERY FIELD'S WORDS. One mode and one renderer serve add, retarget and relabel, so the TITLE
+/// is what tells a human which they opened — a seeded field under the wrong title reads as the
+/// wrong action.
+#[test]
+fn each_host_field_says_which_one_it_is() {
+    use crate::mode::HostEdit;
+    use crate::render::host_field_words;
+    use agent_manager::remote::RemoteHost;
+
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    let mut host = RemoteHost::new("box.invalid");
+    host.label = Some("devbox".into());
+    app.settings.hosts = vec![host];
+
+    let (title, placeholder, hint) = host_field_words(&app, HostEdit::New);
+    assert!(title.contains("Add"), "{title}");
+    assert!(placeholder.contains("ssh target"), "{placeholder}");
+    assert!(hint.contains("user@host"), "{hint}");
+
+    let (title, placeholder, _) = host_field_words(&app, HostEdit::Target(0));
+    assert!(title.contains("ssh target"), "{title}");
+    assert!(
+        placeholder.contains("box.invalid"),
+        "names what it replaces: {placeholder}"
+    );
+
+    let (title, placeholder, hint) = host_field_words(&app, HostEdit::Label(0));
+    assert!(title.contains("Label"), "{title}");
+    assert!(placeholder.contains("box.invalid"), "{placeholder}");
+    assert!(hint.contains("empty clears it"), "{hint}");
+
+    // An index the list no longer has is EMPTY WORDS, never a panic: the list can be edited
+    // while a field is up.
+    for edit in [HostEdit::Target(9), HostEdit::Label(9)] {
+        let (title, _, _) = host_field_words(&app, edit);
+        assert!(!title.is_empty(), "{edit:?} still has a title");
+    }
+}
+
+/// A REFUSED EDIT CHANGES NOTHING, and says so. Each arm restores what it touched when the save
+/// fails, because a host that polls but was not persisted vanishes on restart with no reason.
+#[test]
+fn a_host_edit_that_cannot_be_saved_changes_nothing() {
+    use agent_manager::remote::{RemoteFleet, RemoteHost};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    app.settings_path = dir.path().join("pmtui.json");
+    app.settings.hosts = vec![RemoteHost::new("box.invalid")];
+    app.remote = RemoteFleet::spawn(app.settings.hosts.clone());
+
+    // A path under a FILE, so no write here can succeed.
+    let blocker = dir.path().join("not-a-dir");
+    std::fs::write(&blocker, "x").unwrap();
+    app.settings_path = blocker.join("pmtui.json");
+    app.begin_hosts();
+
+    handle_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        input.insert_str("devbox");
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("could not save"), "{:?}", app.status);
+    assert_eq!(app.settings.hosts[0].label, None, "the label was restored");
+
+    handle_key(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        for _ in 0..11 {
+            input.backspace();
+        }
+        input.insert_str("other.invalid");
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("could not save"), "{:?}", app.status);
+    assert_eq!(
+        app.settings.hosts[0].ssh, "box.invalid",
+        "the target was restored"
+    );
+
+    handle_key(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
+    assert!(app.status.contains("could not save"), "{:?}", app.status);
+    assert_eq!(app.settings.hosts.len(), 1, "the host was put back");
+    assert_eq!(app.remote.hosts().len(), 1, "and is still polled");
+}
+
+/// AN EDIT THAT CHANGES NOTHING says so rather than writing the file again, and a target that is
+/// already another host's is refused rather than duplicated.
+#[test]
+fn a_host_edit_is_idempotent_and_refuses_a_duplicate() {
+    use agent_manager::remote::{RemoteFleet, RemoteHost};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    app.settings_path = dir.path().join("pmtui.json");
+    let mut first = RemoteHost::new("one.invalid");
+    first.label = Some("one".into());
+    app.settings.hosts = vec![first, RemoteHost::new("two.invalid")];
+    app.remote = RemoteFleet::spawn(app.settings.hosts.clone());
+    app.begin_hosts();
+
+    // The same label again.
+    handle_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("unchanged"), "{:?}", app.status);
+
+    // The same target again.
+    handle_key(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("unchanged"), "{:?}", app.status);
+
+    // An EMPTY target is refused: a host without one is not reachable.
+    handle_key(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        for _ in 0..11 {
+            input.backspace();
+        }
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("needs a target"), "{:?}", app.status);
+    assert_eq!(app.settings.hosts[0].ssh, "one.invalid");
+
+    // The OTHER host's target is refused rather than duplicated.
+    handle_key(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
+        for _ in 0..11 {
+            input.backspace();
+        }
+        input.insert_str("two.invalid");
+    }
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.status.contains("already a host"), "{:?}", app.status);
+    assert_eq!(app.settings.hosts[0].ssh, "one.invalid");
 }

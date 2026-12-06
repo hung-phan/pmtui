@@ -175,6 +175,57 @@ fn bracketed_paste_covers_empty_directive_and_send_fields() {
     assert_eq!(input.text(), "check status");
 }
 
+/// EVERY FIELD TAKES A PASTE. `handle_paste` matches on the mode, so a mode added without an arm
+/// falls to the catch-all and tells the human to "open a field first" while their field is open —
+/// which is exactly what the add-host and cadence fields did (user: *"i try to copy and paste but
+/// it doesn't seem to work"*). This drives each one and asserts the text landed, so the next
+/// `Field`-backed mode cannot repeat it silently.
+#[test]
+fn every_field_backed_overlay_accepts_a_paste() {
+    let mut app = app_with(vec![agent_loop_view("bot")], UiMode::Normal);
+
+    // The add-host field, reached from Settings — the one that was broken.
+    app.begin_add_host();
+    handle_paste(&mut app, "me@dev-dsk.example.com");
+    let UiMode::EditingHost { input, .. } = &app.mode else {
+        unreachable!("{:?}", app.mode)
+    };
+    assert_eq!(input.as_str(), "me@dev-dsk.example.com");
+
+    app.mode = UiMode::EditingCadence {
+        id: "bot".into(),
+        root: PathBuf::from("/tmp"),
+        then_autopilot: false,
+        current: 300,
+        input: crate::input::Field::new(),
+    };
+    handle_paste(&mut app, "30m");
+    let UiMode::EditingCadence { input, .. } = &app.mode else {
+        unreachable!("{:?}", app.mode)
+    };
+    assert_eq!(input.as_str(), "30m");
+
+    app.mode = UiMode::Renaming {
+        id: "bot".into(),
+        current: None,
+        input: crate::input::Field::new(),
+    };
+    handle_paste(&mut app, "Build");
+    let UiMode::Renaming { input, .. } = &app.mode else {
+        unreachable!("{:?}", app.mode)
+    };
+    assert_eq!(input.as_str(), "Build");
+
+    // A paste with NO field open still says what happened, and names keys that open one.
+    app.mode = UiMode::Normal;
+    handle_paste(&mut app, "stray");
+    assert!(
+        app.status.contains("open a field first"),
+        "{:?}",
+        app.status
+    );
+}
+
 #[test]
 fn overlay_specific_unhandled_keys_are_safe_noops() {
     let mut answering = app_with(

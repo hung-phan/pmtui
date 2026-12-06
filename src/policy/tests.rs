@@ -11,6 +11,7 @@ fn stop(kind: &str, rc: RiskClass) -> Stop {
         options: vec![],
         context_ref: None,
         status: "awaiting_reply".into(),
+        needs_attach: false,
     }
 }
 

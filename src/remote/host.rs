@@ -108,6 +108,10 @@ impl RemoteHost {
             &self.socket,
             "capture-pane",
             "-p",
+            // `-e`, exactly as `capture_tail_styled` does it: keep the cell grid's colours and
+            // attributes as SGR escapes. Without it the remote preview rendered the agent's
+            // transcript in one flat colour while a local row showed the agent's own.
+            "-e",
             "-t",
             &exact_pane(session),
             "-S",
@@ -163,22 +167,43 @@ impl RemoteHost {
     ///
     /// NOT `BatchMode`: a human is here to answer a passphrase. Every other form runs on a poll
     /// with nobody watching, where a prompt would hang the dashboard.
+    /// SIZE FIRST, THEN ATTACH — the same order every local attach path keeps, for the same
+    /// reason: that host's own pmtui fits this window to its preview with `resize-window`, which
+    /// flips tmux to `window-size manual` and LEAVES it there. Attaching without undoing that
+    /// shows the far window at the size the far dashboard chose, not the size of the terminal in
+    /// front of the human — measured at 100x150 against a 160x45 client, which put the composer
+    /// about a hundred rows below the screen. `window-size latest` hands the size to this client.
     pub fn attach_argv(&self, session: &str) -> Vec<String> {
-        let mut argv = vec![
-            self.ssh_bin.clone(),
-            "-t".to_string(),
-            self.ssh.clone(),
-            "--".to_string(),
-        ];
-        argv.push(remote_command(&[
+        // `set-option` rejects the `=name:` anchor for its target (it is a SESSION option), so the
+        // plain name goes here — the same split `TmuxDriver::set_window_size_auto` makes.
+        let size = remote_command(&[
+            "tmux",
+            "-L",
+            &self.socket,
+            "set-option",
+            "-t",
+            session,
+            "window-size",
+            "latest",
+        ]);
+        let attach = remote_command(&[
             "tmux",
             "-L",
             &self.socket,
             "attach-session",
             "-t",
             &exact_pane(session),
-        ]));
-        argv
+        ]);
+        // The `;` is OURS, not data, which is why it is outside the quoting: each command's own
+        // words are already quoted exactly once. `|| true` on the resize so a session that will
+        // not take the option still attaches — a wrong size beats no attach.
+        vec![
+            self.ssh_bin.clone(),
+            "-t".to_string(),
+            self.ssh.clone(),
+            "--".to_string(),
+            format!("{size} || true ; {attach}"),
+        ]
     }
 
     /// An unattended invocation: never blocks on a prompt, gives up rather than hangs.

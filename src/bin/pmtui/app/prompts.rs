@@ -4,7 +4,7 @@
 //! pane dialogs close it and direct the human to attach.
 
 use crate::*;
-use agent_manager::pmstate::{OpenStop, StopStatus};
+use agent_manager::pmstate::OpenStop;
 
 enum AnswerResolution {
     Answer(String),
@@ -22,8 +22,7 @@ fn load_agent_loop_stop(entry: &ProjectEntry, stop_id: &str) -> Option<OpenStop>
 }
 
 fn pane_dialog_requires_attach(stop: &OpenStop) -> bool {
-    stop.is_pane_dialog()
-        && (stop.status == StopStatus::Held || !stop.dashboard_answerable_dialog())
+    stop.requires_attach()
 }
 
 fn resolve_answer(
@@ -99,6 +98,24 @@ impl App {
                 self.status = format!("{id}: autopilot off — press m, then s");
             }
             Some((_, _, _, None)) => self.status = "no question to answer".to_string(),
+            // A REMOTE ROW'S LEDGER IS ON ANOTHER MACHINE, so the two reads below cannot run: the
+            // registry has no entry for it and `load_agent_loop_stop` has no file to open. The
+            // listing already carries the question and its options, which is everything the
+            // overlay draws, and the submit is delegated. A PANE DIALOG still refuses: answering
+            // one needs the keys pressed in the pane, and `Enter` goes there.
+            Some((id, _, _, Some(display_stop))) if self.remote_host_of(&id).is_some() => {
+                if display_stop.needs_attach {
+                    self.status = attach_for_dialog_status(&id);
+                    return;
+                }
+                self.answering_stop_id = Some(display_stop.id.clone());
+                self.answer_scroll_top.set(0);
+                self.mode = UiMode::Answering {
+                    input: Field::new(),
+                    choice: 0,
+                    scroll: 0,
+                };
+            }
             Some((id, mode, _, Some(display_stop))) => {
                 let reg = Registry::load(&self.registry_path).unwrap_or_default();
                 let Some(entry) = reg.projects.iter().find(|entry| entry.id == id) else {
@@ -156,6 +173,34 @@ impl App {
             self.status = "that question is already answered — nothing was sent".into();
             return;
         };
+        // A REMOTE ROW'S ANSWER IS WRITTEN BY ITS OWN HOST. The two reads below want a local
+        // registry entry and a local ledger, and a remote row has neither — so the resolution
+        // runs here, over the options the listing carried, and only the chosen TEXT crosses.
+        if self.remote_host_of(&id).is_some() {
+            if stop.needs_attach {
+                self.status = attach_for_dialog_status(&id);
+                return;
+            }
+            match resolve_answer(input, choice, stop.options.as_slice(), false) {
+                AnswerResolution::Answer(answer) => {
+                    self.delegate_if_remote(&["--answer", &answer, "--stop", &stop.id]);
+                }
+                // Reopen on the SAME stop, exactly as the local path does: the human meant to
+                // answer, and sending them back to the dashboard to press `s` again is a dead end.
+                AnswerResolution::NeedText => {
+                    self.status = format!("type an answer for {} (esc cancels)", stop.id);
+                    self.mode = UiMode::Answering {
+                        input: Field::new(),
+                        choice,
+                        scroll: 0,
+                    };
+                    self.return_to_board_after_answer = return_to_board;
+                    self.answering_stop_id = Some(stop.id.clone());
+                }
+                AnswerResolution::RequireAttach => self.status = attach_for_dialog_status(&id),
+            }
+            return;
+        }
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
         let Some(entry) = reg.projects.iter().find(|p| p.id == id) else {
             self.status = format!("{id} is gone from the list — nothing was answered");

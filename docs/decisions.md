@@ -535,6 +535,58 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
 - **Consequence** — a refused remote send surfaces as an error, never as a success. A new local
   gate added to `plan_send` must sit BELOW the remote arm or it will refuse every remote send.
 
+### A remote attach hands the window size back first (2026-12-05)
+
+- **Decision** — `RemoteHost::attach_argv` runs `tmux set-option -t <session> window-size latest`
+  before `attach-session`, as one ssh invocation with an unquoted `;` between two
+  individually-quoted commands.
+- **Evidence** — that host's own pmtui fits the agent's window to its preview with
+  `resize-window`, which flips tmux to `window-size manual` and LEAVES it there. Measured on the
+  real devbox: the window was 100x150 with `window-size=manual` while the attaching client was
+  160x45, so the composer sat about a hundred rows below the screen and the human could neither
+  see nor control what they typed. After the fix, 150x41 and `window-size=latest`, composer
+  visible. This is the invariant `AGENTS.md` already stated for every LOCAL attach path; the
+  remote one was written without it.
+- **Rejected** — resizing from the dashboard before queueing the attach: the size wanted is the
+  size of the terminal the human is about to be in, which only the far tmux learns when the client
+  arrives. `window-size latest` is tmux answering that for itself.
+- **Consequence** — a new remote command that attaches must carry the same prefix. The `;` and the
+  `|| true` are the only unquoted shell in that script, and a test pins that.
+
+### A listing carries each decision, not just that one exists (2026-12-05)
+
+- **Decision** — `SessionSummary` carries `stops`, so `message --list --json` reports each open
+  decision's question and options. `remote_view` passes them through, which gives a remote row the
+  preview's Stops block and lets `s` open Answer. The answer is delegated to
+  `pmtui session --answer <text> --stop <id>`, with `resolve_answer` run on the DASHBOARD side.
+- **Evidence** — a remote row read `NEEDS YOU` and blocked the human with nothing to act on
+  (user: *"the prototype display needs you and it block me, but our host doesn't display those
+  information for me to select as well"*). `needs_you` is a boolean; the question lived only in
+  the far ledger.
+- **Rejected** — resolving the answer on the far side: only the dashboard knows whether the human
+  meant the text they typed or the option they highlighted, and that precedence is already
+  `resolve_answer`'s. Also rejected: a new published stop type — `state::Stop` is already the
+  display projection, so the one thing it lacked (`needs_attach`) was added to it instead, as the
+  single field there that no file writer sets.
+- **Consequence** — `OpenStop::requires_attach` is now the ONE predicate for "only the pane can
+  settle this", read by the dashboard, the projection and the listing. A pane dialog still refuses
+  remotely, which is why that flag is on the wire at all.
+
+### A takeover recheck retries before it forces (2026-12-05)
+
+- **Decision** — `confirmed_dashboard_takeover`'s post-prompt recheck uses
+  `wait_for_lock(.., FORCE_TRIES)` rather than a single `claim`.
+- **Evidence** — the old pmtui can exit cleanly between the clean-handoff wait timing out and the
+  force prompt being answered, and a single non-blocking attempt landing in that window reports a
+  free lock as held — then SIGTERMs a process that is already gone. Reproduced as a flake in this
+  file's own `startup_handoff_rechecks_a_naturally_released_lock_before_force`: three failures in
+  about six full-suite runs, each one reaching the `unreachable!` force callback. Ten consecutive
+  green runs after the change.
+- **Rejected** — making the test tolerant: it was reporting a real single-shot race, the same one
+  `lease::acquire_with_retry` documents ("a contended attempt is not proof of a live owner").
+- **Consequence** — the recheck's error context names the wait, not the claim, and a test asserts
+  on that wording.
+
 ### A session's pane-touching verbs take an injected driver (2026-12-05)
 
 - **Decision** — `session_cli::SessionDeps` carries `driver: &dyn Fn(&str) -> Box<dyn Driver>`,

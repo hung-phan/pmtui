@@ -824,6 +824,7 @@ fn stop(id: &str, kind: &str, rc: RiskClass) -> Stop {
         options: vec![],
         context_ref: None,
         status: "awaiting_reply".into(),
+        needs_attach: false,
     }
 }
 
@@ -1423,7 +1424,7 @@ fn tier_on_disk(root: &Path, id: &str) -> Tier {
 
 /// A minimal awaiting-reply [`pmstate::OpenStop`] of `kind` (id `stop-1` by
 /// default), matching the daemon.rs / job_engine.rs Blocked fixtures.
-fn open_stop(id: &str, kind: pmstate::StopKind) -> pmstate::OpenStop {
+pub(crate) fn open_stop(id: &str, kind: pmstate::StopKind) -> pmstate::OpenStop {
     pmstate::OpenStop {
         id: id.into(),
         kind,
@@ -1607,4 +1608,16 @@ fn keybar_app() -> App {
     let mut v = autopilot_loop_view("auth-rewrite");
     v.stops = vec![stop("s1", "ambiguity", RiskClass::Medium)];
     app_with(vec![v], UiMode::Normal)
+}
+
+/// One remote session, for the host-list tests: they need a snapshot with something in it so the
+/// list can report a count rather than a trouble word.
+pub(crate) fn summary_for_host_list() -> agent_manager::view::SessionSummary {
+    let doc = r#"{"registry":"/r","sessions":[
+      {"id":"alpha","name":"alpha","root":"/w/alpha","engine":"claude","job":false,
+       "enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,
+       "next_action":"","working_confirmed":false,"attached":false,"live":true,"self":false}]}"#;
+    agent_manager::remote::fleet::parse_listing(doc)
+        .expect("the shipped document shape parses")
+        .remove(0)
 }

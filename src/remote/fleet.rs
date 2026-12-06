@@ -134,6 +134,29 @@ impl RemoteFleet {
         self.hosts.push(host);
     }
 
+    /// Stop showing a host's sessions.
+    ///
+    /// ITS POLL THREAD IS NOT STOPPED. A thread owns one host for the process's life, and the
+    /// alternative — a stop flag per host — would be a second piece of state that can disagree
+    /// with this list. Dropping the host is what takes its rows off the screen; the orphaned
+    /// thread then writes a snapshot nothing reads, and `hosts` is hand-sized, so that is the
+    /// cheaper trade. Its snapshot goes too, or re-adding the host would show stale rows as
+    /// current.
+    pub fn forget(&mut self, ssh: &str) {
+        self.hosts.retain(|h| h.ssh != ssh);
+        if let Ok(mut map) = self.snapshots.lock() {
+            map.remove(ssh);
+        }
+    }
+
+    /// Change what a host is CALLED on screen. The fleet's own copy is the one a frame reads, so
+    /// the preferences alone are not enough.
+    pub fn relabel(&mut self, ssh: &str, label: Option<String>) {
+        if let Some(host) = self.hosts.iter_mut().find(|h| h.ssh == ssh) {
+            host.label = label;
+        }
+    }
+
     /// The configured hosts, in the order the human listed them.
     pub fn hosts(&self) -> &[RemoteHost] {
         &self.hosts

@@ -64,6 +64,12 @@ pub struct SessionSummary {
     /// How long the OLDEST open decision has been waiting. Absent when nothing is waiting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_s: Option<i64>,
+    /// THE OPEN DECISIONS THEMSELVES — the question and the options, so a reader can show what is
+    /// being asked rather than only that something is. `needs_you` says a human is wanted; this
+    /// says what for. Empty when nothing is waiting, and empty on a row nothing would deliver an
+    /// answer for (the projection's own rule, unchanged here).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<crate::state::Stop>,
 
     /// Mid-turn, per the agent's own turn-end signal file. `null` is NOT KNOWN — see the module
     /// doc. Never read it as idle.
@@ -115,6 +121,7 @@ impl SessionSummary {
                 .oldest_stop_since
                 .map(|since| (now - since).max(0))
                 .filter(|_| view.posture.needs_attention()),
+            stops: view.stops.clone(),
             working: view.agent_working,
             working_confirmed: confirmed && view.agent_working.is_some(),
             last_activity: view.last_activity,

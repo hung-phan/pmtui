@@ -15,7 +15,7 @@ fn active_field(mode: &mut UiMode) -> Option<&mut Field> {
         UiMode::Answering { input, .. }
         | UiMode::EditingCadence { input, .. }
         | UiMode::Renaming { input, .. }
-        | UiMode::AddingHost { input }
+        | UiMode::EditingHost { input, .. }
         | UiMode::Switching { query: input, .. } => Some(input),
         _ => None,
     }
@@ -70,12 +70,12 @@ fn swallow_chord(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
 /// composer opens in Task detail because only detail shows the transcript its delivery lands in.
 /// A refused open leaves no stale return flag and no detail the key did not open.
 fn begin_message_or_answer(app: &mut App, from_board: bool) {
-    // A remote row's MESSAGE is delegated (`App::deliver` routes it to that host's own
-    // `pmtui message`), so `s` is open. An ANSWER is not: it writes the local `answers.json`,
-    // which a remote session does not read — so that one branch still refuses.
-    if message_routes_to_answer(app) && app.refuse_if_remote("answering a decision") {
-        return;
-    }
+    // NO REMOTE GATE HERE. Both branches are delegated now: a message through that host's own
+    // `pmtui message`, an answer through its `pmtui session --answer`. The answer used to refuse
+    // because it writes `answers.json`, which is on the far machine — but the listing carries the
+    // question and its options, so the overlay has everything it draws and only the chosen text
+    // crosses. A decision that only the PANE can take still refuses, in `begin_answer`, where the
+    // stop itself says so.
     let answer = message_routes_to_answer(app);
     app.return_to_board_after_answer = from_board && answer;
     app.return_to_board_after_send = from_board && !answer;
@@ -177,14 +177,31 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         return;
     }
-    // The host field: the same two keys as a rename, because it is the same shape of overlay.
-    if matches!(app.mode, UiMode::AddingHost { .. }) {
+    // A host field: the same two keys as a rename, because it is the same shape of overlay. Esc
+    // returns to the LIST, where the human was.
+    if matches!(app.mode, UiMode::EditingHost { .. }) {
         if edit_active_field(app, code) {
             return;
         }
         match code {
-            KeyCode::Enter => app.submit_add_host(),
-            KeyCode::Esc => app.mode = UiMode::Normal,
+            KeyCode::Enter => app.submit_host_edit(),
+            KeyCode::Esc => app.begin_hosts(),
+            _ => {}
+        }
+        return;
+    }
+    // The host LIST. Each key acts on the host under the cursor, and each one opens the same
+    // one-line field — so no form had to be earned for four fields with good defaults.
+    if matches!(app.mode, UiMode::Hosts { .. }) {
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => app.hosts_move(-1),
+            KeyCode::Down | KeyCode::Char('j') => app.hosts_move(1),
+            KeyCode::Char('a') | KeyCode::Char('n') => app.begin_add_host(),
+            KeyCode::Char('e') | KeyCode::Enter => app.begin_edit_host_target(),
+            KeyCode::Char('r') => app.begin_edit_host_label(),
+            KeyCode::Char('d') => app.remove_host(),
+            // Back to Settings, where this was opened from — not to the dashboard.
+            KeyCode::Esc => app.open_settings(),
             _ => {}
         }
         return;
@@ -918,6 +935,11 @@ pub(crate) fn handle_paste(app: &mut App, raw: &str) {
         UiMode::EditingGoal { input, .. } => input.insert_str(&text),
         UiMode::EditingDirective { input, .. } => input.insert_str(&text),
         UiMode::Renaming { input, .. } => input.insert_str(&text),
+        // EVERY `Field`-BACKED MODE BELONGS IN THIS MATCH. A mode added without an arm here falls
+        // to the catch-all and tells the human to "open a field first" while their field is open —
+        // which is what both of these did until a human tried to paste an ssh target.
+        UiMode::EditingHost { input, .. } => input.insert_str(&text),
+        UiMode::EditingCadence { input, .. } => input.insert_str(&text),
         UiMode::Sending { input, .. } => input.insert_str(&text),
         UiMode::Switching { query, cursor, .. } => {
             query.insert_str(&text);
@@ -933,7 +955,7 @@ pub(crate) fn handle_paste(app: &mut App, raw: &str) {
         }
         _ => {
             let n = text.chars().count();
-            app.status = format!("pasted {n} chars — open a field first (/, R, g, i or s)");
+            app.status = format!("pasted {n} chars — open a field first (/, R, c, g, i or s)");
         }
     }
 }

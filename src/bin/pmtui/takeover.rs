@@ -191,7 +191,13 @@ pub(crate) fn confirmed_dashboard_takeover(
         eprintln!("Force takeover cancelled; the running pmtui was left unchanged.");
         return Ok(None);
     }
-    if let Some(ownership) = claim(registry, socket)? {
+    // RECHECK WITH RETRIES, not once. The old pmtui may have exited cleanly between the wait
+    // above timing out and this question being asked, and a single non-blocking attempt landing
+    // in that window reports a lock that is already free as held — then force-terminates a
+    // process that is gone. Same reasoning as `lease::acquire_with_retry`'s own note: a contended
+    // attempt is not proof of a live owner. Measured as a flaky force in this file's own
+    // late-clean-exit test.
+    if let Some(ownership) = wait_for_lock(registry, socket, FORCE_TRIES)? {
         return Ok(Some(ownership));
     }
     let forced = force(registry, socket, &owner);

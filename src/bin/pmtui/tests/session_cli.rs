@@ -644,3 +644,93 @@ fn the_dispatch_resolves_a_registry_when_none_is_given() {
     assert_eq!(code, 1, "no such row: {text}");
     assert!(text.contains("\"command\": \"session\""), "{text}");
 }
+
+// ---- --answer, the verb a remote dashboard delegates its Answer overlay to -------------
+
+/// `--stop` is not a verb of its own: it qualifies `--answer`, and may be given on either side.
+#[test]
+fn an_answer_takes_its_stop_in_either_order() {
+    for words in [
+        vec!["--id", "a", "--answer", "left", "--stop", "stop-1"],
+        vec!["--id", "a", "--stop", "stop-1", "--answer", "left"],
+    ] {
+        let args = parsed(&words);
+        assert_eq!(
+            args.verb,
+            Verb::Answer {
+                stop: "stop-1".into(),
+                text: "left".into()
+            },
+            "{words:?}"
+        );
+    }
+}
+
+/// AN ANSWER WITHOUT A QUESTION is a usage error — there is no "the open one" to guess at, and
+/// guessing would settle the wrong decision.
+#[test]
+fn an_answer_without_a_stop_is_a_usage_error() {
+    let doc = rejected(&["--id", "a", "--answer", "left"]);
+    assert_eq!(exit_code(&doc), 2);
+    assert!(doc.detail.contains("--stop"), "{}", doc.detail);
+}
+
+/// `--stop` on any other verb is a usage error rather than a flag that silently does nothing.
+#[test]
+fn a_stop_on_another_verb_is_a_usage_error() {
+    let doc = rejected(&["--id", "a", "--pause", "--stop", "stop-1"]);
+    assert_eq!(exit_code(&doc), 2);
+    assert!(doc.detail.contains("only qualifies"), "{}", doc.detail);
+}
+
+/// The whole verb, against a session parked on a question: exit 0, and the detail names the stop.
+#[test]
+fn an_answer_settles_the_decision() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    let mut ledger = agent_manager::job::AgentLoopState::fresh(
+        agent_manager::registry::Engine::Claude,
+        Some(300),
+        1000,
+    );
+    ledger.run = agent_manager::job::JobRun::Blocked {
+        stop_ids: vec!["stop-1".into()],
+        since: 1000,
+    };
+    ledger.open_stops = vec![crate::tests::open_stop(
+        "stop-1",
+        agent_manager::pmstate::StopKind::Ambiguity,
+    )];
+    agent_manager::job::save(&paths, &ledger).unwrap();
+
+    let out = run_verb(
+        &reg,
+        &["--id", "alpha", "--answer", "left", "--stop", "stop-1"],
+    );
+    assert_eq!((out.state, out.changed), ("done", true));
+    assert_eq!(exit_code(&out), 0);
+    assert!(out.detail.contains("stop-1"), "{}", out.detail);
+
+    // A SECOND answer to the same question is terminal, not retryable.
+    let again = run_verb(
+        &reg,
+        &["--id", "alpha", "--answer", "left", "--stop", "stop-1"],
+    );
+    assert_eq!(
+        exit_code(&again),
+        0,
+        "the stop is still open until a nudge clears it"
+    );
+
+    let missing = run_verb(&reg, &["--id", "alpha", "--answer", "x", "--stop", "ghost"]);
+    assert_eq!(exit_code(&missing), 1);
+}
+
+/// The help names the verb, so an agent reading `--help` can find it.
+#[test]
+fn the_help_names_the_answer_verb() {
+    let help = super::help();
+    assert!(help.contains("--answer"), "{help}");
+    assert!(help.contains("--stop"), "{help}");
+}

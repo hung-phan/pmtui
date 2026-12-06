@@ -26,6 +26,68 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-05 — What 0.3.0 shipped broken: the attach, the colour, the decision, the host list
+
+**What changed** — five defects the user found in the first hour of real use, plus the host
+surface the feature needed and did not have.
+
+- `RemoteHost::attach_argv` sets `window-size latest` before attaching. The far pmtui's preview fit
+  left that window on `window-size manual`, so an attach landed on ITS size, not the terminal's.
+- `capture_argv` passes `-e`, so the remote preview keeps the agent's own colours.
+- `SessionSummary` carries `stops`, so a needy remote row shows the question and its options and
+  `s` answers it, through a new `pmtui session --answer <text> --stop <id>`. `state::Stop` gained
+  the display-only `needs_attach`, filled from the new `OpenStop::requires_attach`.
+- `plan_send` returns before the LOCAL probe and the chat lock for a remote target, and `deliver`
+  returns the host's own words so the local receipt stops overwriting them.
+- `UiMode::Hosts` — the host list: `a` add, `e` target, `r` label, `d` remove, Esc back. One
+  one-line field serves all three edits, so no form was earned.
+- `confirmed_dashboard_takeover`'s recheck retries before forcing (see `docs/decisions.md`).
+
+**Why** — every item was reported, not found by a test. The attach one is the sharpest: AGENTS.md
+already stated "every attach path calls `set_window_size_auto` FIRST" and the remote path was
+written without it.
+
+**Evidence** — the attach measured on the real devbox before (100x150, `window-size=manual`,
+against a 160x45 client) and after (150x41, `latest`, composer visible). The host list driven live
+under tmux: add, label, retarget and remove each persisted to `pmtui.json`. The takeover race:
+three failures in about six full-suite runs before, ten consecutive green after. Suites: lib
+1239/0, bin 1269/0, integration 16/0, clippy 0.
+
+**Follow-ups** — `r` (restart) and `f` (fork) still refuse on a remote row. The dev desktop runs a
+branch build with a `v0.2.6` marker, so its installer thinks it is current and `Host updates`
+skips it.
+
+---
+
+## 2026-12-05 — v0.3.0 released; the add-host field could not take a paste
+
+**What changed**
+- `handle_paste` gained arms for `UiMode::AddingHost` and `UiMode::EditingCadence`. Both fell to
+  the catch-all, so pasting into an open field printed "open a field first" and typed nothing.
+- `src/bin/pmtui/tests/keys.rs` drives a paste into every `Field`-backed overlay, so the next mode
+  added without an arm fails a test rather than a human.
+- `src/remote/tests/host.rs` holds that an ssh target reaches ssh as one argv word, verbatim —
+  `user@host`, a bare host and an `ssh://` url alike. Nothing in `src/remote/` parses a target.
+
+**Why** — reported by the user the first time they added a host: *"i try to copy and paste but it
+doesn't seem to work"*. Adding a mode and forgetting the paste match is the same class of defect as
+the two dead submit branches in the entry below: the key handler was wired and one other dispatch
+was not.
+
+**Evidence** — released v0.3.0 (run `47553245545`): tag gate, four build legs with their tarball
+smoke tests, and the publish all green; `install.sh --check` answers `latest=v0.3.0`. After the
+paste fix: lib 1239/0, bin 1261/0, integration 16/0, clippy 0.
+
+**Follow-ups** — `tests/takeover.rs` is FLAKY under full parallel load: two different tests failed
+once each in this session (`takeover_files_report_path_and_cleanup_errors_without_weakening_the_lock`
+and `startup_handoff_rechecks_a_naturally_released_lock_before_force`) and both passed on rerun and
+in isolation. The takeover tests serialize against each other with a mutex, so it is not
+cross-takeover interference. The lead not yet followed: under `cfg(test)` `HANDOFF_TRIES` and
+`FORCE_TRIES` are 2, so `acquire_with_retry` gets a 50 ms budget and these tests are timing
+sensitive in a way the production constants (100 and 60) are not.
+
+---
+
 ## 2026-12-05 — CI's own race found a listing parser that dropped a host's rows
 
 **What changed**

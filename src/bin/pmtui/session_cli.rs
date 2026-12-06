@@ -30,6 +30,12 @@ pub(crate) enum Verb {
     Remove,
     /// Type one message into the session's pane, as the human's `s` does.
     Message(String),
+    /// Settle one open decision: the stop's id and the answer text, already resolved by the
+    /// caller between a typed answer and a listed option.
+    Answer {
+        stop: String,
+        text: String,
+    },
 }
 
 impl Verb {
@@ -43,6 +49,7 @@ impl Verb {
             Self::SetCadence(_) => "cadence",
             Self::Remove => "remove",
             Self::Message(_) => "message",
+            Self::Answer { .. } => "answer",
         }
     }
 
@@ -57,6 +64,7 @@ impl Verb {
             Self::SetCadence(s) => format!("on a {s}s cadence"),
             Self::Remove => "removed".into(),
             Self::Message(_) => "sent".into(),
+            Self::Answer { stop, .. } => format!("answered on {stop}"),
         }
     }
 }
@@ -144,6 +152,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     let mut registry: Option<PathBuf> = None;
     let mut socket = agent_manager::remote::DEFAULT_SOCKET.to_string();
     let mut yes = false;
+    let mut stop: Option<String> = None;
     let mut verb: Option<Verb> = None;
     let json = argv.iter().any(|a| a == "--json");
     let mut i = 0;
@@ -229,6 +238,23 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 set(Verb::Message(text), &mut verb)?;
                 i += 2;
             }
+            // `--stop` is the decision's id, not a verb of its own: it only qualifies `--answer`,
+            // and it may be given on either side of it.
+            "--stop" => {
+                stop = Some(value("a decision id")?);
+                i += 2;
+            }
+            "--answer" => {
+                let text = value("the answer text")?;
+                set(
+                    Verb::Answer {
+                        stop: String::new(),
+                        text,
+                    },
+                    &mut verb,
+                )?;
+                i += 2;
+            }
             "--remove" => {
                 set(Verb::Remove, &mut verb)?;
                 i += 1;
@@ -250,6 +276,19 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     };
     let Some(id) = id else {
         return bad("--id names the session to act on".into());
+    };
+    // The stop is filled in AFTER the loop so `--stop` and `--answer` may appear in either order.
+    let verb = match verb {
+        Verb::Answer { text, .. } => match stop {
+            Some(stop) => Verb::Answer { stop, text },
+            None => return bad("--answer needs --stop <decision-id> to say which question".into()),
+        },
+        other => {
+            if stop.is_some() {
+                return bad("--stop only qualifies --answer".into());
+            }
+            other
+        }
     };
     if verb == Verb::Remove && !yes {
         return bad(format!(
@@ -330,6 +369,9 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
         (Verb::SetCadence(s), Some(root)) => {
             session_ops::set_cadence(root, &reg_path, &args.id, *s)
         }
+        (Verb::Answer { stop, text }, Some(root)) => {
+            session_ops::answer(std::path::Path::new(root), &args.id, stop, text)
+        }
         (Verb::Message(text), Some(root)) => {
             let _ = root;
             let driver = (deps.driver)(&args.socket);
@@ -390,6 +432,10 @@ Verbs (exactly one):
   --tier standard|autopilot   the autonomy dial, in the session's own config.json
   --cadence <secs|30m>    the human heartbeat, in the session's own control.json
   --message <text>        type it into the session's pane, through the same gate as `s`
+  --answer <text> --stop <id>
+                          settle one open decision. The id is the one `--list` reports under
+                          `stops`; the text is the answer, already chosen between what a human
+                          typed and one of that decision's own options.
   --remove --yes          close it for good: end its terminal, answer its parent, delete its
                           own state and drop its row. --yes is required.
 

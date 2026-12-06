@@ -181,30 +181,33 @@ fn an_attach_is_queued_only_once_the_root_is_known() {
     assert!(app.status.contains("has not answered yet"));
 }
 
-/// `Settings → Remote hosts` opens a field; an EMPTY target adds nothing.
+/// An EMPTY target adds nothing, and lands back on the LIST rather than the dashboard — the
+/// human came from there and usually has another host to deal with.
 #[test]
 fn adding_an_empty_host_adds_nothing() {
     let mut app = crate::tests::app_with(vec![], UiMode::Normal);
     app.begin_add_host();
-    assert!(matches!(app.mode, UiMode::AddingHost { .. }));
-    app.submit_add_host();
-    assert!(matches!(app.mode, UiMode::Normal), "the field closed");
+    assert!(matches!(app.mode, UiMode::EditingHost { .. }));
+    app.submit_host_edit();
+    assert!(matches!(app.mode, UiMode::Hosts { .. }), "back to the list");
     assert!(app.remote.is_empty());
     assert!(app.status.contains("nothing added"), "{:?}", app.status);
 }
 
-/// A duplicate target is refused rather than polled twice.
+/// A duplicate target is refused rather than polled twice. Checked against the PREFERENCES, which
+/// are what survives a restart — the fleet is built from them.
 #[test]
 fn adding_a_host_twice_is_refused() {
     let mut app = crate::tests::app_with(vec![], UiMode::Normal);
+    app.settings.hosts = vec![RemoteHost::new("dup.invalid")];
     app.remote = RemoteFleet::spawn(vec![RemoteHost::new("dup.invalid")]);
     app.begin_add_host();
-    if let UiMode::AddingHost { input } = &mut app.mode {
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
         for c in "dup.invalid".chars() {
             input.insert(c);
         }
     }
-    app.submit_add_host();
+    app.submit_host_edit();
     assert!(app.status.contains("already a host"), "{:?}", app.status);
     assert_eq!(app.remote.hosts().len(), 1);
 }
@@ -407,12 +410,12 @@ fn a_new_host_is_saved_and_polled() {
     let mut app = crate::tests::app_with(vec![], UiMode::Normal);
     app.settings_path = dir.path().join("pmtui.json");
     app.begin_add_host();
-    if let UiMode::AddingHost { input } = &mut app.mode {
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
         for c in "  fresh.invalid  ".chars() {
             input.insert(c);
         }
     }
-    app.submit_add_host();
+    app.submit_host_edit();
 
     assert!(
         app.status.contains("added fresh.invalid"),
@@ -436,12 +439,12 @@ fn a_host_that_cannot_be_saved_is_not_added() {
     app.settings_path = blocker.join("pmtui.json");
 
     app.begin_add_host();
-    if let UiMode::AddingHost { input } = &mut app.mode {
+    if let UiMode::EditingHost { input, .. } = &mut app.mode {
         for c in "doomed.invalid".chars() {
             input.insert(c);
         }
     }
-    app.submit_add_host();
+    app.submit_host_edit();
     assert!(app.status.contains("could not save"), "{:?}", app.status);
     assert!(app.remote.is_empty(), "nothing is polled");
     assert!(app.settings.hosts.is_empty(), "and nothing is remembered");
@@ -453,7 +456,7 @@ fn a_host_that_cannot_be_saved_is_not_added() {
 fn submitting_a_host_outside_the_field_does_nothing() {
     let mut app = crate::tests::app_with(vec![], UiMode::Normal);
     let before = app.status.clone();
-    app.submit_add_host();
+    app.submit_host_edit();
     assert!(app.remote.is_empty());
     assert_eq!(app.status, before, "it said nothing");
 }

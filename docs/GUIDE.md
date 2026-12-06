@@ -338,8 +338,21 @@ is. The launcher wrappers that same installer writes already check once a day on
 ### Sessions on another machine
 
 If you run pmtui on more than one box — a laptop and a devbox, say — one dashboard can show both
-fleets. Add the far machine from **Settings → Remote hosts**: Enter opens a one-line field, you
-type the ssh target, Enter saves it, and its sessions appear within a few seconds. No restart.
+fleets. **Settings → Remote hosts** opens the list:
+
+```
+┌ Remote hosts ────────────────────────────────────────────────┐
+│  ▸ devbox      me@dev-dsk-phahng-2b-b45dcce8.u…  3 sessions  │
+│    laptop      192.168.1.40                      connecting  │
+└──────── a add · e target · r label · d remove · esc back ────┘
+```
+
+`a` adds one (type the ssh target, Enter saves — its sessions appear within a few seconds, no
+restart). `e` changes a target, seeded with the current one so a typo is edited rather than
+retyped. `r` sets the label, which is what the rows show; an empty label clears it and the target
+comes back. `d` removes a host, with no confirmation — nothing of yours is destroyed, the sessions
+are that machine's, and re-adding is one keypress. The third column is the last poll's answer: a
+session count, or why it could not be read.
 
 The target is passed to `ssh` as-is, so the port, the user and `ControlPersist` belong in your
 `~/.ssh/config`. Without `ControlPersist` every poll pays a fresh handshake; with it, the fleet
@@ -365,11 +378,17 @@ What works on a remote row:
 | `m` | the autonomy dial, in that session's own `config.json` over there |
 | `c` | the check-in interval, parsed here and written there |
 | `s` | a message, typed into the far pane through the same gate as a local one |
+| `s` | with a decision open, the Answer overlay — the question and its options come over the wire, you pick or type, and that host writes the answer |
 | `d` | close the session for good, over there |
 
 `r` (restart) and `v` (the decision log) refuse and name the host: restart needs a driver and a
 terminal on that machine, and the decision log is local — an empty list would look authoritative.
-For those, attach with `Enter` or run pmtui on that host.
+A decision that needs keys pressed *in* the pane refuses too, the same ones the dashboard over
+there refuses. For any of those, attach with `Enter` or run pmtui on that host.
+
+`Enter` hands the window size to your terminal before it attaches. Without that you land on the
+window the far dashboard sized for its own preview — which was measured at 100×150 against a
+160×45 terminal, putting the composer about a hundred rows below the screen.
 
 Nothing here writes the far machine's files directly. One dashboard owns one session list, so your
 keypress becomes a `pmtui session` call over ssh and *that* pmtui does the write under its own
@@ -383,11 +402,15 @@ connecting` before the first answer, `· devbox stale` when answers stopped comi
 ssh printed (`· devbox Connection timed out`). Dropping the rows would read as sessions that ended,
 which is worse than a stale row you have been warned about.
 
-The host list lives in `pmtui.json` beside your registry:
+The host list lives in `pmtui.json` beside your registry, and the list surface is the same file:
 
 ```json
-{ "hosts": [{ "ssh": "dev-dsk-me.example.com", "label": "devbox" }] }
+{ "hosts": [{ "ssh": "me@dev-dsk-me.example.com", "label": "devbox" }] }
 ```
+
+Only `ssh` is required. `socket` defaults to `pmd` and `bin` to `pmtui` — set `bin` to an absolute
+path if `pmtui` is not on that host's non-login `PATH`, since the poll runs
+`ssh <target> pmtui message --list --json` without a login shell.
 
 ### When something looks wrong
 

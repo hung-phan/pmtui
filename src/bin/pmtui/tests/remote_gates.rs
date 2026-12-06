@@ -200,19 +200,19 @@ fn the_decision_log_refuses() {
     assert!(matches!(app.mode, UiMode::Normal), "no view opened");
 }
 
-/// `s` SPLITS: a message is delegated, so the composer opens — but an ANSWER writes the local
-/// `answers.json`, which a remote session does not read, so that one branch refuses.
+/// `s` SPLITS BY WHAT IS WAITING, the same way it does locally: with nothing open it is the
+/// message composer, and with a decision open it is Answer. Both halves are delegated, so neither
+/// refuses any more — what refuses is a decision only the pane can take.
 #[test]
-fn a_message_opens_but_an_answer_refuses() {
+fn s_opens_the_composer_or_the_answer_by_what_is_waiting() {
     let (mut app, _d) = remote_app();
     press_s(&mut app);
     assert!(
         matches!(app.mode, UiMode::Sending { .. }),
-        "the composer opened: {:?}",
+        "nothing open, so the composer: {:?}",
         app.mode
     );
 
-    // With an open stop the same key routes to Answer, which is the branch that refuses.
     let (mut app, _d) = remote_app();
     app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
     app.projects[0].stops = vec![agent_manager::state::Stop {
@@ -223,14 +223,14 @@ fn a_message_opens_but_an_answer_refuses() {
         options: vec![],
         context_ref: None,
         status: "awaiting_reply".into(),
+        needs_attach: false,
     }];
     press_s(&mut app);
     assert!(
-        app.status.contains("answering a decision"),
-        "{:?}",
-        app.status
+        matches!(app.mode, UiMode::Answering { .. }),
+        "a decision open, so Answer: {:?}",
+        app.mode
     );
-    assert!(matches!(app.mode, UiMode::Normal), "nothing opened");
 }
 
 // ---- the preview, which is the only thing a remote row reads from the far side ----------
@@ -439,4 +439,141 @@ fn a_message_typed_here_is_delivered_over_there() {
         crossterm::event::KeyModifiers::NONE,
     );
     assert_eq!(app.status, DELEGATED, "the host reported the delivery");
+}
+
+// ---- answering a decision that is waiting on another machine ---------------------------
+
+/// A listing carrying an open decision.
+fn needy_listing() -> &'static str {
+    r#"{"registry":"/r/registry.json","sessions":[
+      {"id":"alpha","name":"alpha","root":"/w/alpha","engine":"claude","job":false,
+       "enabled":true,"mode":"agent_loop","tier":"autopilot","state":"needs you","needs_you":true,
+       "next_action":"answer it","working_confirmed":false,"attached":false,"live":true,
+       "self":false,
+       "stops":[{"id":"stop-1","kind":"publish","risk_class":"hard",
+                 "question":"ship 0.3.1 now?","options":["yes, ship it","no, wait"],
+                 "status":"awaiting_reply","needs_attach":false}]}]}"#
+}
+
+/// THE QUESTION AND ITS OPTIONS CROSS THE WIRE, so the preview can show what is being asked
+/// rather than only that somebody is wanted. `needs_you` says a human is needed; `stops` says
+/// what for — and without them a remote row read "NEEDS YOU" with nothing to act on.
+#[test]
+fn a_remote_rows_decision_is_shown_with_its_options() {
+    let s = parse_listing(needy_listing()).unwrap().remove(0);
+    assert_eq!(s.stops.len(), 1);
+    let v = remote_view("devbox", &s);
+    assert_eq!(v.stops[0].question, "ship 0.3.1 now?");
+    assert_eq!(v.stops[0].options, ["yes, ship it", "no, wait"]);
+
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+    let screen = crate::tests::screen_text(&terminal);
+    assert!(screen.contains("ship 0.3.1 now?"), "{screen}");
+    assert!(screen.contains("yes, ship it"), "the options too: {screen}");
+}
+
+/// An App on a stub host whose selected row has one open decision.
+fn needy_app() -> (crate::app::App, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = parse_listing(needy_listing()).unwrap().remove(0);
+    let mut v = remote_view("devbox", &s);
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(dir.path()),
+    };
+    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
+    (app, dir)
+}
+
+/// `s` ON A NEEDY REMOTE ROW OPENS ANSWER, and the chosen option is settled by the owning host.
+/// The overlay's resolution runs HERE, over the options the listing carried, so only the chosen
+/// text crosses — the far ledger is what decides whether the question is still open.
+#[test]
+fn a_remote_decision_is_answered_by_its_host() {
+    let (mut app, _d) = needy_app();
+    press_s(&mut app);
+    assert!(
+        matches!(app.mode, UiMode::Answering { .. }),
+        "the answer overlay opened: {:?}",
+        app.mode
+    );
+    app.submit_answer();
+    assert_eq!(app.status, DELEGATED, "the host wrote the answer");
+    assert!(matches!(app.mode, UiMode::Normal));
+}
+
+/// TYPED TEXT BEATS THE HIGHLIGHTED OPTION, the same precedence the local path keeps: "none of
+/// these — do X instead" has to stay expressible on a remote row too.
+#[test]
+fn a_typed_remote_answer_is_sent_instead_of_the_option() {
+    let (mut app, _d) = needy_app();
+    press_s(&mut app);
+    if let UiMode::Answering { input, .. } = &mut app.mode {
+        for c in "neither, ask me tomorrow".chars() {
+            input.insert(c);
+        }
+    }
+    app.submit_answer();
+    assert_eq!(app.status, DELEGATED);
+}
+
+/// A DECISION ONLY THE PANE CAN TAKE still refuses, and names the attach — the far dashboard
+/// refuses the same ones, which is why `needs_attach` is on the wire at all.
+#[test]
+fn a_remote_pane_dialog_still_needs_an_attach() {
+    let doc = needy_listing().replace("\"needs_attach\":false", "\"needs_attach\":true");
+    let s = parse_listing(&doc).unwrap().remove(0);
+    let mut v = remote_view("devbox", &s);
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+
+    press_s(&mut app);
+    assert!(matches!(app.mode, UiMode::Normal), "{:?}", app.mode);
+    assert!(app.status.contains("attach"), "{:?}", app.status);
+}
+
+/// A TYPED ANSWER THAT RESOLVES TO NOTHING reopens on the SAME decision rather than dropping to
+/// the dashboard: the human meant to answer, and making them press `s` again to be told the same
+/// thing is a dead end wearing a status line.
+#[test]
+fn an_unanswerable_remote_submit_reopens_the_same_decision() {
+    let doc = needy_listing().replace(r#"["yes, ship it","no, wait"]"#, "[]");
+    let s = parse_listing(&doc).unwrap().remove(0);
+    let mut v = remote_view("devbox", &s);
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+
+    press_s(&mut app);
+    assert!(matches!(app.mode, UiMode::Answering { .. }));
+    // No options to highlight and nothing typed: there is no answer to send.
+    app.submit_answer();
+    assert!(
+        matches!(app.mode, UiMode::Answering { .. }),
+        "still on the decision: {:?}",
+        app.mode
+    );
+    assert!(app.status.contains("type an answer"), "{:?}", app.status);
+}
+
+/// A DECISION THAT WENT WHILE THE OVERLAY WAS UP wrote nothing, and says so.
+#[test]
+fn a_remote_decision_answered_elsewhere_is_reported() {
+    let (mut app, _d) = needy_app();
+    press_s(&mut app);
+    // The far host settled it, so the next poll's row has no stops.
+    app.projects[0].stops.clear();
+    app.submit_answer();
+    assert!(app.status.contains("already answered"), "{:?}", app.status);
 }
