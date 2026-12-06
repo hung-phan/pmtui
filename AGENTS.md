@@ -248,7 +248,8 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   (`RESET_INHERITED_MODES`) and clears, but a child's last bytes can land on the fresh frame and
   ratatui rewrites only CHANGED cells, so the scribble would stay. `session::took_the_terminal`
   is armed by `with_terminal_handoff` itself — never by a caller, because a dozen sites hand the
-  terminal over.
+  terminal over. `tests/integration/terminal_handoff.rs` fails on exactly this regression, with no
+  remote host: run it before changing either the reset or the clear.
 - `Stop::needs_attach` is DISPLAY-ONLY and the one field on that struct no file writer sets. It is
   filled from `OpenStop::requires_attach` — the ONE predicate for "only the pane can settle this",
   so the dashboard, the projection and the listing cannot drift into three answers.

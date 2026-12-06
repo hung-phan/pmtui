@@ -39,6 +39,7 @@ mod send_message;
 mod session_switcher;
 mod settings_theme;
 mod settings_update;
+mod terminal_handoff;
 mod single_instance;
 mod spawn;
 mod stubs;
