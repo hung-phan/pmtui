@@ -164,7 +164,7 @@ mod update;
 mod wake;
 
 #[derive(Default)]
-struct PaneInner {
+pub(crate) struct PaneInner {
     alive: std::sync::Mutex<std::collections::HashSet<String>>,
     fail_alive: bool,
     fail_alive_for: std::collections::HashSet<String>,
@@ -220,7 +220,7 @@ struct PaneInner {
     pane_dead: bool,
     fail_pane_dead: bool,
     /// Exact live Codex rollout IDs, keyed by tmux session.
-    codex_session_ids: std::collections::HashMap<String, String>,
+    pub(crate) codex_session_ids: std::collections::HashMap<String, String>,
     /// Sessions whose exact Codex rollout probe returns an error.
     fail_codex_probe: std::collections::HashSet<String>,
     /// Fault injection for a child that exits during launch before identity capture.
@@ -320,7 +320,7 @@ impl FakePane {
             ..Default::default()
         }))
     }
-    fn with_codex_session(session: &str, id: &str) -> Self {
+    pub(crate) fn with_codex_session(session: &str, id: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
             alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
             codex_session_ids: [(session.to_string(), id.to_string())]
@@ -344,7 +344,7 @@ impl FakePane {
     fn sends(&self) -> Vec<(String, String)> {
         self.0.sends.lock().unwrap().clone()
     }
-    fn launches(&self) -> Vec<(String, String, Vec<String>)> {
+    pub(crate) fn launches(&self) -> Vec<(String, String, Vec<String>)> {
         self.0.launches.lock().unwrap().clone()
     }
     /// Every `(session, cwd, argv)` passed to `spawn_step` — a JOB child's launch.
@@ -359,11 +359,11 @@ impl FakePane {
         }))
     }
     /// Every `(session, env)` passed to `launch_interactive`, in call order.
-    fn launched_env(&self) -> Vec<(String, tmux::ManagedEnv)> {
+    pub(crate) fn launched_env(&self) -> Vec<(String, tmux::ManagedEnv)> {
         self.0.launch_envs.lock().unwrap().clone()
     }
     /// Make the NEXT launch of `session` fail with `err` (one-shot).
-    fn arm_launch_error(&self, session: &str, err: tmux::LaunchError) {
+    pub(crate) fn arm_launch_error(&self, session: &str, err: tmux::LaunchError) {
         self.0
             .armed_launch_errors
             .lock()
@@ -404,7 +404,7 @@ impl FakePane {
         }))
     }
     /// Adjust one field of an otherwise-sendable pane.
-    fn with(mut self, f: impl FnOnce(&mut PaneInner)) -> Self {
+    pub(crate) fn with(mut self, f: impl FnOnce(&mut PaneInner)) -> Self {
         let inner = std::sync::Arc::get_mut(&mut self.0).expect("uniquely owned");
         f(inner);
         self
@@ -1543,6 +1543,7 @@ fn send_via_keys(app: &mut App, text: &str) {
 fn send_target(driven: bool) -> SendTarget {
     SendTarget {
         id: "bot".into(),
+        host: None,
         root: PathBuf::from("/nonexistent"),
         session: "pmloop-bot".into(),
         agent_loop: true,

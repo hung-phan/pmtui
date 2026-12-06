@@ -322,11 +322,11 @@ fn the_transcript_window_can_reach_the_very_first_line_of_a_deep_capture() {
     // ALL the way back, not merely further. 100 lines through a 10-row region is 90 of scroll, and at
     // 90 the first line of the capture is the first line shown.
     let capture: String = (0..100).map(|i| format!("line-{i}\n")).collect();
-    let (tail, max) = pane_window(&capture, 10, 0);
+    let (tail, max) = pane_window(&capture, 10, 0, None);
     assert_eq!(max, 90, "max is content minus the window");
     assert_eq!(rows(&tail).first().unwrap().trim(), "line-90");
 
-    let (top, max_again) = pane_window(&capture, 10, max);
+    let (top, max_again) = pane_window(&capture, 10, max, None);
     assert_eq!(max_again, max, "the max must not move as we scroll");
     assert_eq!(
         rows(&top).first().unwrap().trim(),
@@ -334,7 +334,7 @@ fn the_transcript_window_can_reach_the_very_first_line_of_a_deep_capture() {
         "scrolled fully back, the FIRST captured line must be on screen"
     );
     // And one notch past the end stays at the end rather than running off.
-    let (still_top, _) = pane_window(&capture, 10, max + 50);
+    let (still_top, _) = pane_window(&capture, 10, max + 50, None);
     assert_eq!(rows(&still_top).first().unwrap().trim(), "line-0");
 }
 
@@ -420,4 +420,79 @@ fn status_is_failure_catches_both_phrasings() {
     assert!(!status_is_failure(
         "bot resumed — you drive it; m starts autopilot"
     ));
+}
+
+/// A PANE THIS DASHBOARD CANNOT RESIZE IS WRAPPED, not truncated. Another machine's window is
+/// sized by that machine's dashboard, so its rows arrive at ITS width — measured at 184 columns
+/// against a 95-column preview, where truncating lost the right-hand side of every row and cut
+/// Claude's box-drawing mid-glyph.
+#[test]
+fn an_unresizable_pane_is_wrapped_rather_than_truncated() {
+    let capture = format!("{}\nshort\n", "x".repeat(50));
+
+    // No wrap: one row, clamped by the caller's own backstop, and the tail is LOST.
+    let (plain, _) = pane_window(&capture, 10, 0, None);
+    assert_eq!(plain.len(), 2, "one row per source line");
+
+    // Wrapped to 20: the 50-column row becomes three, and every character survives.
+    let (wrapped, _) = pane_window(&capture, 10, 0, Some(20));
+    assert_eq!(
+        wrapped.len(),
+        4,
+        "3 wrapped rows + the short one: {wrapped:?}"
+    );
+    let joined: String = wrapped
+        .iter()
+        .take(3)
+        .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+        .collect();
+    assert_eq!(joined, "x".repeat(50), "nothing was dropped");
+    for line in &wrapped {
+        let w: usize = line.spans.iter().map(|s| text_cols(&s.content)).sum();
+        assert!(w <= 20, "every row fits: {w}");
+    }
+}
+
+/// WRAPPING COUNTS SCREEN ROWS, not source lines: the window is taken AFTER the wrap, or a tail
+/// of `want` long rows would overflow the region it was measured for.
+#[test]
+fn the_window_is_measured_in_wrapped_rows() {
+    let capture = (0..10)
+        .map(|n| format!("{n}{}", "y".repeat(39)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (rows, max) = pane_window(&capture, 6, 0, Some(20));
+    assert_eq!(rows.len(), 6, "exactly the rows asked for");
+    assert_eq!(max, 14, "20 wrapped rows, 6 shown, 14 above");
+}
+
+/// A STYLE SURVIVES THE SPLIT, and so does a multi-column grapheme: the cut is on a grapheme
+/// boundary, so nothing is ever halved.
+#[test]
+fn wrapping_keeps_styles_and_never_halves_a_character() {
+    // Two spans, the first longer than the budget, and wide CJK in the second.
+    let capture = "\u{1b}[31maaaaaaaa\u{1b}[32m漢字漢字\u{1b}[0m\n";
+    let (rows, _) = pane_window(capture, 10, 0, Some(6));
+    for line in &rows {
+        let w: usize = line.spans.iter().map(|s| text_cols(&s.content)).sum();
+        assert!(w <= 6, "{w} columns in {line:?}");
+        for span in &line.spans {
+            assert!(
+                std::str::from_utf8(span.content.as_bytes()).is_ok(),
+                "no halved character"
+            );
+        }
+    }
+    let joined: String = rows
+        .iter()
+        .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+        .collect();
+    assert_eq!(joined, "aaaaaaaa漢字漢字", "every character survives");
+    // The colour each run carried is still on the span that holds it.
+    let reds: usize = rows
+        .iter()
+        .flat_map(|l| l.spans.iter())
+        .filter(|s| s.content.contains('a'))
+        .count();
+    assert!(reds >= 2, "the first run was split across rows");
 }

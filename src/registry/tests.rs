@@ -296,7 +296,7 @@ fn the_write_lease_actually_excludes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("registry.json");
     Registry::default().save(&path).unwrap();
-    let lock = crate::lease::registry_write_lock_path(&path);
+    let lock = crate::lease::write_lock_path(&path);
 
     let held = crate::lease::acquire_with_retry(&lock, 10, std::time::Duration::from_millis(5))
         .expect("the lock file is creatable")

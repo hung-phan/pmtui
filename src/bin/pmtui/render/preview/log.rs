@@ -175,9 +175,23 @@ fn theme_default_ink(lines: &mut [Line<'_>]) {
 /// Trailing blanks are dropped and oversized interior blank runs are compacted to their boundary
 /// rows plus a dim `...`: Claude's alternate screen anchors content top and chrome bottom, so a tall
 /// pane can otherwise put hundreds of empty rows between the answer and the prompt.
-pub(crate) fn pane_window(capture: &str, want: usize, back: usize) -> (Vec<Line<'_>>, usize) {
+pub(crate) fn pane_window(
+    capture: &str,
+    want: usize,
+    back: usize,
+    wrap: Option<usize>,
+) -> (Vec<Line<'_>>, usize) {
     let mut lines = agent_manager::ansi::styled_lines(capture);
     theme_default_ink(&mut lines);
+    // WRAP BEFORE THE WINDOW, or `want` would count source rows while the screen counts wrapped
+    // ones and the tail would overflow its region. Only a pane this dashboard cannot resize asks
+    // for it — see `reflow_line_cols`.
+    if let Some(budget) = wrap.filter(|b| *b > 1) {
+        lines = lines
+            .into_iter()
+            .flat_map(|l| reflow_line_cols(l, budget))
+            .collect();
+    }
     while lines.last().is_some_and(agent_manager::ansi::line_is_blank) {
         lines.pop();
     }
@@ -241,6 +255,7 @@ pub(crate) fn preview_log_lines<'a>(
     inner_w: u16,
     tail_h: usize,
     back: usize,
+    wrap: bool,
 ) -> (Vec<Line<'a>>, usize) {
     let dim = Style::default().add_modifier(Modifier::DIM);
     // How many transcript lines sit ABOVE the window — 0 for every source that is not a live pane,
@@ -251,12 +266,12 @@ pub(crate) fn preview_log_lines<'a>(
         // ONE arm for both live panes: the rendering is identical and only the TITLE differs. A second
         // copy of this loop is where a future colour or gutter fix lands in one pane and not the other.
         PreviewLog::Pane(text) | PreviewLog::Chat(text) => {
-            let (tail, m) = pane_window(text, tail_h, back);
+            let text_w = usize::from(preview_text_cols(inner_w));
+            let (tail, m) = pane_window(text, tail_h, back, wrap.then_some(text_w));
             max = m;
             if tail.is_empty() {
                 log.push(Line::styled("  —", dim));
             } else {
-                let text_w = usize::from(preview_text_cols(inner_w));
                 for l in tail {
                     // Clamp before the gutter goes on, so an unfittable row (a human is attached) lands
                     // inside the same two margins as one that could. The gutter is its OWN unstyled
@@ -310,4 +325,81 @@ pub(crate) fn latest_step_seq(steps_dir: &Path) -> Option<u64> {
         }
     }
     max
+}
+
+/// `line` WRAPPED to `budget` columns: as many whole lines as it takes, each span keeping its own
+/// style, and nothing dropped.
+///
+/// For a pane this dashboard CANNOT RESIZE. A local pane is fitted to the budget, so its rows
+/// already fit and [`clamp_line_cols`] is only a backstop; another machine's window belongs to
+/// that machine's dashboard, which re-fits it to its OWN preview — so truncating was losing the
+/// right-hand side of every row and cutting Claude's box-drawing mid-glyph, which is what a human
+/// saw as weird characters. Measured against a real 184-column pane in a 95-column preview.
+fn reflow_line_cols(line: Line<'_>, budget: usize) -> Vec<Line<'_>> {
+    if text_cols_of(&line) <= budget {
+        return vec![line];
+    }
+    let mut out: Vec<Line> = Vec::new();
+    let mut row: Vec<Span> = Vec::new();
+    let mut used = 0usize;
+    for span in line.spans {
+        let mut rest = span.content;
+        loop {
+            let room = budget - used;
+            if text_cols(&rest) <= room {
+                if !rest.is_empty() {
+                    used += text_cols(&rest);
+                    row.push(Span::styled(rest, span.style));
+                }
+                break;
+            }
+            // Split ON A GRAPHEME BOUNDARY at the column budget, so no character is ever halved.
+            let head = truncate_cols(&rest, room);
+            let taken = head.len();
+            if taken == 0 {
+                // A single grapheme wider than the room left: end this row and let the next one
+                // take it, rather than looping forever on a zero-width split.
+                out.push(Line::from(std::mem::take(&mut row)));
+                used = 0;
+                continue;
+            }
+            // The TAIL is owned rather than re-borrowed. Matching on the `Cow` to keep a borrowed
+            // tail borrowed left an arm no caller could reach — `styled_lines` always borrows the
+            // capture — and `truncate_cols` already allocates the head, so this adds no new class
+            // of cost. Only the wrap path pays it, and only for a pane this dashboard cannot
+            // resize.
+            let tail = rest[taken..].to_string();
+            row.push(Span::styled(head, span.style));
+            rest = std::borrow::Cow::Owned(tail);
+            out.push(Line::from(std::mem::take(&mut row)));
+            used = 0;
+        }
+    }
+    if !row.is_empty() {
+        out.push(Line::from(row));
+    }
+    out
+}
+
+/// A line's printable width.
+fn text_cols_of(line: &Line<'_>) -> usize {
+    line.spans.iter().map(|s| text_cols(&s.content)).sum()
+}
+
+/// The longest prefix of `s` that fits `budget` columns, cut on a grapheme boundary. Returns the
+/// prefix itself, so the caller can take the remainder by its byte length.
+fn truncate_cols(s: &str, budget: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let mut used = 0usize;
+    let mut end = 0usize;
+    for g in s.graphemes(true) {
+        let w = text_cols(g);
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        end += g.len();
+    }
+    s[..end].to_string()
 }

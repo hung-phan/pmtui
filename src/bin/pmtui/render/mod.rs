@@ -192,7 +192,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
             }
             UiMode::Confirming { id, what, .. } => {
                 render_board(f, app, area);
-                render_confirm(f, area, id, *what);
+                render_confirm(f, area, id, *what, confirm_row_is_driven(app, id));
                 true
             }
             UiMode::Renaming { id, current, input } => {
@@ -292,7 +292,9 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
             app.scroll_max
                 .set(render_help(f, *scroll, area, &app.status_log))
         }
-        UiMode::Confirming { id, what, .. } => render_confirm(f, area, id, *what),
+        UiMode::Confirming { id, what, .. } => {
+            render_confirm(f, area, id, *what, confirm_row_is_driven(app, id))
+        }
         UiMode::ModelPicker {
             target,
             id,
@@ -483,4 +485,13 @@ pub(crate) fn render_too_small(f: &mut Frame, area: Rect) {
         .wrap(Wrap { trim: true }),
         row,
     );
+}
+
+/// Does pmd drive the row this confirmation is about? Read from the listing, so a remote row
+/// answers for ITS machine — the dialog's restart line promises a pmd cycle only when one happens.
+fn confirm_row_is_driven(app: &App, id: &str) -> bool {
+    app.projects
+        .iter()
+        .find(|view| view.id == id)
+        .is_some_and(|view| agent_manager::daemon::pmd_drives_row(view.mode, view.tier))
 }

@@ -32,6 +32,7 @@ impl App {
             self.mode = UiMode::Sending {
                 target: SendTarget {
                     id,
+                    host: Some(host),
                     root,
                     session,
                     agent_loop: mode == Mode::AgentLoop,
@@ -59,6 +60,9 @@ impl App {
         self.mode = UiMode::Sending {
             target: SendTarget {
                 id,
+                // A LOCAL row, decided here rather than re-derived at delivery from an id that
+                // another machine may share.
+                host: None,
                 root: e.root.clone(),
                 session,
                 agent_loop: true,
@@ -139,7 +143,9 @@ impl App {
         if self
             .projects
             .iter()
-            .find(|view| view.id == t.id)
+            // BY HOST AND ID TOGETHER. An id alone could match the other machine's row, so a
+            // send to this pane was refused for a decision open on a different one.
+            .find(|view| view.id == t.id && view.host == t.host)
             .is_some_and(|view| !view.stops.is_empty())
         {
             return SendPlan::Refuse("stop open — cancel, then press s to answer it".into());
@@ -155,7 +161,7 @@ impl App {
         // local gate below — the probe, and the chat lock, which reads a path that is not this
         // machine's — refuses a send that is perfectly deliverable. The gate that matters is the
         // far host's own, and `deliver_remote` carries its refusal back with its exit code.
-        if let Some(host) = self.remote_host_of(&t.id) {
+        if let Some(host) = t.host.as_deref() {
             return SendPlan::Send(format!("sent to {} on {host}", t.id));
         }
         if t.agent_loop && !t.in_chat {

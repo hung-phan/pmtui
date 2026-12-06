@@ -8,12 +8,12 @@ mod board;
 mod create;
 mod decisions;
 mod enter;
-mod forking;
+pub(crate) mod forking;
 mod lifecycle;
 pub(crate) mod needy_notify;
 mod pmd;
 mod prompts;
-mod refresh;
+pub(crate) mod refresh;
 pub(crate) mod remote_ops;
 mod rename;
 pub(crate) mod scroll;
@@ -27,14 +27,12 @@ pub(crate) mod updates;
 use crate::*;
 
 pub(crate) use board::{board_column, board_lane_message_applies};
-pub(crate) use create::with_initial_prompt;
+pub(crate) use create::{StandardStart, with_initial_prompt};
 #[cfg(test)]
-pub(crate) use create::{StandardStart, initial_launch_bytes, project_id_base};
+pub(crate) use create::{initial_launch_bytes, project_id_base};
 #[cfg(test)]
 pub(crate) use forking::cleanup_unstaged_fork;
-#[cfg(test)]
-pub(crate) use forking::start_refusal;
-pub(crate) use forking::{fork_refusal, start_refused};
+pub(crate) use forking::{fork_refusal, start_refusal, start_refused};
 #[cfg(test)]
 pub(crate) use refresh::session_work_summary;
 #[cfg(test)]

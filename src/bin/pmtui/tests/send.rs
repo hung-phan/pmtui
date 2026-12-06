@@ -232,6 +232,7 @@ fn parking_an_empty_task_message_returns_to_tasks_without_a_draft() {
     app.mode = UiMode::Sending {
         target: SendTarget {
             id: "bot".into(),
+            host: None,
             root: PathBuf::from("/tmp"),
             session: "pm-bot".into(),
             agent_loop: true,
@@ -362,6 +363,7 @@ fn stop_guard_is_keyed_to_the_composer_target_not_the_current_selection() {
     let dir = tempfile::tempdir().unwrap();
     let target = SendTarget {
         id: "bot".into(),
+        host: None,
         root: dir.path().to_path_buf(),
         session: "pm-bot".into(),
         agent_loop: true,
@@ -616,6 +618,7 @@ fn send_refuses_during_the_chat_attach_intent_window() {
     chat_lock::mark(&paths, std::process::id(), "pm-bot", "pm-test", now).unwrap();
     let target = SendTarget {
         id: "bot".into(),
+        host: None,
         root,
         session: "pm-bot".into(),
         agent_loop: true,
@@ -637,6 +640,7 @@ fn send_refuses_during_the_chat_attach_intent_window() {
 fn final_send_recheck_rejects_control_only_dead_attached_and_changed_panes() {
     let make_target = |root: &Path| SendTarget {
         id: "bot".into(),
+        host: None,
         root: root.to_path_buf(),
         session: "pm-bot".into(),
         agent_loop: true,

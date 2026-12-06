@@ -302,14 +302,44 @@ pub(super) fn prune_answers(answers: &mut Vec<Answer>) {
     }
 }
 
-/// Append an answer to the inbox (read-modify-write; single-writer via lease).
+/// Append an answer to the inbox, under the inbox's own write lease.
 ///
-/// Also PRUNES stale answers (see [`prune_answers`]) so the file stays bounded. pmtui is
-/// the sole writer of `answers.json` (the single-writer invariant — pmd only READS it), so
-/// rewriting the pruned set here is race-free.
+/// Also PRUNES stale answers (see [`prune_answers`]) so the file stays bounded.
+///
+/// pmtui owns `answers.json` and pmd only reads it, but "one pmtui" is a dashboard, not a
+/// PROCESS: a dashboard delegates a verb to another host's own `pmtui session`, so that host now
+/// has two writers of this file. Two of them loading the same bytes loses the earlier answer
+/// silently, which is a human's typed prose gone with nothing on screen to say so — the lost
+/// update [`crate::registry::Registry::update`] exists to prevent, on a file that matters as much.
 pub fn append_answer(paths: &ProjectPaths, answer: &Answer) -> Result<()> {
-    let mut answers: Vec<Answer> = read_json_or(&paths.answers(), Vec::new())?;
+    try_append_answer(paths, answer).map_err(anyhow::Error::from)
+}
+
+/// [`append_answer`] with the failure kept as a TYPE, for a caller that maps it to an exit code:
+/// contention is retryable (the 3 family), an unreadable inbox never is.
+pub fn try_append_answer(
+    paths: &ProjectPaths,
+    answer: &Answer,
+) -> std::result::Result<(), crate::registry::UpdateError> {
+    use crate::registry::{UpdateError, WRITE_LOCK_DELAY, WRITE_LOCK_TRIES};
+
+    let path = paths.answers();
+    let lock = crate::lease::write_lock_path(&path);
+    // An UNLOCKABLE path proceeds unlocked, the same bargain the registry strikes: a read-only
+    // state directory must not make a human's answer undeliverable.
+    let _lease = match crate::lease::acquire_with_retry(&lock, WRITE_LOCK_TRIES, WRITE_LOCK_DELAY) {
+        Ok(Some(lease)) => Some(lease),
+        Ok(None) => {
+            return Err(UpdateError::Contended {
+                path,
+                waited_ms: u128::from(WRITE_LOCK_TRIES) * WRITE_LOCK_DELAY.as_millis(),
+            });
+        }
+        Err(_) => None,
+    };
+    let mut answers: Vec<Answer> =
+        read_json_or(&path, Vec::new()).map_err(UpdateError::Unreadable)?;
     answers.push(answer.clone());
     prune_answers(&mut answers);
-    write_json_atomic(&paths.answers(), &answers)
+    write_json_atomic(&path, &answers).map_err(UpdateError::Unreadable)
 }

@@ -423,30 +423,12 @@ impl App {
             return None;
         }
         // The conversation to resume, under the SAME rule Enter and the refresh use
-        // ([`crate::decide::effective_id`]): the LEDGER first (the daemon's authority), then the
-        // registry seed, then the id the ENGINE itself reported. That third source is what makes
-        // `p` then Enter keep a codex conversation: codex has no caller-chosen id, so neither of
-        // the first two is ever set on a standard codex row unless pmd happened to tick it — and
-        // `start_undriven_session` reads `None` as "open a FRESH chat", silently abandoning the
-        // conversation the human was just in. User: *"i create a test session under workspace,
-        // then chat. after that i pause, then resume. it doesn't show previous chat"*.
-        let ledger_cid = job::load(&paths)
-            .ok()
-            .flatten()
-            .and_then(|l| l.conversation_id);
-        let registry_cid = Registry::load(&self.registry_path).ok().and_then(|r| {
-            r.projects
-                .iter()
-                .find(|p| p.id == id)?
-                .conversation_id
-                .clone()
-        });
-        let captured_cid = crate::decide::read_captured_conversation_id(&paths);
-        let existing = crate::decide::effective_id(
-            ledger_cid.as_deref(),
-            registry_cid.as_deref(),
-            captured_cid.as_deref(),
-        );
+        // ([`crate::launch::effective_conversation_id`]), which is also what the far side's
+        // `--restart` reads: the LEDGER first, then the registry seed, then the id the ENGINE
+        // reported. Without that third source a standard codex row loses the human's conversation
+        // on `p` then Enter. User: *"i create a test session under workspace, then chat. after
+        // that i pause, then resume. it doesn't show previous chat"*.
+        let existing = crate::launch::effective_conversation_id(&self.registry_path, id, &paths);
         Some(
             match self.start_undriven_session(id, root, engine, existing, model, None) {
                 StandardStart::Running => {
@@ -462,11 +444,9 @@ impl App {
         )
     }
 
-    /// Start the interactive session of a row NOTHING WILL DRIVE, on `existing`'s conversation when
-    /// there is one and a freshly minted id when there is not.
-    ///
-    /// One function because `--session-id` CREATES and `--resume` CONTINUES: minting on a restart
-    /// abandons the human's conversation, and resuming on a create fails on an id no engine knows.
+    /// [`crate::launch::start_undriven`], with this dashboard's own driver, registry and
+    /// `claude_home`. The logic lives there because `pmtui session --restart` runs it on another
+    /// host, with no dashboard at all.
     pub(crate) fn start_undriven_session(
         &mut self,
         id: &str,
@@ -476,77 +456,13 @@ impl App {
         model: Option<&str>,
         initial_prompt: Option<&str>,
     ) -> StandardStart {
-        let paths = ProjectPaths::for_session(root, id);
-        // The SAME fork fence Enter uses: mint only while holding the per-session `driver.lock`,
-        // so pmtui and pmd can never mint two ids for one session.
-        let lease = match lease::try_acquire(&paths.daemon_dir().join("driver.lock")) {
-            Ok(Some(l)) => l,
-            Ok(None) => {
-                return StandardStart::NotStarted("pmd is already starting this session".into());
-            }
-            Err(e) => {
-                return StandardStart::NotStarted(format!("could not claim the session: {e}"));
-            }
+        let deps = crate::launch::UndrivenLaunch {
+            driver: &*self.agent_tmux,
+            env: self.managed_env(id, root),
+            claude_home: self.claude_home.as_deref(),
+            registry: &self.registry_path,
         };
-        let session = session_name(id, root);
-        let env = self.managed_env(id, root);
-        crate::session::install_spawn_skill(root, engine, &env);
-        if engine == Engine::Codex && existing.is_none() {
-            let argv = with_initial_prompt(
-                build_codex_fresh_chat(model, &paths.turn_signal()),
-                initial_prompt,
-            );
-            let launched = self
-                .agent_tmux
-                .launch_interactive(&session, root, &argv, &env);
-            drop(lease);
-            return match launched {
-                Ok(_) => StandardStart::Running,
-                Err(e) => StandardStart::NotStarted(e.to_string()),
-            };
-        }
-        let minted = existing.is_none();
-        let cid = existing.unwrap_or_else(job_engine::mint_uuid_v4);
-        // RESUME only a conversation claude can actually load. A recorded id whose transcript
-        // is GONE (`Some(false)`) is a GHOST: `--resume <ghost>` opens claude into a dead/empty
-        // session, so pressing Enter to resume a paused Standard row that pointed at one did
-        // nothing. Mirror the daemon's seed-probe and CREATE that id with `--session-id`
-        // instead — re-establishing the registry cid as a real conversation. The probe is
-        // advisory (`Some(true)`/`None` ⇒ resume), and returns `None` for codex, so codex
-        // (which is never created here) always resumes and never reaches the create arm.
-        let resume = !minted
-            && job_engine::claude_conversation_exists(
-                self.claude_home.as_deref(),
-                root,
-                engine,
-                &cid,
-            ) != Some(false);
-        let turn_signal = paths.turn_signal();
-        let argv = if resume {
-            build_chat(engine, &cid, model, &turn_signal)
-        } else {
-            build_chat_create(engine, &cid, model, &turn_signal)
-        };
-        let argv = with_initial_prompt(argv, initial_prompt);
-        // Through the INJECTABLE driver, not a fresh `TmuxDriver`: this is the one place create
-        // starts a process, and a unit test must be able to observe it without a real tmux server.
-        let launched = self
-            .agent_tmux
-            .launch_interactive(&session, root, &argv, &env);
-        drop(lease);
-        if let Err(e) = launched {
-            return StandardStart::NotStarted(format!("{e}"));
-        }
-        // A live process now exists, so recording its id is safe. If THIS fails the agent is still
-        // running and reachable by Enter; pmd would mint its own id only after this one dies, so a
-        // lost seed orphans a conversation rather than forking a live one.
-        // Only a MINTED id needs recording — a resumed OR create-from-ghost id came from the
-        // registry/ledger already, and rewriting it would be a no-op write on the hot path of
-        // every restart.
-        if minted && let Err(e) = self.seed_registry_conversation_id(id, &cid) {
-            return StandardStart::RunningWithWarning(format!("conversation id unrecorded: {e}"));
-        }
-        StandardStart::Running
+        crate::launch::start_undriven(&deps, id, root, engine, existing, model, initial_prompt)
     }
 }
 

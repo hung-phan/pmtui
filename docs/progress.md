@@ -26,6 +26,327 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-06 — Using `r` and `f` as a user found a dialog that promised the wrong thing
+
+**What changed** — the restart confirmation now says what will happen to the selected row:
+"Stops pmd … restarts pmd." only when pmd drives it, and "Ends the agent + chat panes and starts
+the agent again." otherwise.
+
+**Why** — found by driving the product, not by reading it. On a scratch fleet with a stub engine,
+pressing `r` on a Standard row showed a dialog promising a pmd cycle over an action that never
+touches pmd. The existing overlay test asserted `"Stops pmd"` against its own Standard fixture, so
+a passing test was pinning the lie.
+
+**Evidence** — the same session exercised the rest of both verbs as a user: `r` confirmed, ended
+the pane and relaunched with `--resume <cid>` (the argv log shows the resume branch, and the
+preview came back with the engine's banner); the status read "demo restarted and started it (Enter
+attaches)". `f` on that live row refused honestly when the stub never reported an identity —
+"could not capture its conversation (identity probe timed out); fork discarded" — and left the
+source's row, conversation and pane untouched, which is the abandon path the acceptance test only
+reaches through a simulated hook. A new test holds both dialog wordings against both tiers.
+
+Also this round: CI's per-file coverage gate is GREEN on the branch. The last gap was one function
+in `session_ops.rs`, closed by testing the two error paths nothing reached — a driven restart whose
+wake request could not be written, and a pause whose autopilot dial could not be turned off.
+
+**Follow-ups** — the four squash-merged branches are deleted locally; they still exist on origin,
+which is the human's call to prune.
+
+---
+
+## 2026-12-06 — A review found `--restart` reporting success over a dead pane
+
+**What changed** — an independent review of the `r`/`f` work returned ten findings. The three that
+mattered, each confirmed by me before fixing:
+
+- `--restart` answered exit 0 `"done"` with the pane dead and nothing running. `Restarted.done` was
+  hard-coded, so a failed launch, a failed `terminate` and a lost `driver.lock` race all reported
+  success. `Restarted::outcome` now maps the families (0 running / 3 ask-again / 1 not coming back),
+  and the CLI takes the family from it rather than from "the call returned".
+- The driven arm wrote a `wake_generation` bump without asking whether any pmd would read it. On a
+  host with no pmd — pmd is optional, and the remote listing works without one — `r` killed the
+  agent and said "pmd was woken to start it". It now REFUSES before touching the pane when the row
+  is paused (pmd reconciles enabled rows only) or when no pmd holds the daemon lease.
+- A contended registry lease in the fork was reported terminal, and in `promote` it reached
+  `abandon`, which terminates a child that had already launched, read the history and reported its
+  own identity. Contention is now ask-again, and a running child is never discarded for it.
+
+Four smaller ones: both confirmations delegate by the CONFIRMED id (a poll between opening the
+overlay and answering it could clamp the selection onto another row, on another host); the fork's
+host gate now sits in the ACTION as well as the key; `request_fork`'s stale module doc went; and
+the usage list names every verb it rejects an eighth for.
+
+Two test weaknesses, which are the reason the above shipped: `tests/integration/session_restart.rs`
+read the developer's real `~/.claude` and asserted only `contains(CID)`, so it could not tell
+`--resume` from a create and the branch differed per machine — it now has its own
+`CLAUDE_CONFIG_DIR`, a seeded transcript, and asserts `--resume <cid>` with no `--session-id`. And
+the remote stub ssh answered every verb identically, so a delegation test could not say WHICH verb
+crossed; it echoes its argv now, and sending `--pause` where `--restart` was meant fails the test.
+
+**Why** — the goal's own rule: use another agent to check the work rather than grading it myself.
+
+**Evidence** — the strictness immediately exposed a real product bug: `TmuxDriver::terminate`
+treated tmux's `error connecting to <socket> (No such file or directory)` as a failure to end a
+pane, when it means there is no server at all — so a restart on a host whose tmux is not up failed
+the whole verb. `session_already_gone` now covers it, with a unit test over every "nothing there"
+wording and three real failures. Ten new unit tests (`Restarted::outcome`'s arms, both
+pane-untouched refusals, both new verbs' parsing and exit families, a job row, an unknown id) and
+the two acceptance tests still pass. Full suite: lib 1246, bin 1320, clippy clean.
+
+**AND A FALSE CLAIM OF MINE** — the review grepped what I had asserted: `App::restart_agent` never
+called `session_ops::restart`, so "one implementation behind the dashboard's `r` and
+`pmtui session --restart`" was untrue, and the two had already drifted (different codex refusal
+wording, pmd cycled locally and woken remotely, `claude_home` passed locally and `None` remotely).
+The doc comments and `AGENTS.md` now say what is true, and `docs/decisions.md` records the drift
+and what closes it.
+
+**Follow-ups** — fold `restart_agent` onto `session_ops::restart`. That is the one finding I
+deferred rather than fixed: 153 lines with its own tests pinning the pmd cycle, and the honest
+order was to stop claiming otherwise first.
+
+---
+
+## 2026-12-06 — `f` forks a remote row, and only `v` still refuses
+
+**What changed** — the second of the two verbs you asked for.
+
+- `pmtui session --fork`, and the dashboard's `f` on a remote row delegates to it.
+  `src/bin/pmtui/fork_core.rs` is the shared core — the whole fork, moved out of `App`: the source
+  checks, the live-pane read under the source's input lock, the staged child, the launch, the wait
+  for the child's own conversation id, the promotion, and the abandon-on-failure cleanup. Eight
+  `App` methods went with it.
+- The view-level refusal still runs locally first for either machine, so an attached or mid-turn
+  source is refused without a round trip.
+- `f` is out of the refusal lists in `AGENTS.md` and `docs/SPEC.md`. Only `v` (the decision log)
+  remains, by design.
+
+**Why** — you chose implementing `r` and `f` over merging. `f`'s recorded obstacle was "it needs
+the spawn broker there", which is true of the spawn surface and not of this one: a spawn request
+is claimed by a dashboard's broker, while `pmtui session --fork` does the work itself.
+
+**Evidence** — `tests/integration/session_fork.rs` against real tmux: the source is brought up
+through the real `--restart`, the real `--fork` runs, and then the child's row must exist, be
+enabled, carry `forked_from`, carry THE CHILD'S OWN conversation id (not the source's), have a
+live terminal launched with `--fork-session <source cid>`, and have inherited the goal — while the
+source keeps its row, its conversation and its pane. It fails when the promotion uses the source's
+id instead of the child's, which is the failure that would put two rows on one conversation. Two
+new remote-gate tests cover the delegation and the local refusal. Full suite green: lib 1245, bin
+1310, clippy clean.
+
+**Follow-ups** — an independent review of this branch's `r` and `f` work is next; I have not had
+one since the dead-pane finding. `v` stays refusing.
+
+---
+
+## 2026-12-06 — `r` restarts a remote row, and `d` can finally close one
+
+**What changed** — the human chose "implement r and f first" over merging, so `r` is done.
+
+- `pmtui session --restart`, and the dashboard's `r` delegates to it. `session_ops::restart` is the
+  one implementation for both; `src/bin/pmtui/launch.rs` holds the launch it needs
+  (`start_undriven`, `seed_conversation_id`, `effective_conversation_id`), extracted from `App` so
+  a CLI runs exactly what the dashboard runs.
+- `ConfirmTarget` resolves a confirmation's row for either machine. That fixed a live bug: `d` on
+  a remote row said "gone from the list" and never opened its confirm, so a remote session could
+  not be closed at all.
+- `r` is out of the refusal lists in `AGENTS.md` and `docs/SPEC.md`.
+
+**Why** — `r` and `f` were the last two verbs that refused on a remote row. The recorded obstacle
+(too many injected dependencies) was wrong: the launch needs four values, all of which a CLI has.
+
+**Evidence** — `tests/integration/session_restart.rs` against real tmux: two restarts through the
+real CLI, the pane's pid changes, both launches carry the same conversation id, and the test fails
+when the relaunch is skipped. Three unit tests on the core (undriven relaunch, driven row wakes pmd
+instead, a job row refuses terminally) and two remote-gate tests (`r` confirms then delegates; `d`
+reaches its confirm). Full suite green: lib 1245, bin 1309, clippy clean.
+
+Also recorded: I added a `wait_pane_gone` guard on a theory about `kill-session` being
+asynchronous, then traced it and found the pane already gone — the real cause was my test
+restarting before the first engine wrote its argv. The guard went; the trace is in
+`docs/decisions.md`.
+
+**Follow-ups** — `f` (fork) still refuses: it needs the spawn broker on the far side, which is a
+different shape from a lifecycle verb. `v` (the decision log) stays refusing by design.
+
+---
+
+## 2026-12-06 — A review caught the dead-pane fix reading a flag that is always false
+
+**What changed** — the second independent review of this branch returned ten findings. The first
+one was that my own D5 fix was wrong in production, and it was right.
+
+- `RemoteFleet::pane_gone` now answers "is that pane there" from the exit code of the
+  `capture-pane` the preview already runs (`Capture::{Text,NoPane,Unreachable}`). The preview reads
+  that instead of the listing's `live` flag, and an ENABLED row with no pane is told its host has
+  not started it rather than to press Enter — Enter attaches on an enabled remote row.
+- `App::preview_capture`'s key gained the flag that decides the Empty message, as its own comment
+  requires.
+- The dashboard's own answer path (`app/prompts.rs`) uses `try_append_answer` and, on a contended
+  inbox, REOPENS the overlay with the typed text kept. Half the D7 fix had landed: `pmtui session
+  --answer` reported contention as retryable while the dashboard still dropped the prose into a
+  status line.
+- `session_ops::answer`'s refusal names the session and the stop again.
+- `tests/integration/terminal_handoff.rs` now claims only what deleting each piece proves.
+- Doc fixes: `SessionSummary::live` records where it is meaningless, `UpdateError::Unreadable` is
+  no longer "the registry".
+
+**Why** — `message_cli::run_list` computes `live` from `$TMUX`, and `list_argv` runs a
+non-interactive `ssh host -- pmtui message --list --json`, which has none. So `live` arrives
+`false` for every row and my arm fired on live rows too.
+
+**Evidence** — measured against the real dev desktop: all ten rows `live: false`, including
+`prototypes` whose transcript was rendering in the dashboard at that moment. After the fix, driven
+as a user on a scratch registry: the paused `pmtui-codex` row reads `no agent running there —
+press Enter to resume it`, and `prototypes` shows its live transcript and never claims to be
+stopped. Four new tests: the exit-code classification (0/1/255/signal), "unknown is not gone", the
+two message arms, and a really-held lock making the dashboard keep the human's words. The
+attribution claims in the handoff test were re-measured by deleting each reset: `ESC [ r` is
+attributable (the pane stays scrolling in rows 1..9 without it), the charset and cursor resets are
+NOT — the test passes without either, even with the child shifting into G1. Said so in the test.
+
+**Follow-ups** — the reviewer's point that the inbox lock sits inside agent-writable space stands,
+and is recorded as pre-existing: `read_json_or` propagates a parse error, so an agent could already
+deny its own answer channel by corrupting `answers.json`. `r` and `f` still refuse on a remote row.
+
+---
+
+## 2026-12-06 — The Ctrl+Q repaint, attributed by experiment
+
+**What changed** — `tests/integration/terminal_handoff.rs` (new, ignored like every real-terminal
+acceptance test): a real pmtui in a real tmux pane hands the terminal to a stub `$EDITOR` that
+clears the screen, prints a marker and leaves three modes set, and the frame that follows must
+carry none of it and must be the dashboard's own.
+
+**Why** — the multiplexing and the post-handoff repaint shipped in one commit, so the clean Ctrl+Q
+frame I observed could not be credited to either. The reviewer proposed a specific alternative: an
+ssh `ControlPersist` master forked into pmtui's process group without `setsid`.
+
+**Evidence** — the alternative is refuted by measurement. A master established by an `ssh -t`
+client on a real tty (`/dev/ttys003`, pgid 2306) persists as `pid 2481, ppid 1, pgid 2481,
+tty ??` — own session, reparented to init, controlling terminal released. And the surviving
+explanation is confirmed by removing it: with `RESET_INHERITED_MODES` and both clears taken out,
+the new test fails because the dashboard's own chrome is absent from the frame after the child,
+leaving the screen as the child left it. Restored from git, it passes again. `$EDITOR` was chosen
+as the handoff because it needs no engine, no network and no re-exec, so only the repaint is under
+test.
+
+**Follow-ups** — `r` (restart) and `f` (fork) still refuse on a remote row. The coverage gate
+cannot be run through `tests/coverage_test.sh` under a backgrounded shell here: `LLVM_COV`/
+`LLVM_PROFDATA` do not reach `cargo llvm-cov` that way, so it must be run in the foreground
+(no rustup on this machine, hence no `llvm-tools-preview`).
+
+---
+
+## 2026-12-06 — A dead remote pane says so, and the answers inbox takes a lease
+
+**What changed** — two of the independent review's open findings.
+
+- A REMOTE ROW WHOSE PANE IS GONE no longer promises a load that never comes. The background
+  fetch keeps its last text on a failed capture (deliberately: a pane that could not be read has
+  not gone blank), so a row with nothing to keep sat on "loading from the host…" for as long as it
+  stayed selected. `render_preview` now reads the listing's own `live` flag and says
+  "no agent running there — press Enter to resume it, or attach".
+- `answers.json` is written under a write lease (`state::try_append_answer`), and a contended
+  inbox is the retryable family. `lease::registry_write_lock_path` is renamed `write_lock_path`,
+  since the registry is no longer the only file with two writer processes.
+- `config.json` and `control.json` are left unleased on purpose; `docs/decisions.md` records the
+  measurement that chose that.
+
+**Why** — the reviewer's D5 and D7. D5 is not hypothetical on the user's own fleet: `pmtui message
+--list --json` on the devbox reports `blackbolt`, `agent-manager`, `agent-manager-2` and others
+with `"enabled": false, "live": false`, while `tmux -L pmd list-sessions` there shows only
+`pm-prototypes-4ec0c3a9` — so nine of ten remote rows were in exactly the state that rendered
+"loading" forever. D7 is the lost update `Registry::update` exists to prevent, on a file that
+carries a human's typed prose and loses it invisibly.
+
+**Evidence** — three new tests, each against the real thing rather than a mock: a listing with
+`"live": false` renders the dead-pane line and NOT "loading" (`remote_gates.rs`), a live row still
+says loading until its capture lands, and a really-held `flock` on the inbox makes `session_ops::
+answer` refuse retryably while writing nothing (`session_ops.rs`, mirroring the registry's own
+contention test). Full local suite green: lib 1243/0, bin 1302/0 before these, clippy clean.
+
+**Follow-ups** — the Ctrl+Q repaint is still unattributed: multiplexing and the post-handoff
+repaint shipped in one commit, so the clean frame I observed cannot be assigned to either, and the
+reviewer's alternative lead (a `ControlPersist` master left in pmtui's process group without
+`setsid`) is untested. `r` (restart) and `f` (fork) still refuse on a remote row.
+
+---
+
+## 2026-12-06 — An independent review found 6 real defects in the remote path
+
+**What changed** — an independent reviewer agent audited `main...remote-transport`. It returned 14
+findings and cleared the code I was least sure of. Fixed so far, each verified by me first:
+
+- A PAUSED REMOTE ROW COULD NEVER BE RESUMED. `request_attach` returned into an ssh attach before
+  the `!enabled -> resume` branch, and `--resume` had no caller at all. SPEC promised resume.
+- `session_argv` dropped `--socket`, so a host on a non-default socket had `--message` probe the
+  wrong tmux server and `--remove` terminate a pane there while purging the real session's state.
+- `SendTarget` now carries its `host`. An id is not unique across a fleet, and routing by id let
+  `plan_send` skip every LOCAL gate for a local row sharing a remote row's id.
+- The `ControlPath` guard measured the template, not the 40-character `%C` expansion.
+- `update_argv` had no multiplexing while a test claimed every form did — it was omitted from the
+  test's own loop.
+- AGENTS.md and SPEC both listed only `r`/`v` as refusing on a remote row; `f` refuses too.
+
+**Why** — the goal asks for outside verification so I do not grade my own work kindly. It was
+worth it: two of these (the resume gap and the id routing) are user-visible, and the id one breaks
+a stated pane-input invariant.
+
+**Evidence** — reviewer ran fmt/clippy/the full suite itself and proved two findings with throwaway
+probe tests. It CLEARED `reflow_line_cols`/`truncate_cols` of panics, dropped text and reachable
+infinite loops, and cleared the ssh quoting including `attach_argv`'s unquoted `;`. Local after my
+fixes: lib 1243/0, bin 1292/0, integration 16/0, clippy 0.
+
+**Fixed since** — the delegated pause now writes all three (`session_ops::pause`, one
+implementation shared with the dashboard's `p`, idempotent for retry-safety), and the value guard
+tests `KNOWN_FLAGS` rather than a leading dash, so `--force a rebuild` is delivered instead of
+answered with `usage_error`. Both reproduced against a scratch registry first.
+
+**Follow-ups, open** — a dead far pane renders "loading from the host…" forever (`has_session_argv`
+has no caller, and the listing's `live` is already in hand);
+`config.json`/`control.json`/`answers.json` take no write lease, which matters now that two pmtui
+processes write them — a lost `append_answer` silently drops a human's answer. It also disputes my explanation of the Ctrl+Q fix — the
+multiplexing and the repaint landed in ONE commit, so the clean frame I measured cannot be
+attributed to either, and its lead (ControlPersist forking a master into pmtui's process group
+without setsid) is untested.
+
+**A process mistake of mine** — `git add -A` while the reviewer agent was editing the tree swept
+its temporary probe tests into commit `5e0c40c`; `d9fa289` removed them. Net correct and the
+squash-merge collapses it, but do not stage everything while an agent holds the repo.
+
+---
+
+## 2026-12-05 — The lag was the ssh handshake; three remote fixes measured on the real host
+
+**What changed**
+- `host::multiplex` puts `ControlMaster=auto` + `ControlPath=<dir>/%C` + `ControlPersist=300` on
+  EVERY ssh form, attach included. `POLL_INTERVAL` 5s → 2s, `PREVIEW_TTL` 4s → 700ms followed.
+- `reflow_line_cols` wraps a remote pane's rows instead of truncating them. The far window is
+  sized by ITS dashboard, so we cannot fit it the way we fit a local one.
+- `restore_tui` resets the modes pmtui does not own, and `with_terminal_handoff` arms
+  `took_the_terminal` so the run loop clears once more before the next draw.
+
+**Why** — a human reported three symptoms that turned out to have three different causes: a laggy
+preview, weird characters, and a dashboard left unusable after Ctrl+Q from a remote attach.
+
+**Evidence** — all three measured against the real dev desktop.
+
+| | before | after |
+|---|---|---|
+| `ssh … true` | 1.86s (3 runs) | 0.10s (3 runs) |
+| far pane width vs preview | 184 cols into 95, truncated | wrapped, nothing lost |
+| Ctrl+Q return | characters dropped, stale cells | clean frame, `0`/`1` still route |
+
+The `paused [S]` row seen after Ctrl+Q was corruption: the host reported
+`enabled=true, autopilot, needs you` at that moment. Suites: lib 1241/0, bin 1289/0, clippy 0.
+
+**Follow-ups** — a long-lived `pmtui` on the far side over one ssh pipe is still the better end
+state (no per-call cost at all, and it could PUSH changes); multiplexing was chosen first because
+it is ~20 lines for 18x. Reflow costs vertical room: a 184-column rule becomes two rows. `r` and
+`f` still refuse on a remote row.
+
+---
+
 ## 2026-12-05 — What 0.3.0 shipped broken: the attach, the colour, the decision, the host list
 
 **What changed** — five defects the user found in the first hour of real use, plus the host

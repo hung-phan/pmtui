@@ -30,6 +30,12 @@ pub(crate) enum Verb {
     Remove,
     /// Type one message into the session's pane, as the human's `s` does.
     Message(String),
+    /// Restart the agent in place, keeping the tier, the conversation and the goal. On a driven
+    /// row the pane is ended and pmd is woken to relaunch; otherwise the launch happens here.
+    Restart,
+    /// Branch this session's conversation into a NEW Standard session on this host. The only verb
+    /// that creates a row, so its document carries the child's id.
+    Fork,
     /// Settle one open decision: the stop's id and the answer text, already resolved by the
     /// caller between a typed answer and a listed option.
     Answer {
@@ -48,6 +54,8 @@ impl Verb {
             Self::SetTier(_) => "tier",
             Self::SetCadence(_) => "cadence",
             Self::Remove => "remove",
+            Self::Restart => "restart",
+            Self::Fork => "fork",
             Self::Message(_) => "message",
             Self::Answer { .. } => "answer",
         }
@@ -63,6 +71,8 @@ impl Verb {
             Self::SetTier(t) => format!("on {}", tier_word(*t)),
             Self::SetCadence(s) => format!("on a {s}s cadence"),
             Self::Remove => "removed".into(),
+            Self::Restart => "restarted".into(),
+            Self::Fork => "forked".into(),
             Self::Message(_) => "sent".into(),
             Self::Answer { stop, .. } => format!("answered on {stop}"),
         }
@@ -145,6 +155,31 @@ pub(crate) fn render(out: &Output, json: bool) -> String {
     }
 }
 
+/// EVERY ARGUMENT THIS SURFACE ACCEPTS. The value guard tests against this rather than against a
+/// leading dash, so a flag cannot be swallowed as a missing value while human prose that happens
+/// to start with `--` still travels. Add a new argument here in the same commit that parses it, or
+/// the guard stops protecting it.
+const KNOWN_FLAGS: &[&str] = &[
+    "-h",
+    "--help",
+    "--json",
+    "--id",
+    "--registry",
+    "--socket",
+    "--yes",
+    "--pause",
+    "--resume",
+    "--rename",
+    "--tier",
+    "--cadence",
+    "--message",
+    "--answer",
+    "--stop",
+    "--remove",
+    "--restart",
+    "--fork",
+];
+
 /// Hand-rolled like the other two surfaces. A repeated or conflicting verb is a usage error,
 /// never last-one-wins.
 pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
@@ -164,11 +199,17 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
         let value = |what: &str| -> Result<String, Output> {
             match argv.get(i + 1) {
                 None => Err(usage("session", format!("{arg} needs {what}"))),
-                // A flag-shaped value is a MISSING value: `--rename --json` once stored the
-                // literal name `"--json"`. An empty name stays expressible, so nothing is lost.
-                Some(v) if v.starts_with("--") => Err(usage(
+                // A value that is one of THIS SURFACE'S OWN FLAGS is a MISSING value:
+                // `--rename --json` once stored the literal name `"--json"`.
+                //
+                // Tested against the flag LIST, not against a leading dash. Three of these
+                // arguments carry human prose delegated from the dashboard (`--message`,
+                // `--rename`, `--answer`), and a dash test rejected anything a human began with
+                // one: typing `--force a rebuild` into the composer on a remote row answered
+                // `usage_error` while the identical text on a local row was delivered.
+                Some(v) if KNOWN_FLAGS.contains(&v.as_str()) => Err(usage(
                     "session",
-                    format!("{arg} needs {what}, but was followed by {v:?}"),
+                    format!("{arg} needs {what}, but was followed by the flag {v:?}"),
                 )),
                 Some(v) => Ok(v.clone()),
             }
@@ -177,7 +218,8 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             if verb.is_some() {
                 return Err(usage(
                     "session",
-                    "give exactly one of --pause/--resume/--rename/--tier/--cadence/--remove/--message"
+                    "give exactly one of --pause/--resume/--restart/--fork/--rename/--tier/\
+                     --cadence/--message/--answer/--remove"
                         .into(),
                 ));
             }
@@ -257,6 +299,14 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             }
             "--remove" => {
                 set(Verb::Remove, &mut verb)?;
+                i += 1;
+            }
+            "--restart" => {
+                set(Verb::Restart, &mut verb)?;
+                i += 1;
+            }
+            "--fork" => {
+                set(Verb::Fork, &mut verb)?;
                 i += 1;
             }
             "--cadence" => {
@@ -357,8 +407,34 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
         }
     };
 
+    // Set by the pause arm, so its two best-effort halves can be reported beside the outcome.
+    let mut paused_detail: Option<session_ops::Paused> = None;
+    // The same, for restart: whether the pane went and who brought it back.
+    let mut restarted_detail: Option<session_ops::Restarted> = None;
+    // Set by the fork arm: the id of the session it created.
+    let mut forked_child: Option<String> = None;
     let result = match (&args.verb, root.as_deref()) {
-        (Verb::Pause, _) => session_ops::set_enabled(&reg_path, &args.id, false),
+        // PAUSE NEEDS THE ROOT AND A PANE, so it sits with the root-bearing verbs rather than
+        // with `--resume`: it writes both switches and ends the agent, which is what the word
+        // means on the dashboard. Writing only the registry half reported "paused" over a far
+        // agent that was still running.
+        (Verb::Pause, Some(root)) => {
+            let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
+            let driver = (deps.driver)(&args.socket);
+            session_ops::pause(
+                &reg_path,
+                std::path::Path::new(root),
+                &args.id,
+                &session,
+                driver.as_ref(),
+            )
+            .map(|p| {
+                // The outcome is the REGISTRY half; the other two are reported beside it.
+                let done = p.done;
+                paused_detail = Some(p);
+                done
+            })
+        }
         (Verb::Resume, _) => session_ops::set_enabled(&reg_path, &args.id, true),
         (Verb::Rename(n), _) => session_ops::rename(&reg_path, &args.id, n),
         (_, None) => Err(Refusal::Terminal(format!(
@@ -377,6 +453,72 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             let driver = (deps.driver)(&args.socket);
             session_ops::send_message(&reg_path, &args.id, text, driver.as_ref())
         }
+        (Verb::Restart, Some(root)) => {
+            let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
+            let driver = (deps.driver)(&args.socket);
+            // WHAT THE MANAGED PANE CALLS to reach this fleet again. `PMTUI_BIN` is what pmd and
+            // pmtui already put in a managed terminal; `current_exe` is the honest fallback, since
+            // this process IS a pmtui.
+            let pmtui_bin = (deps.env)("PMTUI_BIN")
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_exe().ok())
+                .unwrap_or_else(|| PathBuf::from("pmtui"));
+            // THE CLI ONLY PROBES. A pmd on another machine is that machine's to start, so this
+            // reports what is there rather than arranging it.
+            let pmd_ready = matches!(
+                agent_manager::lease::is_held(&agent_manager::lease::daemon_lock_path(
+                    &reg_path,
+                    &args.socket
+                )),
+                Ok(Some(true))
+            );
+            session_ops::restart(session_ops::RestartRequest {
+                reg_path: &reg_path,
+                root: std::path::Path::new(root),
+                id: &args.id,
+                session: &session,
+                driver: driver.as_ref(),
+                pmtui_bin: &pmtui_bin,
+                claude_home: None,
+                pmd_ready,
+            })
+            .and_then(|r| {
+                // THE FAMILY COMES FROM THE OUTCOME, not from "the call returned". A restart ends
+                // the pane first, so a failed relaunch is a failure that arrives after the action
+                // is half taken — and reporting it as `done` told a script the agent was back when
+                // the pane was dead.
+                let outcome = r.outcome();
+                restarted_detail = Some(r);
+                outcome.map_err(|e| match e {
+                    Refusal::Retryable(why) => Refusal::Retryable(format!("{}: {why}", args.id)),
+                    Refusal::Terminal(why) => Refusal::Terminal(format!("{}: {why}", args.id)),
+                })
+            })
+        }
+        (Verb::Fork, Some(root)) => {
+            let _ = root;
+            let driver = (deps.driver)(&args.socket);
+            let deps_fork = crate::fork_core::ForkDeps {
+                driver: driver.as_ref(),
+                registry: &reg_path,
+                pmtui_bin: (deps.env)("PMTUI_BIN")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::current_exe().ok()),
+                claude_home: None,
+            };
+            match crate::fork_core::fork(&deps_fork, &args.id) {
+                Ok(forked) => {
+                    // THE CHILD'S ID IS THE POINT of this verb, so it goes in the outcome line
+                    // rather than only in the row the caller cannot see.
+                    forked_child = Some(forked.child_id);
+                    Ok(Done::Changed)
+                }
+                // By the VARIANT: a contended input lock, an attached human and a source still
+                // mid-turn are all ask-again; everything else will not work by retrying.
+                Err(r) if r.retryable => Err(Refusal::Retryable(r.message)),
+                Err(r) => Err(Refusal::Terminal(r.message)),
+            }
+        }
         (Verb::Remove, Some(root)) => {
             // Derived the way the dashboard derives it, so the CLI cannot end another terminal.
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
@@ -393,7 +535,35 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
 
     match result {
         Ok(done) => {
-            let detail = session_ops::describe(&args.id, &args.verb.past_tense(), &done);
+            let mut detail = session_ops::describe(&args.id, &args.verb.past_tense(), &done);
+            // WHAT DID NOT HAPPEN, named. The row is paused either way, so this is appended to the
+            // outcome rather than turned into a failure — and autopilot comes first, because it is
+            // the half that would come back by itself on the next resume.
+            if let Some(p) = &paused_detail {
+                if let Err(e) = &p.dial {
+                    detail.push_str(&format!(" — but autopilot could not be turned off ({e})"));
+                } else if let Err(e) = &p.pane {
+                    detail.push_str(&format!(" — but its pane may still be up ({e})"));
+                }
+            }
+            if let Some(child) = &forked_child {
+                detail.push_str(&format!(" into {child}"));
+            }
+            // WHO BRINGS IT BACK is the half a caller cannot infer: a driven row's launch is
+            // pmd's, and saying nothing would read as "restarted and running".
+            //
+            // ONLY THE SUCCESSES ARE HERE. A pane that could not be ended and a relaunch that
+            // failed are `Err` from `Restarted::outcome`, so they never reach this formatting —
+            // arms for them were dead code that read as if they could.
+            if let Some(r) = &restarted_detail {
+                detail.push_str(match &r.started {
+                    None => " — pmd was woken to start it",
+                    Some(_) => " and started again",
+                });
+                if let Some(crate::app::StandardStart::RunningWithWarning(why)) = &r.started {
+                    detail.push_str(&format!(" — but {why}"));
+                }
+            }
             out(args, verb_name, State::Done(done), detail)
         }
         Err(r) if r.is_retryable() => out(args, verb_name, State::Busy, r.message().to_string()),
@@ -431,6 +601,13 @@ Verbs (exactly one):
   --rename <name>         set the row's label; an empty name clears it
   --tier standard|autopilot   the autonomy dial, in the session's own config.json
   --cadence <secs|30m>    the human heartbeat, in the session's own control.json
+  --restart               restart its agent in place, keeping the tier, the conversation and the
+                          goal. A row pmd drives has its pane ended and pmd woken to start it
+                          again; any other row is started here. On codex this REFUSES rather than
+                          restart a conversation it cannot identify.
+  --fork                  branch its conversation into a NEW Standard session on this host, and
+                          name the child in the outcome. The source is read under its input lock
+                          and never changed; it must be idle and unattached.
   --message <text>        type it into the session's pane, through the same gate as `s`
   --answer <text> --stop <id>
                           settle one open decision. The id is the one `--list` reports under

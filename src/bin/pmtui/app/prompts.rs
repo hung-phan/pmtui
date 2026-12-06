@@ -65,12 +65,15 @@ impl App {
     /// `Held` while the overlay is up.
     pub(crate) fn begin_answer(&mut self) {
         self.answering_stop_id = None;
+        // The HOST travels with the id and the stop, read from ONE view: a second lookup by id
+        // could land on another machine's row of the same name.
         let selected = self.selected_view().map(|view| {
             (
                 view.id.clone(),
                 view.mode,
                 view.tier,
                 view.stops.first().cloned(),
+                view.host.clone(),
             )
         });
         match selected {
@@ -83,7 +86,7 @@ impl App {
             // with "no question to answer" while the row itself displayed "needs you" — a
             // flat contradiction, and the least useful thing to say to somebody looking at
             // an agent that is visibly waiting on them.
-            Some((id, mode, tier, _)) if !answer_reaches_the_agent(mode, tier) => {
+            Some((id, mode, tier, _, _)) if !answer_reaches_the_agent(mode, tier) => {
                 // SHORT and front-loaded: `keybar_line` reserves at most a third of the
                 // bar and truncates the TAIL, so the verdict has to come first.
                 // Points at `m`, not Enter. `a` writes `answers.json`, which only pmd reads, so
@@ -97,13 +100,13 @@ impl App {
                 // refusal fire on a question the harness had just raised).
                 self.status = format!("{id}: autopilot off — press m, then s");
             }
-            Some((_, _, _, None)) => self.status = "no question to answer".to_string(),
+            Some((_, _, _, None, _)) => self.status = "no question to answer".to_string(),
             // A REMOTE ROW'S LEDGER IS ON ANOTHER MACHINE, so the two reads below cannot run: the
             // registry has no entry for it and `load_agent_loop_stop` has no file to open. The
             // listing already carries the question and its options, which is everything the
             // overlay draws, and the submit is delegated. A PANE DIALOG still refuses: answering
             // one needs the keys pressed in the pane, and `Enter` goes there.
-            Some((id, _, _, Some(display_stop))) if self.remote_host_of(&id).is_some() => {
+            Some((id, _, _, Some(display_stop), Some(_host))) => {
                 if display_stop.needs_attach {
                     self.status = attach_for_dialog_status(&id);
                     return;
@@ -116,7 +119,7 @@ impl App {
                     scroll: 0,
                 };
             }
-            Some((id, mode, _, Some(display_stop))) => {
+            Some((id, mode, _, Some(display_stop), None)) => {
                 let reg = Registry::load(&self.registry_path).unwrap_or_default();
                 let Some(entry) = reg.projects.iter().find(|entry| entry.id == id) else {
                     self.status = format!("{id} is gone from the list — nothing was answered");
@@ -163,12 +166,14 @@ impl App {
         // the stop can be answered/cleared, or the whole row deleted, while it is open.
         // Neither wrote anything, so say so — a typed answer that silently evaporates
         // is the same "it said nothing and nothing happened" failure as a dead key.
-        let Some((id, mode, stop)) = self.selected_view().and_then(|view| {
+        // The HOST comes from the SAME view as the id and the stop. A re-lookup by id could land
+        // on another machine's row of that name and answer the wrong decision.
+        let Some((id, mode, stop, host)) = self.selected_view().and_then(|view| {
             let stop = match expected_stop_id.as_deref() {
                 Some(expected) => view.stops.iter().find(|stop| stop.id == expected),
                 None => view.stops.first(),
             }?;
-            Some((view.id.clone(), view.mode, stop.clone()))
+            Some((view.id.clone(), view.mode, stop.clone(), view.host.clone()))
         }) else {
             self.status = "that question is already answered — nothing was sent".into();
             return;
@@ -176,7 +181,7 @@ impl App {
         // A REMOTE ROW'S ANSWER IS WRITTEN BY ITS OWN HOST. The two reads below want a local
         // registry entry and a local ledger, and a remote row has neither — so the resolution
         // runs here, over the options the listing carried, and only the chosen TEXT crosses.
-        if self.remote_host_of(&id).is_some() {
+        if host.is_some() {
             if stop.needs_attach {
                 self.status = attach_for_dialog_status(&id);
                 return;
@@ -269,9 +274,26 @@ impl App {
         };
         // Append to the per-session answers.json so `JobScheduler::on_blocked` observes
         // the answer at/after the park's `since` and resumes the loop.
-        match state::append_answer(&entry_state_paths(entry), &ans) {
+        match state::try_append_answer(&entry_state_paths(entry), &ans) {
             Ok(()) => self.status = format!("answered {stop_id}"),
-            Err(e) => self.status = format!("answer failed: {e}"),
+            // A CONTENDED INBOX MUST NOT EAT THE PROSE. The inbox has a second writer now (a far
+            // dashboard's delegated `--answer`), and a status line is where a human's typed
+            // sentence went to die: the mode has already left `Answering` by here. Reopen on the
+            // SAME stop with the text seeded, the way `NeedText` above does, so Enter retries it.
+            Err(e) if e.is_retryable() => {
+                self.status = format!("{stop_id}: {e} — press Enter to try again");
+                let mut input = Field::new();
+                input.insert_str(&ans.answer);
+                self.mode = UiMode::Answering {
+                    input,
+                    choice,
+                    scroll: 0,
+                };
+                self.return_to_board_after_answer = return_to_board;
+                self.answering_stop_id = Some(stop_id);
+                return;
+            }
+            Err(e) => self.status = format!("{id}: could not answer {stop_id}: {e}"),
         }
         self.refresh();
     }
