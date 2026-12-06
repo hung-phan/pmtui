@@ -117,7 +117,12 @@ fn a_frame_after_a_foreground_child_carries_none_of_its_output() {
     // THE CHILD RAN: its text reached the saved buffer, which is the only proof that does not
     // depend on the screen it scribbled on.
     assert!(
-        wait_for_pane_text_within(&driver, "ui", "typed in the editor", Duration::from_secs(15)),
+        wait_for_pane_text_within(
+            &driver,
+            "ui",
+            "typed in the editor",
+            Duration::from_secs(15)
+        ),
         "the editor's buffer never came back into the composer: {}",
         driver.capture_tail("ui", 40).unwrap_or_default()
     );
