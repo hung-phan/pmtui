@@ -577,3 +577,75 @@ fn a_remote_decision_answered_elsewhere_is_reported() {
     app.submit_answer();
     assert!(app.status.contains("already answered"), "{:?}", app.status);
 }
+
+/// A PAUSED REMOTE ROW RESUMES, which is what `Enter` means on a paused row locally — and `p`
+/// routes here for exactly that. Landing in an ssh attach instead left such a row with NOTHING
+/// that could resume it: `p` pauses what is already paused, and no verb delegated `--resume`.
+#[test]
+fn a_paused_remote_row_is_resumed_rather_than_attached() {
+    let doc = LISTING.replace("\"enabled\":true", "\"enabled\":false");
+    let s = parse_listing(&doc).unwrap().remove(0);
+    assert!(!s.enabled, "the listing says paused");
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = remote_view("devbox", &s);
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(dir.path()),
+    };
+    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
+
+    app.request_attach();
+    assert_eq!(app.status, DELEGATED, "the host resumed it");
+    assert!(
+        app.pending_remote_attach.is_none(),
+        "and no ssh attach was queued"
+    );
+}
+
+/// `p` ON A PAUSED REMOTE ROW goes through the same route, because `p` is bound to the attach
+/// action on a paused row — through the real key handler, since that binding is the whole reason
+/// the defect was reachable.
+#[test]
+fn p_on_a_paused_remote_row_resumes_it_too() {
+    let doc = LISTING.replace("\"enabled\":true", "\"enabled\":false");
+    let s = parse_listing(&doc).unwrap().remove(0);
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = remote_view("devbox", &s);
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(dir.path()),
+    };
+    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
+
+    crate::keys::handle_key(
+        &mut app,
+        crossterm::event::KeyCode::Char('p'),
+        crossterm::event::KeyModifiers::NONE,
+    );
+    assert_eq!(app.status, DELEGATED);
+    assert!(app.pending_remote_attach.is_none());
+}
+
+/// A RUNNING remote row still attaches: the resume arm must not swallow the ordinary case.
+#[test]
+fn a_running_remote_row_still_attaches() {
+    let (mut app, _d) = remote_app();
+    assert!(app.projects[0].enabled, "the fixture is running");
+    app.request_attach();
+    assert!(app.pending_remote_attach.is_some(), "{:?}", app.status);
+}

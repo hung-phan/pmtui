@@ -162,7 +162,10 @@ fn a_liveness_probe_anchors_exactly() {
 fn an_update_runs_the_published_installer_on_the_host() {
     let argv = host().update_argv("https://example.invalid/install.sh");
     assert_eq!(argv[0], "ssh");
-    assert_eq!(argv[1], "-t", "a human watches this one");
+    assert!(
+        argv.contains(&"-t".to_string()),
+        "a human watches this one: {argv:?}"
+    );
     assert_eq!(
         argv.last().unwrap(),
         "curl -fsSL 'https://example.invalid/install.sh' | bash -s -- --update --if-newer -y"
@@ -182,16 +185,31 @@ fn an_installer_url_cannot_inject_remote_shell() {
 }
 
 /// A lifecycle verb is DELEGATED to the owning host's own pmtui, which writes under its own
-/// registry lease. The registry path travels explicitly: the far host may not use the default.
+/// registry lease. The registry path AND THE SOCKET travel explicitly: the far host may use
+/// neither default, and a verb that touches a pane on the wrong tmux server either refuses
+/// forever or acts on a same-named session that is not the one asked about.
 #[test]
-fn a_lifecycle_verb_is_delegated_with_its_registry() {
+fn a_lifecycle_verb_is_delegated_with_its_registry_and_socket() {
     let argv = host().session_argv("alpha", "/home/me/.config/pmd/registry.json", &["--pause"]);
     assert_eq!(
         argv.last().unwrap(),
         "'pmtui' 'session' '--id' 'alpha' '--registry' '/home/me/.config/pmd/registry.json' \
-         '--pause' '--json'"
+         '--socket' 'pmd' '--pause' '--json'"
     );
     assert!(argv.contains(&"BatchMode=yes".to_string()), "unattended");
+
+    // A HOST ON ITS OWN SOCKET carries that one, the way `capture_argv` and `attach_argv` do.
+    let mut h = host();
+    h.socket = "otherpmd".into();
+    let verb = h.session_argv("alpha", "/r", &["--remove", "--yes"]);
+    assert!(
+        verb.last().unwrap().contains("'--socket' 'otherpmd'"),
+        "{:?}",
+        verb.last()
+    );
+    for other in [h.capture_argv("pm-a-1", 10), h.attach_argv("pm-a-1")] {
+        assert!(other.join(" ").contains("otherpmd"), "{other:?}");
+    }
 }
 
 /// A verb carrying free text (a name) stays one remote word.
@@ -259,6 +277,10 @@ fn every_ssh_form_shares_one_connection() {
         h.attach_argv("pm-a-1"),
         h.session_argv("a", "/r", &["--pause"]),
         h.send_argv("a", "hi"),
+        // `update_argv` BELONGS IN THIS LOOP. It was the one form with no multiplexing, and
+        // leaving it out let the claim "every ssh form shares one connection" pass its own test
+        // while being untrue.
+        h.update_argv("https://example.invalid/install.sh"),
     ] {
         let joined = argv.join(" ");
         assert!(joined.contains("ControlMaster=auto"), "{joined}");
@@ -299,13 +321,23 @@ fn the_control_path_is_hashed_and_length_checked() {
         Path::new("/tmp/agent-manager-ssh")
     );
 
-    // AN OVER-LONG PATH COSTS THE MULTIPLEXING, NOT THE CONNECTION: a UNIX socket address is
-    // about 104 bytes, and ssh fails the whole connection on a longer one.
-    let deep = std::path::PathBuf::from("/".to_string() + &"verylongdirname/".repeat(8));
-    assert_eq!(control_path(&deep), None, "{}", deep.display());
+    // MEASURED AGAINST THE EXPANSION, not the template. `%C` is two characters and becomes a
+    // 40-character digest, so checking the template admitted paths about 37 bytes too long for a
+    // UNIX socket address (~104 on macOS, ~108 on Linux). A directory of 60 bytes is fine; one of
+    // 70 is not, and both are far shorter than the template check would have rejected.
+    let ok = std::path::PathBuf::from(format!("/{}", "d".repeat(55)));
+    assert_eq!(ok.as_os_str().len(), 56);
+    assert!(control_path(&ok).is_some(), "56 + 1 + 40 = 97 fits");
+
+    let too_deep = std::path::PathBuf::from(format!("/{}", "d".repeat(70)));
+    assert_eq!(
+        control_path(&too_deep),
+        None,
+        "71 + 1 + 40 = 112 is past a sun_path, even though the TEMPLATE is only 74 characters"
+    );
     assert!(
-        multiplex(&deep).is_empty(),
-        "no options at all, rather than a broken one"
+        multiplex(&too_deep).is_empty(),
+        "no options at all: without a usable socket there is nothing to share"
     );
     assert!(!multiplex(&dir).is_empty());
 }

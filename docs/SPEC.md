@@ -764,6 +764,7 @@ preview.
 These controls refuse, and the refusal names the host and the way in:
 
 - restart, because it needs a driver and a terminal on that host;
+- fork, because it needs the process that makes child sessions on that host;
 - the decision log, because the log is local and an empty list would look authoritative; and
 - a decision that needs keys in the pane. Only an attach can answer one, and the dashboard on that
   host refuses the same decisions.

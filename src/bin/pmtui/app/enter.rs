@@ -54,6 +54,14 @@ impl App {
             .selected_view()
             .is_some_and(super::remote_ops::is_remote)
         {
+            // A PAUSED ROW RESUMES, remote as well as local. Locally this key's whole job on a
+            // paused row is to start it again, and `p` routes here for exactly that — so landing
+            // in an ssh attach instead left a remote row with NOTHING that could resume it:
+            // `p` on it pauses what is already paused, and no verb delegated `--resume` at all.
+            if self.selected_view().is_some_and(|v| !v.enabled) {
+                self.delegate_if_remote(&["--resume"]);
+                return;
+            }
             self.attach_remote();
             return;
         }

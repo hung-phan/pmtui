@@ -202,9 +202,10 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   (`src/tmux/orphan_client.rs`). A stale client is LEFT ALONE, never detached, and every unknown (an
   unreadable ppid) counts as a human.
 - A remote row's WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c` and `s` — both of `s`'s
-  branches, the message AND the answer — are DELEGATED to that host's own `pmtui session`; only
-  `r` (needs a `Driver`/`Pmd` there) and `v` (reads a local ledger) refuse, and the refusal names
-  the host. A decision only the PANE can take refuses too, on `Stop::needs_attach`. The gate is `ProjectView::host`, read in the ACTION and
+  branches, the message AND the answer — are DELEGATED to that host's own `pmtui session`, and `Enter` on a
+  PAUSED remote row resumes it rather than attaching. Three verbs refuse, and the refusal names
+  the host: `r` (needs a `Driver`/`Pmd` there), `f` (needs the spawn broker there) and `v` (reads
+  a local ledger). A decision only the PANE can take refuses too, on `Stop::needs_attach`. The gate is `ProjectView::host`, read in the ACTION and
   never in the key handler, because every verb is reachable by key, pointer and keybar chip — and a
   missed gate lets `Enter` LAUNCH A LOCAL session under the remote row's id. Every gate site has a
   test in `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.
@@ -219,8 +220,12 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   `window-size latest` before `attach-session`, because the far pmtui's preview fit left that
   window on `window-size manual`. Measured at 100x150 against a 160x45 client.
 - A REMOTE CAPTURE PASSES `-e`, like `capture_tail_styled`, or the transcript renders flat.
+- A DELEGATED VERB CARRIES `--socket` as well as `--registry`. `session_argv` was the one form
+  that dropped it, so a host on a non-default socket had `--message` probe the wrong tmux server
+  and `--remove` terminate a pane there while purging the real session's state.
 - EVERY ssh FORM SHARES ONE CONNECTION (`host::multiplex`: `ControlMaster=auto` +
-  `ControlPersist`). Measured 1.86s cold vs 0.10s over a held-open master, and every poll, preview
+  `ControlPersist`) — and the test that asserts it must loop over EVERY form, `update_argv`
+  included: leaving one out let that claim pass its own test while being false. Measured 1.86s cold vs 0.10s over a held-open master, and every poll, preview
   fetch and delegated keypress pays it — which is why `POLL_INTERVAL` and `PREVIEW_TTL` are now
   about freshness rather than about what a handshake costs. An over-long `ControlPath` omits the
   options ENTIRELY rather than breaking the connection.

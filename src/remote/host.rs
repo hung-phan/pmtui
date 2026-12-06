@@ -55,10 +55,19 @@ fn default_ssh() -> String {
 /// the poll interval by a wide margin, so a steady fleet pays ONE handshake per host per session.
 const CONTROL_PERSIST_S: u32 = 300;
 
-/// The longest `ControlPath` worth writing. A UNIX socket address is about 104 bytes on macOS and
-/// 108 on Linux, and ssh FAILS the whole connection on an over-long one — so a deep `$HOME` must
-/// cost the multiplexing, never every remote command.
-const CONTROL_PATH_MAX: usize = 90;
+/// The longest EXPANDED `ControlPath` worth writing. A UNIX socket address holds about 104 bytes
+/// on macOS and 108 on Linux; over that, ssh logs an error and continues on a direct connection,
+/// so the cost is the multiplexing rather than the command. Measured against the expansion and
+/// not the template: `%C` becomes a 40-character digest, so checking `dir/%C` admitted paths
+/// about 37 bytes too long.
+///
+/// 100 leaves margin under the tighter of the two platforms: macOS's `sun_path` is 104 bytes
+/// INCLUDING the terminator, so 103 characters is the hard ceiling there.
+const CONTROL_PATH_MAX: usize = 100;
+
+/// Characters ssh expands `%C` into — a hex digest. Counted instead of the token, because the
+/// token is 2 characters and the socket it opens is 40.
+const CONTROL_HASH_LEN: usize = 40;
 
 /// The directory ssh keeps its control sockets in. ssh does not create it, so `RemoteFleet` does.
 ///
@@ -93,7 +102,9 @@ pub(crate) fn control_dir_from(
 pub(crate) fn control_path(dir: &std::path::Path) -> Option<String> {
     let path = dir.join("%C");
     let path = path.to_str()?;
-    (path.len() <= CONTROL_PATH_MAX).then(|| path.to_string())
+    // What ssh will actually bind: the template with `%C` (2 chars) replaced by its digest.
+    let expanded = path.len() - "%C".len() + CONTROL_HASH_LEN;
+    (expanded <= CONTROL_PATH_MAX).then(|| path.to_string())
 }
 
 /// SHARE ONE CONNECTION PER HOST. Measured against a real dev desktop: a cold `ssh … true` took
@@ -101,8 +112,8 @@ pub(crate) fn control_path(dir: &std::path::Path) -> Option<String> {
 /// fetch and every delegated keypress pays that. `auto` means "use the master if there is one,
 /// become it otherwise", so no separate master process has to be managed.
 ///
-/// Omitted entirely when [`control_path`] refuses, because an over-long socket path fails the
-/// connection: slower is better than broken.
+/// Omitted entirely when [`control_path`] refuses: without a usable socket path there is nothing
+/// to share, and ssh would log an error for every call.
 pub(crate) fn multiplex(dir: &std::path::Path) -> Vec<String> {
     match control_path(dir) {
         None => Vec::new(),
@@ -204,7 +215,21 @@ impl RemoteHost {
     /// explicitly from the path that host's own `message --list` reported, so a session under a
     /// non-default registry is still resolved in the right fleet.
     pub fn session_argv(&self, id: &str, registry: &str, verb: &[&str]) -> Vec<String> {
-        let mut words: Vec<&str> = vec![&self.bin, "session", "--id", id, "--registry", registry];
+        // `--socket` TOO. Without it the far CLI falls back to the default and a host configured
+        // on another socket had `--message` probe the wrong tmux server — refusing forever, or
+        // typing into a same-named session on the default one — and `--remove` terminate a pane
+        // on the wrong server while purging the real session's state. `capture_argv` and
+        // `attach_argv` already honoured `self.socket`; this was the one form that did not.
+        let mut words: Vec<&str> = vec![
+            &self.bin,
+            "session",
+            "--id",
+            id,
+            "--registry",
+            registry,
+            "--socket",
+            &self.socket,
+        ];
         words.extend_from_slice(verb);
         words.push("--json");
         self.batch(&words)
@@ -220,13 +245,10 @@ impl RemoteHost {
             "curl -fsSL {} | bash -s -- --update --if-newer -y",
             shq(installer_url)
         );
-        vec![
-            self.ssh_bin.clone(),
-            "-t".to_string(),
-            self.ssh.clone(),
-            "--".to_string(),
-            script,
-        ]
+        let mut argv = vec![self.ssh_bin.clone()];
+        argv.extend(multiplex(&control_dir()));
+        argv.extend(["-t".to_string(), self.ssh.clone(), "--".to_string(), script]);
+        argv
     }
 
     /// A foreground, tty-bearing attach, with the dashboard's screen suspended around it.
