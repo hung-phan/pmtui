@@ -164,22 +164,24 @@ impl App {
     /// Always a CONFIRM: a restart throws away whatever turn the agent is mid-way
     /// through, and `r` sits one key from `d`.
     pub(crate) fn begin_restart(&mut self) {
-        if self.refuse_if_remote("restarting an agent") {
-            return;
-        }
-        let Some(v) = self.selected_view() else {
+        // NOT refused for a remote row any more: the confirmation is local, and `restart_agent`
+        // delegates to `pmtui session --restart` on the host that owns the row — which runs the
+        // same `session_ops::restart` this dashboard runs for a local one.
+        let Some(target) = self.confirm_target() else {
             self.status = "r restarts a session's agent (nothing is selected)".into();
             return;
         };
-        let id = v.id.clone();
-        let reg = Registry::load(&self.registry_path).unwrap_or_default();
-        let Some(e) = reg.projects.iter().find(|p| p.id == id) else {
-            self.status = format!("{id} is gone from the list");
-            self.refresh();
-            return;
+        let (id, session) = match target {
+            crate::app::remote_ops::ConfirmTarget::Gone(id) => {
+                self.status = format!("{id} is gone from the list");
+                self.refresh();
+                return;
+            }
+            crate::app::remote_ops::ConfirmTarget::Local { id, session }
+            | crate::app::remote_ops::ConfirmTarget::Remote { id, session } => (id, session),
         };
         self.mode = UiMode::Confirming {
-            session: session_name(&e.id, &e.root),
+            session,
             id,
             what: Confirmable::Restart,
         };
@@ -211,6 +213,12 @@ impl App {
     /// confirmation-gated.
     pub(crate) fn restart_agent(&mut self, id: &str) {
         self.mode = UiMode::Normal;
+        // A REMOTE ROW IS RESTARTED BY ITS OWN HOST, which has the driver, the pmd and the
+        // conversation. Above the local registry read below, because a remote row is not in it.
+        if self.delegate_if_remote(&["--restart"]) {
+            self.refresh();
+            return;
+        }
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
         let Some(e) = reg.projects.iter().find(|p| p.id == id) else {
             self.status = format!("{id} is gone from the list — nothing restarted");
@@ -367,26 +375,28 @@ impl App {
         // point — and `remove_project` delegates the removal to the host that owns the session.
         // Same silent dead end `request_attach` and `cycle_tier` had: `d` on an empty
         // list must say why nothing happened.
-        let Some(v) = self.selected_view() else {
+        let Some(target) = self.confirm_target() else {
             self.status = "d closes a session (nothing is selected)".into();
             return;
         };
-        let id = v.id.clone();
-        let reg = Registry::load(&self.registry_path).unwrap_or_default();
-        let Some(e) = reg.projects.iter().find(|p| p.id == id) else {
+        let (id, session) = match target {
             // The status was here already; the `refresh()` was not, which left the
             // stale row on screen for `d` to refuse again forever. Every other handler
             // that finds a row gone (`cycle_tier`, `request_attach`, `selected_brief`,
             // `remove_project`) drops it — this one now agrees.
-            self.status = format!("{id} is gone from the list");
-            self.refresh();
-            return;
+            crate::app::remote_ops::ConfirmTarget::Gone(id) => {
+                self.status = format!("{id} is gone from the list");
+                self.refresh();
+                return;
+            }
+            crate::app::remote_ops::ConfirmTarget::Local { id, session }
+            | crate::app::remote_ops::ConfirmTarget::Remote { id, session } => (id, session),
         };
         // Route the unified project terminal through a confirm gate so a running
         // agent is not removed by an accidental keypress.
         self.mode = UiMode::Confirming {
             id,
-            session: session_name(&e.id, &e.root),
+            session,
             what: Confirmable::Remove,
         };
     }

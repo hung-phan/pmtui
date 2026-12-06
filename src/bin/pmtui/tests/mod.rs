@@ -320,7 +320,7 @@ impl FakePane {
             ..Default::default()
         }))
     }
-    fn with_codex_session(session: &str, id: &str) -> Self {
+    pub(crate) fn with_codex_session(session: &str, id: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
             alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
             codex_session_ids: [(session.to_string(), id.to_string())]
@@ -344,7 +344,7 @@ impl FakePane {
     fn sends(&self) -> Vec<(String, String)> {
         self.0.sends.lock().unwrap().clone()
     }
-    fn launches(&self) -> Vec<(String, String, Vec<String>)> {
+    pub(crate) fn launches(&self) -> Vec<(String, String, Vec<String>)> {
         self.0.launches.lock().unwrap().clone()
     }
     /// Every `(session, cwd, argv)` passed to `spawn_step` — a JOB child's launch.
@@ -359,7 +359,7 @@ impl FakePane {
         }))
     }
     /// Every `(session, env)` passed to `launch_interactive`, in call order.
-    fn launched_env(&self) -> Vec<(String, tmux::ManagedEnv)> {
+    pub(crate) fn launched_env(&self) -> Vec<(String, tmux::ManagedEnv)> {
         self.0.launch_envs.lock().unwrap().clone()
     }
     /// Make the NEXT launch of `session` fail with `err` (one-shot).

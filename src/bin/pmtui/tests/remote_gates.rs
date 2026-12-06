@@ -164,18 +164,32 @@ fn enter_attaches_over_ssh() {
     assert!(app.pending_create_chat.is_none());
 }
 
-/// `r` needs a `Driver` and a `Pmd` on the far side, so it refuses and names the host.
+/// `r` IS DELEGATED NOW. The confirmation is local — a restart throws away the turn in flight,
+/// which is the human's call either way — and the far host runs the same `session_ops::restart`.
+/// `begin_restart` must build that prompt WITHOUT the local registry: a remote row is not in it,
+/// and the shared lookup answered "gone from the list".
 #[test]
-fn restarting_refuses() {
+fn restarting_confirms_locally_and_is_performed_by_the_host() {
     let (mut app, _d) = remote_app();
     app.begin_restart();
     assert!(
-        app.status.contains("restarting an agent"),
-        "{:?}",
+        !app.status.contains("gone from the list"),
+        "a remote row is not in this registry, and that is not an error: {}",
         app.status
     );
-    assert!(app.status.contains("devbox"), "{:?}", app.status);
-    assert!(matches!(app.mode, UiMode::Normal), "no confirmation opened");
+    match &app.mode {
+        UiMode::Confirming { id, what, .. } => {
+            assert_eq!(id, "alpha");
+            assert!(matches!(what, crate::mode::Confirmable::Restart));
+        }
+        other => panic!("r did not reach its confirmation: {other:?}"),
+    }
+
+    // CONFIRMED: the host performs it, and nothing local is launched under the remote row's id.
+    app.restart_agent("alpha");
+    assert_eq!(app.status, DELEGATED, "the far host did the restart");
+    assert!(app.pending_chat.is_none(), "nothing local was launched");
+    assert!(app.pending_create_chat.is_none());
 }
 
 /// `f` needs the spawn broker there, so it refuses rather than forking a local conversation.
@@ -827,4 +841,26 @@ fn draw(app: &crate::app::App) -> String {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
     terminal.draw(|f| crate::render::render(f, app)).unwrap();
     crate::tests::screen_text(&terminal)
+}
+
+/// `d` ON A REMOTE ROW MUST REACH ITS CONFIRM. The prompt is local and the removal is delegated,
+/// but `begin_delete` looks the row up in THIS machine's registry to name the pane — and a remote
+/// row is not in it. That is the shape of bug the remote invariants call out by name: the shared
+/// path answers "gone from the list" and the delegating action below never runs.
+#[test]
+fn d_on_a_remote_row_opens_the_confirm_rather_than_saying_it_is_gone() {
+    let (mut app, _d) = remote_app();
+    app.begin_delete();
+    assert!(
+        !app.status.contains("gone from the list"),
+        "a remote row is not in the local registry, and that is not an error: {}",
+        app.status
+    );
+    match &app.mode {
+        UiMode::Confirming { id, what, .. } => {
+            assert_eq!(id, "alpha");
+            assert!(matches!(what, crate::mode::Confirmable::Remove));
+        }
+        other => panic!("d did not reach its confirmation: {other:?}"),
+    }
 }

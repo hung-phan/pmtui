@@ -447,3 +447,46 @@ impl App {
         }
     }
 }
+
+/// What a confirmation is about to act on: the row's id and the tmux session name its handler
+/// needs.
+pub(crate) enum ConfirmTarget {
+    /// A row in THIS machine's registry.
+    Local { id: String, session: String },
+    /// A row another host owns. The name is computed from the listing's own root rather than read
+    /// from a registry this machine does not have.
+    Remote { id: String, session: String },
+    /// Selected a moment ago, not in the list now.
+    Gone(String),
+}
+
+impl App {
+    /// Resolve the selected row for a confirmation, FOR EITHER MACHINE.
+    ///
+    /// A REMOTE ROW IS NOT IN THIS REGISTRY. The shared "find it in `registry.json`" step answers
+    /// "gone from the list" for one, which stops the prompt before the delegating action below it
+    /// can run — the bug shape the remote invariants name, and the reason `d` could not close a
+    /// remote session at all. The far session name is computed (`session_name` is pure) and is
+    /// unused on the delegated path anyway, so a host that has not answered yet still confirms.
+    pub(crate) fn confirm_target(&self) -> Option<ConfirmTarget> {
+        let view = self.selected_view()?;
+        let id = view.id.clone();
+        if let Some(host) = view.host.clone() {
+            let session = self
+                .remote_session_root(&host, &id)
+                .map(|(_, root)| {
+                    agent_manager::tmux::session_name(&id, std::path::Path::new(&root))
+                })
+                .unwrap_or_else(|| id.clone());
+            return Some(ConfirmTarget::Remote { id, session });
+        }
+        let reg = Registry::load(&self.registry_path).unwrap_or_default();
+        Some(match reg.projects.iter().find(|p| p.id == id) {
+            Some(e) => ConfirmTarget::Local {
+                session: agent_manager::tmux::session_name(&e.id, &e.root),
+                id,
+            },
+            None => ConfirmTarget::Gone(id),
+        })
+    }
+}

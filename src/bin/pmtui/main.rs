@@ -76,6 +76,7 @@ mod edit;
 mod event_dispatch;
 mod input;
 mod keys;
+mod launch;
 mod message_cli;
 mod mode;
 mod path_complete;

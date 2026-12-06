@@ -208,16 +208,18 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   unreadable ppid) counts as a human.
 - A remote row's WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c` and `s` — both of `s`'s
   branches, the message AND the answer — are DELEGATED to that host's own `pmtui session`, and `Enter` on a
-  PAUSED remote row resumes it rather than attaching. Three verbs refuse, and the refusal names
-  the host: `r` (needs a `Driver`/`Pmd` there), `f` (needs the spawn broker there) and `v` (reads
-  a local ledger). A decision only the PANE can take refuses too, on `Stop::needs_attach`. The gate is `ProjectView::host`, read in the ACTION and
+  PAUSED remote row resumes it rather than attaching. `r` is delegated too, and its confirmation
+  is LOCAL. Two verbs refuse, and the refusal names the host: `f` (needs the spawn broker there)
+  and `v` (reads a local ledger). A decision only the PANE can take refuses too, on `Stop::needs_attach`. The gate is `ProjectView::host`, read in the ACTION and
   never in the key handler, because every verb is reachable by key, pointer and keybar chip — and a
   missed gate lets `Enter` LAUNCH A LOCAL session under the remote row's id. Every gate site has a
   test in `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.
-- A PROMPT IS LOCAL, the write is delegated. `begin_send`, `begin_cadence_edit` and `begin_answer`
+- A PROMPT IS LOCAL, the write is delegated. `begin_send`, `begin_cadence_edit`, `begin_answer`
+  and both CONFIRMATIONS (`begin_delete`, `begin_restart`, through `App::confirm_target`)
   must build their state WITHOUT the local registry or ledger for a remote row — neither is on
   this machine, so the shared path answers "gone from the list" and the delegating submit below
-  never runs. Three bugs of exactly that shape have shipped; see `docs/decisions.md`.
+  never runs. FOUR bugs of exactly that shape have shipped — the last one left `d` unable to close
+  a remote session at all; see `docs/decisions.md`.
 - EVERY LOCAL GATE SITS BELOW THE REMOTE ARM. `plan_send` asks THIS machine's driver, so a remote
   target must return before it — and before the chat lock, which reads a root that is not this
   machine's. The far `pmtui session` runs the same `send_decision` under the far `input.lock`.
@@ -474,8 +476,11 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
   `docs/decisions.md`.
 - `src/bin/pmtui/session_ops.rs` is the shared core and owns the WORDING, so a status line and a
   JSON `detail` cannot drift. Add a verb there, not in both surfaces.
-- `restart` and `fork` are NOT here: they need a `Pmd` or the spawn broker, and a core taking six
-  injected dependencies is the App method with extra steps.
+- `--restart` IS here (`session_ops::restart`): a driven row's pane is ended and pmd is WOKEN
+  through `control.json`, because that launch is pmd's; any other row is launched by
+  `launch::start_undriven`, on the conversation `launch::effective_conversation_id` resolves. On
+  codex it REFUSES rather than restart a conversation it cannot identify. `fork` is still not here:
+  it needs the spawn broker.
 - `--remove` is DESTRUCTIVE and needs `--yes`: over ssh there is nobody to ask. It reports
   `changed: false` when a dirty worktree kept the session's state — the row still went.
 - `--answer` takes the stop id as `--stop`, which is not a verb of its own and may be given on
@@ -519,6 +524,9 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
   arithmetic, plus the skill text that documents the limit (a test holds the prose against the
   enforced number). `src/bin/pmtui/message_cli.rs` owns everything with an effect: the registry, the
   pane and the files.
+- `src/bin/pmtui/launch.rs`: starting the interactive agent of a row NOTHING WILL DRIVE — the one
+  place outside pmd that starts a session, shared by `n`, `Enter`, `r` and `pmtui session
+  --restart`. A second copy would mint a conversation where the other resumes.
 - `src/bin/pmtui/composer.rs`: the prose buffers' seam onto `ratatui-textarea` — which library call
   each key means, and nothing else. `src/bin/pmtui/input.rs`'s one-line `Field` backs the answer,
   cadence, rename and switcher fields, and the create form's rows.

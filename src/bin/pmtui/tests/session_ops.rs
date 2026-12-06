@@ -799,3 +799,116 @@ fn a_contended_answers_inbox_is_retryable_and_writes_nothing() {
         "the same call succeeds once the lease frees"
     );
 }
+
+// ---- restart ------------------------------------------------------------------------------
+// `r` on a local row and `pmtui session --restart` on the host that owns a remote one run THIS,
+// so these tests are what stop the two from drifting.
+
+/// A ROW NOTHING DRIVES IS RELAUNCHED HERE, on the conversation it already had. Minting a new one
+/// would abandon the human's chat, which is the whole reason the launch is shared with `Enter`.
+#[test]
+fn restarting_an_undriven_row_ends_its_pane_and_starts_the_same_conversation() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    super::set_tier(&root, "alpha", Tier::Standard).unwrap();
+    crate::launch::seed_conversation_id(&reg, "alpha", "11111111-2222-4333-8444-555555555555")
+        .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> working");
+
+    let r = super::restart(
+        &reg,
+        &root,
+        "alpha",
+        &session,
+        &pane,
+        std::path::Path::new("/usr/bin/pmtui"),
+    )
+    .expect("restarted");
+    assert_eq!(r.done, Done::Changed);
+    assert!(r.pane.is_ok(), "{:?}", r.pane);
+    assert_eq!(pane.terminated(), vec![session.clone()], "the pane ended");
+    let launches = pane.launches();
+    assert_eq!(launches.len(), 1, "and it was started again: {launches:?}");
+    assert_eq!(launches[0].0, session);
+    let argv = launches[0].2.join(" ");
+    assert!(
+        argv.contains("11111111-2222-4333-8444-555555555555"),
+        "the same conversation, not a new one: {argv}"
+    );
+    // The managed pane must reach THIS fleet again, or the agent resolves peers elsewhere.
+    let env = pane.launched_env();
+    assert_eq!(env[0].1.registry.as_deref(), Some(reg.as_path()));
+    assert_eq!(
+        env[0].1.pmtui_bin.as_deref(),
+        Some(std::path::Path::new("/usr/bin/pmtui"))
+    );
+}
+
+/// A ROW PMD DRIVES IS NOT LAUNCHED HERE. pmd owns that launch — a second launcher would mint a
+/// second conversation — so the pane is ended and pmd is WOKEN through the file it already reads.
+#[test]
+fn restarting_a_driven_row_ends_its_pane_and_wakes_pmd_instead_of_launching() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    agent_manager::state::write_control(&paths, &agent_manager::state::Control::default()).unwrap();
+    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    let before = agent_manager::state::read_control(&paths)
+        .unwrap()
+        .wake_generation;
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> working");
+
+    let r = super::restart(
+        &reg,
+        &root,
+        "alpha",
+        &session,
+        &pane,
+        std::path::Path::new("/usr/bin/pmtui"),
+    )
+    .expect("restarted");
+    assert!(r.started.is_none(), "pmd owns this launch");
+    assert_eq!(pane.terminated(), vec![session], "the pane still ended");
+    assert!(pane.launches().is_empty(), "nothing was launched here");
+    assert!(
+        agent_manager::state::read_control(&paths)
+            .unwrap()
+            .wake_generation
+            > before,
+        "pmd was asked to look now"
+    );
+}
+
+/// A JOB IS NOT A SESSION, and the refusal is terminal: retrying cannot make it one.
+#[test]
+fn restarting_a_job_row_is_terminal() {
+    let (_d, reg, root) = fixture();
+    let mut registry = Registry::load(&reg).unwrap();
+    registry.projects[0].launch = Some(LaunchRecord {
+        request_id: "r1".into(),
+        args_hash: "h".into(),
+        state: LaunchState::Started,
+        outcome: None,
+        kind: LaunchKind::Job,
+        branch: None,
+        base_commit: None,
+    });
+    registry.save(&reg).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> working");
+    let why = super::restart(
+        &reg,
+        &root,
+        "alpha",
+        &session,
+        &pane,
+        std::path::Path::new("/usr/bin/pmtui"),
+    )
+    .map(|_| ())
+    .expect_err("refused");
+    assert!(!why.is_retryable());
+    assert!(pane.terminated().is_empty(), "the pane was left alone");
+}

@@ -151,6 +151,172 @@ pub(crate) fn pause(
     Ok(Paused { done, dial, pane })
 }
 
+/// What a restart did, so a caller can report the parts that are not the outcome.
+pub(crate) struct Restarted {
+    pub(crate) done: Done,
+    /// The pane teardown. A pane that was already gone is `Ok`: `terminate` is idempotent, so a
+    /// row whose agent had died still gets restarted rather than refused.
+    pub(crate) pane: Result<(), String>,
+    /// How it came back. `None` means pmd owns the launch and was woken to do it.
+    pub(crate) started: Option<crate::app::StandardStart>,
+}
+
+/// Restart the agent of one row WITHOUT changing its tier, its conversation or its goal.
+///
+/// The one implementation behind the dashboard's `r` on a local row and `pmtui session --restart`
+/// on the host that owns a remote one.
+///
+/// WHO RELAUNCHES depends on who drives: for a row pmd drives, the pane is ended and pmd is WOKEN
+/// (`control.json`), because pmd owns that launch and a second launcher would mint a second
+/// conversation. For a row nothing drives, this launches it directly through
+/// [`crate::launch::start_undriven`], on the conversation
+/// [`crate::launch::effective_conversation_id`] resolves — the same rule `Enter` uses, so a
+/// restart never abandons the human's chat.
+///
+/// ON CODEX the live rollout is PROVEN first and a restart that cannot prove it REFUSES, pane
+/// untouched: codex has no caller-chosen id, so an unproven restart silently opens a fresh
+/// conversation and the human's is gone with no way back.
+pub(crate) fn restart(
+    reg_path: &Path,
+    root: &Path,
+    id: &str,
+    session: &str,
+    driver: &dyn agent_manager::tmux::Driver,
+    pmtui_bin: &Path,
+) -> Result<Restarted, Refusal> {
+    let reg = read(reg_path)?;
+    let entry = require_session(&reg, id)?;
+    if let Some(why) = crate::app::start_refusal(entry) {
+        return Err(Refusal::Terminal(why));
+    }
+    let engine = entry
+        .engine
+        .unwrap_or(agent_manager::registry::Engine::Claude);
+    let (mode, model) = (entry.mode, entry.worker_model.clone());
+    let registry_cid = entry.conversation_id.clone();
+    let paths = ProjectPaths::for_session(root, id);
+    let ledger_cid = agent_manager::job::load(&paths)
+        .ok()
+        .flatten()
+        .and_then(|l| l.conversation_id);
+
+    if engine == agent_manager::registry::Engine::Codex {
+        prove_codex_conversation(
+            reg_path,
+            id,
+            session,
+            root,
+            driver,
+            ledger_cid.as_deref(),
+            registry_cid.as_deref(),
+        )?;
+    }
+
+    let tier = state::read_json::<agent_manager::state::Config>(&paths.config())
+        .map(|c| c.autonomy)
+        .unwrap_or(Tier::Standard);
+    let driven = agent_manager::daemon::pmd_drives_row(mode, Some(tier));
+
+    let pane = driver.terminate(session).map_err(|e| e.to_string());
+    agent_manager::chat_lock::clear(&paths);
+
+    let started = if driven {
+        // pmd's launch, so ASK IT TO LOOK NOW rather than at the next cadence. Its own ledger is
+        // untouched: `control.json` is the human-owned request file it already consumes.
+        crate::edit::start_driving_now(&paths)
+            .map_err(|e| Refusal::Terminal(format!("{id}: could not wake pmd: {e:#}")))?;
+        None
+    } else {
+        let deps = crate::launch::UndrivenLaunch {
+            driver,
+            env: agent_manager::tmux::ManagedEnv {
+                session_id: id.to_string(),
+                state_dir: paths.state_dir(),
+                pmtui_bin: Some(pmtui_bin.to_path_buf()),
+                registry: Some(reg_path.to_path_buf()),
+            },
+            // The engine's own default location. A dashboard passes its mirror of
+            // `CLAUDE_CONFIG_DIR`; a CLI has only the environment, which the engine reads itself.
+            claude_home: None,
+            registry: reg_path,
+        };
+        let existing = crate::launch::effective_conversation_id(reg_path, id, &paths);
+        Some(crate::launch::start_undriven(
+            &deps,
+            id,
+            root,
+            engine,
+            existing,
+            model.as_deref(),
+            None,
+        ))
+    };
+    Ok(Restarted {
+        done: Done::Changed,
+        pane,
+        started,
+    })
+}
+
+/// REFUSE a codex restart that cannot prove which conversation is live, and record the proof when
+/// it is the only copy. Returns `Ok(())` when the pane is not live — there is nothing to lose.
+///
+/// A live pane's rollout id must agree with the ledger's if the ledger has one; if only the live
+/// process knows it, it is written to the registry BEFORE the pane is torn down.
+fn prove_codex_conversation(
+    reg_path: &Path,
+    id: &str,
+    session: &str,
+    root: &Path,
+    driver: &dyn agent_manager::tmux::Driver,
+    ledger_cid: Option<&str>,
+    registry_cid: Option<&str>,
+) -> Result<(), Refusal> {
+    let refuse_codex = |why: String| {
+        Refusal::Terminal(format!(
+            "{id}: {why} — not restarted, so the conversation is still in its pane"
+        ))
+    };
+    let exists = driver.is_alive(session).map_err(|e| {
+        refuse_codex(format!(
+            "could not determine whether the Codex pane is live ({e})"
+        ))
+    })?;
+    let alive = if exists {
+        !driver.pane_dead(session).map_err(|e| {
+            refuse_codex(format!(
+                "could not determine whether the Codex pane exited ({e})"
+            ))
+        })?
+    } else {
+        false
+    };
+    if !alive {
+        return Ok(());
+    }
+    let captured = driver
+        .codex_session_id(session, root)
+        .map_err(|e| {
+            refuse_codex(format!(
+                "could not identify the live Codex conversation ({e})"
+            ))
+        })?
+        .ok_or_else(|| refuse_codex("could not identify the live Codex conversation".into()))?;
+    if let Some(ledger_id) = ledger_cid
+        && ledger_id != captured
+    {
+        return Err(refuse_codex(format!(
+            "live Codex conversation {captured} does not match ledger id {ledger_id}"
+        )));
+    }
+    if ledger_cid.is_none() && registry_cid != Some(captured.as_str()) {
+        crate::launch::seed_conversation_id(reg_path, id, &captured).map_err(|e| {
+            refuse_codex(format!("could not save the live Codex conversation ({e})"))
+        })?;
+    }
+    Ok(())
+}
+
 /// Through the registry's own normaliser, so the CLI cannot store a name the dashboard rejects.
 /// An empty name CLEARS the label, and the row falls back to its id.
 pub(crate) fn rename(path: &Path, id: &str, name: &str) -> Result<Done, Refusal> {

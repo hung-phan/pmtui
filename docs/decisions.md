@@ -1183,3 +1183,49 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
 - **Consequence** — if a session's own agent ever becomes a trust boundary worth defending here,
   the fix is the whole directory, not this one file. `lease::try_acquire` opens with
   `create(true).write(true)` and follows symlinks; nothing is ever written through that handle.
+
+### `r` is delegated, and the launch it needs became a free function
+
+- **Decision** — `pmtui session --restart` exists, and the dashboard's `r` on a remote row is
+  delegated to it. `session_ops::restart` is the ONE implementation: it refuses an unstartable row,
+  proves a live codex conversation, ends the pane, clears the chat lock, and then either wakes pmd
+  (for a row pmd drives, because that launch is pmd's) or launches the agent itself. The launch
+  moved out of `App` into `src/bin/pmtui/launch.rs` (`start_undriven`, `seed_conversation_id`,
+  `effective_conversation_id`) so a CLI with no dashboard runs exactly what `n`, `Enter` and `r`
+  run.
+- **Evidence** — the human asked for `r` and `f` on a remote row rather than the refusals. The
+  obstacle `AGENTS.md` recorded ("restart and fork need a `Pmd` or the spawn broker, and a core
+  taking six injected dependencies is the App method with extra steps") turned out to be four
+  values, not six: a driver, a `ManagedEnv`, `claude_home` and a registry path — all of which a
+  CLI builds from `--registry` and `--socket`. Two of the three paths need no pmd at all: a driven
+  row's relaunch is a `control.json` wake, and an undriven row's is the shared launch.
+  `tests/integration/session_restart.rs` proves it against real tmux — two restarts, the pane's pid
+  changes, and both launches carry the SAME conversation id — and fails when the launch is skipped.
+- **Rejected** — cycling pmd from the CLI the way the dashboard's `r` does. The dashboard stops pmd
+  so it cannot nudge a dying pane; a CLI stopping another machine's daemon to restart one row is a
+  far bigger act than the verb promises, and pmd's own next sweep is what relaunches a driven row
+  anyway. Also rejected: a `wait_pane_gone` guard after `terminate`. I added one on the theory that
+  `kill-session` returns before the session is destroyed and the relaunch would read `AlreadyAlive`
+  — then traced it and found `terminate=Ok` with `is_alive=false` immediately. The failure was my
+  test restarting before the first engine had written its argv. A guard with no measurement behind
+  it is exactly what this file exists to prevent, so it went.
+- **Consequence** — `launch.rs` is now the one place a session is started outside pmd. A second
+  copy of it would mean a remote restart that mints a conversation where the local one resumes.
+  `r` no longer appears in the refusal lists.
+
+### A confirmation is LOCAL, so it may not read the local registry either
+
+- **Decision** — `ConfirmTarget` (`app/remote_ops.rs`) resolves the selected row for a confirmation
+  on either machine: from the registry for a local row, from the fleet's own listing for a remote
+  one. `begin_delete` and `begin_restart` both use it.
+- **Evidence** — written as a test first, and it failed: `d` on a remote row answered "alpha is
+  gone from the list" and never opened its confirmation, so a remote session could not be closed
+  from the dashboard at all — even though `remove_project` had delegated `--remove --yes` correctly
+  since v0.3.0. This is the FOURTH bug of the shape the remote invariants name: a prompt that is
+  built from state only this machine has. The far tmux name is computed from the listing's root
+  (`session_name` is pure) and is unused on the delegated path, so a host that has not answered yet
+  still confirms.
+- **Rejected** — giving the confirm state an `Option<host>` instead: the handler below it already
+  routes by `ProjectView::host`, and a second copy of "which machine" is how the two drift.
+- **Consequence** — any new confirmation goes through `confirm_target`. A remote-gates test exists
+  for both keys.

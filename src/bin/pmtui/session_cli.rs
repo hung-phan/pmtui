@@ -30,6 +30,9 @@ pub(crate) enum Verb {
     Remove,
     /// Type one message into the session's pane, as the human's `s` does.
     Message(String),
+    /// Restart the agent in place, keeping the tier, the conversation and the goal. On a driven
+    /// row the pane is ended and pmd is woken to relaunch; otherwise the launch happens here.
+    Restart,
     /// Settle one open decision: the stop's id and the answer text, already resolved by the
     /// caller between a typed answer and a listed option.
     Answer {
@@ -48,6 +51,7 @@ impl Verb {
             Self::SetTier(_) => "tier",
             Self::SetCadence(_) => "cadence",
             Self::Remove => "remove",
+            Self::Restart => "restart",
             Self::Message(_) => "message",
             Self::Answer { .. } => "answer",
         }
@@ -63,6 +67,7 @@ impl Verb {
             Self::SetTier(t) => format!("on {}", tier_word(*t)),
             Self::SetCadence(s) => format!("on a {s}s cadence"),
             Self::Remove => "removed".into(),
+            Self::Restart => "restarted".into(),
             Self::Message(_) => "sent".into(),
             Self::Answer { stop, .. } => format!("answered on {stop}"),
         }
@@ -166,6 +171,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--answer",
     "--stop",
     "--remove",
+    "--restart",
 ];
 
 /// Hand-rolled like the other two surfaces. A repeated or conflicting verb is a usage error,
@@ -288,6 +294,10 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 set(Verb::Remove, &mut verb)?;
                 i += 1;
             }
+            "--restart" => {
+                set(Verb::Restart, &mut verb)?;
+                i += 1;
+            }
             "--cadence" => {
                 let raw = value("seconds, or a duration like 30m")?;
                 let secs = crate::edit::parse_cadence(&raw).map_err(|e| usage("session", e))?;
@@ -388,6 +398,8 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
 
     // Set by the pause arm, so its two best-effort halves can be reported beside the outcome.
     let mut paused_detail: Option<session_ops::Paused> = None;
+    // The same, for restart: whether the pane went and who brought it back.
+    let mut restarted_detail: Option<session_ops::Restarted> = None;
     let result = match (&args.verb, root.as_deref()) {
         // PAUSE NEEDS THE ROOT AND A PANE, so it sits with the root-bearing verbs rather than
         // with `--resume`: it writes both switches and ends the agent, which is what the word
@@ -428,6 +440,30 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             let driver = (deps.driver)(&args.socket);
             session_ops::send_message(&reg_path, &args.id, text, driver.as_ref())
         }
+        (Verb::Restart, Some(root)) => {
+            let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
+            let driver = (deps.driver)(&args.socket);
+            // WHAT THE MANAGED PANE CALLS to reach this fleet again. `PMTUI_BIN` is what pmd and
+            // pmtui already put in a managed terminal; `current_exe` is the honest fallback, since
+            // this process IS a pmtui.
+            let pmtui_bin = (deps.env)("PMTUI_BIN")
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_exe().ok())
+                .unwrap_or_else(|| PathBuf::from("pmtui"));
+            session_ops::restart(
+                &reg_path,
+                std::path::Path::new(root),
+                &args.id,
+                &session,
+                driver.as_ref(),
+                &pmtui_bin,
+            )
+            .map(|r| {
+                let done = r.done;
+                restarted_detail = Some(r);
+                done
+            })
+        }
         (Verb::Remove, Some(root)) => {
             // Derived the way the dashboard derives it, so the CLI cannot end another terminal.
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
@@ -453,6 +489,28 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                     detail.push_str(&format!(" — but autopilot could not be turned off ({e})"));
                 } else if let Err(e) = &p.pane {
                     detail.push_str(&format!(" — but its pane may still be up ({e})"));
+                }
+            }
+            // WHO BRINGS IT BACK is the half a caller cannot infer: a driven row's launch is
+            // pmd's, and saying nothing would read as "restarted and running".
+            if let Some(r) = &restarted_detail {
+                if let Err(e) = &r.pane {
+                    detail.push_str(&format!(" — but its pane could not be ended ({e})"));
+                }
+                detail.push_str(match &r.started {
+                    None => " — pmd was woken to start it",
+                    Some(crate::app::StandardStart::Running) => " and started again",
+                    Some(crate::app::StandardStart::RunningWithWarning(_)) => " and started again",
+                    Some(crate::app::StandardStart::NotStarted(_)) => "",
+                });
+                match &r.started {
+                    Some(crate::app::StandardStart::RunningWithWarning(why)) => {
+                        detail.push_str(&format!(" — but {why}"));
+                    }
+                    Some(crate::app::StandardStart::NotStarted(why)) => {
+                        detail.push_str(&format!(" — but could not start it: {why}"));
+                    }
+                    _ => {}
                 }
             }
             out(args, verb_name, State::Done(done), detail)
@@ -492,6 +550,10 @@ Verbs (exactly one):
   --rename <name>         set the row's label; an empty name clears it
   --tier standard|autopilot   the autonomy dial, in the session's own config.json
   --cadence <secs|30m>    the human heartbeat, in the session's own control.json
+  --restart               restart its agent in place, keeping the tier, the conversation and the
+                          goal. A row pmd drives has its pane ended and pmd woken to start it
+                          again; any other row is started here. On codex this REFUSES rather than
+                          restart a conversation it cannot identify.
   --message <text>        type it into the session's pane, through the same gate as `s`
   --answer <text> --stop <id>
                           settle one open decision. The id is the one `--list` reports under
