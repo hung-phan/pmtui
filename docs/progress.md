@@ -26,6 +26,33 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-06 — v0.3.3 released, and `main` now demands signed commits
+
+**What changed** — `v0.3.3` carries the two v0.3.2 remote regressions fixed in #52: `f` refused to
+fork on nearly every remote row, and every remote Standard row read as running. Tagged `fb3bd77`
+(`Bump to 0.3.3` (#53) on top of `Stop calling a working remote session offline` (#52)).
+
+**Why** — both regressions were live in the release the human was running, so the fix was worth a
+release of its own rather than waiting for the next feature.
+
+**Evidence** — #52 and #53 each passed `audit`, `build-lint`, `tests`, `real-tmux` and `verify`;
+`main`'s own `ci` run on `fb3bd77` passed before the tag, because the release workflow gates on
+`verify` on the TAGGED commit. The branch and worktree list is back to `main` alone on both sides.
+
+**The thing that cost an hour**: `main`'s ruleset started requiring VERIFIED SIGNATURES partway
+through the day, and a green PR then refuses to merge with only "the base branch policy prohibits
+the merge" to go on. `bypass_actors` is empty, so `--admin` cannot help either. What the message
+does not say: GitHub keeps authentication keys and signing keys as SEPARATE registrations, so the
+same key already on the account for auth signs commits that arrive `UNKNOWN_KEY`. It had to be
+added a second time as a signing key. AGENTS.md's Git section now says all of this.
+
+**Follow-ups** — unchanged from the previous entry: an unselected remote row with a dead pane still
+shows its host's last state, and `attached` cannot cross ssh. Next task is the session-list
+redesign — group by host, order by last active, and carry status in a compact line plus colour
+rather than in the four urgency sections.
+
+---
+
 ## 2026-12-06 — The offline fix was half-wrong, and a review plus the real fleet caught it
 
 **What changed** — the first cut of the "terminal offline" fix routed four readers through
