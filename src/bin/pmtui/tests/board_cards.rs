@@ -258,3 +258,148 @@ fn a_deleted_parent_shows_the_raw_id() {
     assert!(screen.contains("from gone-parent"), "{screen}");
     assert!(!screen.contains("from Release lead"), "{screen}");
 }
+
+/// A LANE IS A STATE, NOT A PLACE, so a card has no section header to inherit its host from the way
+/// a rail row does. The metadata line is the only place the board can answer "which machine", and
+/// the host outranks the project folder there. See `docs/decisions.md`.
+#[test]
+fn a_remote_card_names_its_host_and_a_local_one_names_none() {
+    let mut remote = view("remote", Posture::Monitoring, vec![]);
+    remote.host = Some("me@devbox.example.com".into());
+    remote.project_name = Some("api".into());
+    remote.session_live = true;
+    remote.agent_working = Some(false);
+    let (screen, _) = card_context(remote);
+    assert!(
+        screen.contains("@devbox"),
+        "the card names its host: {screen}"
+    );
+
+    let mut local = view("local", Posture::Monitoring, vec![]);
+    local.project_name = Some("api".into());
+    local.session_live = true;
+    local.agent_working = Some(false);
+    let (screen, _) = card_context(local);
+    assert!(
+        !screen.contains('@'),
+        "this machine is the default and says nothing: {screen}"
+    );
+}
+
+/// The host is SHED LAST on that line: two machines can hold the same folder name, which is exactly
+/// when the question gets asked, so a card too narrow for both keeps the machine.
+#[test]
+fn a_narrow_card_sheds_the_folder_before_the_host() {
+    let mut remote = view("remote", Posture::Monitoring, vec![]);
+    remote.host = Some("me@devbox.example.com".into());
+    remote.project_name = Some("a-long-folder-name".into());
+    remote.session_live = true;
+    remote.agent_working = Some(false);
+
+    let app = app_with(vec![remote], UiMode::Board);
+    // WIDE FIRST, so the narrow assertion below cannot pass because the folder is never drawn.
+    let mut wide = Terminal::new(TestBackend::new(70, 20)).unwrap();
+    wide.draw(|frame| render(frame, &app)).unwrap();
+    let screen = screen_text(&wide);
+    assert!(screen.contains("@devbox"), "wide: host: {screen}");
+    assert!(
+        screen.contains("a-long-folder-name"),
+        "wide: folder too: {screen}"
+    );
+
+    let mut narrow = Terminal::new(TestBackend::new(44, 20)).unwrap();
+    narrow.draw(|frame| render(frame, &app)).unwrap();
+    let screen = screen_text(&narrow);
+    assert!(screen.contains("@devbox"), "host kept: {screen}");
+    assert!(
+        !screen.contains("a-long-folder-name"),
+        "folder shed first: {screen}"
+    );
+}
+
+/// A LONG TARGET SHORTENS ITSELF RATHER THAN EVICTING THE ENGINE. The chip's budget is the room
+/// left after the engine, not a constant: a fixed 18 columns took the whole metadata line of a
+/// 26-column paused card against the real unlabelled devbox target, and the engine went with the
+/// dial — so a codex session was indistinguishable from a claude one. See `docs/decisions.md`.
+#[test]
+fn a_long_unlabelled_host_never_costs_the_engine() {
+    let mut remote = view("remote", Posture::Monitoring, vec![]);
+    remote.host = Some("phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.example.com".into());
+    remote.engine = Some(Engine::Codex);
+    remote.project_name = Some("api".into());
+    remote.session_live = true;
+    remote.agent_working = Some(false);
+
+    // FIVE LANES AT 150 COLUMNS, which is the real case: one lane alone makes a card wide enough
+    // that even the old fixed budget fitted, so a single-lane board cannot show this.
+    let mut filler = Vec::new();
+    for (i, posture) in [Posture::NeedsYou, Posture::Running, Posture::Monitoring]
+        .into_iter()
+        .enumerate()
+    {
+        let mut v = view(&format!("other-{i}"), posture, vec![]);
+        v.session_live = true;
+        v.agent_working = Some(matches!(posture, Posture::Running));
+        filler.push(v);
+    }
+    let mut paused = view("dormant", Posture::Monitoring, vec![]);
+    paused.enabled = false;
+    filler.push(paused);
+    let mut views = vec![remote];
+    views.append(&mut filler);
+
+    let app = app_with(views, UiMode::Board);
+    let mut terminal = Terminal::new(TestBackend::new(150, 24)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    let screen = screen_text(&terminal);
+    assert!(screen.contains("PAUSED"), "five lanes drawn: {screen}");
+    assert!(screen.contains("codex"), "the engine is kept: {screen}");
+    assert!(screen.contains('@'), "some host chip is kept: {screen}");
+}
+
+/// THE LANE DRAWS `App::projects` IN ORDER AND SORTS NOTHING ITSELF. That is the half the board
+/// owns; `refresh` owns the other half (it runs `sort_by(row_order)`, whose first key is the host,
+/// then `arrange_lineage`, which only reorders within one host's group). Together they are what
+/// makes a lane host-grouped.
+///
+/// The first version of this test sorted a local vec with `row_order` and asserted `row_order`
+/// sorts by host — it never rendered a board, so it pinned nothing the board could break.
+#[test]
+fn a_lane_draws_its_cards_in_projects_order() {
+    // Already in the order `refresh` would produce: local rows, then `alpha`, then `zeta`.
+    let hosts = [None, None, Some("alpha"), Some("zeta")];
+    let views: Vec<ProjectView> = hosts
+        .iter()
+        .enumerate()
+        .map(|(i, host)| {
+            let mut v = view(&format!("row-{i}"), Posture::Monitoring, vec![]);
+            v.host = host.map(str::to_string);
+            v.session_live = true;
+            v.agent_working = Some(false);
+            v
+        })
+        .collect();
+    // One lane for all four: Monitoring + Autopilot + not working => AUTOPILOT.
+    let app = app_with(views, UiMode::Board);
+    let mut terminal = Terminal::new(TestBackend::new(60, 44)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    let screen = screen_text(&terminal);
+    // Screen position, because the lane is drawn top to bottom and `screen_text` is one string.
+    let at: Vec<usize> = ["row-0", "row-1", "row-2", "row-3"]
+        .into_iter()
+        .map(|id| {
+            screen
+                .find(id)
+                .unwrap_or_else(|| panic!("{id} was not drawn: {screen}"))
+        })
+        .collect();
+    assert!(
+        at.windows(2).all(|pair| pair[0] < pair[1]),
+        "the lane drew its cards out of projects order ({at:?}): {screen}"
+    );
+    // And the grouping is VISIBLE on the cards, which is the point of the order.
+    assert!(
+        screen.contains("@alpha") && screen.contains("@zeta"),
+        "both remote cards name their host: {screen}"
+    );
+}

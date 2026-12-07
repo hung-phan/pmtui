@@ -209,37 +209,39 @@ fn board_navigation_moves_within_and_across_nonempty_columns() {
         app.selected_view().map(|view| view.id.as_str()),
         Some("needs-2")
     );
+
+    // RIGHT WALKS THE LANES IN THEIR DRAWN ORDER, which is most-wanted first: NEEDS YOU, WORKING,
+    // AUTOPILOT, PENDING, PAUSED. It used to start at PAUSED, so the first lane a human met held
+    // the dormant sessions and the one asking for them was second.
+    for expected in ["working", "autopilot", "pending", "paused"] {
+        app.board_move_horizontal(1);
+        assert_eq!(
+            app.selected_view().map(|view| view.id.as_str()),
+            Some(expected)
+        );
+    }
+
+    // The right edge holds.
     app.board_move_horizontal(1);
-    assert_eq!(
-        app.selected_view().map(|view| view.id.as_str()),
-        Some("pending")
-    );
-    app.board_move_horizontal(1);
-    assert_eq!(
-        app.selected_view().map(|view| view.id.as_str()),
-        Some("autopilot")
-    );
-    app.board_move_horizontal(1);
-    assert_eq!(
-        app.selected_view().map(|view| view.id.as_str()),
-        Some("working")
-    );
-    app.board_move_horizontal(1);
-    assert_eq!(
-        app.selected_view().map(|view| view.id.as_str()),
-        Some("working")
-    );
-    app.board_move_horizontal(-1);
-    assert_eq!(
-        app.selected_view().map(|view| view.id.as_str()),
-        Some("autopilot")
-    );
-    app.board_move_horizontal(-1);
-    app.board_move_horizontal(-1);
-    app.board_move_horizontal(-1);
     assert_eq!(
         app.selected_view().map(|view| view.id.as_str()),
         Some("paused")
+    );
+
+    // And left walks back to the first lane and stops there.
+    for expected in ["pending", "autopilot", "working"] {
+        app.board_move_horizontal(-1);
+        assert_eq!(
+            app.selected_view().map(|view| view.id.as_str()),
+            Some(expected)
+        );
+    }
+    app.board_move_horizontal(-1);
+    app.board_move_horizontal(-1);
+    assert_eq!(
+        app.selected_view().map(|view| view.id.as_str()),
+        Some("needs"),
+        "left stops at the lane that wants a human, not past it"
     );
 }
 
@@ -326,21 +328,44 @@ fn board_empty_and_sparse_navigation_are_bounded() {
 
 #[test]
 fn board_responsively_pages_columns_and_keeps_fork_lineage_visible() {
-    for (width, expected, absent) in [
-        (63, "NEEDS YOU", "PENDING"),
-        (80, "PAUSED", "PENDING"),
-        (100, "NEEDS YOU", "PENDING"),
-        (120, "PENDING", "WORKING"),
-        (180, "AUTOPILOT", "never absent"),
+    // ON OPENING, the leftmost lanes are drawn, and they are now the ones most wanted. This pins
+    // HOW MANY lanes each width tier shows as well as which: before the reorder the same table
+    // asserted `PAUSED` present and `NEEDS YOU` absent at 80 columns, and a version that asserted
+    // only "`NEEDS YOU` present, `PAUSED` absent" would pass even if every width drew three lanes.
+    //
+    // NOT a claim that a narrow board KEEPS them: the window follows the selection
+    // (`sticky_window_start`), and `board_viewport.rs` pins that one `l` can scroll `NEEDS YOU`
+    // away. This app has its selection on index 0, which is why the window starts at the left.
+    for (width, visible) in [
+        (63, vec!["NEEDS YOU"]),
+        (80, vec!["NEEDS YOU", "WORKING"]),
+        (100, vec!["NEEDS YOU", "WORKING"]),
+        (120, vec!["NEEDS YOU", "WORKING", "AUTOPILOT"]),
+        (
+            180,
+            vec!["NEEDS YOU", "WORKING", "AUTOPILOT", "PENDING", "PAUSED"],
+        ),
     ] {
         let mut app = board_app();
         app.open_board();
         let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
         terminal.draw(|frame| render(frame, &app)).unwrap();
         let screen = screen_text(&terminal);
-        assert!(screen.contains(expected), "{width}: {screen}");
-        if width < 180 {
-            assert!(!screen.contains(absent), "{width}: {screen}");
+        for label in &visible {
+            assert!(
+                screen.contains(label),
+                "{width} should draw {label}: {screen}"
+            );
+        }
+        for label in crate::mode::BoardColumn::ALL
+            .iter()
+            .map(|c| c.label())
+            .filter(|label| !visible.contains(label))
+        {
+            assert!(
+                !screen.contains(label),
+                "{width} should not draw {label}: {screen}"
+            );
         }
     }
 
@@ -664,7 +689,7 @@ fn board_action_chips_are_clickable_and_route_through_board_keys() {
     assert!(matches!(app.mode, UiMode::Board));
     assert_eq!(
         app.selected_view().map(|view| view.id.as_str()),
-        Some("pending")
+        Some("working")
     );
 
     handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -1087,9 +1112,11 @@ fn movement_keys_are_inert_while_a_card_detail_is_open() {
         (KeyCode::Char('k'), "needs"),
         (KeyCode::Down, "needs-2"),
         (KeyCode::Up, "needs"),
-        (KeyCode::Char('l'), "pending"),
+        // `l` lands on the lane RIGHT of NEEDS YOU, which is WORKING now that the lanes read
+        // most-wanted first.
+        (KeyCode::Char('l'), "working"),
         (KeyCode::Char('h'), "needs"),
-        (KeyCode::Right, "pending"),
+        (KeyCode::Right, "working"),
         (KeyCode::Left, "needs"),
     ] {
         handle_key(&mut app, code, KeyModifiers::NONE);

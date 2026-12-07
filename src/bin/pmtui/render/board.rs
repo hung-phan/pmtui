@@ -8,6 +8,11 @@ const BOARD_THREE_W: u16 = 105;
 const BOARD_TWO_W: u16 = 72;
 const CARD_ROWS: u16 = 9;
 
+/// The MOST columns a card ever gives the host chip — a ceiling, not the budget. The real budget is
+/// what the line has left after the engine, so a long target shortens by its ladder instead of
+/// evicting anything; this only stops a short target from spending a wide card's whole line.
+const BOARD_HOST_COLS: usize = 18;
+
 /// First visible item of a `visible`-wide window over `total` items. Like a list scroll offset it
 /// keeps `previous` until `selected` falls outside the window, then moves just far enough to show
 /// it — so an item already on screen never slides out from under the pointer when it is selected.
@@ -214,19 +219,75 @@ fn render_board_card(f: &mut Frame, view: &ProjectView, selected: bool, area: Re
                 .unwrap_or("project")
                 .to_string()
         });
-    let compact_metadata = format!("{engine} · {mode}");
-    let show_project = text_cols(&project) + 3 + text_cols(&compact_metadata) <= width;
-    let mut metadata = Vec::new();
-    if show_project {
-        metadata.push(Span::styled(project, attention::text_dim()));
-        metadata.push(Span::styled(" · ", attention::text_dim()));
+    let engine_label = engine.to_string();
+    // WHICH MACHINE WINS THIS LINE — but it SHORTENS ITSELF rather than evicting the engine. A lane
+    // is a STATE, not a place, so a card has no section header to inherit its host from the way a
+    // rail row does, and this is the only place the board can answer "where is this running". So the
+    // host is admitted FIRST and the DIAL yields to it: a 26-column paused card has 9 columns left
+    // after `claude · standard`, so admitting the host last showed it on a wide lane and dropped it
+    // from the paused one — which is where a fleet keeps most of its rows.
+    //
+    // ITS BUDGET IS WHAT IS LEFT AFTER THE ENGINE, not a constant. A fixed 18 columns re-created the
+    // bug one level up: against the real UNLABELLED devbox target, `@…hng-2b-b45dcce8` took 18 of a
+    // 24-column line and the engine went with the dial, so a codex session was indistinguishable
+    // from a claude one. The ladder exists to shorten a long target (see AGENTS.md); handing it the
+    // room that is actually free is what makes it do that instead. Below `HOST_CHIP_MIN` it returns
+    // empty and the admission drops it.
+    //
+    // The lanes themselves are already host-ordered, with no sort of their own: they read
+    // `App::projects`, which `refresh` sorts by `row_order` (host first) before `arrange_lineage`,
+    // and lineage reorders only WITHIN one host's group.
+    let host_budget = width
+        .saturating_sub(text_cols(&engine_label) + 3)
+        .min(BOARD_HOST_COLS);
+    let host = view
+        .host
+        .as_deref()
+        .map(|host| {
+            crate::render::host_chip(host, host_budget)
+                .trim_start()
+                .to_string()
+        })
+        .filter(|chip| !chip.is_empty())
+        .unwrap_or_default();
+    let mut used = 0;
+    // Each part after the first pays for its ` · `.
+    let mut admit = |cols: usize| {
+        let cost = cols + if used == 0 { 0 } else { 3 };
+        let fits = used + cost <= width;
+        if fits {
+            used += cost;
+        }
+        fits
+    };
+    let show_host = !host.is_empty() && admit(text_cols(&host));
+    let show_engine = admit(text_cols(&engine_label));
+    let show_mode = admit(text_cols(mode));
+    let show_project = admit(text_cols(&project));
+    let mut metadata: Vec<Span<'static>> = Vec::new();
+    let sep = |spans: &mut Vec<Span<'static>>| {
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", attention::text_dim()));
+        }
+    };
+    if show_host {
+        metadata.push(Span::styled(host, attention::chip_brand()));
     }
-    metadata.push(Span::styled(
-        engine.to_string(),
-        Style::default().fg(engine_color),
-    ));
-    metadata.push(Span::styled(" · ", attention::text_dim()));
-    metadata.push(Span::styled(mode, Style::default().fg(mode_color)));
+    if show_project {
+        sep(&mut metadata);
+        metadata.push(Span::styled(project, attention::text_dim()));
+    }
+    if show_engine {
+        sep(&mut metadata);
+        metadata.push(Span::styled(
+            engine_label,
+            Style::default().fg(engine_color),
+        ));
+    }
+    if show_mode {
+        sep(&mut metadata);
+        metadata.push(Span::styled(mode, Style::default().fg(mode_color)));
+    }
     let (cue, cue_detail, filled_cue) = board_card_cue(view, SystemClock.now());
     let next = board_card_next(view);
     let context = board_card_context(view, width);
@@ -237,21 +298,27 @@ fn render_board_card(f: &mut Frame, view: &ProjectView, selected: bool, area: Re
         next_area,
         context_area,
     ] = Layout::vertical([
-        Constraint::Length(2),
+        // THE SUMMARY TAKES NO ROWS WHEN THERE IS NONE. It used to fall back to the row's LABEL,
+        // which the card's own title bar already carries, so every session without a task title
+        // printed its name twice — and reserving the two rows regardless just traded the
+        // duplication for two blank ones. Seen on a real fleet where no session had a title.
+        Constraint::Length(if view.work_summary.is_some() { 2 } else { 0 }),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(2),
         Constraint::Min(0),
     ])
     .areas(inner);
-    f.render_widget(
-        Paragraph::new(Line::styled(
-            view.work_summary.as_deref().unwrap_or_else(|| view.label()),
-            Style::default().add_modifier(Modifier::BOLD),
-        ))
-        .wrap(Wrap { trim: true }),
-        title_area,
-    );
+    if let Some(summary) = view.work_summary.as_deref() {
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                summary,
+                Style::default().add_modifier(Modifier::BOLD),
+            ))
+            .wrap(Wrap { trim: true }),
+            title_area,
+        );
+    }
     f.render_widget(Paragraph::new(Line::from(metadata)), metadata_area);
     f.render_widget(
         Paragraph::new(Line::from({

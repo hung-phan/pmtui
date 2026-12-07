@@ -34,8 +34,14 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
             height,
         );
         assert!(fx.up, "pmtui did not paint at {width}x{height}");
-        seed_gallery(&fx);
+        // PANES FIRST, THEN THE REGISTRY. Liveness is recomputed only on an IDLE tick (`after_input`
+        // suppresses it after a key, because it shells `tmux has-session` per project), and every
+        // gate below is satisfied by the frame already on screen — so the dashboard is never quiet
+        // for 500ms again after the first load. Seeding first baked `session_live: false` into the
+        // view for the whole run: all five launched rows drew `offline` in every frame of the
+        // matrix. Measured both ways; see `docs/decisions.md`.
         launch_gallery_panes(&fx);
+        seed_gallery(&fx);
         let g = Gallery {
             fx: &fx,
             output: &output,
@@ -46,19 +52,29 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         // written from the state before it. Text the previous screen already shows (a keybar
         // chip, a dormant shelf, a Board behind an overlay) cannot prove a state rendered.
         g.await_text("main", "Release Gate");
-        // pmtui draws a freshly launched pane as working until two stable refreshes confirm it
-        // idle. Waiting for the idle panes launched above to flip to `○` keeps every frame on
-        // the settled fleet (and hands-on in the Pending lane) rather than a first-second
-        // transient.
-        // ONLY ROWS THE VIEWPORT DRAWS CAN BE WAITED ON. A session is three lines now, so at 80x24
-        // the list shows four of the eleven and the rest are below the fold — a glyph that is never
-        // drawn never settles, and this gate hung for its whole budget before reporting a pane that
-        // was in fact correct. The rows that ARE visible at that size are the needy and the running
-        // ones, which have no idle state to settle into, so there is no transient to miss.
-        g.await_pane("the settled fleet", |pane| {
-            ["hands-on", "monitoring", "autopilot-docs"]
-                .iter()
-                .all(|id| !pane.contains(id) || pane.contains(&format!("\u{25cb} {id}")))
+        // Then wait for the panes launched above to be SEEN.
+        //
+        // IT READS THE STATE WORD, NOT THE GLYPH. `\u{25cb}` is ALSO what an OFFLINE row draws, so
+        // the old form (`\u{25cb} <id>`) was already true on a frame where every launched pane was
+        // dead — it returned on its first poll and proved nothing, which is how the seeding order
+        // above went unnoticed for the gallery's whole life. A gate that cannot fail is worse than
+        // no gate.
+        //
+        // `[A]` IS THE DISCRIMINATION, and it costs coverage: the three never-launched `pending-*`
+        // rows legitimately read `offline [S]`, so a bare `offline` test could never pass. That
+        // leaves `hands-on` — launched, but `Tier::Standard` — UNCOVERED: a dead `hands-on` pane
+        // renders `offline [S]` and this stays green. The later `PENDING 4` gate does not cover it
+        // either, because a MISSING pane yields `agent_working == Some(false)` at once and lands it
+        // in PENDING exactly as a settled one does. Covering it needs a two-line read (the row line
+        // carrying the id, then the state line under it).
+        //
+        // ONLY ROWS THE VIEWPORT DRAWS CAN BE READ, so this is weaker still at 80x24, where the
+        // list shows four of twelve rows and `monitoring` and `autopilot-docs` — both launched,
+        // both `[A]` — are below the fold. What it proves at every width is that no DRAWN driven
+        // row is dead, which is enough to catch the seeding bug and not enough to call the fleet
+        // settled. Hence the name.
+        g.await_pane("no drawn driven row is dead", |pane| {
+            !pane.contains("offline [A]")
         });
         g.frame("main");
 
@@ -127,7 +143,36 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         g.key("Escape");
         g.await_gone("Task lanes after closing detail", "preview");
 
-        g.literal("l");
+        // `l` WALKS TO PENDING, however many lanes sit between it and NEEDS YOU. The lanes read
+        // most-wanted first now (NEEDS YOU, WORKING, AUTOPILOT, PENDING, PAUSED), so PENDING is the
+        // fourth rather than the second — and horizontal navigation SKIPS EMPTY lanes, so the number
+        // of presses is not a constant. A single `l` landed in WORKING and the settle wait below
+        // then timed out on a pane that was in fact correct.
+        //
+        // THE STOP CONDITION IS A SELECTED PENDING CARD, the same read the gate below makes. The
+        // first version stopped when the WORD "PENDING" was anywhere on screen, which a 120-column
+        // board draws while the selection is still in AUTOPILOT — so the walk ended early and the
+        // gate burned its whole budget, exactly the failure this loop exists to prevent.
+        //
+        // AND IT SETTLES AFTER EVERY PRESS. Re-checking immediately sent `l` twice for one lane,
+        // because the capture lags the keypress — CI landed on `paused-release`, one lane PAST
+        // PENDING, and the gate below then reported a pane that was merely overshot.
+        let in_pending = || {
+            g.fx.host
+                .capture_tail(&g.fx.host_session, 200)
+                .is_ok_and(|pane| {
+                    PENDING_MEMBERS
+                        .iter()
+                        .any(|id| pane.lines().any(|line| selected_card(line, id)))
+                })
+        };
+        for _ in 0..6 {
+            if in_pending() {
+                break;
+            }
+            g.literal("l");
+            let _ = wait_until(Duration::from_millis(1500), in_pending);
+        }
         // THE LANE'S OWN COUNT IS THE SETTLE SIGNAL, and it can only be read from inside the lane:
         // `board_column` holds a confirmed-working session in WORKING, so the Pending lane gains
         // `hands-on` only once its freshly launched pane is confirmed idle — and until then `l`
@@ -331,7 +376,20 @@ impl Gallery<'_> {
 /// Whether `line` draws `id`'s Task card title with the selection gutter: `▸ <glyph> <id>`.
 /// The sessions the gallery's fixture puts in the PENDING lane: undriven and not waiting on a
 /// human. Any of them being the selected card proves the lane has the selection.
-const PENDING_MEMBERS: [&str; 4] = ["hands-on", "pending-design", "pending-docs", "monitoring"];
+/// The ids that are ONLY ever in the PENDING lane — the four `Tier::Standard` rows, which
+/// `board_column` sends there whenever they are enabled and not confirmed working.
+///
+/// `monitoring` WAS IN THIS LIST AND IS NOT A MEMBER: it is seeded `Tier::Autopilot`, so it lands
+/// in AUTOPILOT. Both the walk into the lane and the gate on a selected card read this list, so a
+/// non-member let each of them accept a selection in the WRONG LANE — CI stopped the walk on a
+/// selected `monitoring` card in AUTOPILOT at 80x24 and then timed out waiting for `PENDING 4`,
+/// which the window had never reached.
+const PENDING_MEMBERS: [&str; 4] = [
+    "hands-on",
+    "pending-design",
+    "pending-docs",
+    "pending-refactor",
+];
 
 fn selected_card(line: &str, id: &str) -> bool {
     line.match_indices("\u{25b8} ").any(|(at, marker)| {

@@ -9,7 +9,7 @@
 ![Runs on](https://img.shields.io/badge/runs%20on-tmux-1a1b26?style=for-the-badge&logo=tmux)
 ![Status](https://img.shields.io/badge/status-beta-1a1b26?style=for-the-badge)
 
-[Install](#install) · [Quick start](#quick-start) · [Keys](#keys-pmtui) · [Ways to use it](#ways-to-use-it) · [Skills](#what-the-agent-can-do-for-itself-the-skills) · [Guide](docs/GUIDE.md) · [Spec](docs/SPEC.md)
+[What a session is](#what-a-session-is) · [Install](#install) · [Quick start](#quick-start) · [Keys](#keys-pmtui) · [Ways to use it](#ways-to-use-it) · [Remote hosts](#connecting-a-remote-host-over-ssh) · [Skills](#what-the-agent-can-do-for-itself-the-skills) · [Guide](docs/GUIDE.md) · [Spec](docs/SPEC.md)
 
 </div>
 
@@ -19,16 +19,45 @@
 session owns **one persistent tmux terminal**. It gets nudged on a cadence so it keeps making
 progress toward a goal you set, and reaches you **only when a decision genuinely needs a human**.
 
-![The Sessions view: the session rail grouped by who drives each row, with a coordinator's children indented beneath it, and the selected session's live transcript and open decision beside it](docs/Sessions.png)
+## What a session is
 
-**Sessions** — every project grouped by who drives it, with the selected session's live transcript
-beside it. The rail tells you where you are needed; the pane tells you why. A session an agent
-asked for is indented under the one that asked, so a coordinator and its fleet read as the tree
-they are — and a child that starts waiting on you moves up to NEEDS YOU, where you cannot miss it.
+A **session** is one agent, one conversation, one project directory, and **one tmux terminal that
+outlives your dashboard**. It is the unit everything else here is about, so it is worth being exact:
 
-![The Tasks view: every session as a card in the Paused, Needs You, Pending, Autopilot and Working columns](docs/Tasks.png)
+- **One terminal, shared.** `enter` attaches *you* to that same terminal; autopilot types into that
+  same terminal when you are not there. There is never a second, hidden copy — which is why your
+  scrollback is the agent's scrollback, and why nothing types over you while you are attached.
+- **It survives everything.** Closing the dashboard, stopping `pmd`, or rebooting your editor does
+  not touch it. The conversation is the agent's own (`claude --resume`, a codex thread), so a
+  restart continues it rather than starting over.
+- **It has a goal, not a task list.** `g` sets where it steers; every nudge steers by that.
+- **It has one dial.** **Standard** means you drive it — nothing nudges it. **Autopilot** means a
+  running `pmd` nudges it on its cadence and answers routine choices from the goal. Flipping the
+  dial (`m`) never restarts the terminal.
+- **It is on one machine.** A session belongs to the dashboard on the box where its terminal lives;
+  other dashboards can see it and ask it to change, but never write its files
+  ([below](#connecting-a-remote-host-over-ssh)).
+- **Nothing but you ends it.** No machine decides a project is finished — an agent that believes
+  the goal is met asks you to confirm. `d` is how a session ends.
 
-**Tasks** — the same sessions as cards, in the columns that answer "what should I do next".
+State lives in files, not in the dashboard: a registry entry says a session exists, and the
+session's own `.project-state/` directory holds its goal, its cadence, its decisions and its
+transcript. That is why `pmtui` and `pmd` are independent, and why either can be restarted at any
+time.
+
+![The Sessions view: the session rail grouped by the machine each session runs on, with a coordinator's children indented beneath their parent, and the selected session's live transcript and open decision beside it](docs/Sessions.png)
+
+**Sessions** — every session grouped by the machine it runs on, newest first, with the selected
+session's live transcript beside it. The rail tells you where you are needed; the pane tells you
+why. A session an agent asked for is indented under the one that asked, so a coordinator and its
+fleet read as the tree they are, and each machine's header counts how many of its sessions want you.
+
+![The Tasks view: every session as a card in the Needs You, Working, Autopilot, Pending and Paused columns](docs/Tasks.png)
+
+**Tasks** — the same sessions as cards, in columns ordered most-wanted first: **Needs You**,
+**Working**, **Autopilot**, **Pending**, **Paused**, so the board opens on whatever wants a human. A
+terminal too narrow for all five shows a window of lanes that follows your selection. A card for a
+session on another machine names that machine.
 
 Two binaries:
 
@@ -84,8 +113,8 @@ In the dashboard:
    cadence, auto-handles ordinary choices, and escalates the rest to you. Give an autopilot
    session a goal with **`g`** — it is the direction every nudge steers by.
 4. **`1`**, **`2`** and **`0`** switch views: **Sessions**, the terminal-first list with the selected
-   session's transcript beside it, **Tasks**, the same sessions as cards in Paused, Needs You,
-   Pending, Autopilot and Working columns, and **Settings**, a table of preferences — the theme,
+   session's transcript beside it, **Tasks**, the same sessions as cards in Needs You, Working,
+   Autopilot, Pending and Paused columns, and **Settings**, a table of preferences — the theme,
    from the 38 `opaline` ships, and **Updates**, which says which pmtui you are running and, in one
    keypress, installs a newer one and restarts onto it. The active view is the underlined tab in
    the header.
@@ -130,20 +159,84 @@ its cadence, the decider answers routine choices *from that goal*, and only what
 you. Two levers, and they are not the same: the **goal** (`g`) is where it steers, the **directive**
 (`i`) is your standing "never do X" that applies on every wake.
 
-**3. Several projects at once.** The Sessions rail is ordered by who needs you, and Tasks (`2`) is
-the same sessions as columns that answer "what next". The point is to stop polling: leave the
-dashboard open and let it tell you. `/` jumps straight to a session, `v` shows what autopilot did
-while you were elsewhere.
+**3. Several projects at once.** The Sessions rail groups by machine and puts whatever wants you at
+the top of its group, and Tasks (`2`) is the same sessions as columns that answer "what next". The
+point is to stop polling: leave the dashboard open and let it tell you — the top bar counts the
+whole fleet's waiting sessions at every width. `/` jumps straight to a session, `v` shows what
+autopilot did while you were elsewhere.
 
 **4. One agent that fans work out.** Give one session a goal whose parts are independent, and it
 hands those parts to child jobs itself — that is the `pmtui-spawn` skill, and for a queue that
 outlives one wake, `agent-manager-coordinator` ([both below](#what-the-agent-can-do-for-itself-the-skills)).
 You do not dispatch anything; children work in their own worktrees and you integrate with `a`.
 
-**5. More than one machine.** Add a devbox under `Settings → Remote hosts` and its sessions join the
-same rail, tagged with their host. `enter` is an `ssh -t` into that pane; pause, rename, the dial,
-the cadence, a message and close all work, performed by the pmtui over there under its own lease.
-Nothing reaches across to write another machine's files. See
+**5. More than one machine.** A laptop and a devbox, one dashboard. Remote sessions join the same
+rail under their own section header, and the keys you already know work on them — performed by the
+pmtui over there, under its own lease. [How to connect one](#connecting-a-remote-host-over-ssh) is
+below.
+
+### Connecting a remote host over ssh
+
+The far machine keeps owning its own sessions. You are not mounting its files or running its agents
+from here — your keypress becomes one `pmtui session` call over ssh, and *that* pmtui does the write.
+
+**On the far machine**, once:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hung-phan/pmtui/main/install.sh | bash
+pmd          # only if you want its autopilot rows driven; sessions work without it
+```
+
+**In your `~/.ssh/config`**, once — the target is handed to `ssh` as-is, so a port, an identity
+file or a jump host belongs here rather than in pmtui:
+
+```sshconfig
+Host devbox
+  HostName dev-box.internal.example.com
+  User me
+```
+
+**In the dashboard:** `0` → **Remote hosts** → `a`, type `devbox`, Enter. Its sessions appear within
+a few seconds; no restart.
+
+```
+┌ Remote hosts ────────────────────────────────────────────────┐
+│  ▸ devbox      me@dev-box.internal.example.com   3 sessions  │
+│    laptop      192.168.1.40                      connecting  │
+└──────── a add · e target · r label · d remove · esc back ────┘
+```
+
+The third column is the last poll's answer — a session count, or why it could not be read. `r` sets
+a short label for the section header, `e` edits a target, `d` removes a host (nothing of yours is
+destroyed; the sessions are that machine's).
+
+Then, on a remote row:
+
+| Key | What happens |
+|---|---|
+| `enter` | `ssh -t` into that session's terminal, sized to *your* terminal. `ctrl+q` comes back. |
+| `p` / `enter` | pause, and resume a paused one — written over there |
+| `s` · `m` · `c` · `R` · `d` | message or answer, the dial, the cadence, rename, close — all delegated |
+| `r` · `f` | restart and fork, delegated too. `r` asks you to confirm *here*; `f` goes straight over. |
+| `v` | **refuses, and names the host.** The decision log is this machine's, and an empty one would look authoritative. A decision only the pane itself can settle refuses the same way — attach for those. |
+| `g` · `i` · `e` · `w` | **not available on a remote row** — the goal, the directive and the model pickers read this machine's registry. Attach, or run pmtui on that host. |
+
+Three things worth knowing before you rely on it:
+
+- **Connections are shared and you need not configure that.** pmtui puts `ControlMaster=auto` and
+  `ControlPersist` on its ssh calls itself: measured **1.86 s cold, 0.10 s shared** on a real dev
+  desktop. Every poll, preview and delegated keypress rides the shared socket. (The one exception is
+  a target whose control-socket path would be too long for the OS; that host just pays the handshake
+  each time.)
+- **The first call is the one that may prompt.** Polls run under `BatchMode=yes` so they cannot ask
+  for a passphrase or a security-key touch. Unlock your key before adding the host, or attach once
+  with `enter`.
+- **An unreachable host keeps its last rows**, and the top bar says why — `· devbox connecting`,
+  `· devbox stale`, or the last line ssh printed. Dropping the rows would read as sessions that
+  ended, which is worse than a stale row you were warned about.
+
+`Settings → Host updates` runs the installer on every host in turn, in your terminal, and names any
+that failed. Full detail, including the `pmtui.json` the host list lives in:
 [docs/GUIDE.md](docs/GUIDE.md#sessions-on-another-machine).
 
 ### Getting more out of it
@@ -174,9 +267,10 @@ keys stay yours.
 An agent can hand an independent piece of work to a **child job**: one headless run that does the
 task, reports a result and exits. You ask for the outcome; it decides a child is the way to get there.
 
-Five children run at once and a sixth waits its turn. In a git repository each one works in its own
-worktree on its own branch and commits there, so children never overwrite each other — and nothing
-reaches your checkout until **you** press `a` on the finished row. A finished `done` child retires
+Sixteen children run at once across the whole dashboard and the next one waits its turn — durably,
+so the caller reads `queued` and the dashboard says on screen that requests are waiting. In a git
+repository each one works in its own worktree on its own branch and commits there, so children never
+overwrite each other — and nothing reaches your checkout until **you** press `a` on the finished row. A finished `done` child retires
 itself unless it left uncommitted work.
 
 Two consequences for you: **a job cannot ask a question**, so the quality of the spec your agent

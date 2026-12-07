@@ -466,10 +466,19 @@ The dashboard has three numbered views of the same state:
 | View | Contents |
 |---|---|
 | **Session view** | the workbench, with the terminal first |
-| **Task view** | each item in one group only: Paused, Needs You, Pending, Autopilot or Working |
+| **Task view** | each item in one group only: Needs You, Working, Autopilot, Pending or Paused |
 | **Settings view** | one row for each setting |
 
 A number key selects a view. It does not switch between two views.
+
+The task view puts its groups in order of what wants a human most. Needs You is first and Paused is
+last. The view opens on the first groups in that order. A terminal too narrow for every group shows
+a window of them, and the window follows the selected group. So a selection far to the right can
+move Needs You off the screen. A card does not repeat the session name that its own title shows.
+
+A card for a session on another machine names that machine. A group is a state and not a place, so
+the card gives this fact itself. A card too narrow for all of its facts keeps the machine and drops
+the dial. Inside one group the cards use the same order as the list of sessions.
 
 The list of sessions is grouped by the machine each session runs on. This machine comes first, then
 each remote machine by name. A group is shown only if it holds a session. The header of a group
