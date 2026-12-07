@@ -26,6 +26,28 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-07 — v0.3.4 released
+
+**What changed** — `v0.3.4` carries the five changes since v0.3.3, four of them fixes to things the
+human hit in real use: a session names its machine (#55), the list is grouped by machine (#56), a
+paused session does not want a human (#57), every remote row knows whether its pane exists (#58),
+and paused rows sink below the live ones (#59). Tagged `98fb1b0`.
+
+**Why** — four of the five were reported or found by using the product on a ten-session fleet, so
+they are worth running rather than waiting for the next feature.
+
+**Evidence** — `main`'s own `ci` passed on `98fb1b0` before the tag, because the release workflow
+gates on `verify` on the TAGGED commit; the release run published all four platform tarballs and
+`checksums.txt`, and `install.sh --check` reports `latest=v0.3.4`. The bump PR was merged without
+waiting for its branch checks, at the human's instruction.
+
+**Follow-ups** — the human's INSTALLED binary reads `current=v0.3.2`, two releases behind, so none
+of this is running for them until they update. Two standing options neither taken nor closed: make
+the remote pane pairing skew-proof by having each host report its own tmux name rather than one
+computed locally, and stop the list re-ranking on every poll.
+
+---
+
 ## 2026-12-07 — A paused row no longer outranks a live one
 
 **What changed** — `row_order` gained an ENABLED key between needs-attention and activity, so inside
