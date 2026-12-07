@@ -214,6 +214,18 @@ impl App {
     /// session (its launch carries `--model` at every tier), so it opens straight on the `Model`
     /// stage for the entry's create-time engine.
     pub(crate) fn begin_model_pick(&mut self, target: PickTarget) {
+        // A REMOTE ROW'S CONFIG IS ON ITS OWN MACHINE, and the lookup below reads THIS registry by
+        // id alone — so a local session sharing that id had ITS `config.json` model rewritten from
+        // the remote row's selection. `AGENTS.md` already asked for this gate ("`e`/`w` read the
+        // LOCAL registry and refuse a remote row before it opens … so fix that gate"); it was the
+        // one member of the "a prompt is local" family still missing one.
+        let what = match target {
+            PickTarget::Decider => "the decider engine + model",
+            PickTarget::Worker => "the worker model",
+        };
+        if self.refuse_if_remote(what) {
+            return;
+        }
         let Some(id) = self.selected_view().map(|v| v.id.clone()) else {
             self.status = match target {
                 PickTarget::Decider => {

@@ -225,8 +225,15 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
 - A remote row's WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c` and `s` — both of `s`'s
   branches, the message AND the answer — are DELEGATED to that host's own `pmtui session`, and `Enter` on a
   PAUSED remote row resumes it rather than attaching. `r` and `f` are delegated too: `r`'s
-  confirmation is LOCAL, and `f`'s view-level refusal runs locally first, for either machine. ONE
-  verb refuses, and the refusal names the host: `v` (reads a local ledger). A decision only the PANE can take refuses too, on `Stop::needs_attach`. The gate is `ProjectView::host`, read in the ACTION and
+  confirmation is LOCAL, and `f`'s view-level refusal runs locally first, for either machine. FIVE
+  verbs refuse, and the refusal names the host: `v` (a local ledger), `g`, `i`, `e` and `w` (each
+  resolves the session out of the LOCAL registry, so a local namesake answered for a remote row and
+  got ITS `brief.md`/`directive.md`/`config.json` written — a wrong-machine WRITE, found live where
+  one id existed on both machines). Their chips are `Applies::LocalAutopilot`/`LocalAgentLoop`,
+  because a chip for a key that can only refuse is a lie and is clickable. THE PREVIEW IS GATED
+  TOO, on `v.host.is_none()` in `render_preview`: it needs no key press, so no gate in an action can
+  catch it, and a namesake made it draw the local pane and RESIZE that session's window under a
+  `@devbox` chip. A decision only the PANE can take refuses too, on `Stop::needs_attach`. The gate is `ProjectView::host`, read in the ACTION and
   never in the key handler, because every verb is reachable by key, pointer and keybar chip — and a
   missed gate lets `Enter` LAUNCH A LOCAL session under the remote row's id. Every gate site has a
   test in `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.

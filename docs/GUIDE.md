@@ -401,14 +401,15 @@ A restart the far host cannot complete — a paused driven row, or a host with n
 daemon lease — is refused over there *before* its pane is ended, so a refusal never costs you a
 terminal.
 
-One verb refuses and names the host: `v`, the decision log, which reads a ledger on *this*
-machine — an empty list would look authoritative. A decision that needs keys pressed *in* the pane
-refuses too, exactly the ones the dashboard over there refuses. For either, attach with `Enter`.
+Five keys refuse and name the host. `v`, the decision log, reads a ledger on *this* machine, and an
+empty list would look authoritative. `g` (goal), `i` (directive), `e` (decider engine + model) and
+`w` (worker model) each resolve the session out of *this* machine's registry, and the files they
+write live over there. A decision that needs keys pressed *in* the pane refuses too, exactly the
+ones the dashboard over there refuses. For any of them, attach with `Enter` or run pmtui on that
+host.
 
-Four more keys are simply not available on a remote row, because each resolves the selected session
-against *this* machine's registry: `g` (goal), `i` (directive), `e` (decider engine + model) and `w`
-(worker model). Today they answer `<id> is gone from the list`, which names the wrong reason. Attach
-with `Enter`, or run pmtui on that host, to change any of the four.
+You will not see those five offered on a remote row: the bottom menu hides a key that could only
+refuse, because its chips are clickable.
 
 `Enter` hands the window size to your terminal before it attaches. Without that you land on the
 window the far dashboard sized for its own preview — which was measured at 100×150 against a

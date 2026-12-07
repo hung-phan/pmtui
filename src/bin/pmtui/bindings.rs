@@ -104,6 +104,14 @@ pub(crate) enum Applies {
     /// Tier-aware, unlike [`Applies::Driven`], which is mode-only. User: *"make the bottom menu to
     /// only display cadence if we change to autopilot"*.
     Autopilot,
+    /// [`Applies::Autopilot`], and ON THIS MACHINE (`g`, `i`, `e`, `v`). These read the selected
+    /// session out of the LOCAL registry or ledger, so they REFUSE a remote row and name its host —
+    /// unlike `c` and `r`, which share the two variants above and are DELEGATED. A chip for a key
+    /// that can only refuse is the lie this enum's doc forbids, and it is clickable.
+    LocalAutopilot,
+    /// [`Applies::AgentLoop`], and ON THIS MACHINE (`w`). Worth its own variant because `w` has no
+    /// tier gate, so it published on EVERY remote row at every tier.
+    LocalAgentLoop,
     /// Needs a selected JOB row that committed something in its own worktree (`a` — there is nothing
     /// to apply from a chat row, from a job that ran outside a repository, or from one that committed
     /// nothing, and a chip offering it there would be a promise the handler could only refuse).
@@ -282,7 +290,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
         // `brief.md` is read by exactly one thing, the nudge prompt pmd injects each heartbeat, and
         // that does not run on a row pmd does not drive. On Standard the human IS the steering, so
         // offering this key there advertises an edit nothing would consult.
-        applies: Applies::Autopilot,
+        applies: Applies::LocalAutopilot,
         rank: 6,
     },
     // The RESTRICTIVE counterpart to `g`: `g` says what the session is FOR, `i` sets the one rule its
@@ -294,7 +302,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
         help: "Set an autopilot session's standing directive (^E $EDITOR, ^X rescinds)",
         group: KeyGroup::Session,
         scope: Scope::Normal,
-        applies: Applies::Autopilot,
+        applies: Applies::LocalAutopilot,
         rank: 9,
     },
     // WHAT the session is for (`g`) and HOW OFTEN it is asked (`c`) are the two halves of a
@@ -322,7 +330,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
         help: "Pick the decider engine + model (autopilot)",
         group: KeyGroup::Autonomy,
         scope: Scope::Normal,
-        applies: Applies::Autopilot,
+        applies: Applies::LocalAutopilot,
         rank: 9,
     },
     // The WORKER model (`w`) — which `--model` the session's agent launches with. Unlike the
@@ -336,7 +344,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
         help: "Set the worker model for the selected session (restart to apply)",
         group: KeyGroup::Session,
         scope: Scope::Normal,
-        applies: Applies::AgentLoop,
+        applies: Applies::LocalAgentLoop,
         rank: 9,
     },
     // `v` — the per-session AUDIT: heartbeat turns plus the existing decider decision view.
@@ -347,7 +355,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
         help: "Review heartbeat turns and decider decisions for the selected session",
         group: KeyGroup::Session,
         scope: Scope::Normal,
-        applies: Applies::Autopilot,
+        applies: Applies::LocalAutopilot,
         rank: 6,
     },
     Binding {
