@@ -100,7 +100,7 @@ fn app_on_host(label: &str) -> crate::app::App {
     let mut v = remote_view(label, &summary());
     v.host = Some(label.to_string());
     let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
-    app.remote = RemoteFleet::spawn(vec![RemoteHost {
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
         ssh: "a-delegation-host.invalid".into(),
         label: Some(label.to_string()),
         socket: "pmd".into(),
@@ -200,7 +200,7 @@ fn adding_an_empty_host_adds_nothing() {
 fn adding_a_host_twice_is_refused() {
     let mut app = crate::tests::app_with(vec![], UiMode::Normal);
     app.settings.hosts = vec![RemoteHost::new("dup.invalid")];
-    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("dup.invalid")]);
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost::new("dup.invalid")]);
     app.begin_add_host();
     if let UiMode::EditingHost { input, .. } = &mut app.mode {
         for c in "dup.invalid".chars() {
@@ -225,7 +225,7 @@ fn updating_with_no_hosts_configured_is_refused() {
 #[test]
 fn updating_queues_one_run_per_host() {
     let mut app = crate::tests::app_with(vec![], UiMode::Normal);
-    app.remote = RemoteFleet::spawn(vec![
+    app.remote = RemoteFleet::idle_for_test(vec![
         RemoteHost::new("one.invalid"),
         RemoteHost::new("two.invalid"),
     ]);
@@ -275,7 +275,7 @@ fn app_with_answering_host(stub: &str, registry: &str) -> (crate::app::App, temp
         bin: "pmtui".into(),
         ssh_bin: stub.to_string(),
     };
-    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
     // The sessions too: the attach path needs the far project ROOT to compute the tmux name.
     app.remote
         .seed_for_test(&host.ssh, registry, vec![summary()]);

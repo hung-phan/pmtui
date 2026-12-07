@@ -518,6 +518,70 @@ fn a_pane_is_not_gone_until_the_far_tmux_has_refused_it() {
     );
 }
 
+/// THE POLL THREAD ITSELF, on its SUCCESS path, which nothing used to test on purpose: 18 dashboard
+/// fixtures each spawned one and covered this arm by accident, so moving them to `idle_for_test`
+/// dropped this file under the per-file coverage gate. See `docs/decisions.md` for the numbers.
+///
+/// THE WAIT IS SOUND BECAUSE `probed` AND THE ARM SHARE ONE CRITICAL SECTION: `poll` sets
+/// `slot.probed` and applies the match under the same `snapshots.lock()`, and `snapshot()` takes
+/// that lock, so seeing `probed` means the arm has already been applied. Move that assignment out
+/// of the lock, or below the match, and this test FLAKES rather than fails — which is the failure
+/// class this whole change exists to remove.
+///
+/// `probed` alone proves nothing (the Err arm sets it too). `sessions`, `registry` and `fetched`
+/// are assigned by the success arm ONLY.
+#[test]
+fn a_spawned_poll_fills_its_hosts_snapshot() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(d.path(), "ssh-poll", LISTING, 0);
+    let fleet = RemoteFleet::spawn(vec![h.clone()]);
+    let mut snap = fleet.snapshot(&h.ssh);
+    for _ in 0..200 {
+        if snap.probed {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        snap = fleet.snapshot(&h.ssh);
+    }
+    assert!(snap.probed, "the poll thread never answered within 2s");
+    assert!(
+        snap.error.is_none(),
+        "a zero exit is not an error: {snap:?}"
+    );
+    assert!(
+        !snap.sessions.is_empty(),
+        "the listing's sessions are kept: {snap:?}"
+    );
+    assert_eq!(
+        snap.registry.as_deref(),
+        Some("/home/me/.config/pmd/registry.json"),
+        "the registry a delegated verb needs is carried: {snap:?}"
+    );
+    assert!(snap.fetched.is_some(), "the fetch is stamped: {snap:?}");
+    // `panes` is deliberately NOT asserted: `stub` answers every argv with the same document, so
+    // the pane query returns the listing's own lines — the identical garbage-answer mechanism that
+    // made the dashboard fixtures race in the first place.
+}
+
+/// THE POLL'S PANE SET OUTRANKS A SEEDED PREVIEW, which is why a test that wants "not known yet"
+/// must build its fleet WITHOUT a poll thread (`RemoteFleet::idle_for_test`). A spawned fleet
+/// assigns `panes` from real ssh at a moment the test does not control, and this precedence then
+/// decides the answer: `a_remote_row_says_loading_until_its_capture_answers` passed locally and
+/// failed on a loaded CI runner for exactly that reason. See `docs/decisions.md`.
+#[test]
+fn a_polled_pane_set_answers_before_any_seeded_preview() {
+    let fleet = RemoteFleet::idle_for_test(Vec::new());
+    let host = RemoteHost::new("devbox");
+    // The preview says gone; the poll then says the pane is there. The poll wins.
+    fleet.seed_pane_gone_for_test(&host.ssh, "pm-alpha-1234");
+    assert!(fleet.pane_gone(&host, "pm-alpha-1234"), "preview alone");
+    fleet.seed_panes_for_test(&host.ssh, &["pm-alpha-1234"]);
+    assert!(
+        !fleet.pane_gone(&host, "pm-alpha-1234"),
+        "the poll's own set is the answer once it exists"
+    );
+}
+
 /// A HOST WHOSE TMUX COULD NOT BE ASKED KEEPS ITS LAST PANE SET, the same rule its rows follow:
 /// one hiccup must not read as every pane dying.
 #[test]

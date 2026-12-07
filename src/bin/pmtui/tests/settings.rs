@@ -808,7 +808,7 @@ fn the_fleet_rows_report_what_is_configured() {
         "no hosts configured"
     );
 
-    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("one.invalid")]);
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost::new("one.invalid")]);
     assert_eq!(
         app.setting_row(SettingKind::Hosts).value,
         "1 · one.invalid",
@@ -816,7 +816,7 @@ fn the_fleet_rows_report_what_is_configured() {
     );
     assert_eq!(app.setting_row(SettingKind::RemoteUpdates).value, "1 host");
 
-    app.remote = RemoteFleet::spawn(vec![
+    app.remote = RemoteFleet::idle_for_test(vec![
         RemoteHost::new("one.invalid"),
         RemoteHost::new("two.invalid"),
     ]);
@@ -995,7 +995,7 @@ fn the_host_list_draws_each_host_with_its_state() {
     named.label = Some("devbox".into());
     let bare = RemoteHost::new("192.168.1.40");
     app.settings.hosts = vec![named.clone(), bare.clone()];
-    app.remote = RemoteFleet::spawn(vec![named.clone(), bare.clone()]);
+    app.remote = RemoteFleet::idle_for_test(vec![named.clone(), bare.clone()]);
     // One host has answered; the other has not, which must read as "connecting" rather than as
     // a host with no sessions.
     app.remote.seed_for_test(
@@ -1086,7 +1086,7 @@ fn a_host_edit_that_cannot_be_saved_changes_nothing() {
     let mut app = app_with(Vec::new(), UiMode::Normal);
     app.settings_path = dir.path().join("pmtui.json");
     app.settings.hosts = vec![RemoteHost::new("box.invalid")];
-    app.remote = RemoteFleet::spawn(app.settings.hosts.clone());
+    app.remote = RemoteFleet::idle_for_test(app.settings.hosts.clone());
 
     // A path under a FILE, so no write here can succeed.
     let blocker = dir.path().join("not-a-dir");
@@ -1119,7 +1119,9 @@ fn a_host_edit_that_cannot_be_saved_changes_nothing() {
     handle_key(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
     assert!(app.status.contains("could not save"), "{:?}", app.status);
     assert_eq!(app.settings.hosts.len(), 1, "the host was put back");
-    assert_eq!(app.remote.hosts().len(), 1, "and is still polled");
+    // The fleet still carries it — a failed save must not drop the host from the live list. It
+    // never proved polling (and `d` fails its save before reaching `remote.forget` at all).
+    assert_eq!(app.remote.hosts().len(), 1, "and is still in the fleet");
 }
 
 /// AN EDIT THAT CHANGES NOTHING says so rather than writing the file again, and a target that is
@@ -1134,7 +1136,7 @@ fn a_host_edit_is_idempotent_and_refuses_a_duplicate() {
     let mut first = RemoteHost::new("one.invalid");
     first.label = Some("one".into());
     app.settings.hosts = vec![first, RemoteHost::new("two.invalid")];
-    app.remote = RemoteFleet::spawn(app.settings.hosts.clone());
+    app.remote = RemoteFleet::idle_for_test(app.settings.hosts.clone());
     app.begin_hosts();
 
     // The same label again.
