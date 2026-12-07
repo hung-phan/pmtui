@@ -188,7 +188,17 @@ impl App {
             }
             match resolve_answer(input, choice, stop.options.as_slice(), false) {
                 AnswerResolution::Answer(answer) => {
-                    self.delegate_if_remote(&["--answer", &answer, "--stop", &stop.id]);
+                    // THE ROW THE STOP CAME FROM, not the selection a third time.
+                    // `delegate_if_remote` re-reads `selected_view()`, so the id, the host, the
+                    // stop and the delegation target were four separate reads of a selection
+                    // `refresh` can move — and the stop id was the only thing keeping them on one
+                    // machine. `src/job_engine/marker.rs` mints a stop id with no uuid, so two
+                    // namesakes CAN collide there — though the id also carries `{now}`, so it
+                    // needs the same epoch SECOND as well. See `docs/decisions.md`.
+                    self.delegate_for_id(
+                        &(host.clone(), id.clone()),
+                        &["--answer", &answer, "--stop", &stop.id],
+                    );
                 }
                 // Reopen on the SAME stop, exactly as the local path does: the human meant to
                 // answer, and sending them back to the dashboard to press `s` again is a dead end.

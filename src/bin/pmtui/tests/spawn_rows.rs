@@ -85,7 +85,9 @@ fn a_staged_spawn_row_refuses_enter_restart_autopilot_send_pause_and_fork() {
     refused(&mut fixture.app, "Enter", &|app| {
         handle_key(app, KeyCode::Enter, KeyModifiers::NONE)
     });
-    refused(&mut fixture.app, "restart", &|app| app.restart_agent("kid"));
+    refused(&mut fixture.app, "restart", &|app| {
+        app.restart_agent(&(None, "kid".into()))
+    });
     refused(&mut fixture.app, "m", &|app| {
         handle_key(app, KeyCode::Char('m'), KeyModifiers::NONE)
     });

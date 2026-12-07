@@ -274,6 +274,7 @@ fn the_autopilot_prompts_show_their_key_lines() {
     let cadence = app_with(
         vec![agent_loop_view("bot")],
         UiMode::EditingCadence {
+            host: None,
             id: "bot".into(),
             root: PathBuf::from("/nonexistent"),
             current: 300,

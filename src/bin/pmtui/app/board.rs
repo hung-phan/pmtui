@@ -98,8 +98,15 @@ impl App {
         }
     }
 
-    pub(crate) fn open_board_session(&mut self, id: &str) {
-        if let Some(index) = self.projects.iter().position(|view| view.id == id) {
+    pub(crate) fn open_board_session(&mut self, host: Option<&str>, id: &str) {
+        // HOST AND id, the same key `refresh` keeps the selection by: an id is unique within ONE
+        // registry and a remote row brings its own, so matching the id alone took the FIRST match
+        // and a click on a remote card selected the LOCAL row of that name.
+        if let Some(index) = self
+            .projects
+            .iter()
+            .position(|view| view.host.as_deref() == host && view.id == id)
+        {
             // No status line: keyboard selection writes none, and every status lands in the
             // Status log, so a click must not push the failures that log keeps visible out of view.
             self.select_project_index(index);

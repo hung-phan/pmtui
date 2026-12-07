@@ -159,7 +159,7 @@ impl App {
             let loop_alive = self.agent_tmux.is_alive(&loop_session).unwrap_or(false);
             if loop_alive {
                 self.status = format!("attached {id} — Ctrl+q to detach (it keeps running)");
-                self.pending_attach_loop = Some(loop_session); // drained in run()
+                self.pending_attach_loop = Some((id.clone(), loop_session)); // drained in run()
                 return; // do NOT fall through to the chat/watch/first-wake routing
             }
             // The terminal is absent but an active pmd owns this Autopilot row.

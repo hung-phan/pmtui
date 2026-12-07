@@ -341,6 +341,7 @@ fn apply_cherry_picks_a_jobs_commit_after_a_confirmation() {
         matches!(
             app.mode,
             UiMode::Confirming {
+                host: None,
                 what: Confirmable::Apply,
                 ..
             }
@@ -702,7 +703,7 @@ fn removing_a_job_with_uncommitted_work_keeps_its_worktree_and_state() {
     std::fs::write(wt.join("half-done.rs"), "// never committed\n").expect("write");
     let mut app = app_for(&fx, FakePane::default());
 
-    app.remove_project("kid", &fx.child_session);
+    app.remove_project(&(None, "kid".into()), &fx.child_session);
 
     assert!(!rows(&fx).contains(&"kid".to_string()), "the row is gone");
     assert!(wt.exists(), "but its worktree is not");
@@ -920,7 +921,7 @@ fn a_launch_record_without_a_kind_reads_as_chat() {
 fn removing_a_job_row_answers_its_parent_as_cancelled() {
     let fx = fixture(LaunchKind::Job, "", None, None);
     let mut app = app_for(&fx, FakePane::live_quiet(&fx.child_session));
-    app.remove_project("kid", &fx.child_session);
+    app.remove_project(&(None, "kid".into()), &fx.child_session);
 
     let receipt = receipt(&fx).expect("the parent is answered");
     assert_eq!(receipt.state, ReceiptState::Cancelled);
@@ -948,7 +949,7 @@ fn a_recorded_outcome_survives_a_later_removal() {
     assert_eq!(receipt(&fx).expect("answered").state, ReceiptState::Done);
 
     // The row is already gone, but a stale `d` on a kept row must not rewrite history either.
-    app.remove_project("kid", &fx.child_session);
+    app.remove_project(&(None, "kid".into()), &fx.child_session);
     assert_eq!(
         receipt(&fx).expect("answered").state,
         ReceiptState::Done,
@@ -990,7 +991,7 @@ fn removing_a_session_child_answers_the_parent_that_it_is_gone() {
     .expect("seed the ready receipt");
 
     let mut app = app_for(&fx, FakePane::live_quiet(&fx.child_session));
-    app.remove_project("kid", &fx.child_session);
+    app.remove_project(&(None, "kid".into()), &fx.child_session);
 
     let answered = receipt(&fx).expect("the parent is answered");
     assert_eq!(
@@ -1052,7 +1053,7 @@ fn a_retired_jobs_state_directory_goes_with_its_row() {
     );
 
     // Until the human clears the row, which takes the state with it.
-    app.remove_project("kid", &kept.child_session);
+    app.remove_project(&(None, "kid".into()), &kept.child_session);
     assert!(!kept.child_paths.state_dir().exists());
 }
 
@@ -1070,7 +1071,7 @@ fn a_state_directory_that_cannot_be_purged_still_lets_the_row_go() {
     std::os::unix::fs::symlink(&victim, &state).expect("plant a link");
 
     let mut app = app_for(&fx, FakePane::default());
-    app.remove_project("kid", &fx.child_session);
+    app.remove_project(&(None, "kid".into()), &fx.child_session);
 
     assert_eq!(rows(&fx), vec!["parent"], "the row is gone regardless");
     assert!(victim.is_dir(), "the link's target survives");
@@ -1084,7 +1085,7 @@ fn a_state_directory_that_cannot_be_purged_still_lets_the_row_go() {
 fn removing_a_chat_child_takes_its_state() {
     let fx = fixture(LaunchKind::Chat, "a human's transcript", None, None);
     let mut app = app_for(&fx, FakePane::live_quiet(&fx.child_session));
-    app.remove_project("kid", &fx.child_session);
+    app.remove_project(&(None, "kid".into()), &fx.child_session);
     assert_eq!(rows(&fx), vec!["parent"], "the row is gone");
     assert!(
         !fx.child_paths.state_dir().exists(),
@@ -1607,7 +1608,7 @@ fn a_cancellation_receipt_that_cannot_be_written_is_logged() {
     // removal core writes the receipt now, and `remove_project` is how a human reaches it. Testing
     // the route that actually runs is the point of the change.
     let session = agent_manager::tmux::session_name("kid", &row.root);
-    app.remove_project("kid", &session);
+    app.remove_project(&(None, "kid".into()), &session);
 
     assert!(
         log_lines(&app)

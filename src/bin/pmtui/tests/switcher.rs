@@ -5,11 +5,13 @@ use super::*;
 fn items() -> Vec<SwitchItem> {
     vec![
         SwitchItem {
+            host: None,
             id: "alpha-session".into(),
             label: "Alpha release".into(),
             root: "/workplace/demo/alpha".into(),
         },
         SwitchItem {
+            host: None,
             id: "beta-session".into(),
             label: "Beta tests".into(),
             root: "/workplace/demo/beta".into(),
@@ -257,6 +259,7 @@ fn long_project_paths_keep_the_identifying_tail_visible() {
         query: Field::new(),
         cursor: 0,
         items: vec![SwitchItem {
+            host: None,
             id: "bot".into(),
             label: "Build bot".into(),
             root: format!("/{}important-project", "目录/".repeat(30)),
@@ -265,6 +268,50 @@ fn long_project_paths_keep_the_identifying_tail_visible() {
     let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
     terminal.draw(|frame| render(frame, &app)).expect("render");
     assert!(screen_text(&terminal).contains("important-project"));
+}
+
+#[test]
+fn two_machines_sharing_one_id_are_told_apart_by_their_chip() {
+    let mut app = switcher_app(0);
+    app.mode = UiMode::Switching {
+        query: Field::new(),
+        cursor: 0,
+        items: vec![
+            SwitchItem {
+                host: None,
+                id: "shared-id".into(),
+                label: "Wiki".into(),
+                root: "/here/wiki".into(),
+            },
+            SwitchItem {
+                host: Some("devbox".into()),
+                id: "shared-id".into(),
+                label: "Wiki".into(),
+                root: "/there/wiki".into(),
+            },
+        ],
+    };
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).expect("render");
+    let screen = screen_rows(&terminal);
+    let rows: Vec<&String> = screen
+        .iter()
+        .map(|(text, _)| text)
+        .filter(|line| line.contains("shared-id"))
+        .collect();
+    assert_eq!(rows.len(), 2, "both results draw: {rows:?}");
+    assert_eq!(
+        rows.iter().filter(|line| line.contains("@devbox")).count(),
+        1,
+        "exactly the remote result names its machine: {rows:?}"
+    );
+    // The chip is RESERVED out of the row, not appended past its edge: the root yields to it.
+    // (`begin_switcher` gives a remote item no root today — this is the renderer's contract, so it
+    // still holds if one is ever carried.)
+    assert!(
+        rows.iter().any(|line| line.contains("/there/wiki")),
+        "the remote root still reads: {rows:?}"
+    );
 }
 
 #[test]

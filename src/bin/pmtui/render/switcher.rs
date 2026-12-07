@@ -2,6 +2,10 @@
 
 use crate::*;
 
+/// Columns a result row gives the machine. The overlay is 84 wide and the root is the only long
+/// field, so this matches the preview head's 30 — enough to hold a devbox hostname whole.
+const SWITCH_HOST_COLS: usize = 30;
+
 fn tail_truncate(text: &str, width: usize) -> String {
     if Line::raw(text).width() <= width {
         return text.to_string();
@@ -101,12 +105,23 @@ pub(crate) fn render_switcher(
         } else {
             format!("{} \u{b7} {}", item.label, item.id)
         };
+        // WHICH MACHINE, reserved out of the row BEFORE the root. The switcher commits by
+        // `(host, id)` and two machines can hold the same id, so a result that named only a
+        // label and a root asked the human to pick between two identical-looking lines. The
+        // root is what yields: it is the long field, and the chip is the answer.
+        let chip = item
+            .host
+            .as_deref()
+            .map(|host| crate::render::host_chip(host, SWITCH_HOST_COLS))
+            .unwrap_or_default();
         let prefix = format!("{marker}{identity} \u{b7} ");
-        let root_budget = width.saturating_sub(Line::raw(&prefix).width());
+        let root_budget = width
+            .saturating_sub(Line::raw(&prefix).width())
+            .saturating_sub(text_cols(&chip));
         let text = if item.root.is_empty() {
-            format!("{marker}{identity}")
+            format!("{marker}{identity}{chip}")
         } else {
-            format!("{prefix}{}", tail_truncate(&item.root, root_budget))
+            format!("{prefix}{}{chip}", tail_truncate(&item.root, root_budget))
         };
         let style = if result == cursor {
             Style::default()

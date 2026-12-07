@@ -156,7 +156,8 @@ impl App {
             self.record_status();
             return;
         }
-        self.remove_project(&row.id, session);
+        // A SPAWNED CHILD IS THIS MACHINE'S: its request was claimed by this dashboard's broker.
+        self.remove_project(&(None, row.id.clone()), session);
         self.status = format!("retired {} \u{b7} cancelled", row.id);
         self.record_status();
     }
@@ -309,7 +310,7 @@ impl App {
                 self.record_status();
                 return;
             }
-            self.remove_project(&row.id, &session_name(&row.id, &row.root));
+            self.remove_project(&(None, row.id.clone()), &session_name(&row.id, &row.root));
             self.status = match work.as_ref().and_then(|found| found.commit.as_deref()) {
                 Some(commit) => format!(
                     "retired {} \u{b7} done \u{2014} {headline} (commit {} on {})",

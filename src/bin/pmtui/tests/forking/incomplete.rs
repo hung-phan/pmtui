@@ -49,7 +49,7 @@ fn an_incomplete_fork_row_refuses_resume_and_restart() {
         "{}",
         fixture.app.status
     );
-    fixture.app.restart_agent("bot-fork");
+    fixture.app.restart_agent(&(None, "bot-fork".into()));
     assert!(
         fixture.app.status.contains("incomplete fork"),
         "{}",

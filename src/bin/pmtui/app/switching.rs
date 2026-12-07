@@ -31,12 +31,20 @@ impl App {
             .map(|view| SwitchItem {
                 id: view.id.clone(),
                 label: view.label().to_string(),
-                root: registry
-                    .projects
-                    .iter()
-                    .find(|entry| entry.id == view.id)
-                    .map(|entry| entry.root.display().to_string())
-                    .unwrap_or_default(),
+                host: view.host.clone(),
+                // THE ROOT IS THIS MACHINE'S, so only a local row has one here. A remote row was
+                // labelled with the LOCAL namesake's directory — the one line in the switcher that
+                // tells two same-named sessions apart, saying the wrong thing about the one you
+                // were about to pick.
+                root: match &view.host {
+                    Some(_) => String::new(),
+                    None => registry
+                        .projects
+                        .iter()
+                        .find(|entry| entry.id == view.id)
+                        .map(|entry| entry.root.display().to_string())
+                        .unwrap_or_default(),
+                },
             })
             .collect();
         self.mode = UiMode::Switching {
@@ -66,18 +74,22 @@ impl App {
     }
 
     pub(crate) fn choose_switch_result(&mut self, result: usize) {
-        let id = match &self.mode {
+        let picked = match &self.mode {
             UiMode::Switching { query, items, .. } => switch_matches(items, query.as_str())
                 .get(result)
                 .and_then(|index| items.get(*index))
-                .map(|item| item.id.clone()),
+                .map(|item| (item.host.clone(), item.id.clone())),
             _ => None,
         };
-        let Some(id) = id else {
+        let Some((host, id)) = picked else {
             self.status = "no session matches the search".into();
             return;
         };
-        let Some(index) = self.projects.iter().position(|view| view.id == id) else {
+        let Some(index) = self
+            .projects
+            .iter()
+            .position(|view| view.host.as_deref() == host.as_deref() && view.id == id)
+        else {
             self.mode = if self.return_to_board_after_switch {
                 UiMode::Board
             } else {

@@ -13,7 +13,7 @@ impl App {
     /// docs/decisions.md, "`p` writes both switches".
     pub(crate) fn pause_session(&mut self) {
         // A REMOTE row is paused by the host that owns it, through its own `pmtui session`.
-        if self.delegate_if_remote(&["--pause"]) {
+        if self.delegate_if_remote(&["--pause"]).is_remote() {
             return;
         }
         let Some(v) = self.selected_view() else {
@@ -171,16 +171,19 @@ impl App {
             self.status = "r restarts a session's agent (nothing is selected)".into();
             return;
         };
-        let (id, session) = match target {
+        let (host, id, session) = match target {
             crate::app::remote_ops::ConfirmTarget::Gone(id) => {
                 self.status = format!("{id} is gone from the list");
                 self.refresh();
                 return;
             }
-            crate::app::remote_ops::ConfirmTarget::Local { id, session }
-            | crate::app::remote_ops::ConfirmTarget::Remote { id, session } => (id, session),
+            crate::app::remote_ops::ConfirmTarget::Local { id, session } => (None, id, session),
+            crate::app::remote_ops::ConfirmTarget::Remote { host, id, session } => {
+                (Some(host), id, session)
+            }
         };
         self.mode = UiMode::Confirming {
+            host,
             session,
             id,
             what: Confirmable::Restart,
@@ -197,11 +200,12 @@ impl App {
     /// For an Autopilot row pmd is stopped first so it cannot nudge or relaunch during teardown,
     /// then started again before the core runs, which is also how this satisfies the core's
     /// "nothing would bring it back" refusal.
-    pub(crate) fn restart_agent(&mut self, id: &str) {
+    pub(crate) fn restart_agent(&mut self, key: &RowKey) {
         self.mode = UiMode::Normal;
         // A REMOTE ROW IS RESTARTED BY ITS OWN HOST, which has the driver, the pmd and the
         // conversation. Above the local registry read below, because a remote row is not in it.
-        if self.delegate_for_id(id, &["--restart"]) {
+        let id = key.1.as_str();
+        if self.delegate_for_id(key, &["--restart"]).is_remote() {
             self.refresh();
             return;
         }
@@ -292,7 +296,7 @@ impl App {
             self.status = "d closes a session (nothing is selected)".into();
             return;
         };
-        let (id, session) = match target {
+        let (host, id, session) = match target {
             // The status was here already; the `refresh()` was not, which left the
             // stale row on screen for `d` to refuse again forever. Every other handler
             // that finds a row gone (`cycle_tier`, `request_attach`, `selected_brief`,
@@ -302,12 +306,15 @@ impl App {
                 self.refresh();
                 return;
             }
-            crate::app::remote_ops::ConfirmTarget::Local { id, session }
-            | crate::app::remote_ops::ConfirmTarget::Remote { id, session } => (id, session),
+            crate::app::remote_ops::ConfirmTarget::Local { id, session } => (None, id, session),
+            crate::app::remote_ops::ConfirmTarget::Remote { host, id, session } => {
+                (Some(host), id, session)
+            }
         };
         // Route the unified project terminal through a confirm gate so a running
         // agent is not removed by an accidental keypress.
         self.mode = UiMode::Confirming {
+            host,
             id,
             session,
             what: Confirmable::Remove,
@@ -348,6 +355,9 @@ impl App {
             &commit[..commit.len().min(8)],
         );
         self.mode = UiMode::Confirming {
+            // `a` is local by construction: `remote_view` pins `job: false`, and this path needs a
+            // job row that committed in its own worktree.
+            host: None,
             id,
             session: session_name(&entry.id, &entry.root),
             what: Confirmable::Apply,
@@ -408,19 +418,33 @@ impl App {
     /// and delete that session's own state. The project's source files are never touched, and
     /// neither is any sibling session's state: `.project-state/` itself goes only when nothing
     /// is left in it (see [`App::tidy_empty_state_dirs`]).
-    pub(crate) fn remove_project(&mut self, id: &str, session: &str) {
+    pub(crate) fn remove_project(&mut self, key: &RowKey, session: &str) {
         // THE ACTION ITSELF LIVES IN `session_ops`, shared with `pmtui session --remove` so a
         // remote row is closed by exactly this logic running on the host that owns it. What stays
         // here is the dashboard's own half: the drafts, the status line, the mode and the refresh.
         //
         // A REMOTE row is closed by its own host, through `pmtui session --remove --yes`. The
         // confirmation already happened locally, which is what `--yes` is asserting on its behalf.
-        if self.delegate_for_id(id, &["--remove", "--yes"]) {
-            self.message_drafts.remove(id);
-            self.initial_message_retries.remove(id);
-            self.mode = UiMode::Normal;
-            self.refresh();
-            return;
+        let id = key.1.as_str();
+        match self.delegate_for_id(key, &["--remove", "--yes"]) {
+            // THE DRAFT GOES ONLY WITH THE SESSION. A refusal wrote nothing on either machine, so
+            // clearing it there deleted prose the human typed for a session that still exists —
+            // and said so under a status line reporting that nothing happened.
+            // NOT `initial_message_retries`: it is keyed by bare id and holds only LOCAL launches
+            // (written by the create form, consumed by `Enter`), so clearing it here made closing
+            // the REMOTE row forget the local namesake's un-submitted first Message.
+            crate::app::Delegation::Sent => {
+                self.message_drafts.remove(key);
+                self.mode = UiMode::Normal;
+                self.refresh();
+                return;
+            }
+            crate::app::Delegation::Refused => {
+                self.mode = UiMode::Normal;
+                self.refresh();
+                return;
+            }
+            crate::app::Delegation::Local => {}
         }
         match crate::session_ops::remove(&self.registry_path, id, session, self.agent_tmux.as_ref())
         {
@@ -428,7 +452,7 @@ impl App {
                 for warning in &done.warnings {
                     self.log_line(&format!("spawn: {warning}"));
                 }
-                self.message_drafts.remove(id);
+                self.message_drafts.remove(key);
                 self.initial_message_retries.remove(id);
                 self.status = if done.state_kept {
                     format!("removed {id} — its state is kept (uncommitted work)")
@@ -439,7 +463,7 @@ impl App {
             Err(why) => {
                 // A row already gone is not a failure to report as one: the human asked for it to
                 // be absent and it is. `refresh` below drops the stale row from the screen.
-                self.message_drafts.remove(id);
+                self.message_drafts.remove(key);
                 self.initial_message_retries.remove(id);
                 self.status = why.message().to_string();
             }

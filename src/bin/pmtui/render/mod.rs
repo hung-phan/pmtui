@@ -21,7 +21,7 @@ mod editing;
 mod help;
 mod keybar;
 mod model_picker;
-mod preview;
+pub(crate) mod preview;
 mod rows;
 mod sending;
 mod settings;
@@ -176,7 +176,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
                 ..
             } => {
                 render_board(f, app, area);
-                render_goal_field(f, area, id, host_of(app, id), input, *then_autopilot);
+                render_goal_field(f, area, id, None, input, *then_autopilot);
                 true
             }
             UiMode::EditingCadence {
@@ -184,6 +184,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
                 current,
                 input,
                 then_autopilot,
+                host,
                 ..
             } => {
                 render_board(f, app, area);
@@ -191,28 +192,34 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
                     f,
                     area,
                     id,
-                    host_of(app, id),
+                    host.as_deref(),
                     *current,
                     input,
                     *then_autopilot,
                 );
                 true
             }
-            UiMode::Confirming { id, what, .. } => {
+            UiMode::Confirming { host, id, what, .. } => {
                 render_board(f, app, area);
+                let key = (host.clone(), id.clone());
                 render_confirm(
                     f,
                     area,
                     id,
-                    host_of(app, id),
+                    key.0.as_deref(),
                     *what,
-                    confirm_row_is_driven(app, id),
+                    confirm_row_is_driven(app, &key),
                 );
                 true
             }
-            UiMode::Renaming { id, current, input } => {
+            UiMode::Renaming {
+                host,
+                id,
+                current,
+                input,
+            } => {
                 render_board(f, app, area);
-                render_rename_field(f, area, id, host_of(app, id), current.as_deref(), input);
+                render_rename_field(f, area, id, host.as_deref(), current.as_deref(), input);
                 true
             }
             _ => false,
@@ -268,19 +275,32 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
         UiMode::Creating(form) => render_create_for_app(f, area, app, form),
         UiMode::ConfirmCreateDir { dir, .. } => render_confirm_create_dir(f, area, dir),
         UiMode::EditingCadence {
+            host,
             id,
             current,
             input,
             then_autopilot,
             ..
-        } => render_cadence_field(f, area, id, host_of(app, id), *current, input, *then_autopilot),
+        } => render_cadence_field(
+            f,
+            area,
+            id,
+            host.as_deref(),
+            *current,
+            input,
+            *then_autopilot,
+        ),
+        // ALWAYS LOCAL: `g` and `i` are two of the five verbs that refuse a remote row, so neither
+        // overlay can be open on one. The param stays for the day a gate changes.
         UiMode::EditingGoal {
             id,
             input,
             then_autopilot,
             ..
-        } => render_goal_field(f, area, id, host_of(app, id), input, *then_autopilot),
-        UiMode::EditingDirective { id, input, .. } => render_directive_field(f, area, id, host_of(app, id), input),
+        } => render_goal_field(f, area, id, None, input, *then_autopilot),
+        UiMode::EditingDirective { id, input, .. } => {
+            render_directive_field(f, area, id, None, input)
+        }
         UiMode::Hosts { cursor } => render_hosts(f, app, area, *cursor),
         // Every host field borrows the rename overlay: all three are "one line, Enter saves, Esc
         // cancels". The TITLE is what distinguishes them, so the human can see which they opened.
@@ -296,9 +316,12 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
                 input,
             )
         }
-        UiMode::Renaming { id, current, input } => {
-            render_rename_field(f, area, id, host_of(app, id), current.as_deref(), input)
-        }
+        UiMode::Renaming {
+            host,
+            id,
+            current,
+            input,
+        } => render_rename_field(f, area, id, host.as_deref(), current.as_deref(), input),
         UiMode::Switching {
             query,
             cursor,
@@ -311,8 +334,18 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
             app.scroll_max
                 .set(render_help(f, *scroll, area, &app.status_log))
         }
-        UiMode::Confirming { id, what, .. } => {
-            render_confirm(f, area, id, host_of(app, id), *what, confirm_row_is_driven(app, id))
+        UiMode::Confirming {
+            host, id, what, ..
+        } => {
+            let key = (host.clone(), id.clone());
+            render_confirm(
+                f,
+                area,
+                id,
+                key.0.as_deref(),
+                *what,
+                confirm_row_is_driven(app, &key),
+            )
         }
         UiMode::ModelPicker {
             target,
@@ -457,15 +490,16 @@ pub(crate) fn render_detail_with_composer(f: &mut Frame, app: &App, area: Rect) 
             UiMode::Sending { target, input } => {
                 // The target, not the selection: the band names the session Enter delivers to —
                 // and the MACHINE, because the send is performed by that host's own pmtui.
-                let view = app.projects.iter().find(|view| view.id == target.id);
+                // BY THE PAIR, and the HOST comes from the TARGET. `SendTarget` resolves its host
+                // once when the field opens, for exactly this reason (see its own doc) — and this
+                // threw it away and re-looked-up by id, so a local namesake lent the band its
+                // display name and the chip vanished. Measured: `Message · THE-LOCAL-ONE`.
+                let view = app
+                    .projects
+                    .iter()
+                    .find(|view| view.id == target.id && view.host == target.host);
                 let label = view.map_or(target.id.as_str(), ProjectView::label);
-                render_send_field(
-                    f,
-                    composer,
-                    label,
-                    view.and_then(|v| v.host.as_deref()),
-                    input,
-                );
+                render_send_field(f, composer, label, target.host.as_deref(), input);
             }
             _ => {
                 if let Some(view) = app.selected_view() {
@@ -474,7 +508,8 @@ pub(crate) fn render_detail_with_composer(f: &mut Frame, app: &App, area: Rect) 
                         composer,
                         view.label(),
                         view.host.as_deref(),
-                        app.message_drafts.get(&view.id),
+                        app.message_drafts
+                            .get(&(view.host.clone(), view.id.clone())),
                         message_route(view),
                     );
                     app.composer_hit.set(composer);
@@ -514,17 +549,6 @@ pub(crate) fn render_too_small(f: &mut Frame, area: Rect) {
 /// Columns an overlay gives the host chip, on top of the budget it already spends on the id.
 pub(crate) const OVERLAY_HOST_COLS: usize = 20;
 
-/// The machine a row lives on, or `None` for a local one. What every overlay that ACTS on a
-/// session is given alongside the id, because the keypress reaches that host's own
-/// `registry.json`, `config.json` or pane and `Delete pmtui-9a2adb90?` reads identically either
-/// way.
-pub(crate) fn host_of<'a>(app: &'a App, id: &str) -> Option<&'a str> {
-    app.projects
-        .iter()
-        .find(|view| view.id == id)
-        .and_then(|view| view.host.as_deref())
-}
-
 /// An overlay title that names a session and, when it is elsewhere, the machine: the id truncated
 /// to `id_cols` FIRST, then the chip appended.
 ///
@@ -546,9 +570,9 @@ pub(crate) fn overlay_title(id: &str, host: Option<&str>, id_cols: usize) -> Str
 
 /// Does pmd drive the row this confirmation is about? Read from the listing, so a remote row
 /// answers for ITS machine — the dialog's restart line promises a pmd cycle only when one happens.
-fn confirm_row_is_driven(app: &App, id: &str) -> bool {
+fn confirm_row_is_driven(app: &App, key: &crate::app::RowKey) -> bool {
     app.projects
         .iter()
-        .find(|view| view.id == id)
+        .find(|view| view.host == key.0 && view.id == key.1)
         .is_some_and(|view| agent_manager::daemon::pmd_drives_row(view.mode, view.tier))
 }

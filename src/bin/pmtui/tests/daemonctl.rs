@@ -70,6 +70,7 @@ fn r_always_confirms_and_the_confirm_names_what_it_costs() {
     for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('n')] {
         let mut app = app_with(vec![agent_loop_view("bot")], UiMode::Normal);
         app.mode = UiMode::Confirming {
+            host: None,
             id: "bot".into(),
             session: "pmloop-bot".into(),
             what: Confirmable::Restart,
@@ -125,7 +126,7 @@ fn stop_daemon_never_signals_a_pid_it_cannot_prove_owns_the_lock() {
     // And a restart on a row that is not in the registry stops and starts nothing, and
     // says so, rather than reporting a restart it did not perform.
     app.projects = vec![agent_loop_view("bot")];
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
     assert!(
         app.status.contains("bot") && app.status.contains("gone from the list"),
         "a row absent from the registry restarts nothing and says so: {}",
@@ -337,7 +338,7 @@ fn restarting_a_standard_row_leaves_the_shared_daemon_alone() {
     app.agent_tmux = Box::new(FakePane::default());
     app.status.clear();
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     // The daemon singleton lock is created only by `stop_daemon`/`ensure_daemon` (both
     // `try_acquire` it `create(true)`). Neither runs on a Standard row, so the lock file
@@ -372,6 +373,7 @@ fn the_restart_confirmation_only_mentions_pmd_when_pmd_is_cycled() {
         view.tier = Some(tier);
         let mut app = app_with(vec![view], UiMode::Normal);
         app.mode = UiMode::Confirming {
+            host: None,
             id: "bot".into(),
             session: "pm-bot-1".into(),
             what: Confirmable::Restart,

@@ -28,7 +28,10 @@ impl App {
             };
             let root = std::path::PathBuf::from(root);
             let session = session_name(&id, &root);
-            let input = self.message_drafts.remove(&id).unwrap_or_default();
+            let input = self
+                .message_drafts
+                .remove(&(Some(host.clone()), id.clone()))
+                .unwrap_or_default();
             self.mode = UiMode::Sending {
                 target: SendTarget {
                     id,
@@ -56,7 +59,10 @@ impl App {
             return;
         }
         let session = session_name(&id, &e.root);
-        let input = self.message_drafts.remove(&id).unwrap_or_default();
+        let input = self
+            .message_drafts
+            .remove(&(None, id.clone()))
+            .unwrap_or_default();
         self.mode = UiMode::Sending {
             target: SendTarget {
                 id,
@@ -79,17 +85,20 @@ impl App {
     /// create placeholder drafts; non-empty fields retain the caret as well as the bytes.
     pub(crate) fn park_send_draft(&mut self) {
         let draft = match &self.mode {
-            UiMode::Sending { target, input } => Some((target.id.clone(), input.clone())),
+            UiMode::Sending { target, input } => {
+                Some(((target.host.clone(), target.id.clone()), input.clone()))
+            }
             _ => None,
         };
-        let Some((id, input)) = draft else {
+        let Some((key, input)) = draft else {
             return;
         };
         if input.is_empty() {
-            self.message_drafts.remove(&id);
+            self.message_drafts.remove(&key);
             self.status = "message cancelled".into();
         } else {
-            self.message_drafts.insert(id.clone(), input);
+            let id = key.1.clone();
+            self.message_drafts.insert(key, input);
             self.status = format!("draft saved for {id}");
         }
         self.mode = if self.return_to_board_after_send {
@@ -100,9 +109,9 @@ impl App {
         self.return_to_board_after_send = false;
     }
 
-    pub(crate) fn restore_send_draft(&mut self, id: String, input: Composer) {
+    pub(crate) fn restore_send_draft(&mut self, key: RowKey, input: Composer) {
         if !input.is_empty() {
-            self.message_drafts.insert(id, input);
+            self.message_drafts.insert(key, input);
         }
     }
 
@@ -186,7 +195,8 @@ impl App {
             SendPlan::Refuse(why) => self.status = why,
             SendPlan::Send(receipt) => match self.deliver(&target, &text) {
                 Ok(reply) => {
-                    self.message_drafts.remove(&target.id);
+                    self.message_drafts
+                        .remove(&(target.host.clone(), target.id.clone()));
                     self.mode = if self.return_to_board_after_send {
                         UiMode::Board
                     } else {

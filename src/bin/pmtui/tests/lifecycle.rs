@@ -12,6 +12,7 @@ fn confirming_removes_on_y_but_cancels_on_enter_or_other_keys() {
         let mut app = app_with(
             vec![agent_loop_view("sess")],
             UiMode::Confirming {
+                host: None,
                 id: "sess".into(),
                 session: session_name("sess", root),
                 what: Confirmable::Remove,
@@ -463,7 +464,7 @@ fn codex_restart_refuses_unreadable_liveness_and_dead_pane_probes() {
         );
         app.registry_path = reg_path;
 
-        app.restart_agent("bot");
+        app.restart_agent(&(None, "bot".into()));
 
         assert!(pane.terminated().is_empty());
         // THE SHARED WORDING, because `session_ops::restart` owns it now and says what the old
@@ -492,7 +493,7 @@ fn standard_restart_reports_a_terminate_failure_without_claiming_success() {
     );
     app.registry_path = reg_path;
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     assert_eq!(pane.terminated(), [session]);
     assert!(
@@ -512,6 +513,7 @@ fn removing_an_already_missing_row_is_honest_and_safe() {
     let mut app = app_with_driver(
         vec![agent_loop_view("ghost")],
         UiMode::Confirming {
+            host: None,
             id: "ghost".into(),
             session: "pm-ghost".into(),
             what: Confirmable::Remove,
@@ -520,7 +522,7 @@ fn removing_an_already_missing_row_is_honest_and_safe() {
     );
     app.registry_path = reg_path;
 
-    app.remove_project("ghost", "pm-ghost");
+    app.remove_project(&(None, "ghost".into()), "pm-ghost");
 
     assert_eq!(pane.terminated(), vec!["pm-ghost"]);
     assert!(matches!(app.mode, UiMode::Normal));
@@ -645,7 +647,7 @@ fn r_on_a_standard_row_starts_the_agent_again_because_pmd_never_will() {
     app.registry_path = reg_path.clone();
     let held = hold_daemon_lock(&reg_path, &app.socket);
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     let launches = pane.launches();
     assert_eq!(
@@ -735,7 +737,7 @@ fn r_on_standard_codex_uses_the_recorded_id_when_the_live_probe_matches() {
         app.registry_path = reg_path.clone();
         let held = hold_daemon_lock(&reg_path, &app.socket);
 
-        app.restart_agent("bot");
+        app.restart_agent(&(None, "bot".into()));
 
         let expected = build_chat(
             Engine::Codex,
@@ -775,7 +777,7 @@ fn r_on_standard_codex_captures_and_persists_the_live_exact_id_before_restart() 
     app.registry_path = reg_path.clone();
     let held = hold_daemon_lock(&reg_path, &app.socket);
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     assert_eq!(
         pane.launches()[0].2,
@@ -815,7 +817,7 @@ fn r_on_standard_codex_refuses_to_kill_when_the_live_id_cannot_be_proven() {
     app.registry_path = reg_path.clone();
     let held = hold_daemon_lock(&reg_path, &app.socket);
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     assert!(
         pane.terminated().is_empty(),
@@ -854,7 +856,7 @@ fn autopilot_codex_restart_refuses_when_live_id_is_unavailable() {
     );
     app.registry_path = reg_path;
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     assert!(pane.terminated().is_empty());
     assert!(pane.launches().is_empty());
@@ -889,7 +891,7 @@ fn r_on_standard_codex_refuses_a_live_id_that_disagrees_with_the_ledger() {
     app.registry_path = reg_path.clone();
     let held = hold_daemon_lock(&reg_path, &app.socket);
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     assert!(pane.terminated().is_empty());
     assert!(pane.launches().is_empty());
@@ -927,7 +929,7 @@ fn r_on_a_dead_standard_codex_row_without_an_id_starts_fresh() {
     app.registry_path = reg_path.clone();
     let held = hold_daemon_lock(&reg_path, &app.socket);
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     assert_eq!(
         pane.launches()[0].2,
@@ -962,7 +964,7 @@ fn r_on_a_codex_remain_on_exit_corpse_starts_fresh() {
     app.registry_path = reg_path.clone();
     let held = hold_daemon_lock(&reg_path, &app.socket);
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     assert_eq!(
         pane.launches()[0].2,
@@ -993,7 +995,7 @@ fn r_on_an_autopilot_row_leaves_the_launch_to_pmd() {
     );
     app.registry_path = reg_path.clone();
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     assert!(
         pane.launches().is_empty(),
@@ -1027,7 +1029,7 @@ fn r_on_autopilot_refuses_to_touch_the_agent_when_pmd_does_not_stop() {
     app.registry_path = reg_path.clone();
     let held = hold_daemon_lock(&reg_path, &app.socket);
 
-    app.restart_agent("bot");
+    app.restart_agent(&(None, "bot".into()));
 
     assert!(pane.terminated().is_empty());
     assert!(pane.launches().is_empty());
@@ -1174,7 +1176,7 @@ fn removing_a_human_session_takes_its_own_state_and_leaves_its_neighbour() {
         Box::new(FakePane::default()),
     );
     app.registry_path = reg_path;
-    app.remove_project("mine", &session_name("mine", &root));
+    app.remove_project(&(None, "mine".into()), &session_name("mine", &root));
 
     assert!(
         !gone.state_dir().exists(),
@@ -1213,7 +1215,7 @@ fn removing_the_last_session_leaves_no_state_folder_behind() {
         Box::new(FakePane::default()),
     );
     app.registry_path = reg_path;
-    app.remove_project("only", &session_name("only", &root));
+    app.remove_project(&(None, "only".into()), &session_name("only", &root));
 
     assert!(
         !state.exists(),

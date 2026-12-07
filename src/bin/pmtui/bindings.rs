@@ -134,7 +134,9 @@ pub(crate) struct Binding {
     pub(crate) help: &'static str,
     pub(crate) group: KeyGroup,
     pub(crate) scope: Scope,
-    /// Only consulted for [`Scope::Normal`].
+    /// Consulted for [`Scope::Normal`] AND [`Scope::Board`] (`render::keybar::scope_chips`).
+    /// The Board bar's correctness rests on that: its `v` published a clickable chip for a key
+    /// that can only refuse on a remote row while this doc said the field was ignored there.
     pub(crate) applies: Applies,
     /// Keybar shed order: as the bar narrows, the HIGHEST rank is dropped first.
     /// Rank 0 is the honest minimum (`?` and `q`) and is never shed.
@@ -564,8 +566,10 @@ pub(crate) const BINDINGS: &[Binding] = &[
         label: "Audit",
         help: "",
         group: KeyGroup::Overlays,
+        // LOCAL, like its Normal-scope twin: `v` reads THIS machine's ledger and can only refuse
+        // on a remote row. A chip for a key that can only refuse is a lie, and it is clickable.
+        applies: Applies::LocalAutopilot,
         scope: Scope::Board,
-        applies: Applies::Autopilot,
         rank: 4,
     },
     Binding {

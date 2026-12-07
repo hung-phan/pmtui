@@ -91,19 +91,20 @@ impl App {
             self.refresh();
             return;
         }
+        let key = (view.host.clone(), view.id.clone());
         self.status = format!(
             "forking {} - the dashboard waits until the child reports its conversation",
-            view.id
+            key.1
         );
-        self.pending_fork = Some(return_to_board);
+        self.pending_fork = Some((key, return_to_board));
     }
 
     /// Run the fork [`App::request_fork`] queued, if any, and say whether one ran.
     pub(crate) fn run_pending_fork(&mut self) -> bool {
-        let Some(return_to_board) = self.pending_fork.take() else {
+        let Some((key, return_to_board)) = self.pending_fork.take() else {
             return false;
         };
-        self.fork_selected();
+        self.fork_for_row(&key);
         if return_to_board {
             self.mode = UiMode::Board;
             self.board_detail_open = false;
@@ -117,10 +118,39 @@ impl App {
     /// forked by exactly this logic running on the host that owns it. What stays here is the
     /// dashboard's own half: the early view-level refusal, the status line, the refresh and moving
     /// the selection onto the child.
+    /// Fork whatever is selected. TEST-ONLY: production always forks the row `request_fork`
+    /// QUEUED, because the selection can move between those two frames — see
+    /// [`App::fork_for_row`]. Kept so a fixture can say "fork this row" in one line; a production
+    /// caller here would be the bug.
+    #[cfg(test)]
     pub(crate) fn fork_selected(&mut self) {
-        self.mode = UiMode::Normal;
-        let Some(source_view) = self.selected_view().cloned() else {
+        let Some(key) = self
+            .selected_view()
+            .map(|view| (view.host.clone(), view.id.clone()))
+        else {
+            self.mode = UiMode::Normal;
             self.status = "no session selected".into();
+            return;
+        };
+        self.fork_for_row(&key);
+    }
+
+    /// Fork THE ROW THE KEY NAMES, which is the only honest source: `request_fork` queued it a
+    /// frame earlier, and a `refresh` since can clamp the selection onto the local namesake —
+    /// forking that one writes a row, a worktree and a branch on THIS machine. There is
+    /// `fork_selected` is a test-only shim; a production caller reading the selection is the bug.
+    pub(crate) fn fork_for_row(&mut self, key: &RowKey) {
+        self.mode = UiMode::Normal;
+        let Some(source_view) = self
+            .projects
+            .iter()
+            .find(|view| view.host == key.0 && view.id == key.1)
+            .cloned()
+        else {
+            self.status = match &key.0 {
+                Some(host) => format!("{} is gone from {host}'s list", key.1),
+                None => "no session selected".into(),
+            };
             return;
         };
         if let Some(refusal) = fork_refusal(&source_view) {
@@ -132,7 +162,10 @@ impl App {
         // LOCAL row with the same id, in the one case that matters (the same project checked out
         // on a laptop and a devbox), which would fork the wrong machine's conversation.
         if source_view.host.is_some() {
-            self.delegate_for_id(&source_view.id, &["--fork"]);
+            self.delegate_for_id(
+                &(source_view.host.clone(), source_view.id.clone()),
+                &["--fork"],
+            );
             self.refresh();
             return;
         }
@@ -145,10 +178,12 @@ impl App {
         match crate::fork_core::fork(&deps, &source_view.id) {
             Ok(forked) => {
                 self.refresh();
+                // Local by construction (a fork of a local source), said in the lookup rather
+                // than left to local rows sorting first. See `app/create.rs`.
                 if let Some(index) = self
                     .projects
                     .iter()
-                    .position(|view| view.id == forked.child_id)
+                    .position(|view| view.host.is_none() && view.id == forked.child_id)
                 {
                     self.select_project_index(index);
                 }

@@ -22,7 +22,7 @@ impl App {
                 Tier::Autopilot => "autopilot",
                 Tier::Standard => "standard",
             };
-            if self.delegate_if_remote(&["--tier", word]) {
+            if self.delegate_if_remote(&["--tier", word]).is_remote() {
                 return;
             }
         }
@@ -547,12 +547,13 @@ impl App {
         // `control.json` is the far host's, and the listing already carries the cadence it is
         // really using — so open on that and let `submit_cadence_edit` delegate the write. `root`
         // is unused on that path.
-        if self.selected_view().is_some_and(|v| v.host.is_some()) {
+        if let Some(host) = self.selected_view().and_then(|v| v.host.clone()) {
             let current = self
                 .selected_view()
                 .and_then(|v| v.cadence_s)
                 .unwrap_or(job_engine::DEFAULT_CADENCE_S);
             self.mode = UiMode::EditingCadence {
+                host: Some(host),
                 root: PathBuf::new(),
                 id,
                 current,
@@ -581,6 +582,7 @@ impl App {
             .or(e.cadence_s)
             .unwrap_or(job_engine::DEFAULT_CADENCE_S);
         self.mode = UiMode::EditingCadence {
+            host: None,
             root: e.root.clone(),
             id,
             current,
@@ -628,6 +630,8 @@ impl App {
     /// with an unset number that would prompt again on the next flip.
     pub(crate) fn begin_autopilot_cadence(&mut self, id: &str, root: &Path) {
         self.mode = UiMode::EditingCadence {
+            // `m`'s own cadence prompt: a remote row's dial is delegated before this is reached.
+            host: None,
             root: root.to_path_buf(),
             id: id.to_string(),
             current: job_engine::DEFAULT_CADENCE_S,
@@ -642,6 +646,7 @@ impl App {
     /// fields look identical, so one of them silently zeroing a setting would be a trap.
     pub(crate) fn submit_cadence_edit(&mut self) {
         let UiMode::EditingCadence {
+            host,
             id,
             root,
             input,
@@ -651,7 +656,8 @@ impl App {
         else {
             return;
         };
-        let (id, root, typed, then_autopilot) = (
+        let (host, id, root, typed, then_autopilot) = (
+            host.clone(),
             id.clone(),
             root.clone(),
             input.trim().to_string(),
@@ -697,9 +703,18 @@ impl App {
         // the delegated verb carries the seconds this field already validated. Parsing locally
         // keeps the overlay's mistyped-unit behaviour identical for both kinds of row, and the
         // far side clamps to the same bounds because it runs the same `apply_cadence_edit`.
-        if self.selected_view().is_some_and(|v| v.host.is_some()) {
+        // THE HOST THE PROMPT CAPTURED, not the live selection: `refresh` runs while this field is
+        // open and clamps the selection onto a neighbour when the kept row leaves the listing, so
+        // reading it here wrote the LOCAL namesake's `cadence_s` — and `control.json` under an
+        // EMPTY root, which `write_atomic`'s `create_dir_all` turned into a stray `.project-state/`
+        // in pmtui's working directory. `delegate_for_id` answers a REMOTE `Delegation` for any
+        // key with a host, so the fall-through below is local-only by construction.
+        if host.is_some() {
             let secs = want.to_string();
-            if self.delegate_if_remote(&["--cadence", &secs]) {
+            if self
+                .delegate_for_id(&(host, id.clone()), &["--cadence", &secs])
+                .is_remote()
+            {
                 self.mode = UiMode::Normal;
                 self.refresh();
                 self.finish_board_action();

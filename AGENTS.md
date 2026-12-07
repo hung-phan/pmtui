@@ -57,7 +57,7 @@ interactive launch; restart/resume never replay it. Pointer actions must route t
 handlers as their keyboard bindings, and hit regions must be rebuilt from the current frame.
 
 The `/` switcher selects existing sessions only; it does not create task or ticket state. The `s`
-composer is inline and keeps dashboard-local drafts by session id. Drafts never enter project state
+composer is inline and keeps dashboard-local drafts by `(host, id)`. Drafts never enter project state
 and clear only after successful delivery or removal.
 
 ## Required Verification
@@ -228,6 +228,48 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   locally against names the far tmux printed. Any change to `session_names.rs` is a fleet-wide false
   `offline` against a host that has not upgraded. The skew-proof form is the far host reporting its
   own name through `SessionSummary`'s one constructor, absent meaning not known.
+- A ROW'S ONLY ADDRESS IS `RowKey = (host, id)`. An id is unique within ONE registry and a remote
+  row brings its own, and `App::projects` holds BOTH machines' rows with `row_order` sorting local
+  first (`None < Some(_)`) — so `position/find(|v| v.id == id)` answers with THIS machine's row
+  every time, deterministically. A lookup by id alone in anything reachable from a selection, a
+  click, a keybar chip, an overlay or a CACHE KEY is that bug; sweep for the pattern rather than
+  trusting any list of sites, three reviews each found more. The destructive one was
+  `delegate_for_id`: `remove_project` reads its `false` as "do it here", so `d` on a remote row
+  purged the local NAMESAKE's state. And ITS ANSWER IS THREE-VALUED
+  (`Delegation`): `Local` means "do it here", `Sent` means the far host DID IT, `Refused` means a
+  remote row and nothing done. Collapsing the last two is the next bug of the same shape —
+  `remove_project`'s delegated branch discards the row's unsent draft, which is right after a
+  removal and destroys human-typed prose after a refusal. `Sent` REQUIRES EXIT 0: the status is
+  built from the far `detail` either way, and returning `Sent` because ssh merely returned read
+  exit 3 ("the far lease was contended, NOTHING was written") as a removal. `deliver_remote` states
+  the rule — "saying 'sent' for a refused send is the one outcome that must never happen here" —
+  and every remote caller follows it.
+- ID-ONLY LOOKUPS SURVIVE, and each must say why it is safe. `host_of` is gone (its last callers
+  `g` and `i` refuse a remote row, so it could only answer `None`), but `app/create.rs`,
+  `app/forking.rs`, `app/board.rs`, `render/decisions.rs` and `render/turns.rs` still match by id.
+  The ones that are safe are safe because the row is LOCAL BY CONSTRUCTION, and they now say
+  `view.host.is_none() && view.id == id` instead of resting on local rows sorting first. Sweep for
+  the pattern; do not trust this list, three reviews each found more.
+- A PROMPT OR CONFIRMATION SEPARATES THE KEY'S CAPTURE FROM THE KEYPRESS, and `refresh` runs on
+  every idle tick in between — CLAMPING the selection onto a neighbour when the far row leaves the
+  listing, and the local namesake sorts immediately before the remote one. So the MODE carries the
+  host (`Confirming`, `Renaming`, `EditingCadence`, and `SendTarget` always did) and the submit
+  delegates on what the prompt captured. Re-reading `selected_view()` there is how `R` and `c`
+  renamed and wrote cadence onto this machine's session under a remote id, after the first fix of
+  this family had closed the same hole for `d`. The overlay reads the host from the mode too, never
+  by looking it up again. `submit_answer` is the one that still reads the SELECTION — it takes the
+  id, the host, the stop and the mode from ONE read so they cannot disagree, and delegates on that
+  captured pair. Its residual risk is a stop id: `src/job_engine/marker.rs` mints one with NO uuid
+  (`stops.rs` does include one), so two namesakes blocking in the same second at the same
+  generation and index mint the same id.
+- A QUEUED ACTION CARRIES ITS ROW. `pending_attach_loop` is `(id, session)`, `pending_fork` is
+  `(RowKey, bool)`, and `pending_create_chat` carries its own `label`, because the run is a FRAME
+  after the queue and `refresh` clamps the selection in between. There is no production
+  `fork_selected`: reading the selection in the action is the bug, and the one left is
+  `#[cfg(test)]`. For the attach specifically:
+  re-deriving the row from the selection made an attach take a DIFFERENT session's `input.lock`
+  and write its attach-intent marker while handing the terminal to the queued pane — so the pane
+  the human was typing in was left unlocked for pmd.
 - A remote row's WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c` and `s` — both of `s`'s
   branches, the message AND the answer — are DELEGATED to that host's own `pmtui session`, and `Enter` on a
   PAUSED remote row resumes it rather than attaching. `r` and `f` are delegated too: `r`'s
@@ -243,7 +285,8 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   never in the key handler, because every verb is reachable by key, pointer and keybar chip — and a
   missed gate lets `Enter` LAUNCH A LOCAL session under the remote row's id. Every gate site has a
   test in `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.
-- A PROMPT IS LOCAL, the write is delegated. `begin_send`, `begin_cadence_edit`, `begin_answer`
+- A PROMPT IS LOCAL, the write is delegated. `begin_send`, `begin_cadence_edit`, `begin_rename`,
+  `begin_answer`
   and both CONFIRMATIONS (`begin_delete`, `begin_restart`, through `App::confirm_target`)
   must build their state WITHOUT the local registry or ledger for a remote row — neither is on
   this machine, so the shared path answers "gone from the list" and the delegating submit below
@@ -351,7 +394,10 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   chip after (`render::overlay_title`). Decorating the id and letting the overlay truncate the
   result put the host at the TAIL of a hand-counted 18–28 column budget, so it was mangled for an
   ordinary id and dropped for a long one. Covered: both confirmations, cadence, rename, goal,
-  directive, the composer band and shelf, and the answer title. NOT the model picker — `e`/`w`
+  directive, the composer band and shelf, and the answer title. The `/` SWITCHER is covered too,
+  per RESULT ROW (`SWITCH_HOST_COLS`), and there the ROOT yields to the chip rather than the id —
+  two machines' rows of one name are otherwise two identical lines at the moment of choosing
+  between them. NOT the model picker — `e`/`w`
   read the LOCAL registry and refuse a remote row before it opens, which is the "a prompt is
   local" family, so fix that gate before adding the chip there. A test must COUNT the chip
   (two occurrences, one being the row behind the overlay): a bare `contains` passes with the fix

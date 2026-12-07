@@ -118,7 +118,7 @@ fn a_local_row_is_neither_refused_nor_delegated() {
     let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
     let before = app.status.clone();
     assert!(!app.refuse_if_remote("pausing a session"));
-    assert!(!app.delegate_if_remote(&["--pause"]));
+    assert!(!app.delegate_if_remote(&["--pause"]).is_remote());
     assert_eq!(app.status, before, "neither gate said anything");
 }
 
@@ -127,7 +127,7 @@ fn a_local_row_is_neither_refused_nor_delegated() {
 fn nothing_selected_is_not_a_remote_refusal() {
     let mut app = crate::tests::app_with(vec![], UiMode::Normal);
     assert!(!app.refuse_if_remote("pausing a session"));
-    assert!(!app.delegate_if_remote(&["--pause"]));
+    assert!(!app.delegate_if_remote(&["--pause"]).is_remote());
 }
 
 /// A host the row names but the config no longer has is reported, not silently ignored.
@@ -136,7 +136,10 @@ fn a_row_whose_host_vanished_from_the_config_says_so() {
     let mut v = remote_view("goneaway", &summary());
     v.host = Some("goneaway".into());
     let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
-    assert!(app.delegate_if_remote(&["--pause"]), "it was handled here");
+    assert!(
+        app.delegate_if_remote(&["--pause"]).is_remote(),
+        "it was handled here"
+    );
     assert!(
         app.status.contains("no longer configured"),
         "{:?}",
@@ -149,7 +152,7 @@ fn a_row_whose_host_vanished_from_the_config_says_so() {
 #[test]
 fn a_host_that_has_not_answered_yet_is_not_guessed_at() {
     let mut app = app_on_host("devbox");
-    assert!(app.delegate_if_remote(&["--pause"]));
+    assert!(app.delegate_if_remote(&["--pause"]).is_remote());
     assert!(
         app.status.contains("has not answered yet"),
         "{:?}",
@@ -293,7 +296,7 @@ fn a_delegated_verb_reports_the_hosts_own_answer() {
         0,
     );
     let (mut app, _k) = app_with_answering_host(&stub, "/home/me/.config/pmd/registry.json");
-    assert!(app.delegate_if_remote(&["--pause"]));
+    assert!(app.delegate_if_remote(&["--pause"]).is_remote());
     assert_eq!(app.status, "alpha: paused");
 }
 
@@ -308,7 +311,7 @@ fn a_delegated_verb_surfaces_a_refusal() {
         3,
     );
     let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
-    assert!(app.delegate_if_remote(&["--pause"]));
+    assert!(app.delegate_if_remote(&["--pause"]).is_remote());
     assert!(
         app.status.contains("another process is writing"),
         "{:?}",
@@ -327,7 +330,7 @@ fn an_old_host_is_told_to_update() {
         2,
     );
     let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
-    assert!(app.delegate_if_remote(&["--pause"]));
+    assert!(app.delegate_if_remote(&["--pause"]).is_remote());
     assert!(
         app.status.contains("needs a pmtui update"),
         "{:?}",
@@ -339,7 +342,7 @@ fn an_old_host_is_told_to_update() {
 #[test]
 fn an_unrunnable_ssh_is_reported() {
     let (mut app, _k) = app_with_answering_host("/definitely/not/an/ssh", "/r/registry.json");
-    assert!(app.delegate_if_remote(&["--pause"]));
+    assert!(app.delegate_if_remote(&["--pause"]).is_remote());
     assert!(app.status.contains("could not reach"), "{:?}", app.status);
 }
 

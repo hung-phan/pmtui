@@ -19,7 +19,7 @@ fn the_first_look_records_without_notifying() {
     let mut seen = None;
 
     assert!(newly_needy(&views, &mut seen).is_empty());
-    assert_eq!(seen, Some(HashSet::from(["bot".to_string()])));
+    assert_eq!(seen, Some(HashSet::from([(None, "bot".to_string())])));
 }
 
 /// ONE NOTIFICATION PER TRANSITION, and the edge re-arms. The row stays needy for as many

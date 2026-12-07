@@ -285,9 +285,11 @@ fn armed_drain_on_autopilot_attaches_a_live_agent_despite_a_running_ledger() {
         .arg("kill-server")
         .output();
 
+    // THE PAIR, not just the pane: the drain a frame later resolves the state dir it locks from
+    // the queued ID, so queueing the pane alone let a selection drift lock another session.
     assert_eq!(
-        attached.as_deref(),
-        Some(loop_session.as_str()),
+        attached,
+        Some(("bot".to_string(), loop_session.clone())),
         "a live agent session is attached even while the ledger says Running"
     );
     assert!(!chatted, "and never chatted");

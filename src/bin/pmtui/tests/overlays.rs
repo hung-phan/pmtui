@@ -130,6 +130,7 @@ fn an_overlay_never_draws_outside_the_frame() {
         let app = app_with(
             vec![agent_loop_view("bot")],
             UiMode::Confirming {
+                host: None,
                 id: "bot".into(),
                 session: "pmchat-bot".into(),
                 what: Confirmable::Remove,
@@ -180,6 +181,7 @@ fn every_overlay_is_framed_the_same_way() {
         (
             "confirm",
             UiMode::Confirming {
+                host: None,
                 id: "bot".into(),
                 session: "pmchat-bot".into(),
                 what: Confirmable::Remove,
@@ -214,6 +216,7 @@ fn the_apply_confirmation_names_the_checkout_and_the_conflict_cost() {
     let app = app_with(
         vec![],
         UiMode::Confirming {
+            host: None,
             id: "proj-2".into(),
             session: "pm-proj-2-abc".into(),
             what: Confirmable::Apply,
@@ -452,7 +455,9 @@ fn esc_parks_the_send_draft() {
     assert!(pane.sends().is_empty());
     assert_eq!(app.status, "draft saved for bot");
     assert_eq!(
-        app.message_drafts.get("bot").map(Composer::text),
+        app.message_drafts
+            .get(&(None, "bot".to_string()))
+            .map(Composer::text),
         Some("h".to_string())
     );
 }

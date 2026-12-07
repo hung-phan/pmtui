@@ -271,7 +271,10 @@ fn preview_click_routes_through_the_existing_enter_action() {
     ));
 
     assert!(handled);
-    assert_eq!(app.pending_attach_loop.as_deref(), Some(session.as_str()));
+    assert_eq!(
+        app.pending_attach_loop.as_ref().map(|(_, s)| s.as_str()),
+        Some(session.as_str())
+    );
 }
 
 #[test]
@@ -802,12 +805,17 @@ fn create_chat_requests_report_liveness_and_errors_and_are_consumed() {
     assert_eq!(app.status, "create chat ended: create failed");
 }
 
+/// AN ATTACH RESOLVES THE ROW IT WAS QUEUED FOR, never the one selected when it drains. The
+/// queue and the drain are a frame apart and `refresh` runs in between, so reading
+/// `selected_view()` here locked a DIFFERENT session's `input.lock` and marked its attach intent
+/// while handing the terminal to the queued pane — leaving the pane the human was typing in
+/// unlocked for pmd. See `docs/decisions.md`.
 #[test]
-fn attach_requests_resolve_the_selected_registry_entry_and_report_missing_rows() {
+fn attach_requests_resolve_the_queued_registry_entry_and_report_missing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
     let mut app = loop_app(&reg_path);
-    app.pending_attach_loop = Some("pm-loop".into());
+    app.pending_attach_loop = Some(("bot".into(), "pm-loop".into()));
     app.agent_pane_fit.replace(Some(("bot".into(), 100, 30)));
     let called = Cell::new(false);
 
@@ -825,37 +833,39 @@ fn attach_requests_resolve_the_selected_registry_entry_and_report_missing_rows()
     assert_eq!(app.status, "detached from bot (still running)");
     assert!(app.agent_pane_fit.borrow().is_none());
 
-    app.pending_attach_loop = Some("pm-loop".into());
+    app.pending_attach_loop = Some(("bot".into(), "pm-loop".into()));
     drain_pending_attach(&mut app, |_, _, _| anyhow::bail!("attach broke"));
     assert_eq!(app.status, "attach failed: attach broke");
 
     app.registry_path = dir.path().join("missing.json");
-    app.pending_attach_loop = Some("pm-loop".into());
+    app.pending_attach_loop = Some(("bot".into(), "pm-loop".into()));
     drain_pending_attach(&mut app, |_, _, _| {
         panic!("a missing registry row must not attach")
     });
     assert_eq!(app.status, "attach failed: bot is gone from the registry");
 
+    // NO SELECTION AT ALL, and the report still names the SESSION the human asked for — the
+    // queued id. It used to fall back to the tmux pane name, which named no row to the human.
     let mut unselected = app_with(vec![], UiMode::Normal);
-    unselected.pending_attach_loop = Some("pm-fallback".into());
+    unselected.pending_attach_loop = Some(("bot".into(), "pm-fallback".into()));
     drain_pending_attach(&mut unselected, |_, _, _| {
         panic!("an unselected row must not attach")
     });
     assert_eq!(
         unselected.status,
-        "attach failed: pm-fallback is gone from the registry"
+        "attach failed: bot is gone from the registry"
     );
 
     let corrupt = dir.path().join("corrupt.json");
     std::fs::write(&corrupt, "{broken").unwrap();
     unselected.registry_path = corrupt;
-    unselected.pending_attach_loop = Some("pm-corrupt".into());
+    unselected.pending_attach_loop = Some(("bot".into(), "pm-corrupt".into()));
     drain_pending_attach(&mut unselected, |_, _, _| {
         panic!("a corrupt registry must not attach")
     });
     assert_eq!(
         unselected.status,
-        "attach failed: pm-corrupt is gone from the registry"
+        "attach failed: bot is gone from the registry"
     );
 }
 
@@ -1038,7 +1048,10 @@ fn send_editor_requests_report_empty_error_and_submit_saved_text() {
         app.status,
         "send editor failed: editor broke again; draft kept"
     );
-    assert_eq!(app.message_drafts["bot"].text(), "keep this draft");
+    assert_eq!(
+        app.message_drafts[&(None, "bot".to_string())].text(),
+        "keep this draft"
+    );
 
     app.pending_send = Some(SendReq {
         target,
@@ -1279,7 +1292,7 @@ fn left_clicks_while_composing_never_retarget_attach_or_reopen_the_field() {
 fn a_stale_task_card_hit_opens_nothing_once_the_board_is_closed() {
     let mut app = app_with(vec![agent_loop_view("bot")], UiMode::Normal);
     app.board_hits
-        .replace(vec![(Rect::new(0, 0, 20, 5), "bot".to_string())]);
+        .replace(vec![(Rect::new(0, 0, 20, 5), (None, "bot".to_string()))]);
     let mut handled = false;
 
     handle_event(
@@ -1297,12 +1310,12 @@ fn input_discarded_after_a_fork_propagates_poll_and_read_errors() {
     let broken = || std::io::Error::other("tty gone");
 
     let mut app = app_with(vec![agent_loop_view("bot")], UiMode::Normal);
-    app.pending_fork = Some(false);
+    app.pending_fork = Some(((None, "bot".into()), false));
     let error = drain_events(&mut app, |_| Err(broken()), || unreachable!()).unwrap_err();
     assert!(error.to_string().contains("tty gone"), "{error:#}");
 
     let mut app = app_with(vec![agent_loop_view("bot")], UiMode::Normal);
-    app.pending_fork = Some(false);
+    app.pending_fork = Some(((None, "bot".into()), false));
     let error = drain_events(&mut app, |_| Ok(true), || Err(broken())).unwrap_err();
     assert!(error.to_string().contains("tty gone"), "{error:#}");
 }

@@ -11,12 +11,20 @@ impl App {
         let id = view.id.clone();
         let current = view.display_name.clone();
         let input = Field::from(current.clone().unwrap_or_default());
-        self.mode = UiMode::Renaming { id, current, input };
+        let host = view.host.clone();
+        self.mode = UiMode::Renaming {
+            host,
+            id,
+            current,
+            input,
+        };
     }
 
     pub(crate) fn submit_rename(&mut self) {
-        let (id, input) = match &self.mode {
-            UiMode::Renaming { id, input, .. } => (id.clone(), input.as_str().to_string()),
+        let (host, id, input) = match &self.mode {
+            UiMode::Renaming {
+                host, id, input, ..
+            } => (host.clone(), id.clone(), input.as_str().to_string()),
             _ => return,
         };
         let name = match agent_manager::registry::normalize_display_name(&input) {
@@ -28,9 +36,16 @@ impl App {
         };
         // A REMOTE row's label lives in the far host's registry, so the far host writes it. The
         // prompt above was local, so the human renamed it with the same keys and the same field.
-        if self.selected_view().is_some_and(|v| v.host.is_some()) {
+        // THE HOST THE PROMPT CAPTURED. Reading the live selection here let `refresh` clamp onto
+        // the local namesake while the field was open, and `Registry::update` below then wrote THIS
+        // machine's entry under the remote id. `delegate_for_id` answers a REMOTE `Delegation`
+        // for any key with a host, so the fall-through is local-only by construction.
+        if host.is_some() {
             let typed = name.clone().unwrap_or_default();
-            if self.delegate_if_remote(&["--rename", &typed]) {
+            if self
+                .delegate_for_id(&(host, id.clone()), &["--rename", &typed])
+                .is_remote()
+            {
                 self.mode = UiMode::Normal;
                 self.refresh();
                 return;

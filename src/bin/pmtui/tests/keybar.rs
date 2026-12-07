@@ -98,6 +98,7 @@ fn keybar_never_overflows_any_width() {
             },
             UiMode::Creating(CreateForm::new()),
             UiMode::Confirming {
+                host: None,
                 id: "auth-rewrite".into(),
                 session: "pmi-x".into(),
                 what: Confirmable::Remove,
@@ -365,6 +366,7 @@ fn a_staged_spawn_row_offers_only_the_keys_its_handlers_accept() {
         matches!(
             app.mode,
             UiMode::Confirming {
+                host: None,
                 what: Confirmable::Remove,
                 ..
             }

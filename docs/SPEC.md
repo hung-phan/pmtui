@@ -595,8 +595,18 @@ the locks, and the route of each action. An empty name restores the id.
 The dashboard fits each label to the cell width of the terminal. A wide character MUST NOT push the state
 or the mode of a row off the screen.
 
-The quick switcher matches the identity of a session and its project directory. It MUST NOT change the
-registry. It MUST NOT make a task, a ticket, or a second session.
+The quick switcher matches the identity of a session, and the project directory of a session on this
+machine. A session on another machine shows no directory, so you cannot find it by its directory.
+Each result for a session on another machine names its machine. It MUST NOT change the registry. It
+MUST NOT make a task, a ticket, or a second session.
+
+The product identifies a session by its machine AND its name together. A name is unique on one
+machine only, so two machines can hold one name. A control, a click, an overlay, a saved draft and a
+notification all use the pair. A control that uses the name alone acts on this machine's session of
+that name, which is a defect.
+
+A control for a session on another machine never acts on this machine instead. If that session
+leaves the list while the product waits for you to confirm, the product says so and does nothing.
 
 ### To Fork a Session
 

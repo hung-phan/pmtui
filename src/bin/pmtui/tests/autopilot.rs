@@ -1360,6 +1360,7 @@ fn cadence_open_reports_a_stale_row_and_reads_the_ledger_fallback() {
         matches!(
             app.mode,
             UiMode::EditingCadence {
+                host: None,
                 current: 777,
                 then_autopilot: false,
                 ..
@@ -1394,6 +1395,7 @@ fn cadence_write_failures_never_complete_a_pending_autopilot_flip() {
         let paths = ProjectPaths::for_session(&root, &id);
         std::fs::create_dir_all(paths.control()).unwrap();
         let mode = UiMode::EditingCadence {
+            host: None,
             root,
             id: id.clone(),
             current: 300,
@@ -1442,6 +1444,7 @@ fn unchanged_cadence_reports_the_existing_value_without_rewriting_it() {
     let mut app = app_with(
         vec![],
         UiMode::EditingCadence {
+            host: None,
             root,
             id: "bot".into(),
             current: 300,
@@ -1480,6 +1483,7 @@ fn unchanged_cadence_still_completes_a_pending_autopilot_flip() {
     let _held = hold_current_daemon(&reg_path, "pm-test");
     let mut app = loop_app(&reg_path);
     app.mode = UiMode::EditingCadence {
+        host: None,
         root,
         id: "bot".into(),
         current: 300,
@@ -1512,6 +1516,7 @@ fn typed_cadence_from_tasks_returns_to_the_task_view() {
     let _held = hold_current_daemon(&reg_path, "pm-test");
     let mut app = loop_app(&reg_path);
     app.mode = UiMode::EditingCadence {
+        host: None,
         root,
         id: "bot".into(),
         current: 300,
