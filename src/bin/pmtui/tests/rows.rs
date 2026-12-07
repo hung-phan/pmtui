@@ -1912,23 +1912,10 @@ fn view_needy() -> ProjectView {
 /// asked, because it is a second deviation from "order by last active".
 #[test]
 fn a_paused_row_sorts_below_the_live_ones_in_its_machine() {
-    let mut live_but_stale = view("stale-live", Posture::Working, vec![]);
-    live_but_stale.session_live = true;
-    live_but_stale.last_activity = Some(1_000);
-    let mut paused_recent = view("recent-paused", Posture::Working, vec![]);
-    paused_recent.enabled = false;
-    paused_recent.last_activity = Some(9_000);
-
-    let mut views = vec![paused_recent, live_but_stale];
-    views.sort_by(row_order);
-    assert_eq!(
-        ids(&views),
-        ["stale-live", "recent-paused"],
-        "a paused row must not outrank a live one on activity alone"
-    );
-
-    // AND NOT LIFTED BACK UP BY A FROZEN QUESTION. `enabled`, not `row_wants_you`: a row paused
-    // mid-question keeps the pause as authoritative, which is what the previous decision settled.
+    // AND NOT LIFTED BACK UP BY A FROZEN QUESTION. This guards KEY 1's own `enabled` conjunct, not
+    // the choice of key 2: change key 1 to a raw `posture.needs_attention()` and `paused-asking`
+    // goes first. The first version of this comment credited key 2, which cannot be it —
+    // `row_wants_you` there would duplicate key 1. See `docs/decisions.md`.
     let mut paused_asking = view("paused-asking", Posture::NeedsYou, vec![]);
     paused_asking.enabled = false;
     paused_asking.last_activity = Some(9_000);
@@ -1959,4 +1946,63 @@ fn a_paused_row_sorts_below_the_live_ones_in_its_machine() {
     let mut views = vec![held_old, newer, held_new, older];
     views.sort_by(row_order);
     assert_eq!(ids(&views), ["newer", "older", "held-new", "held-old"]);
+}
+
+/// A PAUSED PARENT DRAGS ITS WHOLE SUBTREE DOWN, INCLUDING A NEEDY CHILD. Pinned because it is a
+/// REGRESSION this ordering introduced, not a property anybody chose: `push_descendants` emits a
+/// root's children immediately after it with no tier test, so the sink key does not place a row —
+/// it places that row's ROOT, and the subtree follows.
+///
+/// Measured both ways in this repo. With the key, a needy child of a paused parent is drawn LAST in
+/// its machine; without it, second. `docs/decisions.md` calls the attention key "the whole
+/// implementation" of "a row a human must act on is never one they must go looking for", and a
+/// pause on the parent defeats it — reachable today by pausing a coordinator whose children still
+/// run, because a pause does not cascade.
+///
+/// NOT FIXED HERE. A subtree inheriting its most urgent member's rank is a lineage change and a
+/// third deviation from "order by last active", so it is the human's call; this test exists so the
+/// next reader meets the behaviour deliberately rather than discovering it on a real fleet.
+#[test]
+fn a_paused_parent_drags_its_needy_child_to_the_bottom() {
+    let mut root = view("a-live-root", Posture::Working, vec![]);
+    root.session_live = true;
+    root.last_activity = Some(5_000);
+    let mut parent = view("p-paused-parent", Posture::Working, vec![]);
+    parent.enabled = false;
+    parent.last_activity = Some(9_000);
+    let mut child = view("c-needy-child", Posture::NeedsYou, vec![]);
+    child.session_live = true;
+    child.last_activity = Some(100);
+    child.spawned_by = Some("p-paused-parent".into());
+
+    let mut views = vec![root, parent, child];
+    views.sort_by(row_order);
+    arrange_lineage(&mut views);
+    assert_eq!(
+        ids(&views),
+        ["a-live-root", "p-paused-parent", "c-needy-child"],
+        "lineage keeps the child with its parent, so the paused tier takes it too"
+    );
+
+    // AND A PAUSED CHILD RIDES UP with a live parent, which is the mirror of the same rule — so the
+    // three tiers describe ROOTS, not every row.
+    let mut parent = view("a-live-parent", Posture::Working, vec![]);
+    parent.session_live = true;
+    parent.last_activity = Some(9_000);
+    let mut held = view("b-paused-child", Posture::Working, vec![]);
+    held.enabled = false;
+    held.last_activity = Some(50);
+    held.spawned_by = Some("a-live-parent".into());
+    let mut other = view("c-live-root", Posture::Working, vec![]);
+    other.session_live = true;
+    other.last_activity = Some(3_000);
+
+    let mut views = vec![parent, held, other];
+    views.sort_by(row_order);
+    arrange_lineage(&mut views);
+    assert_eq!(
+        ids(&views),
+        ["a-live-parent", "b-paused-child", "c-live-root"],
+        "a paused row IS drawn above a running one when lineage puts it there"
+    );
 }

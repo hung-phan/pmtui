@@ -1575,10 +1575,24 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   HUMAN rather than decided here: the request was "organize by last active", needs-attention-first
   was already one deviation from that, and a second one is theirs to make. A test pins all three
   tiers and was checked by removing the key.
-- **Rejected** — using `row_wants_you` for the sink. A row paused mid-question would then rise above
-  the live ones on a frozen posture, which is exactly what the previous entry settled against: the
-  pause is authoritative and the count of needy sessions is about what is live.
-- **Consequence** — the order inside a machine now has three tiers rather than two, and
+- **Rejected** — nothing real, and the first draft of this entry claimed otherwise. It said
+  "`row_wants_you` for the sink" was rejected; `row_wants_you` IS `enabled && needs_attention`, so
+  that is a byte-for-byte duplicate of key 1 and a no-op `then_with`. The pause-authority property
+  credited to this key is delivered entirely by key 1's `enabled` conjunct, which the previous entry
+  already settled — this key is irrelevant to it. The misattribution was repeated in five places and
+  mattered under this repo's own rule: the next reader was told key 2 was load-bearing for pause
+  authority and would have left key 1 alone on that basis, which is backwards.
+- **THE TIERS DESCRIBE ROOTS, NOT EVERY ROW, and that is a REGRESSION this introduced.**
+  `push_descendants` emits a root's children immediately after it with no tier test, so the sink
+  places a row's ROOT and the subtree follows. Measured in-repo: a needy child of a PAUSED parent is
+  drawn LAST in its machine with this key and second without it — and the previous entry calls the
+  attention key "the whole implementation" of "a row a human must act on is never one they must go
+  looking for". Reachable today by pausing a coordinator whose children still run, since a pause
+  does not cascade. The mirror holds too: a paused child of a live parent is drawn ABOVE running
+  rows. `a_paused_parent_drags_its_needy_child_to_the_bottom` pins both so the next reader meets
+  them deliberately. NOT FIXED HERE: a subtree inheriting its most urgent member's rank is a
+  lineage change and a third deviation from "order by last active", so it is the human's call.
+- **Consequence** — the order inside a machine now has three tiers rather than two for ROOTS, and
   `docs/SPEC.md` says so. The fleet this was found on cannot demonstrate it: it holds one live
   session, which is needy and therefore first anyway, and nine paused ones that keep their activity
   order among themselves. The unit test is the evidence, not a capture.

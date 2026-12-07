@@ -290,9 +290,11 @@ pub(crate) fn row_order(a: &ProjectView, b: &ProjectView) -> std::cmp::Ordering 
         // A PAUSED ROW SINKS BELOW THE LIVE ONES. Activity alone put a session paused a week ago
         // above a live one that last moved a month ago, which reads as a ranking of attention
         // while "paused" means nothing is going to move it again. Asked and answered by the human,
-        // because it is a second deviation from "order by last active". `enabled` and not
-        // `row_wants_you`, so a paused row that froze mid-question is NOT lifted back up — that is
-        // the distinction the previous entry in `docs/decisions.md` settled.
+        // because it is a second deviation from "order by last active". THE TIERS DESCRIBE ROOTS:
+        // `push_descendants` emits a root's children straight after it, so this places a row's root
+        // and the subtree follows — a needy child of a paused parent is drawn LAST. Pinned, not
+        // fixed; see `docs/decisions.md`. `row_wants_you` here would duplicate key 1, so pause
+        // authority over a frozen question comes from THAT key's `enabled`, never from this one.
         .then_with(|| b.enabled.cmp(&a.enabled))
         .then_with(|| std::cmp::Reverse(a.last_activity).cmp(&std::cmp::Reverse(b.last_activity)))
         .then_with(|| a.label().cmp(b.label()))

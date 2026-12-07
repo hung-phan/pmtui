@@ -478,11 +478,17 @@ the machine, how many sessions it holds, and how many of those wait for the pers
 give that last count whenever it is more than zero, and it shortens the name of the machine instead
 if the line is too narrow for both.
 
-Inside one group the sessions that wait for the person come first, then the sessions that something
-drives, then the sessions that are paused. Inside each of those the sessions that moved most
-recently come first, and a session that has never reported an activity comes last. A paused session
-does not rise above a session that runs, however recently it moved, because nothing is going to move
-it again. Inside one group the list also reads as the tree of the work: a session is
+Inside one group the sessions that wait for the person come first, then the sessions that are not
+paused, then the sessions that are paused. Inside each of those the sessions that moved most
+recently come first, and a session that has never reported an activity comes last.
+
+Those three orders apply to a session that nothing asked for. A session that another session asked
+for is drawn with its parent, so the tree wins: a paused session that a running session asked for is
+drawn above other running sessions, and a session that waits for the person is drawn with its parent
+even when that parent is paused. The product does not promise that a session which waits for the
+person is above every other session of its machine.
+
+Inside one group the list also reads as the tree of the work: a session is
 followed by the sessions it asked for, each one step further in.
 
 Each session in the list takes two lines of text and one blank line. The first line gives the name of

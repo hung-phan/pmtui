@@ -343,11 +343,17 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   local" family, so fix that gate before adding the chip there. A test must COUNT the chip
   (two occurrences, one being the row behind the overlay): a bare `contains` passes with the fix
   reverted, measured.
+- THE SORT TIERS DESCRIBE ROOTS ONLY. `push_descendants` emits a root's children straight after it
+  with no tier test, so a key places a row's ROOT and the subtree follows: a needy child of a PAUSED
+  parent is drawn LAST in its machine, and a paused child of a live parent is drawn above running
+  rows. Pinned by `a_paused_parent_drags_its_needy_child_to_the_bottom`. Do not add a `row_order`
+  key to fix it — a subtree inheriting its most urgent member's rank is a LINEAGE change.
 - GROUPED BY MACHINE, ORDERED BY LAST ACTIVE, INDENTED BY LINEAGE. `row_group` is
   `v.host.as_deref()` and `row_groups` lists the sections present (this machine first, then each
   host by name); `row_order` is host, then NEEDS-ATTENTION, then ENABLED (a paused row sinks below
-  the live ones; `enabled`, NOT `row_wants_you`, so a pause stays authoritative over a frozen
-  question), then `Reverse(last_activity)`, then
+  the live ones; pause authority over a frozen question comes from key 1's own `enabled` conjunct,
+  NOT from this key — `row_wants_you` here would be a duplicate of key 1), then
+  `Reverse(last_activity)`, then
   label, then id — the host and activity keys fall out of the standard orderings, so `None` sorts
   local-first and a never-reported row sorts LAST.
 - "AN ATTENTION ROW IS NEVER SCROLLED OUT OF SIGHT" WAS NEVER IMPLEMENTED, and is not promised.
