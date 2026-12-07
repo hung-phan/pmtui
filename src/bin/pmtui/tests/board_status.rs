@@ -152,7 +152,7 @@ fn clicking_cards_selects_them_without_writing_status_history() {
         .board_hits
         .borrow()
         .iter()
-        .find(|(_, id)| id == "beta")
+        .find(|(_, key)| key.1 == "beta")
         .map(|(area, _)| *area)
         .expect("beta card");
     let mut handled = false;

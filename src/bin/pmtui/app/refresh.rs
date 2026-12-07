@@ -413,7 +413,7 @@ impl App {
             ArmedRoute::AttachLoop => {
                 self.disarm();
                 self.status = format!("attached {id} — Ctrl+q to detach (it keeps running)");
-                self.pending_attach_loop = Some(loop_session);
+                self.pending_attach_loop = Some((id.clone(), loop_session));
             }
             // STANDARD ONLY (see `armed_route`): no live `pmloop-` owns this conversation
             // (pmd-down fallback), so the resume `chat()` is safe. `chat()` itself also
@@ -498,8 +498,13 @@ impl App {
             return;
         }
         let next = next.min(self.projects.len() - 1);
-        let changed = self.selected_view().map(|view| view.id.as_str())
-            != self.projects.get(next).map(|view| view.id.as_str());
+        // `(host, id)`, NOT the id: a click or a quick-switch can now move between two machines'
+        // rows of the SAME name, and comparing ids alone called that "unchanged" — so
+        // `reset_selection_context` did not run and the previous row's scroll offset, its `detail_max`
+        // and an auto-open armed on it all carried onto the other machine's row. `refresh` has
+        // always compared the pair; this did not. See `docs/decisions.md`.
+        let key = |view: &ProjectView| (view.host.clone(), view.id.clone());
+        let changed = self.selected_view().map(key) != self.projects.get(next).map(key);
         self.selected = next;
         if changed {
             self.reset_selection_context();

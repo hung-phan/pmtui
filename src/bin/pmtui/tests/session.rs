@@ -786,7 +786,7 @@ fn terminal_request_drain_handles_every_request_type() {
         engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     });
-    app.pending_attach_loop = Some("pm-chat".into());
+    app.pending_attach_loop = Some(("bot".into(), "pm-chat".into()));
     app.pending_brief_edit = Some(BriefEdit {
         goal: "goal".into(),
         target: BriefEditTarget::CreateForm,

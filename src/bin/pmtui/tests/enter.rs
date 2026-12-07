@@ -332,7 +332,7 @@ fn enter_attaches_the_live_persistent_loop_session_over_any_chat_routing() {
     app.request_attach();
 
     assert_eq!(
-        app.pending_attach_loop.as_deref(),
+        app.pending_attach_loop.as_ref().map(|(_, s)| s.as_str()),
         Some(loop_session.as_str()),
         "an alive pmloop- session is attached, regardless of the ledger run state"
     );
@@ -430,7 +430,7 @@ fn armed_open_attaches_the_live_persistent_loop_session_instead_of_chatting() {
     app.drain_armed_first_chat();
 
     assert_eq!(
-        app.pending_attach_loop.as_deref(),
+        app.pending_attach_loop.as_ref().map(|(_, s)| s.as_str()),
         Some(loop_session.as_str()),
         "an alive pmloop- session is attached instead of chatted"
     );

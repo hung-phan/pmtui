@@ -391,8 +391,8 @@ pub(crate) fn drain_terminal_requests(
         .map(|()| app.agent_tmux.is_alive(&session).unwrap_or(false));
         finish_pending_create_chat(app, &label, result);
     }
-    if let Some(session) = app.pending_attach_loop.take() {
-        let (label, paths) = pending_attach_context(app, &session);
+    if let Some((id, session)) = app.pending_attach_loop.take() {
+        let (label, paths) = pending_attach_context(app, &id);
         let result = paths.map(|paths| {
             attach_loop_with_handoff(handoff, &*app.agent_tmux, &paths, &app.socket, &session)
         });

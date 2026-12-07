@@ -40,6 +40,7 @@ fn every_view() -> Vec<ViewCase> {
             scroll: 0,
         }),
         ("confirm", || UiMode::Confirming {
+            host: None,
             id: "auth-rewrite".into(),
             session: "pmi-x".into(),
             what: Confirmable::Remove,
@@ -52,6 +53,7 @@ fn every_view() -> Vec<ViewCase> {
             then_autopilot: false,
         }),
         ("cadence", || UiMode::EditingCadence {
+            host: None,
             id: "auth-rewrite".into(),
             root: PathBuf::from("/nonexistent"),
             then_autopilot: false,
@@ -59,6 +61,7 @@ fn every_view() -> Vec<ViewCase> {
             input: "600".into(),
         }),
         ("rename", || UiMode::Renaming {
+            host: None,
             id: "auth-rewrite".into(),
             current: Some("auth-rewrite".into()),
             input: "auth".into(),

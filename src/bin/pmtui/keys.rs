@@ -489,8 +489,15 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         return;
     }
-    if let UiMode::Confirming { id, session, what } = &app.mode {
-        let (id, session, what) = (id.clone(), session.clone(), *what);
+    if let UiMode::Confirming {
+        host,
+        id,
+        session,
+        what,
+    } = &app.mode
+    {
+        let (key, session, what) = ((host.clone(), id.clone()), session.clone(), *what);
+        let id = key.1.clone();
         match code {
             // Only an explicit y/Y confirms. Enter is deliberately NOT a confirm
             // key — the overlay promises "any other key cancels", and Enter=attach
@@ -499,8 +506,8 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 let return_to_board = app.return_to_board_after_action;
                 match what {
-                    Confirmable::Remove => app.remove_project(&id, &session),
-                    Confirmable::Restart => app.restart_agent(&id),
+                    Confirmable::Remove => app.remove_project(&key, &session),
+                    Confirmable::Restart => app.restart_agent(&key),
                     Confirmable::Apply => app.apply_job_commit(&id),
                 }
                 if return_to_board {

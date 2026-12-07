@@ -187,11 +187,11 @@ pub(crate) fn handle_event(app: &mut App, ev: Event, handled_key: &mut bool) -> 
                     .borrow()
                     .iter()
                     .find(|(area, _)| rect_contains(*area, m.column, m.row))
-                    .map(|(_, id)| id.clone());
-                if let Some(id) = board_session
+                    .map(|(_, key)| key.clone());
+                if let Some((host, id)) = board_session
                     && matches!(app.mode, UiMode::Board)
                 {
-                    app.open_board_session(&id);
+                    app.open_board_session(host.as_deref(), &id);
                     *handled_key = true;
                     return false;
                 }

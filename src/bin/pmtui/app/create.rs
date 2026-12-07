@@ -18,7 +18,15 @@ impl App {
     }
 
     pub(crate) fn begin_task_create(&mut self) {
-        let selected = self.selected_view().map(|view| view.id.clone());
+        // THIS MACHINE'S SELECTION ONLY. The lookup below matches on the id alone, and a remote
+        // row's id comes from its own host's registry — so a local namesake seeded this form's
+        // engine, worker model and DIRECTORY. Visible before submit, unlike the writes in this
+        // family, but still the wrong machine answering "what is the session you are copying
+        // from?". See `docs/decisions.md`.
+        let selected = self
+            .selected_view()
+            .filter(|view| view.host.is_none())
+            .map(|view| view.id.clone());
         let entry = Registry::load(&self.registry_path)
             .ok()
             .and_then(|registry| {
@@ -334,7 +342,14 @@ impl App {
             self.standard_start_status(&id, &created, initial_prompt.clone(), outcome)
         };
         self.refresh();
-        if let Some(index) = self.projects.iter().position(|view| view.id == id) {
+        // `host.is_none()` because a row this machine JUST created is local by construction —
+        // stating that in the lookup rather than relying on local rows sorting first, which is a
+        // property of `row_groups` that a future "group by host" preference would change.
+        if let Some(index) = self
+            .projects
+            .iter()
+            .position(|view| view.host.is_none() && view.id == id)
+        {
             // Creation should reveal the session it just launched, not preserve an unrelated row
             // or that row's scrollback offset in the main preview.
             self.select_project_index(index);

@@ -71,6 +71,22 @@ fn remote_app() -> (crate::app::App, tempfile::TempDir) {
     (app, dir)
 }
 
+/// A stub ssh that answers a WELL-FORMED `session` document and exits 3 — the far registry write
+/// lease was contended, so nothing was removed over there. Exit 3's own contract is "ask again
+/// under the SAME arguments; nothing was written".
+fn stub_ssh_refusing(dir: &std::path::Path) -> String {
+    let path = dir.join("ssh-busy");
+    let doc = r#"{"command":"session","verb":"remove","id":"alpha","state":"busy","changed":false,"detail":"alpha: the registry is busy \u2014 try again"}"#;
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\nprintf '%s\\n' '{doc}'\nexit 3\n"),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.display().to_string()
+}
+
 /// The status line the stub produces, so each delegation asserts it REACHED the host.
 const DELEGATED: &str = "alpha: done over there";
 
@@ -104,7 +120,9 @@ fn pausing_is_delegated() {
 #[test]
 fn removing_is_delegated() {
     let (mut app, _d) = remote_app();
-    app.remove_project("alpha", "pm-alpha-1");
+    // The REMOTE row — the pair is the address now, and `None` here would aim at a local
+    // namesake instead of delegating.
+    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1");
     assert!(app.status.starts_with(DELEGATED));
 }
 
@@ -200,7 +218,7 @@ fn restarting_confirms_locally_and_is_performed_by_the_host() {
     }
 
     // CONFIRMED: the host performs it, and nothing local is launched under the remote row's id.
-    app.restart_agent("alpha");
+    app.restart_agent(&(Some("devbox".into()), "alpha".into()));
     assert!(delegated_with("--restart")(&app.status), "{}", app.status);
     assert!(app.pending_chat.is_none(), "nothing local was launched");
     assert!(app.pending_create_chat.is_none());
@@ -285,6 +303,287 @@ fn the_local_prompts_refuse_a_remote_row_and_name_the_host() {
             app.mode
         );
     }
+}
+
+/// THE TWO SITES THAT ARE NOT A SELECTION. The create form prefills from the selected session, and
+/// the preview caches by it — both by id alone, so a local namesake answered for the remote row.
+/// The cache is the only member of this family that needs NO local registry entry: two rows sharing
+/// an id is enough. See `docs/decisions.md`.
+#[test]
+fn a_remote_row_neither_prefills_the_create_form_nor_shares_a_preview_cache() {
+    let (mut app, dir) = remote_app();
+    seed_local_namesake(&mut app, &dir, "alpha");
+
+    // `n` on the Task board: the local namesake's directory must not seed the form.
+    app.begin_task_create();
+    match &app.mode {
+        // NOT "empty": `CreateForm::new` seeds the directory from the cwd. What must not happen is
+        // the NAMESAKE's root arriving here.
+        UiMode::Creating(form) => assert!(
+            !form.dir.as_str().contains("local-alpha"),
+            "the create form took the local namesake's directory: {:?}",
+            form.dir.as_str()
+        ),
+        other => panic!("n did not open the create form: {other:?}"),
+    }
+    app.mode = UiMode::Normal;
+
+    // The capture cache. ONE DRAW FIRST, to learn the depth: it is derived from the pane geometry
+    // (`height - 2 + scroll + PREVIEW_SCROLLBACK`), so a hand-written `depth: 0` never matches the
+    // validity predicate and the assertion below passed with the host key reverted — measured.
+    // Re-stamping the real entry as the LOCAL row's is what makes this discriminate.
+    let _ = draw(&app);
+    {
+        let mut slot = app.preview_capture.borrow_mut();
+        let entry = slot.as_mut().expect("a draw populated the capture cache");
+        entry.host = None;
+        entry.id = "alpha".into();
+        entry.log = crate::render::preview::PreviewLog::Pane("ZZ-LOCAL-PANE".into());
+    }
+    let screen = draw(&app);
+    assert!(
+        !screen.contains("ZZ-LOCAL-PANE"),
+        "the local row's cached pane text was served as the remote row's preview: {screen}"
+    );
+}
+
+/// THE DESTRUCTIVE ONE. `delegate_for_id` took an id and `row_order` sorts `None` before `Some(_)`,
+/// so on a collision it found the LOCAL row, read `host: None`, answered "not remote" — silently —
+/// and every delegated verb ran its LOCAL path. For `d` that purged the local namesake's state and
+/// dropped it from this registry while the remote session went untouched. Live where one id exists
+/// on two machines; `personal-wiki` did. See `docs/decisions.md`.
+#[test]
+fn a_delegated_verb_on_a_collision_reaches_the_host_and_not_the_namesake() {
+    let mut local = crate::tests::view("alpha", agent_manager::view::Posture::Monitoring, vec![]);
+    local.session_live = true;
+    local.agent_working = Some(false);
+    let (mut app, dir) = remote_app();
+    // LOCAL FIRST, which is the order `row_order` produces and what made this deterministic.
+    app.projects.insert(0, local);
+    seed_local_namesake(&mut app, &dir, "alpha");
+
+    // The remote row's own key. Before the fix this returned false and fell through to the local
+    // path with no status at all.
+    assert!(
+        app.delegate_for_id(&(Some("devbox".into()), "alpha".into()), &["--pause"])
+            .is_remote(),
+        "the verb was not delegated: {:?}",
+        app.status
+    );
+    assert!(
+        app.status.starts_with(DELEGATED),
+        "it reached the host: {:?}",
+        app.status
+    );
+}
+
+/// A PROMPT CAPTURES ITS MACHINE, NOT JUST ITS NAME. `R` and `c` decided local-vs-remote from the
+/// LIVE selection at submit time, and `refresh` runs while the field is open and CLAMPS the
+/// selection onto a neighbour when the kept row leaves the listing — the local namesake sorts
+/// immediately before it. So the write landed on THIS machine: `R` renamed the namesake's registry
+/// entry, and `c` set its `cadence_s` AND wrote `control.json` under an empty root, materialising a
+/// stray `.project-state/` in pmtui's working directory. No test moved the selection between a
+/// prompt opening and its submit, which is why this shipped twice. See `docs/decisions.md`.
+#[test]
+fn a_prompt_opened_on_a_remote_row_never_writes_this_machine_when_the_selection_drifts() {
+    for verb in ["rename", "cadence"] {
+        let (mut app, dir) = remote_app();
+        seed_local_namesake(&mut app, &dir, "alpha");
+        app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+        app.projects[0].mode = Mode::AgentLoop;
+
+        match verb {
+            "rename" => app.begin_rename(),
+            _ => app.begin_cadence_edit(),
+        }
+        // THE DRIFT: the far row leaves the listing and the selection clamps onto the local
+        // namesake while the field is still open.
+        let mut local =
+            crate::tests::view("alpha", agent_manager::view::Posture::Monitoring, vec![]);
+        local.session_live = true;
+        local.agent_working = Some(false);
+        app.projects = vec![local];
+        app.selected = 0;
+
+        match verb {
+            "rename" => {
+                if let UiMode::Renaming { input, .. } = &mut app.mode {
+                    *input = crate::input::Field::from("ZZDRIFTED".to_string());
+                }
+                app.submit_rename();
+            }
+            _ => {
+                if let UiMode::EditingCadence { input, .. } = &mut app.mode {
+                    *input = crate::input::Field::from("15m".to_string());
+                }
+                app.submit_cadence_edit();
+            }
+        }
+
+        let reg = Registry::load(&app.registry_path).expect("the local registry is readable");
+        let entry = reg
+            .projects
+            .iter()
+            .find(|p| p.id == "alpha")
+            .expect("the local namesake is still listed");
+        assert_eq!(
+            entry.display_name, None,
+            "{verb} renamed the LOCAL namesake: {:?}",
+            app.status
+        );
+        assert_eq!(
+            entry.cadence_s, None,
+            "{verb} set the LOCAL namesake's cadence: {:?}",
+            app.status
+        );
+    }
+}
+
+/// TWO MAPS KEYED BY SESSION ID, which a collision makes one entry. The draft is visible before
+/// Enter so it is not silent, but it is text written for one machine loaded into a send aimed at
+/// another; the escalation dedupe is worse, because the swallowed notification is one a human
+/// never sees. Both measured. See `docs/decisions.md`.
+#[test]
+fn a_draft_and_an_escalation_belong_to_one_machine_each() {
+    let mut local = crate::tests::view("alpha", agent_manager::view::Posture::Monitoring, vec![]);
+    local.session_live = true;
+    local.agent_working = Some(false);
+    let mut app = crate::tests::app_with(vec![local], UiMode::Normal);
+    app.message_drafts.insert(
+        (None, "alpha".into()),
+        crate::tests::msg_buf("for the laptop"),
+    );
+
+    // `s` on the REMOTE row must open empty, not pop the laptop's text.
+    let (mut remote_app_, _d) = remote_app();
+    remote_app_.message_drafts = app.message_drafts.clone();
+    press_s(&mut remote_app_);
+    match &remote_app_.mode {
+        UiMode::Sending { input, .. } => assert!(
+            input.text().is_empty(),
+            "the remote row's composer was seeded with the LOCAL row's draft: {:?}",
+            input.text()
+        ),
+        other => panic!("s did not open the composer: {other:?}"),
+    }
+
+    // And one machine's needy row must not swallow the other's escalation.
+    let mut seen = None;
+    let mut l = crate::tests::view("alpha", agent_manager::view::Posture::NeedsYou, vec![]);
+    l.host = None;
+    let _ = crate::needy_notify::newly_needy(&[l.clone()], &mut seen);
+    let mut r = l.clone();
+    r.host = Some("devbox".into());
+    assert_eq!(
+        crate::needy_notify::newly_needy(&[l, r], &mut seen).len(),
+        1,
+        "the devbox row's escalation was swallowed by the local row of the same name"
+    );
+}
+
+/// THE RACE THE FIRST FIX LEFT OPEN, and the one that actually destroys data: a confirmation
+/// separates the moment the key is captured from the keypress that acts on it, so the far session
+/// can leave the listing in between. `delegate_for_id` answered `false` for "no such row" exactly
+/// as it does for "this row is local", and `remove_project` reads `false` as "do it here" — so `d`
+/// ran the LOCAL path with the REMOTE id and `session_ops::remove` found the namesake in this
+/// registry. Only a local registry ENTRY is needed, not a local row: that function reads the
+/// registry, not `App::projects`. See `docs/decisions.md`.
+#[test]
+fn a_remote_row_that_left_the_listing_never_falls_back_to_the_namesake() {
+    let (mut app, dir) = remote_app();
+    seed_local_namesake(&mut app, &dir, "alpha");
+    // The row is GONE — the far host closed it, or one poll omitted it — while the human still has
+    // the confirmation open. The key it captured is still the remote one.
+    app.projects.clear();
+
+    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1");
+
+    let reg = Registry::load(&app.registry_path).expect("the local registry is readable");
+    assert!(
+        reg.projects.iter().any(|p| p.id == "alpha"),
+        "the LOCAL namesake was dropped from this registry by a REMOTE `d`: {:?}",
+        app.status
+    );
+    assert!(
+        app.status.contains("gone from"),
+        "and it must say the far row went, not report a removal: {:?}",
+        app.status
+    );
+}
+
+/// AN ID IS UNIQUE WITHIN ONE REGISTRY, so two machines can hold one — and every place that
+/// resolved a row by id ALONE took the FIRST match, which on a collision is the local one. These
+/// pin the three selection surfaces. See `docs/decisions.md`.
+#[test]
+fn a_click_and_a_switch_land_on_the_machine_they_name() {
+    let mut local = crate::tests::view("alpha", agent_manager::view::Posture::Monitoring, vec![]);
+    local.session_live = true;
+    local.agent_working = Some(false);
+    let mut remote = remote_view("devbox", &summary());
+    remote.host = Some("devbox".into());
+    // LOCAL FIRST, so an id-only `position` would always answer with it.
+    let mut app = crate::tests::app_with(vec![local, remote], UiMode::Board);
+    // A WRITABLE REGISTRY HOLDING THE LOCAL ROW. Without it `app_with` points at `/nonexistent`,
+    // every `SwitchItem.root` comes back empty, and the "a remote row has no root" assertion below
+    // passes with the fix fully reverted — measured.
+    let dir = tempfile::tempdir().unwrap();
+    seed_local_namesake(&mut app, &dir, "alpha");
+
+    app.open_board_session(Some("devbox"), "alpha");
+    assert_eq!(
+        app.selected_view().and_then(|v| v.host.clone()),
+        Some("devbox".into()),
+        "a click on the remote card selected the local namesake"
+    );
+    app.open_board_session(None, "alpha");
+    assert_eq!(
+        app.selected_view().and_then(|v| v.host.clone()),
+        None,
+        "and a click on the local card still selects the local one"
+    );
+
+    // MOVING BETWEEN TWO MACHINES' ROWS OF ONE NAME IS A SELECTION CHANGE. `select_project_index`
+    // compared ids alone and called it unchanged, so `reset_selection_context` never ran and this
+    // row's scroll offset — and an auto-open armed on it — carried onto the other machine's row.
+    // Only reachable since the click above started landing on the right row.
+    app.detail_scroll = 42;
+    app.open_board_session(Some("devbox"), "alpha");
+    assert_eq!(
+        app.detail_scroll, 0,
+        "the local row's scroll offset carried onto the remote row's preview"
+    );
+
+    // The switcher commits by the same key, and must not label a remote row with a local path.
+    app.mode = UiMode::Normal;
+    app.begin_switcher();
+    let items = match &app.mode {
+        UiMode::Switching { items, .. } => items.clone(),
+        other => panic!("the switcher did not open: {other:?}"),
+    };
+    let remote_item = items
+        .iter()
+        .position(|i| i.host.as_deref() == Some("devbox"))
+        .expect("the remote row is offered");
+    let local_item = items
+        .iter()
+        .position(|i| i.host.is_none())
+        .expect("the local row is offered");
+    assert!(
+        !items[local_item].root.is_empty(),
+        "the local row keeps its root, or the next assertion proves nothing: {:?}",
+        items[local_item]
+    );
+    assert!(
+        items[remote_item].root.is_empty(),
+        "a remote row must not wear the local namesake's directory: {:?}",
+        items[remote_item]
+    );
+    app.choose_switch_result(remote_item);
+    assert_eq!(
+        app.selected_view().and_then(|v| v.host.clone()),
+        Some("devbox".into()),
+        "the switcher committed to the local namesake"
+    );
 }
 
 /// A LOCAL session with the same id as the remote row — the collision these gates exist for, and
@@ -1078,9 +1377,9 @@ fn d_on_a_remote_row_opens_the_confirm_rather_than_saying_it_is_gone() {
 }
 
 /// THE GATE IS ON THE ACTION. `request_fork` queues the work for the NEXT frame, and a refresh
-/// between those two frames can move the selection — so `fork_selected` checks the host itself.
-/// Without that, a local row carrying the same id (the same project checked out on a laptop and a
-/// devbox) would be forked under the remote row's gesture.
+/// between those two frames can move the selection — so the action resolves the host from the
+/// KEY IT WAS QUEUED WITH. Without that, a local row carrying the same id (the same project
+/// checked out on a laptop and a devbox) would be forked under the remote row's gesture.
 #[test]
 fn the_fork_action_checks_the_host_itself_not_only_the_key() {
     let (mut app, _d) = remote_app();
@@ -1089,6 +1388,51 @@ fn the_fork_action_checks_the_host_itself_not_only_the_key() {
     assert!(
         delegated_with("--fork")(&app.status),
         "the action delegated: {}",
+        app.status
+    );
+}
+
+/// A QUEUED FORK FORKS THE ROW IT QUEUED. `f` queues the work, the next frame draws the "forking"
+/// status, and `run_pending_fork` runs it — so `refresh` gets a whole frame to clamp the selection
+/// onto a neighbour, and a namesake on the OTHER machine is a plausible landing. Reading the
+/// selection in the action then sent the fork to the WRONG MACHINE under a gesture aimed at this
+/// one: a new session minted on the devbox from its own conversation.
+///
+/// NOTE the direction. The fifth review described the opposite path — a queued REMOTE row
+/// drifting onto the local namesake — but `request_fork` delegates a remote row IMMEDIATELY and
+/// never queues it, so `pending_fork` only ever holds a local row. Carrying the key closes both
+/// directions; only this one is reachable. See `docs/decisions.md`.
+#[test]
+fn a_queued_fork_never_follows_the_selection_onto_another_machine() {
+    let (mut app, dir) = remote_app();
+    let mut local = crate::tests::agent_loop_view("alpha");
+    local.agent_working = Some(false);
+    // The LOCAL row is selected and `f` queues it.
+    app.projects.insert(0, local);
+    app.selected = 0;
+    seed_local_namesake(&mut app, &dir, "alpha");
+    app.request_fork(false);
+    assert!(
+        app.pending_fork.is_some(),
+        "a local fork is queued, not delegated"
+    );
+
+    // Before the next frame runs it, the local row leaves and the selection clamps onto the
+    // devbox row of the same name.
+    app.projects.remove(0);
+    app.selected = 0;
+    app.projects[0].agent_working = Some(false);
+    assert_eq!(
+        app.selected_view().and_then(|v| v.host.clone()),
+        Some("devbox".into()),
+        "the selection drifted to the other machine"
+    );
+
+    app.run_pending_fork();
+
+    assert!(
+        !delegated_with("--fork")(&app.status),
+        "the queued fork was sent to devbox under a gesture aimed at this machine: {}",
         app.status
     );
 }
@@ -1221,6 +1565,9 @@ fn an_overlay_acting_on_a_remote_row_names_its_host() {
             (
                 "remove",
                 UiMode::Confirming {
+                    // The host the CONFIRMATION captured, not one re-derived from the id — which
+                    // found the local namesake on a collision and dropped the chip.
+                    host: Some("devbox".into()),
                     id: id.into(),
                     session: "pm-alpha-0000".into(),
                     what: Confirmable::Remove,
@@ -1229,6 +1576,9 @@ fn an_overlay_acting_on_a_remote_row_names_its_host() {
             (
                 "restart",
                 UiMode::Confirming {
+                    // The host the CONFIRMATION captured, not one re-derived from the id — which
+                    // found the local namesake on a collision and dropped the chip.
+                    host: Some("devbox".into()),
                     id: id.into(),
                     session: "pm-alpha-0000".into(),
                     what: Confirmable::Restart,
@@ -1237,6 +1587,9 @@ fn an_overlay_acting_on_a_remote_row_names_its_host() {
             (
                 "rename",
                 UiMode::Renaming {
+                    // The host the PROMPT captured, for the same reason: re-reading the selection
+                    // here let `refresh` clamp onto the local namesake while the field was open.
+                    host: Some("devbox".into()),
                     id: id.into(),
                     current: None,
                     input: crate::input::Field::default(),
@@ -1245,6 +1598,7 @@ fn an_overlay_acting_on_a_remote_row_names_its_host() {
             (
                 "cadence",
                 UiMode::EditingCadence {
+                    host: Some("devbox".into()),
                     id: id.into(),
                     root: std::path::PathBuf::from("/w/alpha"),
                     current: 1800,
@@ -1297,6 +1651,7 @@ fn the_rename_overlay_does_not_put_the_host_in_the_current_name() {
 
     let (mut app, _dir) = remote_app();
     app.mode = UiMode::Renaming {
+        host: None,
         id: "alpha".into(),
         current: None,
         input: crate::input::Field::default(),
@@ -1373,5 +1728,143 @@ fn a_remote_rows_terminal_is_gone_only_when_its_host_says_so() {
         gone(&app, "alpha"),
         (false, false),
         "a set naming none of this host's sessions must be discarded"
+    );
+}
+
+/// THE TASK BOARD HAS ITS OWN KEYBAR, and its `v` kept `Applies::Autopilot` when the Normal-scope
+/// one moved to `Applies::LocalAutopilot`. `v` reads THIS machine's ledger, so on a remote row the
+/// Board chip could only refuse — and a chip is clickable into the same handler.
+/// `the_keybar_hides_the_local_only_chips_on_a_remote_row` reads only the NORMAL bar, so it cannot
+/// see this. Found by review. See `docs/decisions.md`.
+#[test]
+fn the_board_keybar_hides_the_local_only_chips_on_a_remote_row() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.mode = UiMode::Board;
+
+    let bar = crate::tests::line_text(&crate::tests::keybar_line(&app, 200));
+    assert!(
+        !bar.contains("Audit"),
+        "the Board bar offers v Audit on a remote row, which can only refuse: {bar}"
+    );
+}
+
+/// AN ATTACH LOCKS THE SESSION IT QUEUED, not the one selected a frame later. The queue and the
+/// drain are a frame apart (`drain_armed_first_chat` queues from inside `refresh`, and
+/// `drain_events` runs before `drain_terminal_requests`), so `j` or a `refresh` clamp in between
+/// used to re-resolve the state directory from the LIVE SELECTION by id alone: the attach took
+/// the local namesake's `input.lock` and wrote its attach-intent marker while handing the
+/// terminal to the queued pane — leaving the pane the human was actually typing in UNLOCKED for
+/// pmd, which is the one invariant `AGENTS.md` calls absolute. See `docs/decisions.md`.
+#[test]
+fn a_queued_attach_locks_the_session_it_queued_not_the_one_now_selected() {
+    let (mut app, dir) = remote_app();
+    // Two LOCAL rows: the devbox row's namesake, and the one the attach was really queued for.
+    let namesake = seed_local_namesake(&mut app, &dir, "alpha");
+    let other_root = dir.path().join("local-other");
+    std::fs::create_dir_all(&other_root).unwrap();
+    let mut reg = Registry::load(&app.registry_path).unwrap();
+    let mut entry = reg.projects[0].clone();
+    entry.id = "other".into();
+    entry.root = other_root.clone();
+    reg.projects.push(entry);
+    reg.save(&app.registry_path).unwrap();
+
+    app.pending_attach_loop = Some(("other".into(), "pm-other-0000".into()));
+    // The selection is the devbox row, as a refresh between the two frames may have left it.
+    assert_eq!(
+        app.selected_view().and_then(|v| v.host.clone()),
+        Some("devbox".into())
+    );
+
+    let seen = std::cell::RefCell::new(None);
+    crate::drain_pending_attach(&mut app, |paths, _socket, session| {
+        *seen.borrow_mut() = Some((paths.clone(), session.to_string()));
+        Ok(())
+    });
+
+    let (paths, session) = seen.borrow().clone().expect("the attach ran");
+    assert_eq!(session, "pm-other-0000");
+    let lock = paths.input_lock().display().to_string();
+    assert!(
+        lock.contains(&other_root.display().to_string()),
+        "the attach must lock the session it queued: {lock}"
+    );
+    assert!(
+        !lock.contains(&namesake.display().to_string()),
+        "the attach took the LOCAL NAMESAKE's input lock while attaching to {session}: {lock}"
+    );
+    // And the report names that row, not the tmux pane.
+    assert!(
+        app.status.contains("other"),
+        "the status must name the queued session: {:?}",
+        app.status
+    );
+}
+
+/// A REFUSED REMOTE REMOVE KEEPS THE DRAFT IT DID NOT DELIVER. Making `delegate_for_id` answer
+/// "not ours" for a remote key with no row fixed `d` purging the namesake, but `remove_project`
+/// read that one `true` as "it was removed" and ran the whole delegated branch — which DISCARDS
+/// the row's unsent composer draft. `AGENTS.md`: "Drafts never enter project state and clear only
+/// after successful delivery or removal." Hence [`Delegation`]'s third arm: collapsing `Sent` and
+/// `Refused` is the same overloading that caused the first bug. See `docs/decisions.md`.
+#[test]
+fn a_refused_remote_remove_keeps_the_draft_it_did_not_deliver() {
+    let (mut app, dir) = remote_app();
+    seed_local_namesake(&mut app, &dir, "alpha");
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+    app.message_drafts
+        .insert(key.clone(), crate::tests::msg_buf("do not lose me"));
+    // The far row left ONE poll; the human's `d` confirmation is still open.
+    app.projects.clear();
+
+    app.remove_project(&key, "pm-alpha-1");
+
+    assert!(
+        app.status.contains("gone from"),
+        "nothing was removed: {:?}",
+        app.status
+    );
+    assert!(
+        app.message_drafts.contains_key(&key),
+        "the draft was discarded although nothing was removed or delivered: {:?}",
+        app.status
+    );
+}
+
+/// A FAR-SIDE FAILURE IS NOT A DELIVERY. `delegate_for_id` built its status from the far `detail`
+/// and then returned `Sent` without ever reading the exit code, so exit 3 (the far lease was
+/// contended — NOTHING was written), exit 1, an older pmtui's exit 2 and ssh's own 255 all read as
+/// "removed" and `remove_project` discarded the row's unsent draft. `deliver_remote` had always
+/// checked the code first; this was the one remote caller that did not. Found by the fifth review.
+#[test]
+fn a_far_side_failure_keeps_the_draft_it_did_not_deliver() {
+    let (mut app, dir) = remote_app();
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh_refusing(dir.path()),
+    };
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+    app.message_drafts
+        .insert(key.clone(), crate::tests::msg_buf("do not lose me"));
+
+    app.remove_project(&key, "pm-alpha-1");
+
+    assert!(
+        app.status.contains("busy"),
+        "the far side refused: {:?}",
+        app.status
+    );
+    assert!(
+        app.message_drafts.contains_key(&key),
+        "the draft was discarded although the far host removed nothing: {:?}",
+        app.status
     );
 }

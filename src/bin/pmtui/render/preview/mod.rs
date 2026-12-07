@@ -51,6 +51,11 @@ const PREVIEW_CAPTURE_TTL: std::time::Duration = std::time::Duration::from_milli
 /// instead of re-forking `tmux capture-pane` each one. Reused only while `id`/`depth`/`driven` match
 /// the current draw and `at` is younger than [`PREVIEW_CAPTURE_TTL`].
 pub(crate) struct PreviewCapture {
+    /// WHICH MACHINE, because an id is unique within ONE registry and a remote row brings its
+    /// own. Two rows sharing an id shared this entry, so a local pane's text could be served as a
+    /// remote row's preview — and unlike the other collisions of this family, that one needs NO
+    /// local registry entry at all. See `docs/decisions.md`.
+    pub(crate) host: Option<String>,
     pub(crate) id: String,
     pub(crate) depth: usize,
     pub(crate) driven: bool,
@@ -157,7 +162,8 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
         let c = app.preview_capture.borrow();
         c.as_ref()
             .filter(|pc| {
-                pc.id == v.id
+                pc.host == v.host
+                    && pc.id == v.id
                     && pc.depth == capture_depth
                     && pc.driven == driven
                     && pc.gone == gone
@@ -206,6 +212,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                 None => PreviewLog::Empty("agent-loop sessions only"),
             };
             *app.preview_capture.borrow_mut() = Some(PreviewCapture {
+                host: v.host.clone(),
                 id: v.id.clone(),
                 depth: capture_depth,
                 driven,

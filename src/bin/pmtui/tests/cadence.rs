@@ -82,6 +82,7 @@ fn m_prompts_for_the_cadence_when_the_session_has_none() {
         matches!(
             app.mode,
             UiMode::EditingCadence {
+                host: None,
                 then_autopilot: true,
                 ..
             }
@@ -658,6 +659,7 @@ fn the_cadence_overlay_shows_the_current_value_the_forms_and_the_bounds() {
     let app = app_with(
         vec![agent_loop_view("bot")],
         UiMode::EditingCadence {
+            host: None,
             id: "bot".into(),
             root: PathBuf::from("/nonexistent"),
             current: 300,

@@ -221,7 +221,10 @@ fn task_message_editor_cancel_and_failure_return_to_tasks_with_the_draft() {
 
         assert!(matches!(app.mode, UiMode::Board));
         assert!(!app.return_to_board_after_send);
-        assert_eq!(app.message_drafts["bot"].text(), "task draft");
+        assert_eq!(
+            app.message_drafts[&(None, "bot".to_string())].text(),
+            "task draft"
+        );
     }
 }
 
@@ -447,7 +450,11 @@ fn escape_parks_a_per_session_draft_and_reopen_restores_text_and_caret() {
     handle_key(&mut app, KeyCode::Left, KeyModifiers::NONE);
     handle_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
-    let draft = app.message_drafts.get("bot").expect("draft parked").clone();
+    let draft = app
+        .message_drafts
+        .get(&(None, "bot".to_string()))
+        .expect("draft parked")
+        .clone();
     assert_eq!(draft.text(), "review this change");
     // The caret is `(row, column)` now: the composer is multi-line.
     assert_eq!(draft.cursor(), (0, "review this chang".chars().count()));
@@ -492,11 +499,15 @@ fn drafts_are_isolated_by_session() {
     handle_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     assert_eq!(
-        app.message_drafts.get("bot").map(Composer::text),
+        app.message_drafts
+            .get(&(None, "bot".to_string()))
+            .map(Composer::text),
         Some("first draft".to_string())
     );
     assert_eq!(
-        app.message_drafts.get("other").map(Composer::text),
+        app.message_drafts
+            .get(&(None, "other".to_string()))
+            .map(Composer::text),
         Some("second draft".to_string())
     );
 }
@@ -516,11 +527,15 @@ fn editor_cancel_restores_the_session_draft() {
 
     assert!(matches!(app.mode, UiMode::Normal));
     assert_eq!(
-        app.message_drafts.get("bot").map(Composer::text),
+        app.message_drafts
+            .get(&(None, "bot".to_string()))
+            .map(Composer::text),
         Some("keep this draft".to_string())
     );
     assert_eq!(
-        app.message_drafts.get("bot").map(Composer::cursor),
+        app.message_drafts
+            .get(&(None, "bot".to_string()))
+            .map(Composer::cursor),
         Some((0, expected_caret))
     );
 }
@@ -536,7 +551,7 @@ fn successful_send_clears_a_restored_draft() {
     handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 
     assert_eq!(pane.sends().len(), 1);
-    assert!(!app.message_drafts.contains_key("bot"));
+    assert!(!app.message_drafts.contains_key(&(None, "bot".to_string())));
 }
 
 #[test]
@@ -921,7 +936,7 @@ fn the_dormant_shelf_previews_a_parked_draft_on_one_line() {
     );
 
     app.message_drafts
-        .insert("bot".into(), msg_buf("first line\nsecond line"));
+        .insert((None, "bot".into()), msg_buf("first line\nsecond line"));
     terminal.draw(|f| render(f, &app)).expect("render");
     let screen = screen_text(&terminal);
     assert!(
@@ -931,7 +946,8 @@ fn the_dormant_shelf_previews_a_parked_draft_on_one_line() {
 
     // A whitespace-only draft is not a draft: the shelf goes back to offering the key rather than
     // promising something the composer would open empty.
-    app.message_drafts.insert("bot".into(), msg_buf("   \n\t "));
+    app.message_drafts
+        .insert((None, "bot".into()), msg_buf("   \n\t "));
     terminal.draw(|f| render(f, &app)).expect("render");
     let screen = screen_text(&terminal);
     assert!(

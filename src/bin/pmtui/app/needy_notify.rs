@@ -34,7 +34,7 @@ pub(crate) fn terminal_notifier() -> Box<dyn Notifier> {
 /// transport already gates on `is_terminal`.
 pub(crate) fn newly_needy(
     views: &[ProjectView],
-    seen: &mut Option<HashSet<String>>,
+    seen: &mut Option<HashSet<crate::app::RowKey>>,
 ) -> Vec<Escalation> {
     // A PAUSED row is not loud on screen (`rows::project_row_line`), so it is not loud off
     // screen either — the human parked it. `Stuck` is excluded on purpose: it is
@@ -44,14 +44,20 @@ pub(crate) fn newly_needy(
         .iter()
         .filter(|v| v.enabled && v.posture == Posture::NeedsYou)
         .collect();
-    let now: HashSet<String> = needy.iter().map(|v| v.id.clone()).collect();
+    // BY `(host, id)`. Keyed on the id alone, a local row already recorded as needy swallowed the
+    // devbox row of the same name crossing into `needs you` — zero escalations for a session that
+    // genuinely wanted a human. Measured. See `docs/decisions.md`.
+    let now: HashSet<crate::app::RowKey> = needy
+        .iter()
+        .map(|v| (v.host.clone(), v.id.clone()))
+        .collect();
     let before = seen.replace(now);
     let Some(before) = before else {
         return Vec::new();
     };
     needy
         .iter()
-        .filter(|v| !before.contains(&v.id))
+        .filter(|v| !before.contains(&(v.host.clone(), v.id.clone())))
         .map(|v| {
             if v.stops.is_empty() {
                 // A needs-you with NO stop is the autopilot-off marker gate (see

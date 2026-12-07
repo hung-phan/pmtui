@@ -35,10 +35,17 @@ pub(crate) use forking::cleanup_unstaged_fork;
 pub(crate) use forking::{fork_refusal, start_refusal, start_refused};
 #[cfg(test)]
 pub(crate) use refresh::session_work_summary;
+pub(crate) use remote_ops::Delegation;
 #[cfg(test)]
 pub(crate) use spawning::tmux_program;
 pub(crate) use spawning::{SpawnBroker, job_worktree};
 pub(crate) use switching::switch_matches;
+
+/// WHICH ROW, ON WHICH MACHINE — `(host, id)`. The only safe way to name a row: an id is unique
+/// within ONE registry and a remote row brings its own, so `position(|v| v.id == id)` took the
+/// FIRST match and a click or a quick-switch landed on the local session of that name. `refresh`
+/// keeps the selection by this same pair. See `docs/decisions.md`.
+pub(crate) type RowKey = (Option<String>, String);
 
 pub(crate) struct App {
     pub(crate) registry_path: PathBuf,
@@ -168,7 +175,10 @@ pub(crate) struct App {
     pub(crate) initial_message_retries: std::collections::HashMap<String, String>,
     /// Unsent composer text, keyed by the session that owns it. Dashboard-local only:
     /// drafts survive selection changes but are never written into project state.
-    pub(crate) message_drafts: std::collections::HashMap<String, Composer>,
+    /// Unsent composer text, keyed by [`RowKey`]. BY THE PAIR because a draft written for one
+    /// machine was loaded into a send aimed at the other: `s` on the devbox row popped the local
+    /// namesake's text. Measured; see `docs/decisions.md`.
+    pub(crate) message_drafts: std::collections::HashMap<RowKey, Composer>,
     /// A request to drop into a real interactive `claude`/`codex` REPL on a parked
     /// agent-loop session's conversation (the on-demand chat), set by the Enter
     /// handler when the session has a `conversation_id` and no wake is in flight;
@@ -191,11 +201,25 @@ pub(crate) struct App {
     /// pmd still owns the session's lifecycle.
     /// This supersedes the chat/create/wait routing whenever the loop session lives, so
     /// a second `claude --resume` on the same conversation can never collide with it.
-    pub(crate) pending_attach_loop: Option<String>,
+    ///
+    /// `(id, session)` — THE ROW IT WAS QUEUED FOR, not only the pane. The drain runs a frame
+    /// later and used to re-derive the id from the live SELECTION, so a `j` or a `refresh` clamp
+    /// in between made the attach take a DIFFERENT session's `input.lock` and write its
+    /// attach-intent marker while handing the terminal to the queued pane — leaving the pane the
+    /// human was typing in unlocked for pmd. `pending_create_chat` beside it carries its own
+    /// label for the same reason. See `docs/decisions.md`.
+    pub(crate) pending_attach_loop: Option<(String, String)>,
     /// A fork `f` asked for. It runs at the start of the next frame's input drain, after that
     /// frame drew the "forking" status, because the fork blocks the dashboard while it waits for
-    /// the child's identity. `Some(true)` returns to the Task Board the key came from.
-    pub(crate) pending_fork: Option<bool>,
+    /// the child's identity. The `bool` returns to the Task Board the key came from.
+    ///
+    /// IT CARRIES THE ROW, like `pending_attach_loop`: the queue and the run are a frame apart and
+    /// `refresh` clamps the selection onto a neighbour when the source leaves the listing — and
+    /// local rows sort first, so the LOCAL NAMESAKE is where it lands. `fork_selected` re-read the
+    /// selection and would then take the local branch, forking THIS machine's conversation into a
+    /// new local row, worktree and branch. The action-level gate could not catch it: it asked the
+    /// NEW selection. See `docs/decisions.md`.
+    pub(crate) pending_fork: Option<(RowKey, bool)>,
     /// An ARMED auto-open: the session id of a never-woken session pmtui could not
     /// create itself (pmd already holds the lease, or codex, which only creates on a
     /// wake). Each `refresh` re-reads that session's ledger and, the instant it is
@@ -276,7 +300,7 @@ pub(crate) struct App {
     /// Which sessions were ALREADY needing the human at the last refresh, so a notification
     /// fires once per transition rather than once per frame. `None` until the first refresh
     /// has recorded them — see [`needy_notify::newly_needy`].
-    pub(crate) needy_notified: Option<std::collections::HashSet<String>>,
+    pub(crate) needy_notified: Option<std::collections::HashSet<RowKey>>,
     /// How a "this session needs you" notification leaves the process. Boxed for the same
     /// reason as [`App::agent_tmux`]: production writes OSC 777 to the real terminal, and a
     /// test needs to read back what would have been sent.
@@ -329,7 +353,8 @@ pub(crate) struct App {
     pub(crate) switch_hits: std::cell::RefCell<Vec<(Rect, usize)>>,
     /// Visible Board cards keyed by stable session id. Rebuilt every frame so
     /// pointer selection cannot commit through a stale project index.
-    pub(crate) board_hits: std::cell::RefCell<Vec<(Rect, String)>>,
+    /// Card click targets, each naming its row by [`RowKey`].
+    pub(crate) board_hits: std::cell::RefCell<Vec<(Rect, RowKey)>>,
     /// Visible Task columns, used to route mouse-wheel card navigation.
     pub(crate) board_column_hits: std::cell::RefCell<Vec<(Rect, BoardColumn)>>,
     /// First visible lane of the last Board frame, and each lane's first visible card. Kept like

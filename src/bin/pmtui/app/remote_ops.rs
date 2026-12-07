@@ -131,16 +131,48 @@ impl App {
     }
 }
 
+/// What a delegated verb actually DID — three outcomes, never two.
+///
+/// `true`/`false` was not enough. `Local` and `Refused` both mean "this keypress wrote nothing on
+/// the far host", but only `Local` means "so do it here" — collapsing them is how `d` on a
+/// vanished remote row purged the LOCAL namesake. Collapsing `Sent` and `Refused` instead is the
+/// NEXT bug of the same shape: `remove_project`'s delegated branch clears the row's unsent
+/// composer draft, which is correct after a real removal and destroys human-typed prose after a
+/// refusal. See `docs/decisions.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delegation {
+    /// Not a remote row. The caller's own local path is the one that must run.
+    Local,
+    /// The verb reached the owning host. Nothing local may act on this row.
+    Sent,
+    /// A remote row, and nothing was attempted — no row under that key, the host is no longer
+    /// configured, or it has not answered yet. The status line says which. The caller must not
+    /// run its local path AND must not treat the row as acted on.
+    Refused,
+}
+
+impl Delegation {
+    /// Did this keypress belong to another machine? `true` for both remote outcomes, which is the
+    /// question every caller except `remove_project` is asking.
+    pub(crate) fn is_remote(self) -> bool {
+        !matches!(self, Delegation::Local)
+    }
+}
+
 impl App {
-    /// Delegate one lifecycle verb to the host that owns the row. `true` when it was remote.
+    /// Delegate one lifecycle verb to the host that owns the row. See [`Delegation`] for what the
+    /// three answers oblige the caller to do.
     ///
     /// Run INLINE: one round trip is ~300ms and this answers a keypress, so pausing briefly is
     /// honest feedback. The poll is threaded because it runs unbidden; this does not.
-    pub(crate) fn delegate_if_remote(&mut self, verb: &[&str]) -> bool {
-        let Some(id) = self.selected_view().map(|view| view.id.clone()) else {
-            return false;
+    pub(crate) fn delegate_if_remote(&mut self, verb: &[&str]) -> Delegation {
+        let Some(key) = self
+            .selected_view()
+            .map(|view| (view.host.clone(), view.id.clone()))
+        else {
+            return Delegation::Local;
         };
-        self.delegate_for_id(&id, verb)
+        self.delegate_for_id(&key, verb)
     }
 
     /// [`App::delegate_if_remote`] for a row named by ID rather than by the selection.
@@ -148,13 +180,36 @@ impl App {
     /// A CONFIRMATION CAPTURES ITS ROW. `r` and `d` open an overlay and act when the human
     /// answers it, and a poll between those two moments can drop that row from the listing and
     /// leave the selection clamped onto a DIFFERENT one — which would delegate the verb to the
-    /// wrong session, on the wrong host. The confirmed id is the authority.
-    pub(crate) fn delegate_for_id(&mut self, id: &str, verb: &[&str]) -> bool {
-        let Some(view) = self.projects.iter().find(|view| view.id == id) else {
-            return false;
+    /// wrong session, on the wrong host. The confirmed ROW is the authority.
+    ///
+    /// AND THAT ROW IS `(host, id)`, NEVER THE ID ALONE. This used to take `&str` and find the
+    /// first row of that name; `row_order` sorts `None` before `Some(_)`, so on a collision it
+    /// found the LOCAL row every time, read `host: None`, and answered "not remote" — silently,
+    /// with no status. Every delegated verb then ran its LOCAL path against the local namesake:
+    /// `d` purged that session's state and dropped it from this registry while the remote session
+    /// it was aimed at went untouched. Live where one id exists on two machines. See
+    /// `docs/decisions.md`.
+    pub(crate) fn delegate_for_id(&mut self, key: &RowKey, verb: &[&str]) -> Delegation {
+        let (host_key, id) = key;
+        let Some(view) = self
+            .projects
+            .iter()
+            .find(|view| &view.host == host_key && &view.id == id)
+        else {
+            // A REMOTE KEY WITH NO ROW IS STILL NOT OURS TO DO. `false` here means "handle this
+            // locally" to `remove_project` and `restart_agent`, and a confirmation separates the
+            // key's capture from the keypress that acts on it — so a far session closed on its own
+            // host, or one `--list` poll that omits it, sent `d` down the LOCAL path with the
+            // REMOTE id, where `session_ops::remove` found the namesake in this registry and purged
+            // it. Reproduced on the first draft of this very fix. See `docs/decisions.md`.
+            if let Some(host) = host_key {
+                self.status = format!("{id} is gone from {host}'s list");
+                return Delegation::Refused;
+            }
+            return Delegation::Local;
         };
         let Some(host_label) = view.host.clone() else {
-            return false;
+            return Delegation::Local;
         };
         let (id, label) = (view.id.clone(), view.label().to_string());
 
@@ -166,25 +221,35 @@ impl App {
             .cloned()
         else {
             self.status = format!("{label}: {host_label} is no longer configured");
-            return true;
+            return Delegation::Refused;
         };
         // The far host's own registry path: without it, a host on a non-default registry would
         // have the verb applied to the wrong fleet.
         let snapshot = self.remote.snapshot(&host.ssh);
         let Some(registry) = snapshot.registry else {
             self.status = format!("{label}: {host_label} has not answered yet");
-            return true;
+            return Delegation::Refused;
         };
 
         let argv = host.session_argv(&id, &registry, verb);
         let run = std::process::Command::new(&argv[0])
             .args(&argv[1..])
             .output();
-        self.status = match run {
-            Err(e) => format!("{label}: could not reach {host_label} ({e})"),
+        // THE EXIT CODE DECIDES, not the fact that ssh returned — the same rule `deliver_remote`
+        // states below, and this was the one remote caller that did not follow it. Exit 3 is "the
+        // far registry lease was contended, NOTHING was written", 1 is "will not work by
+        // retrying", 2 is an older pmtui's `unknown argument "session"`, 255 is ssh itself: none
+        // of them did the verb, and `remove_project` read `Sent` as "removed" and discarded the
+        // row's unsent draft. See `docs/decisions.md`.
+        let (status, outcome) = match run {
+            Err(e) => (
+                format!("{label}: could not reach {host_label} ({e})"),
+                Delegation::Refused,
+            ),
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
-                match parse_remote_result(&stdout) {
+                let done = out.status.code() == Some(0);
+                let status = match parse_remote_result(&stdout) {
                     Some(detail) => detail,
                     // No `command: "session"` ⇒ that pmtui predates this surface. Told apart by
                     // the CONTRACT, never the wording: a new build's usage error also exits 2.
@@ -192,13 +257,22 @@ impl App {
                         "{label}: {host_label} needs a pmtui update \
                          (Settings → Host updates), or could not be reached"
                     ),
-                }
+                };
+                (
+                    status,
+                    if done {
+                        Delegation::Sent
+                    } else {
+                        Delegation::Refused
+                    },
+                )
             }
         };
+        self.status = status;
         // The row is LEFT ALONE until the next poll. Dropping the reading to force a re-read was
         // reverted: it made every row from that host vanish for seconds, which reads as a session
         // that ended.
-        true
+        outcome
     }
 }
 
@@ -467,8 +541,13 @@ pub(crate) enum ConfirmTarget {
     /// A row in THIS machine's registry.
     Local { id: String, session: String },
     /// A row another host owns. The name is computed from the listing's own root rather than read
-    /// from a registry this machine does not have.
-    Remote { id: String, session: String },
+    /// from a registry this machine does not have. `host` must travel with the id to the ACTION:
+    /// re-deriving it there found the local namesake.
+    Remote {
+        host: String,
+        id: String,
+        session: String,
+    },
     /// Selected a moment ago, not in the list now.
     Gone(String),
 }
@@ -491,7 +570,7 @@ impl App {
                     agent_manager::tmux::session_name(&id, std::path::Path::new(&root))
                 })
                 .unwrap_or_else(|| id.clone());
-            return Some(ConfirmTarget::Remote { id, session });
+            return Some(ConfirmTarget::Remote { host, id, session });
         }
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
         Some(match reg.projects.iter().find(|p| p.id == id) {

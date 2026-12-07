@@ -81,6 +81,10 @@ impl BoardColumn {
 pub(crate) struct SwitchItem {
     pub(crate) id: String,
     pub(crate) label: String,
+    /// WHICH MACHINE. Part of the commit key with `id`, because an id is unique within ONE registry
+    /// and a remote row brings its own — matching the id alone switched to the FIRST row of that
+    /// name, which on a collision is the local one. See `docs/decisions.md`.
+    pub(crate) host: Option<String>,
     pub(crate) root: String,
 }
 
@@ -140,6 +144,12 @@ pub(crate) enum UiMode {
     Creating(CreateForm),
     /// Edit human display metadata while retaining the stable runtime id.
     Renaming {
+        /// WHICH MACHINE, captured when the prompt opens. `submit_rename` used to decide
+        /// local-vs-remote from the LIVE selection, and `refresh` runs while the field is open and
+        /// CLAMPS the selection onto a neighbour when the kept row leaves the listing — the local
+        /// namesake sorts immediately before it. The write then landed on this machine. The same
+        /// capture-then-act shape `Confirming` carries a host for. See `docs/decisions.md`.
+        host: Option<String>,
         id: String,
         current: Option<String>,
         input: Field,
@@ -228,6 +238,10 @@ pub(crate) enum UiMode {
     /// agent's own proposals are clamped to, so the two routes to this dial cannot disagree
     /// about what is sane.
     EditingCadence {
+        /// WHICH MACHINE — same reason as [`UiMode::Renaming`]. On the fall-through
+        /// `apply_cadence_edit` also wrote `control.json` under an EMPTY root, materialising a
+        /// stray `./.project-state/` in pmtui's working directory.
+        host: Option<String>,
         id: String,
         /// The registry entry's root, resolved ONCE at open, so a selection change or a
         /// registry rewrite while the overlay is up cannot re-target the write.
@@ -272,6 +286,10 @@ pub(crate) enum UiMode {
     /// Confirming an action that ENDS a live agent — removal (`d`) or restart (`r`).
     /// Idle rows are removed instantly, so this only ever gates a running agent.
     Confirming {
+        /// WHICH MACHINE the confirmed row is on. `confirm_target` knew it and this dropped it, so
+        /// the action re-derived it from the id ALONE and found the local namesake — see
+        /// `docs/decisions.md`. `SendTarget` carries a host for exactly this reason.
+        host: Option<String>,
         id: String,
         session: String,
         what: Confirmable,

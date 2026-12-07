@@ -303,7 +303,7 @@ fn board_empty_and_sparse_navigation_are_bounded() {
     empty.record_status();
     empty.board_move_vertical(1);
     empty.board_move_horizontal(1);
-    empty.open_board_session("missing");
+    empty.open_board_session(None, "missing");
     assert!(!empty.board_wheel_column(BoardColumn::Working, true));
     empty.close_board_detail();
     empty.close_board();
@@ -583,7 +583,7 @@ fn clicking_a_board_card_selects_it_and_updates_bottom_actions() {
         .board_hits
         .borrow()
         .iter()
-        .find(|(_, id)| id == "paused")
+        .find(|(_, key)| key.1 == "paused")
         .cloned()
         .expect("paused card hitbox");
     let event = Event::Mouse(ratatui::crossterm::event::MouseEvent {
@@ -653,6 +653,7 @@ fn selected_card_restart_and_delete_run_without_opening_detail() {
     assert!(matches!(
         restart.mode,
         UiMode::Confirming {
+            host: None,
             what: Confirmable::Restart,
             ..
         }
@@ -663,6 +664,7 @@ fn selected_card_restart_and_delete_run_without_opening_detail() {
     assert!(matches!(
         delete.mode,
         UiMode::Confirming {
+            host: None,
             what: Confirmable::Remove,
             ..
         }
@@ -877,6 +879,7 @@ fn a_staged_spawn_card_offers_only_the_actions_its_keys_accept() {
         matches!(
             app.mode,
             UiMode::Confirming {
+                host: None,
                 what: Confirmable::Remove,
                 ..
             }
@@ -1186,6 +1189,7 @@ fn task_origin_confirm_edit_and_audit_actions_return_to_tasks() {
 
     let mut confirm = board_app();
     confirm.mode = UiMode::Confirming {
+        host: None,
         session: "pm-needs".into(),
         id: "needs".into(),
         what: Confirmable::Restart,
@@ -1226,6 +1230,7 @@ fn confirmed_task_removal_returns_to_tasks() {
     let mut app = app_with(
         vec![agent_loop_view("needs")],
         UiMode::Confirming {
+            host: None,
             session: session_name("needs", &root),
             id: "needs".into(),
             what: Confirmable::Remove,
@@ -1341,6 +1346,7 @@ fn task_origin_overlays_render_over_the_task_view() {
 
     let mut cadence = board_app();
     cadence.mode = UiMode::EditingCadence {
+        host: None,
         id: "needs".into(),
         root: PathBuf::from("/tmp"),
         current: 300,
@@ -1353,6 +1359,7 @@ fn task_origin_overlays_render_over_the_task_view() {
 
     let mut confirm = board_app();
     confirm.mode = UiMode::Confirming {
+        host: None,
         session: "pm-needs".into(),
         id: "needs".into(),
         what: Confirmable::Restart,

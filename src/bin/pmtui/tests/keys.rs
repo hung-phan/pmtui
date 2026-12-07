@@ -11,6 +11,7 @@ fn one_line_field(text: &str) -> App {
     app_with(
         vec![agent_loop_view("bot")],
         UiMode::Renaming {
+            host: None,
             id: "bot".into(),
             current: None,
             input: Field::from(text),
@@ -193,6 +194,7 @@ fn every_field_backed_overlay_accepts_a_paste() {
     assert_eq!(input.as_str(), "me@dev-dsk.example.com");
 
     app.mode = UiMode::EditingCadence {
+        host: None,
         id: "bot".into(),
         root: PathBuf::from("/tmp"),
         then_autopilot: false,
@@ -206,6 +208,7 @@ fn every_field_backed_overlay_accepts_a_paste() {
     assert_eq!(input.as_str(), "30m");
 
     app.mode = UiMode::Renaming {
+        host: None,
         id: "bot".into(),
         current: None,
         input: crate::input::Field::new(),
@@ -242,6 +245,7 @@ fn overlay_specific_unhandled_keys_are_safe_noops() {
     let mut cadence = app_with(
         vec![agent_loop_view("bot")],
         UiMode::EditingCadence {
+            host: None,
             id: "bot".into(),
             root: PathBuf::from("/tmp"),
             then_autopilot: false,
@@ -349,6 +353,7 @@ fn explicit_restart_confirmation_routes_to_the_restart_action() {
     let mut app = app_with_driver(
         vec![agent_loop_view("bot")],
         UiMode::Confirming {
+            host: None,
             id: "bot".into(),
             session,
             what: Confirmable::Restart,
@@ -521,6 +526,7 @@ fn a_paste_keeps_its_lines_only_where_a_buffer_can_hold_them() {
     let mut app = app_with(
         vec![agent_loop_view("bot")],
         UiMode::Renaming {
+            host: None,
             id: "bot".into(),
             current: None,
             input: Field::new(),

@@ -415,10 +415,10 @@ fn drain_pending_attach(
     app: &mut App,
     attach: impl FnOnce(&ProjectPaths, &str, &str) -> Result<()>,
 ) {
-    let Some(session) = app.pending_attach_loop.take() else {
+    let Some((id, session)) = app.pending_attach_loop.take() else {
         return;
     };
-    let (label, attach_paths) = pending_attach_context(app, &session);
+    let (label, attach_paths) = pending_attach_context(app, &id);
     let result = match attach_paths {
         Some(paths) => Some(attach(&paths, &app.socket, &session)),
         None => None,
@@ -426,11 +426,11 @@ fn drain_pending_attach(
     finish_pending_attach(app, &label, result);
 }
 
-fn pending_attach_context(app: &App, session: &str) -> (String, Option<ProjectPaths>) {
-    let label = match app.selected_view() {
-        Some(view) => view.id.clone(),
-        None => session.to_string(),
-    };
+/// The state directory an attach locks and marks, resolved from the id the attach was QUEUED
+/// FOR. Reading the live selection here was an id-only resolution one frame wide: see the field's
+/// own comment on [`App::pending_attach_loop`].
+fn pending_attach_context(app: &App, id: &str) -> (String, Option<ProjectPaths>) {
+    let label = id.to_string();
     let attach_paths = match Registry::load(&app.registry_path) {
         Ok(registry) => registry
             .projects
@@ -574,7 +574,7 @@ fn finish_pending_send(app: &mut App, req: SendReq, edited: Result<Option<String
         Ok(None) => {
             let kept = !req.seed.is_empty();
             let draft = parked_draft(&req);
-            app.restore_send_draft(req.target.id, draft);
+            app.restore_send_draft((req.target.host, req.target.id), draft);
             app.status = if kept {
                 "nothing sent; draft kept".into()
             } else {
@@ -585,7 +585,7 @@ fn finish_pending_send(app: &mut App, req: SendReq, edited: Result<Option<String
         Err(e) => {
             let kept = !req.seed.is_empty();
             let draft = parked_draft(&req);
-            app.restore_send_draft(req.target.id, draft);
+            app.restore_send_draft((req.target.host, req.target.id), draft);
             app.status = if kept {
                 format!("send editor failed: {e}; draft kept")
             } else {

@@ -425,6 +425,7 @@ fn renders_normal_and_overlay_without_panicking() {
         },
         UiMode::Creating(CreateForm::new()),
         UiMode::Confirming {
+            host: None,
             id: "auth-rewrite".into(),
             session: "pmi-x".into(),
             what: Confirmable::Remove,

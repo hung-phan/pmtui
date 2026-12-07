@@ -66,7 +66,7 @@ fn column_area(app: &App, column: BoardColumn) -> Rect {
         .unwrap_or_else(|| panic!("{column:?} is not on screen"))
 }
 
-fn drawn_cards(app: &App) -> Vec<(Rect, String)> {
+fn drawn_cards(app: &App) -> Vec<(Rect, (Option<String>, String))> {
     app.board_hits.borrow().clone()
 }
 
@@ -216,7 +216,7 @@ fn a_clicked_card_stays_under_the_pointer() {
     let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let cards = drawn_cards(&app);
-    let ids: Vec<&str> = cards.iter().map(|(_, id)| id.as_str()).collect();
+    let ids: Vec<&str> = cards.iter().map(|(_, key)| key.1.as_str()).collect();
     assert_eq!(ids, ["p3", "p4"], "two slots, scrolled to the selection");
     let top = cards[0].0;
 
@@ -238,7 +238,10 @@ fn a_clicked_card_stays_under_the_pointer() {
 
     handle_key(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
     terminal.draw(|frame| render(frame, &app)).unwrap();
-    let ids: Vec<String> = drawn_cards(&app).into_iter().map(|(_, id)| id).collect();
+    let ids: Vec<String> = drawn_cards(&app)
+        .into_iter()
+        .map(|(_, key)| key.1)
+        .collect();
     assert_eq!(ids, ["p2", "p3"], "moving past the top edge scrolls by one");
 }
 

@@ -144,7 +144,9 @@ pub(crate) fn render_board_column(f: &mut Frame, app: &App, column: BoardColumn,
         let card = Rect::new(cards.x, y, cards.width, CARD_ROWS.min(cards.bottom() - y));
         let view = &app.projects[*index];
         render_board_card(f, view, *index == app.selected, card);
-        app.board_hits.borrow_mut().push((card, view.id.clone()));
+        app.board_hits
+            .borrow_mut()
+            .push((card, (view.host.clone(), view.id.clone())));
     }
 }
 
