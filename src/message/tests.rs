@@ -10,7 +10,7 @@ const NOW: Epoch = 1_700_000_000;
 /// the command that answers, which is what makes a reply need no documentation.
 #[test]
 fn the_envelope_names_the_sender_and_how_to_reply_and_keeps_the_text_intact() {
-    let framed = envelope("start-up", 2, "rerun the Ray GPU pair");
+    let framed = envelope("start-up", Some("start-up"), 2, "rerun the Ray GPU pair");
     assert!(framed.contains("message from session start-up"));
     assert!(
         framed.contains("pmtui message --to start-up"),
@@ -22,7 +22,7 @@ fn the_envelope_names_the_sender_and_how_to_reply_and_keeps_the_text_intact() {
         "the message is last and unaltered: {framed}"
     );
     // The frame is a prefix, so a multi-line message keeps its own shape below it.
-    let multi = envelope("a", 1, "line one\nline two");
+    let multi = envelope("a", Some("a"), 1, "line one\nline two");
     assert!(multi.ends_with("line one\nline two"), "{multi}");
 }
 
@@ -55,4 +55,69 @@ fn a_quiet_window_starts_the_count_over() {
     // Once the window has passed, this is a NEW conversation and not hop 7 of the old one.
     let fresh = next_hop(Some(exhausted), NOW + HOP_WINDOW_S).expect("a new window");
     assert_eq!((fresh.count, fresh.opened_at), (1, NOW + HOP_WINDOW_S));
+}
+
+/// AN ADDRESS IS `id` OR `id@host`, and the host part may itself be an ssh target (`user@machine`),
+/// so the split is on the FIRST `@` only.
+#[test]
+fn an_address_splits_on_the_first_at_and_keys_the_hop_ledger_by_the_whole_thing() {
+    let local = Address::parse("bot");
+    assert_eq!(local.id, "bot");
+    assert_eq!(local.host, None);
+    assert_eq!(local.as_key(), "bot");
+
+    let remote = Address::parse("bot@devbox");
+    assert_eq!(remote.id, "bot");
+    assert_eq!(remote.host.as_deref(), Some("devbox"));
+    assert_eq!(remote.as_key(), "bot@devbox");
+
+    // An ssh target as the host part: everything after the first `@` is the machine.
+    let ssh = Address::parse("bot@phahng@dev-dsk.example.com");
+    assert_eq!(ssh.id, "bot");
+    assert_eq!(ssh.host.as_deref(), Some("phahng@dev-dsk.example.com"));
+
+    // A SEPARATE BUDGET PER MACHINE: six sends to `bot@devbox` must not spend `bot`'s.
+    assert_ne!(
+        Address::parse("bot").as_key(),
+        Address::parse("bot@devbox").as_key()
+    );
+
+    // A dangling `@` names no machine, and the whole string stays the id so the caller's
+    // "no session with that id" reports what was actually typed.
+    for odd in ["@bot", "bot@", "@"] {
+        let a = Address::parse(odd);
+        assert_eq!(a.host, None, "{odd}");
+        assert_eq!(a.id, odd, "{odd}");
+    }
+}
+
+/// THE REPLY INSTRUCTION IS THE `(host, id)` COLLISION IN THE MESSAGING LAYER. A cross-host message
+/// whose envelope says `--to <bare id>` tells the recipient to run that in ITS OWN registry — so a
+/// machine holding a session of the sender's name would take the reply to the WRONG session, with
+/// no error. The envelope therefore carries the sender's address as the recipient must type it, and
+/// admits when it knows no route home rather than printing a command that cannot work.
+#[test]
+fn a_cross_host_envelope_names_the_senders_machine_or_admits_it_cannot() {
+    let framed = envelope(
+        "pmtui",
+        Some("pmtui@phahng@laptop.local"),
+        1,
+        "run the suite",
+    );
+    assert!(
+        framed.contains("--to pmtui@phahng@laptop.local"),
+        "the reply must name the sender's MACHINE: {framed}"
+    );
+    assert!(framed.ends_with("run the suite"), "{framed}");
+
+    let no_route = envelope("pmtui", None, 1, "run the suite");
+    assert!(
+        !no_route.contains("--to"),
+        "with no route home the envelope must not print a reply command: {no_route}"
+    );
+    assert!(
+        no_route.contains("no reply route"),
+        "and it must say why: {no_route}"
+    );
+    assert!(no_route.ends_with("run the suite"), "{no_route}");
 }

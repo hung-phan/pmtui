@@ -26,7 +26,7 @@ use agent_manager::state::{Config, ProjectPaths};
 use agent_manager::tmux::{self, ENV_SESSION, ENV_STATE_DIR};
 use agent_manager::view::{ProjectView, SessionSummary};
 
-use agent_manager::message::{HOP_MAX, HOP_WINDOW_S, Hops, envelope, next_hop};
+use agent_manager::message::{Address, HOP_MAX, HOP_WINDOW_S, Hops, envelope, next_hop};
 
 use crate::send::{self, SendPlan, SendTarget, send_decision, send_precheck};
 use crate::spawn_cli::{UsageError, wants_json};
@@ -467,6 +467,14 @@ pub(crate) fn run_message(cli: &MessageCli, deps: &MessageDeps<'_>) -> MessageOu
             "PMTUI_STATE_DIR is not set — run this inside a pmtui-managed session",
         );
     };
+    // ANOTHER MACHINE'S FLEET, resolved before the local registry is even read: an id is unique
+    // within ONE registry, so `bot@devbox` is not a row this machine has and the lookup below
+    // would answer "no session with that id" for a peer that exists. The remote arm sits ABOVE
+    // every local gate for the same reason it does in the dashboard — see `docs/decisions.md`.
+    let addr = Address::parse(&to);
+    if addr.host.is_some() {
+        return send_across_hosts(cli, deps, &addr, &from, &text, &state_dir);
+    }
     let (registry_path, registry) = match load_registry(cli, deps) {
         Ok(loaded) => loaded,
         Err(message) => return failed(&to, &from, 0, message),
@@ -577,7 +585,11 @@ pub(crate) fn run_message(cli: &MessageCli, deps: &MessageDeps<'_>) -> MessageOu
             detail: why,
         };
     }
-    match send::write_to_pane(&*driver, &target, &envelope(&from, hops.count, &text)) {
+    match send::write_to_pane(
+        &*driver,
+        &target,
+        &envelope(&from, Some(from.as_str()), hops.count, &text),
+    ) {
         Ok(()) => MessageOutput {
             status: Status::Delivered,
             detail: "it arrives as their next turn".into(),
@@ -605,5 +617,145 @@ pub(crate) fn run_message(cli: &MessageCli, deps: &MessageDeps<'_>) -> MessageOu
                 hop: hops.count,
             }
         }
+    }
+}
+
+/// Deliver to a peer in ANOTHER host's fleet, through that host's own `pmtui session --message`.
+///
+/// The same delegation and the same `shq` quoting the dashboard's `s` uses on a remote row
+/// (`App::deliver_remote`), so there is exactly one piece of code that knows how to put text on a
+/// far pane. The hop ledger is keyed by the WHOLE address, so six sends to `bot@devbox` do not
+/// spend a local `bot`'s budget.
+fn send_across_hosts(
+    cli: &MessageCli,
+    deps: &MessageDeps<'_>,
+    addr: &Address,
+    from: &str,
+    text: &str,
+    state_dir: &Path,
+) -> MessageOutput {
+    let to = addr.as_key();
+    let label = addr.host.clone().unwrap_or_default();
+    // `pmtui.json` sits beside the registry, so the host list is readable with NO dashboard —
+    // which is the whole point of this surface.
+    let registry_path = cli
+        .registry
+        .clone()
+        .or_else(|| {
+            (deps.env)(tmux::ENV_REGISTRY)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        })
+        .unwrap_or_else(|| (deps.default_registry)());
+    let settings =
+        crate::settings::load(&crate::settings::settings_path(&registry_path)).unwrap_or_default();
+    // BY LABEL OR BY SSH TARGET. An envelope carries the ssh target, because the sender cannot
+    // know what the recipient's own config calls a machine, so a reply must be able to use it.
+    let Some(host) = settings
+        .hosts
+        .iter()
+        .find(|h| h.display() == label || h.ssh == label)
+        .cloned()
+    else {
+        return failed(
+            &to,
+            from,
+            0,
+            format!(
+                "no host {label} in {} — `hosts` is hand-edited; add it there",
+                crate::settings::settings_path(&registry_path).to_string_lossy()
+            ),
+        );
+    };
+    // THE FAR REGISTRY, asked for rather than assumed: a host on a non-default registry would
+    // otherwise have the message applied to the wrong fleet. `fetch_document` is the poll's own
+    // reader, so the listing is parsed in exactly one place. One round trip over the ssh master.
+    let far_registry = match agent_manager::remote::fleet::fetch_document(&host) {
+        Err(why) => return failed(&to, from, 0, format!("{label}: {why}")),
+        Ok(answer) => match answer.registry {
+            Some(path) => path,
+            None => {
+                return failed(
+                    &to,
+                    from,
+                    0,
+                    format!("{label} answered a listing that names no registry"),
+                );
+            }
+        },
+    };
+    // The ledger is consulted and advanced BEFORE the far host is touched, exactly as the local
+    // path does, so a refused send still counts against a runaway loop.
+    let now = deps.clock.now();
+    let hop_file = hop_path(state_dir, &to);
+    let previous = agent_manager::state::read_json::<Hops>(&hop_file).ok();
+    let Some(hops) = next_hop(previous, now) else {
+        return failed(
+            &to,
+            from,
+            HOP_MAX,
+            format!(
+                "{HOP_MAX} messages to {to} already in the last {} minutes — \
+                 a reply loop is bounded here; wait it out or tell a human",
+                HOP_WINDOW_S / 60
+            ),
+        );
+    };
+    if let Err(error) = agent_manager::state::write_json_atomic(&hop_file, &hops) {
+        return failed(
+            &to,
+            from,
+            hops.count,
+            format!("cannot record the hop: {error}"),
+        );
+    }
+    // NO REPLY ROUTE YET. The recipient would have to reach THIS machine, and nothing here knows
+    // how it could: `hosts` is each machine's own hand-edited list and there is no setting for
+    // "my own address". So the envelope says so rather than printing `--to <bare id>`, which the
+    // far side would resolve in ITS registry and could deliver to its own namesake. See
+    // `docs/decisions.md`.
+    let framed = envelope(from, None, hops.count, text);
+    let argv = host.session_argv(&addr.id, &far_registry, &["--message", &framed]);
+    let out = match std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) => {
+            return failed(
+                &to,
+                from,
+                hops.count,
+                format!("could not reach {label}: {e}"),
+            );
+        }
+    };
+    let detail = crate::app::remote_ops::parse_remote_result(&String::from_utf8_lossy(&out.stdout));
+    // THE EXIT CODE DECIDES, never the fact that ssh returned: the far `pmtui session` uses the
+    // same families this surface does, so 3 there is 3 here.
+    match (out.status.code(), detail) {
+        (Some(0), detail) => MessageOutput {
+            status: Status::Delivered,
+            detail: detail.unwrap_or_else(|| format!("it arrives as their next turn on {label}")),
+            to,
+            from: from.to_string(),
+            hop: hops.count,
+        },
+        (Some(3), detail) => MessageOutput {
+            status: Status::Refused,
+            detail: detail.unwrap_or_else(|| format!("{label} cannot take it right now")),
+            to,
+            from: from.to_string(),
+            hop: hops.count,
+        },
+        (_, Some(detail)) => failed(&to, from, hops.count, detail),
+        (_, None) => failed(
+            &to,
+            from,
+            hops.count,
+            format!(
+                "{label} needs a pmtui update (Settings \u{2192} Host updates), or could not be reached"
+            ),
+        ),
     }
 }

@@ -175,9 +175,18 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   turns a request into a registry row.
 - An agent reaches ANOTHER agent only through the same pane gate a human's `s` uses. The message
   arrives as one ordinary user turn wearing an ENVELOPE naming the sender and the command that
-  replies; a peer carries no authority. A reply is just a send back — no mailbox, no polling, no
-  blocking. Six sends to one peer in ten minutes is the bound, enforced in the SENDER's own state
-  and never carried in the envelope.
+  replies; a peer carries no authority. Six sends to one peer in ten minutes is the bound, enforced
+  in the SENDER's own state and never carried in the envelope.
+- WITHIN ONE FLEET A REPLY IS JUST A SEND BACK — no mailbox, no polling, no blocking. ACROSS HOSTS
+  IT CANNOT BE, and that is a fact about networks rather than a design choice: the side that can
+  open the connection does all the work, and a laptop that reaches a devbox is often not reachable
+  FROM it (measured on this pair — inbound 22 blocked, a `/dev/tcp` probe from the devbox answers
+  nothing). So a cross-host reply is PULLED: the far side writes it to an outbox on its OWN host,
+  and the sender's dashboard collects it on the poll it already runs and types it through the same
+  pane gate. The costs are real and must stay stated — a cross-host reply arrives only while a
+  dashboard runs, and `message` otherwise needs none. A reply is never addressed by `--to` on the
+  far side (an unreachable `--to` must still FAIL LOUDLY, or a typo becomes an outbox entry nobody
+  collects); it uses the token the envelope handed it. See `docs/decisions.md`.
 - A spawned child is a JOB: one headless `claude -p` / `codex exec` run that does its task, reports
   a result and EXITS. Its end is the process being gone, never an inference about idleness, and its
   result is the harness's own final payload. A `done` job is retired automatically unless it left
