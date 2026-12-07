@@ -1087,10 +1087,15 @@ fn a_marker_bump_still_outranks_the_dialog_check() {
     fx.driver.set_tail(&sess, DIALOG_PANE);
     write_marker(&fx, BLOCKED_HARD);
     let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
-    assert_eq!(
-        out,
-        JobTick::Escalated(vec![format!("stop-{SESSION_ID}-0-1-{START}")])
-    );
+    // Prefix, because the id now ends in a uuid.
+    match &out {
+        JobTick::Escalated(ids) if ids.len() == 1 => assert!(
+            ids[0].starts_with(&format!("stop-{SESSION_ID}-0-1-{START}-")),
+            "{:?}",
+            ids[0]
+        ),
+        other => panic!("expected one escalated stop, got {other:?}"),
+    }
     let l = ledger(&fx);
     assert_eq!(l.open_stops.len(), 1);
     assert_eq!(
@@ -1145,5 +1150,43 @@ fn human_answer_resets_the_marker_less_counter_in_on_blocked() {
         ledger(&fx).marker_less_rechecks,
         0,
         "on_blocked resets the marker-less counter"
+    );
+}
+
+/// TWO MACHINES, ONE PROJECT NAME, ONE SECOND — and two different stop ids.
+///
+/// `stop-{project_id}-{i}-{report_generation}-{now}` could match across machines in every
+/// component: `project_id` is the project's folder name, so a collision makes it identical BY
+/// DEFINITION; `i` is 0 for a first stop; `report_generation` is a per-session count that starts
+/// equal; and `{now}` is only seconds. The stop id is what keeps an answer on the machine it was
+/// typed for — `submit_answer` resolves the row from the selection, which `refresh` can move while
+/// the answer field is open, and an equal id is the one thing that would let the wrong session
+/// accept it. `stops.rs` already minted with a uuid; this is the path that did not.
+///
+/// Driven through the real disposer twice with the clock PINNED, so the test fails if the uuid is
+/// removed rather than asserting a format string. See `docs/decisions.md`.
+#[test]
+fn two_same_named_sessions_blocking_in_one_second_mint_different_stop_ids() {
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        // A fresh fixture each time is a second machine: same SESSION_ID, same starting
+        // generation, and the clock is never advanced, so `now` is START for both.
+        let (mut fx, _sess) = marker_fx(Tier::Standard, |_| {});
+        write_marker(&fx, BLOCKED_HARD);
+        let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+        match out {
+            JobTick::Escalated(got) if got.len() == 1 => ids.push(got[0].clone()),
+            other => panic!("expected one escalated stop, got {other:?}"),
+        }
+    }
+    // Same session id, same index, same generation, same second — so everything BUT the uuid is
+    // shared, which is exactly the collision.
+    let shared = format!("stop-{SESSION_ID}-0-1-{START}-");
+    assert!(ids[0].starts_with(&shared), "{:?}", ids[0]);
+    assert!(ids[1].starts_with(&shared), "{:?}", ids[1]);
+    assert_ne!(
+        ids[0], ids[1],
+        "two machines holding one project name minted the SAME stop id, so an answer typed for \
+         one could be accepted by the other"
     );
 }
