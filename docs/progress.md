@@ -47,21 +47,22 @@ tests checked by reverting the gates: the collision test then reports status `re
 goal overlay opened on the namesake. The wording defect in the refusals was found by pressing the
 keys on the REAL devbox row, not by the suite.
 
-**`bash tests/coverage_test.sh` EXITS 1**, and the first draft of this entry said "nothing
-approaches the per-file gate", which was wrong twice over. It names `app/autopilot.rs` (regions
-93.28%) and `app/prompts.rs` (93.98%) — 1.7 and 1.0 points BELOW the 95% per-file floor, not near
-it. The script's `--fail-under-*` flags gate the TOTAL, which passes; the per-file block is what
-fails. It is PRE-EXISTING: clean `main` measures 93.20% and 93.90% on the same two files, with the
-identical missed-region counts, so every region this change adds is covered and each file gains
-0.08 points. The two aggregated tmux profiles contribute nothing to these two files. So this change
-improves the number and does not fix the gate, and a mandatory member of the verification set is
-RED on `main` — recorded here rather than left to read as green.
+**THE LOCAL COVERAGE GATE IS NOT AUTHORITATIVE ON THIS MACHINE, and two drafts of this entry got
+that wrong in opposite directions.** `bash tests/coverage_test.sh` exits 1 here, naming
+`app/autopilot.rs` (93.28% regions) and `app/prompts.rs` (93.98%) as below the 95% per-file floor;
+a draft then recorded that as a pre-existing RED on `main`. It is not. CI's `tests` job IS that
+script, and it is green on `main` at 143597d — the exact commit this branched from — with no
+per-file failure line. The difference is the measurement: this machine has no `rustup`, so
+`cargo-llvm-cov` runs against Homebrew LLVM 23.1.7 while the profiles are written by rustc 1.100's
+own LLVM, and the region counts disagree. So the local figures are good for COMPARING two trees
+(same tool both sides: identical missed-region counts, +0.08 points each, every added region
+covered) and worthless as an absolute against the 95% bar. CI owns that bar. The earlier claim in
+this journal that the gate "is now runnable locally" is true only in the comparative sense.
 
 **Follow-ups** — four sites of the same family are deliberately out of this change and listed in
 `docs/decisions.md`: the create form's prefill, two id-only selection lookups, the switcher's label,
-and two id-only caches. `app/autopilot.rs` and `app/prompts.rs` are below the per-file coverage
-floor on `main` and this change does not lift them over it. `RemoteFleet::add` still spawns a poll
-thread, so two settings tests send real ssh to `.invalid` names.
+and two id-only caches. `RemoteFleet::add` still spawns a poll thread, so two settings
+tests send real ssh to `.invalid` names.
 
 ## 2026-12-07 — A dashboard test no longer races its own ssh poll
 

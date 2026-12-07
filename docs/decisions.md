@@ -1797,7 +1797,11 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   94.0% — under the 95% per-file gate, which would have failed CI. Measured both ways with
   `cargo llvm-cov` before and after a stash. `a_spawned_poll_fills_its_hosts_snapshot` now tests
   that arm ON PURPOSE, with a stub `ssh` and a bounded wait, and the file is back at 95.6% regions /
-  96.2% lines. Incidental coverage from a racy fixture is the thing being traded away here, and the
+  96.2% lines. THOSE FIGURES ARE COMPARATIVE ONLY: this machine has no `rustup`, so `cargo-llvm-cov`
+  reads profiles with Homebrew LLVM rather than the LLVM rustc wrote them with, and the absolute
+  numbers disagree with CI's — `tests/coverage_test.sh` exits 1 here while the same script is green
+  in CI on the same commit. Use the local run to compare two trees with one tool, never against the
+  95% bar. Incidental coverage from a racy fixture is the thing being traded away here, and the
   trade is only sound because the replacement is deliberate.
 
 ### The four local prompts refuse a remote row, and name the host

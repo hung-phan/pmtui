@@ -80,6 +80,12 @@ cargo test --test integration -- --ignored --test-threads=1
 and confirmed-dashboard-takeover tmux profiles, and requires every production source file to reach
 95% for regions, functions, and lines.
 
+ITS ABSOLUTE NUMBERS ARE CI'S, not a laptop's. Without `rustup`, `cargo-llvm-cov` reads the
+profiles with whatever LLVM is installed rather than the one rustc wrote them with, and the region
+counts disagree enough to fail the per-file block on files CI passes. A local run is still worth
+having — with ONE tool on both sides it compares two trees exactly, which is how a coverage
+regression gets attributed — but never read it as a verdict against the 95% bar.
+
 The ignored integration suite uses real tmux and is mandatory. A green unit suite cannot prove
 terminal arguments, pane classification, process lifecycle, rendering, or input delivery.
 
