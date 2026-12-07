@@ -153,19 +153,25 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         // first version stopped when the WORD "PENDING" was anywhere on screen, which a 120-column
         // board draws while the selection is still in AUTOPILOT — so the walk ended early and the
         // gate burned its whole budget, exactly the failure this loop exists to prevent.
-        for _ in 0..5 {
-            if g.fx
-                .host
+        //
+        // AND IT SETTLES AFTER EVERY PRESS. Re-checking immediately sent `l` twice for one lane,
+        // because the capture lags the keypress — CI landed on `paused-release`, one lane PAST
+        // PENDING, and the gate below then reported a pane that was merely overshot.
+        let in_pending = || {
+            g.fx.host
                 .capture_tail(&g.fx.host_session, 200)
                 .is_ok_and(|pane| {
                     PENDING_MEMBERS
                         .iter()
                         .any(|id| pane.lines().any(|line| selected_card(line, id)))
                 })
-            {
+        };
+        for _ in 0..6 {
+            if in_pending() {
                 break;
             }
             g.literal("l");
+            let _ = wait_until(Duration::from_millis(1500), in_pending);
         }
         // THE LANE'S OWN COUNT IS THE SETTLE SIGNAL, and it can only be read from inside the lane:
         // `board_column` holds a confirmed-working session in WORKING, so the Pending lane gains
