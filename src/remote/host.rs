@@ -163,6 +163,30 @@ impl RemoteHost {
         self.batch(&[&self.bin, "message", "--list", "--json"])
     }
 
+    /// The tmux sessions this host's own server can see — the only honest answer to "does that
+    /// pane exist", and for EVERY row rather than only the selected one. The listing cannot answer
+    /// it: its `live` flag is computed from `$TMUX` on the far side, which an ssh command never
+    /// has, so it arrives `false` for every remote row including a working one.
+    ///
+    /// A SEPARATE INVOCATION, not appended to the listing. Both answers in one remote shell was the
+    /// first design and cost three defects at once, each found by review: a compound line needs a
+    /// POSIX shell and `shq`'s escaping is itself csh-incompatible, so a host whose login shell is
+    /// tcsh lost EVERY row; the status of `a; b && { c; }` is the group's, so a host with no
+    /// `pmtui` exited 0 and its `command not found` was thrown away; and a marker sharing stdout
+    /// put a protocol separator beside agent-authored session names. A second invocation over the
+    /// SAME held ssh master costs about 0.10s against a 2s poll — the handshake is the expensive
+    /// part and `multiplex` already paid it. See `docs/decisions.md`.
+    pub fn panes_argv(&self) -> Vec<String> {
+        self.batch(&[
+            "tmux",
+            "-L",
+            &self.socket,
+            "list-sessions",
+            "-F",
+            "#{session_name}",
+        ])
+    }
+
     /// Deliver one agent-to-agent message. The remote `pmtui` does the delivery, so the pane
     /// gate, the hop ledger and `input.lock` are that host's.
     pub fn send_argv(&self, to: &str, message: &str) -> Vec<String> {
@@ -300,6 +324,7 @@ impl RemoteHost {
 
     /// An unattended invocation: never blocks on a prompt, gives up rather than hangs.
     fn batch(&self, words: &[&str]) -> Vec<String> {
+        let line = remote_command(words);
         let mut argv = vec![self.ssh_bin.clone()];
         argv.extend(multiplex(&control_dir()));
         argv.extend([
@@ -309,7 +334,7 @@ impl RemoteHost {
             format!("ConnectTimeout={CONNECT_TIMEOUT_S}"),
             self.ssh.clone(),
             "--".to_string(),
-            remote_command(words),
+            line,
         ]);
         argv
     }

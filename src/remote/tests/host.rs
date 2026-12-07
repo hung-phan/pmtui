@@ -49,6 +49,38 @@ fn a_listing_is_batch_mode_and_time_limited() {
     );
 }
 
+/// THE PANE QUESTION IS ITS OWN PLAIN ARGV, which is the whole point of asking it separately: every
+/// word singly quoted, no compound shell line, so it works under a csh login shell like every other
+/// remote form, and its exit code is the far tmux's own.
+#[test]
+fn the_pane_question_is_a_plain_quoted_argv() {
+    assert_eq!(
+        without_multiplexing(host().panes_argv()),
+        [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=8",
+            "devbox",
+            "--",
+            "'tmux' '-L' 'pmd' 'list-sessions' '-F' '#{session_name}'",
+        ]
+    );
+    let remote = without_multiplexing(host().panes_argv())
+        .last()
+        .unwrap()
+        .clone();
+    for shell_syntax in [";", "&&", "$(", "$?", "{"] {
+        assert!(
+            !remote
+                .replace("'#{session_name}'", "")
+                .contains(shell_syntax),
+            "{shell_syntax:?} makes this a shell line rather than an argv: {remote}"
+        );
+    }
+}
+
 /// THE SAFETY PROPERTY. A message carries arbitrary human and agent prose: spaces, quotes,
 /// semicolons, backticks, newlines. All of it must reach the remote `pmtui` as ONE argument,
 /// never as extra remote shell words.

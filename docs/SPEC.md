@@ -758,6 +758,14 @@ The dashboard reads a host in the background. A frame MUST NOT wait for ssh, bec
 is longer than a frame. A host that cannot be reached KEEPS the rows it last gave, and the top bar
 names that host as unreachable. To drop the rows would read as sessions that ended.
 
+With each read, the dashboard also asks that host which of its terminals exist. A row is offline
+only if that host listed its terminals and this one was not among them. If the host could not be
+asked, the product says NOTHING about the terminal of that row: it MUST NOT read silence as a
+terminal that is gone. If the answer names none of the sessions of that host, the product MUST
+discard it, because a whole group of sessions does not end at one time and an answer that matches
+nothing came from somewhere else. The product MUST NOT decide this from the list of sessions alone,
+because that list reports a terminal as absent whenever it is read from another machine.
+
 ONE DASHBOARD OWNS ONE SESSION LIST. The product therefore MUST NOT write the files of another
 host. It asks the product on that host to make the change, and that host writes under its own
 lease. The command surface for one change is in `AGENTS.md`.
@@ -795,7 +803,8 @@ product reads the ANSWER, not the words of an error: an answer from a current ho
 command it performed. A host that does not name it needs an update.
 
 The Settings view holds the list of hosts. The person adds a host, changes its target, gives it a
-label, and removes it. A label is what the rows show. An empty label shows the target again. The
+label, and removes it. A label is the name the machine's group header shows. An empty label shows
+the target again. The
 list states, for each host, whether it answers and how many sessions it gave.
 
 The Settings view also updates every host. An update runs the installer on each host in
