@@ -121,3 +121,43 @@ fn a_cross_host_envelope_names_the_senders_machine_or_admits_it_cannot() {
     );
     assert!(no_route.ends_with("run the suite"), "{no_route}");
 }
+
+/// THE TOKEN ROUTES A REPLY AND PROVES IT WAS INVITED. `<id>.<nonce>`: the id says which local
+/// pane, and the nonce means only a reply to a message actually sent is accepted — without it any
+/// host could drop a file naming a session and have text typed into that pane. Split on the LAST
+/// dot, because a session id is a sanitized folder name and may contain dots itself.
+#[test]
+fn a_reply_token_round_trips_and_refuses_anything_that_is_not_one() {
+    let t = ReplyToken::mint("pmtui", "0123456789abcdef".into());
+    assert_eq!(t.as_str(), "pmtui.0123456789abcdef");
+    assert_eq!(ReplyToken::parse(&t.as_str()), Some(t.clone()));
+
+    // An id with dots keeps all of them: only the nonce is taken off the end.
+    let dotted = ReplyToken::mint("my.proj.v2", "abcdefabcdef0123".into());
+    let back = ReplyToken::parse(&dotted.as_str()).expect("parses");
+    assert_eq!(back.id, "my.proj.v2");
+    assert_eq!(back.nonce, "abcdefabcdef0123");
+
+    // REFUSED, each for its own reason — the far side must fail loudly rather than write an
+    // outbox entry no poller will ever match.
+    for bad in [
+        "pmtui",                   // no nonce at all
+        "pmtui.",                  // empty nonce
+        ".0123456789abcdef",       // no id
+        "pmtui.0123456789abcde",   // nonce too short
+        "pmtui.0123456789abcdef0", // nonce too long
+        "pmtui.0123456789abcdeZ",  // not hex
+        "",
+    ] {
+        assert_eq!(ReplyToken::parse(bad), None, "{bad:?} must not parse");
+    }
+}
+
+/// A NONCE IS 16 HEX = 64 BITS. Stated here against the constant, because the envelope's reply
+/// line has to stay one line and a future widening would silently wrap it.
+#[test]
+fn the_nonce_width_is_the_one_the_parser_enforces() {
+    assert_eq!(NONCE_HEX_LEN, 16);
+    let ok = "f".repeat(NONCE_HEX_LEN);
+    assert!(ReplyToken::parse(&format!("bot.{ok}")).is_some());
+}

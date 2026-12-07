@@ -73,6 +73,62 @@ pub fn envelope(from: &str, reply_to: Option<&str>, hop: u32, text: &str) -> Str
     format!("[message from session {from} \u{b7} hop {hop}/{HOP_MAX} \u{b7} {reply}]\n\n{text}")
 }
 
+/// WHAT A FAR AGENT REPLIES WITH. A cross-host reply cannot be a send back — the side that can
+/// open the connection does all the work, and a laptop that reaches a devbox is usually not
+/// reachable FROM it (measured: inbound 22 blocked). So the recipient writes its reply to an
+/// OUTBOX on its own host and the sender's dashboard collects it on the poll it already runs.
+///
+/// THE TOKEN, NOT `--to`. An unreachable `--to` must still fail loudly, or a typo becomes an
+/// outbox entry nobody collects. `<id>.<nonce>` where `id` is the SENDER's session: the id routes
+/// the reply to the right local pane, and the nonce means only a reply to a message that was
+/// actually sent is accepted — without it any host could drop a file naming a session and have
+/// text typed into that pane. See `docs/decisions.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyToken {
+    /// The sender's session id — which local pane the reply belongs to.
+    pub id: String,
+    /// Unguessable, so an outbox entry cannot be forged for a conversation that never happened.
+    pub nonce: String,
+}
+
+impl ReplyToken {
+    /// A fresh token for one outgoing cross-host message.
+    pub fn mint(id: &str, nonce: String) -> Self {
+        ReplyToken {
+            id: id.to_string(),
+            nonce,
+        }
+    }
+
+    /// `<id>.<nonce>`. The nonce is last, and the id may itself contain dots (a session id is a
+    /// sanitized folder name), so the split below is on the LAST dot.
+    pub fn as_str(&self) -> String {
+        format!("{}.{}", self.id, self.nonce)
+    }
+
+    /// Parse what a far agent passed to `--reply`. `None` when it is not a token at all, so the
+    /// far side can refuse rather than write an outbox entry nobody will read.
+    pub fn parse(s: &str) -> Option<Self> {
+        let (id, nonce) = s.rsplit_once('.')?;
+        // A nonce is hex and fixed-width; anything else is a typo or a forgery attempt, and
+        // accepting it would create an entry no poller matches.
+        if id.is_empty()
+            || nonce.len() != NONCE_HEX_LEN
+            || !nonce.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        Some(ReplyToken {
+            id: id.to_string(),
+            nonce: nonce.to_string(),
+        })
+    }
+}
+
+/// Hex characters in a reply nonce. 16 hex = 64 bits, which is unguessable for this purpose and
+/// still short enough that the envelope's reply line stays one line.
+pub const NONCE_HEX_LEN: usize = 16;
+
 /// The hop ledger for one peer: how many sends inside the current window, and when it opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hops {
