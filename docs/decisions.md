@@ -30,6 +30,31 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+
+### AGENTS.md carries rules; the evidence lives here
+
+- **Decision** — an `AGENTS.md` invariant is one or two sentences plus, where the reasoning
+  matters, `→ docs/decisions.md, "<entry>"`. What was measured, what was tried and reverted, and
+  which bug it came from belongs in this file.
+- **Why** — the human: "the AGENTS.md seems too much on internal details. It should have only
+  guidance for development. For guidance or gotcha, we should keep it somewhere else". They were
+  right, and `AGENTS.md` had said so itself since it was written ("Rationale goes in
+  `docs/decisions.md`. Not here"). I was the main cause of the drift: single bullets had reached
+  22 lines, carrying their own measurements and review history, and one had a sentence mangled by
+  an earlier edit that nobody could parse.
+- **Rejected: moving the invariants to `docs/invariants.md`.** `AGENTS.md` is auto-loaded through
+  `CLAUDE.md`'s `@AGENTS.md`; the invariants are the rules that stop data loss, and a file nothing
+  loads is a file an agent chooses not to read. The documentation table already assigns
+  `AGENTS.md` "what will bite you", so the rules belong there — only the narrative did not.
+- **Rejected: leaving it and promising to stop adding.** The drift was not one careless edit; it
+  was the natural result of writing the evidence where the rule goes, every time.
+- **Consequence** — 740 lines to 681, and the Invariants section from 385 to 328 with every rule
+  kept: the nine longest bullets went from 9-22 lines each to 4-7. The distribution is flat now
+  (max 9, mean 4.2), so further cutting would drop RULES rather than prose, which is the floor.
+  Checked mechanically by comparing the set of bullet openings before and after — the only two
+  that differ are rewordings, not removals. A note at the head of the section states the form so
+  the next edit does not re-bloat it.
+
 ## Registry and leases
 
 

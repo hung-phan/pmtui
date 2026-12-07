@@ -26,6 +26,26 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-07 — AGENTS.md states rules, not war stories
+
+**What changed** — the nine longest invariant bullets are now the RULE plus a
+`→ docs/decisions.md, "<entry>"` pointer. 740 lines to 681; the Invariants section 385 to 328,
+with every rule kept.
+
+**Why** — the human: "the AGENTS.md seems too much on internal details. It should have only
+guidance for development." `AGENTS.md` had said the same thing about itself from the start
+("Rationale goes in `docs/decisions.md`. Not here"), and I was the main cause of the drift —
+single bullets had reached 22 lines of measurements and review history, and one carried a sentence
+an earlier edit of mine had mangled into nonsense.
+
+**Evidence** — the set of bullet openings before and after differs by two, both rewordings rather
+than removals, checked mechanically. The length distribution is flat now (max 9 lines, mean 4.2),
+so further cutting would remove rules rather than prose.
+
+**Not done** — moving the invariants to their own file. `AGENTS.md` is auto-loaded via
+`CLAUDE.md`, and these are the rules that stop data loss; a file nothing loads is one an agent
+chooses not to read. The documentation table already gives `AGENTS.md` "what will bite you".
+
 ## 2026-12-07 — A row is addressed by `(host, id)` everywhere, not by its id
 
 **What changed** — new `RowKey` alias in `src/bin/pmtui/app/mod.rs`, and it is now the only way to
