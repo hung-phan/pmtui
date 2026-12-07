@@ -70,6 +70,16 @@ vacuous were repaired, each checked by reverting the production change: the clic
 matching the four retired section names so its body never ran, and the sort-vs-screen anti-drift
 guard ran `arrange_lineage` over its own expectation, so reversing the section order left it passing.
 
+**The real-tmux suite caught two more, and I had called this green before running it.** `ui_gallery`
+drives the dashboard by POSITION, and two of its waits depended on the list's order: the `Restart`
+chip is drawn only on the SELECTED card, so the click-chain ran on whichever session the new sort
+drew first and `Answer · Release Gate` never appeared; and the Pending lane's card order moved, so
+`k` clamped to a card the test did not name. Both expectations are order-proof now. Measured both
+ways: clean `main` is 60 passed / 13 failed on this laptop (six `send_keys::codex_*`, two
+`conversation_fork`, plus `autopilot_dial`, `needy_notify`, `nonblocking_checkpoint`, `driver` and
+`settings_update` — CI's `real-tmux` is green on main, so they are this machine's environment), and
+the branch is now 60 / 13 with an IDENTICAL failure set. Nothing in this change is attributable.
+
 **Follow-ups** — `row_depth`'s "an ancestor outside the group does not count" arm is now only
 reachable from registry data a spawn cannot produce; it is kept, and tested, because the registry can
 still express it. Recorded not fixed: `last_activity` re-ranks a row on every poll, so `j` then
