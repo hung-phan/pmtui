@@ -65,12 +65,37 @@ impl Address {
 /// on a machine that holds a session of the sender's name the reply would go to the WRONG session
 /// with no error: the `(host, id)` collision, in the messaging layer. `None` when the sender knows
 /// no route home, and the envelope then says so rather than print a command that cannot work.
-pub fn envelope(from: &str, reply_to: Option<&str>, hop: u32, text: &str) -> String {
-    let reply = match reply_to {
-        Some(addr) => format!("reply with: pmtui message --to {addr} --message \"...\""),
-        None => "no reply route: this machine is not in your hosts list".to_string(),
+/// HOW THE RECIPIENT ANSWERS, which differs by whether the reply can be a send back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply<'a> {
+    /// Same fleet: the reply is an ordinary send to the sender's id.
+    ToPeer(&'a str),
+    /// ANOTHER HOST: the sender is not reachable from there, so the reply is written to an outbox
+    /// under this token and collected by the sender's own dashboard. Never `--to`: an unreachable
+    /// `--to` must keep failing loudly, or a typo becomes an entry nobody collects.
+    WithToken(&'a str),
+    /// No route home — say so rather than print a command that cannot work.
+    None,
+}
+
+/// The envelope the recipient sees.
+///
+/// A peer's message arrives as an ordinary user turn, which the recipient cannot otherwise tell
+/// from its own human's. ADVISORY, not a security control — but "labelled" beats "indistinguishable".
+///
+/// THE REPLY LINE IS THE PART THAT MUST BE RUNNABLE AS WRITTEN. A bare id resolves in the
+/// RECIPIENT's own registry, so on a machine holding a session of the sender's name a `--to`
+/// reply would go to the wrong session with no error — the `(host, id)` collision, in the
+/// messaging layer. See `docs/decisions.md`.
+pub fn envelope(from: &str, reply: Reply<'_>, hop: u32, text: &str) -> String {
+    let line = match reply {
+        Reply::ToPeer(id) => format!("reply with: pmtui message --to {id} --message \"...\""),
+        Reply::WithToken(t) => {
+            format!("reply with: pmtui message --reply {t} --message \"...\"")
+        }
+        Reply::None => "no reply route: this machine is not in your hosts list".to_string(),
     };
-    format!("[message from session {from} \u{b7} hop {hop}/{HOP_MAX} \u{b7} {reply}]\n\n{text}")
+    format!("[message from session {from} \u{b7} hop {hop}/{HOP_MAX} \u{b7} {line}]\n\n{text}")
 }
 
 /// WHAT A FAR AGENT REPLIES WITH. A cross-host reply cannot be a send back — the side that can
@@ -128,6 +153,35 @@ impl ReplyToken {
 /// Hex characters in a reply nonce. 16 hex = 64 bits, which is unguessable for this purpose and
 /// still short enough that the envelope's reply line stays one line.
 pub const NONCE_HEX_LEN: usize = 16;
+
+/// WHAT THE SENDER REMEMBERS about one outgoing cross-host message, so that a reply can be
+/// accepted. Written under the sender's own `PMTUI_STATE_DIR`, keyed by the token.
+///
+/// The record is the INVITATION. Without it the poller would have to accept any outbox entry that
+/// named a local session, and any host this dashboard polls could then have text typed into a
+/// pane. With it, only a reply to a message this session actually sent is delivered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyInvite {
+    /// The host label the message went to — where its reply will be waiting.
+    pub host: String,
+    /// The peer's session id on that host, so a collected reply can name who answered.
+    pub peer: String,
+    /// The LOCAL session that sent it, which is the pane a reply is typed into.
+    pub from: String,
+    pub at: Epoch,
+}
+
+/// How long an unanswered invitation is honoured. A reply after this is DROPPED rather than typed
+/// into a pane whose conversation has moved on — the same reasoning as [`HOP_WINDOW_S`], one order
+/// up: a peer that answers an hour later is starting a new topic, not continuing this one.
+pub const INVITE_TTL_S: i64 = 3600;
+
+impl ReplyInvite {
+    /// Is this invitation still open at `now`? An expired one is not an error, just not delivered.
+    pub fn is_open(&self, now: Epoch) -> bool {
+        now.saturating_sub(self.at) < INVITE_TTL_S
+    }
+}
 
 /// The hop ledger for one peer: how many sends inside the current window, and when it opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

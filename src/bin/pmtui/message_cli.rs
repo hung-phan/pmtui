@@ -26,7 +26,7 @@ use agent_manager::state::{Config, ProjectPaths};
 use agent_manager::tmux::{self, ENV_SESSION, ENV_STATE_DIR};
 use agent_manager::view::{ProjectView, SessionSummary};
 
-use agent_manager::message::{Address, HOP_MAX, HOP_WINDOW_S, Hops, envelope, next_hop};
+use agent_manager::message::{Address, HOP_MAX, HOP_WINDOW_S, Hops, Reply, envelope, next_hop};
 
 use crate::send::{self, SendPlan, SendTarget, send_decision, send_precheck};
 use crate::spawn_cli::{UsageError, wants_json};
@@ -588,7 +588,7 @@ pub(crate) fn run_message(cli: &MessageCli, deps: &MessageDeps<'_>) -> MessageOu
     match send::write_to_pane(
         &*driver,
         &target,
-        &envelope(&from, Some(from.as_str()), hops.count, &text),
+        &envelope(&from, Reply::ToPeer(&from), hops.count, &text),
     ) {
         Ok(()) => MessageOutput {
             status: Status::Delivered,
@@ -618,6 +618,22 @@ pub(crate) fn run_message(cli: &MessageCli, deps: &MessageDeps<'_>) -> MessageOu
             }
         }
     }
+}
+
+/// Where this session's open reply invitations live. One file per token, under the sender's own
+/// state directory, so a reply is matched without any shared store between machines.
+fn invite_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("reply-invites")
+}
+
+/// A 64-bit nonce as `NONCE_HEX_LEN` hex characters. Derived from a v4 uuid rather than a second
+/// random source, so there is ONE place in this repo that mints randomness.
+fn mint_reply_nonce() -> String {
+    agent_manager::job_engine::mint_uuid_v4()
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(agent_manager::message::NONCE_HEX_LEN)
+        .collect()
 }
 
 /// Deliver to a peer in ANOTHER host's fleet, through that host's own `pmtui session --message`.
@@ -709,12 +725,26 @@ fn send_across_hosts(
             format!("cannot record the hop: {error}"),
         );
     }
-    // NO REPLY ROUTE YET. The recipient would have to reach THIS machine, and nothing here knows
-    // how it could: `hosts` is each machine's own hand-edited list and there is no setting for
-    // "my own address". So the envelope says so rather than printing `--to <bare id>`, which the
-    // far side would resolve in ITS registry and could deliver to its own namesake. See
-    // `docs/decisions.md`.
-    let framed = envelope(from, None, hops.count, text);
+    // THE INVITATION, written BEFORE the send: a reply that arrives before the record exists would
+    // be dropped as uninvited, and a record with no message sent is harmless (it expires). The
+    // token is what the far agent replies with — never `--to`, which would resolve in ITS registry.
+    let token = agent_manager::message::ReplyToken::mint(from, mint_reply_nonce());
+    let invite = agent_manager::message::ReplyInvite {
+        host: label.clone(),
+        peer: addr.id.clone(),
+        from: from.to_string(),
+        at: now,
+    };
+    let invite_path = invite_dir(state_dir).join(format!("{}.json", token.as_str()));
+    if let Err(error) = agent_manager::state::write_json_atomic(&invite_path, &invite) {
+        return failed(
+            &to,
+            from,
+            hops.count,
+            format!("cannot record the reply invitation: {error}"),
+        );
+    }
+    let framed = envelope(from, Reply::WithToken(&token.as_str()), hops.count, text);
     let argv = host.session_argv(&addr.id, &far_registry, &["--message", &framed]);
     let out = match std::process::Command::new(&argv[0])
         .args(&argv[1..])

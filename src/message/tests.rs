@@ -10,7 +10,12 @@ const NOW: Epoch = 1_700_000_000;
 /// the command that answers, which is what makes a reply need no documentation.
 #[test]
 fn the_envelope_names_the_sender_and_how_to_reply_and_keeps_the_text_intact() {
-    let framed = envelope("start-up", Some("start-up"), 2, "rerun the Ray GPU pair");
+    let framed = envelope(
+        "start-up",
+        Reply::ToPeer("start-up"),
+        2,
+        "rerun the Ray GPU pair",
+    );
     assert!(framed.contains("message from session start-up"));
     assert!(
         framed.contains("pmtui message --to start-up"),
@@ -22,7 +27,7 @@ fn the_envelope_names_the_sender_and_how_to_reply_and_keeps_the_text_intact() {
         "the message is last and unaltered: {framed}"
     );
     // The frame is a prefix, so a multi-line message keeps its own shape below it.
-    let multi = envelope("a", Some("a"), 1, "line one\nline two");
+    let multi = envelope("a", Reply::ToPeer("a"), 1, "line one\nline two");
     assert!(multi.ends_with("line one\nline two"), "{multi}");
 }
 
@@ -91,35 +96,46 @@ fn an_address_splits_on_the_first_at_and_keys_the_hop_ledger_by_the_whole_thing(
     }
 }
 
-/// THE REPLY INSTRUCTION IS THE `(host, id)` COLLISION IN THE MESSAGING LAYER. A cross-host message
-/// whose envelope says `--to <bare id>` tells the recipient to run that in ITS OWN registry — so a
-/// machine holding a session of the sender's name would take the reply to the WRONG session, with
-/// no error. The envelope therefore carries the sender's address as the recipient must type it, and
-/// admits when it knows no route home rather than printing a command that cannot work.
+/// THE REPLY LINE IS WHERE THE `(host, id)` COLLISION WOULD LAND IN THE MESSAGING LAYER. A
+/// cross-host envelope saying `--to <bare id>` tells the recipient to run that in ITS OWN
+/// registry, so a machine holding a session of the sender's name would take the reply to the WRONG
+/// session with no error. And `--to <id>@<host>` is no better: the sender cannot know what the
+/// recipient's own `hosts` calls this machine, and usually cannot be reached from there at all. So
+/// a cross-host reply uses a TOKEN, and `--to` never appears.
 #[test]
-fn a_cross_host_envelope_names_the_senders_machine_or_admits_it_cannot() {
+fn a_cross_host_envelope_hands_a_token_and_never_a_to_address() {
     let framed = envelope(
         "pmtui",
-        Some("pmtui@phahng@laptop.local"),
+        Reply::WithToken("pmtui.0123456789abcdef"),
         1,
         "run the suite",
     );
     assert!(
-        framed.contains("--to pmtui@phahng@laptop.local"),
-        "the reply must name the sender's MACHINE: {framed}"
+        framed.contains("--reply pmtui.0123456789abcdef"),
+        "the reply must carry the token: {framed}"
+    );
+    assert!(
+        !framed.contains("--to"),
+        "`--to` would resolve in the RECIPIENT's registry: {framed}"
     );
     assert!(framed.ends_with("run the suite"), "{framed}");
 
-    let no_route = envelope("pmtui", None, 1, "run the suite");
+    // Same fleet: a reply IS a send back, so the id is right and the token would be noise.
+    let local = envelope("pmtui", Reply::ToPeer("pmtui"), 1, "run the suite");
+    assert!(local.contains("--to pmtui"), "{local}");
+    assert!(!local.contains("--reply"), "{local}");
+
+    // No route home: say so rather than print a command that cannot work.
+    let none = envelope("pmtui", Reply::None, 1, "run the suite");
     assert!(
-        !no_route.contains("--to"),
-        "with no route home the envelope must not print a reply command: {no_route}"
+        !none.contains("--to") && !none.contains("--reply"),
+        "{none}"
     );
     assert!(
-        no_route.contains("no reply route"),
-        "and it must say why: {no_route}"
+        none.contains("no reply route"),
+        "and it must say why: {none}"
     );
-    assert!(no_route.ends_with("run the suite"), "{no_route}");
+    assert!(none.ends_with("run the suite"), "{none}");
 }
 
 /// THE TOKEN ROUTES A REPLY AND PROVES IT WAS INVITED. `<id>.<nonce>`: the id says which local
