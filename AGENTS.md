@@ -346,8 +346,11 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
 - THE SORT TIERS DESCRIBE ROOTS ONLY. `push_descendants` emits a root's children straight after it
   with no tier test, so a key places a row's ROOT and the subtree follows: a needy child of a PAUSED
   parent is drawn LAST in its machine, and a paused child of a live parent is drawn above running
-  rows. Pinned by `a_paused_parent_drags_its_needy_child_to_the_bottom`. Do not add a `row_order`
-  key to fix it — a subtree inheriting its most urgent member's rank is a LINEAGE change.
+  rows. Pinned by `a_paused_parent_drags_its_needy_child_to_the_bottom`. SETTLED, not a bug:
+  ranking a
+  parent by its subtree's most urgent member was offered and declined — "a child belongs with its
+  parent, and the status bar still counts the needy one". Changing it needs evidence of a human
+  actually missing a session.
 - GROUPED BY MACHINE, ORDERED BY LAST ACTIVE, INDENTED BY LINEAGE. `row_group` is
   `v.host.as_deref()` and `row_groups` lists the sections present (this machine first, then each
   host by name); `row_order` is host, then NEEDS-ATTENTION, then ENABLED (a paused row sinks below

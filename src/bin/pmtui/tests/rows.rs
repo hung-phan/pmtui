@@ -1959,9 +1959,10 @@ fn a_paused_row_sorts_below_the_live_ones_in_its_machine() {
 /// pause on the parent defeats it — reachable today by pausing a coordinator whose children still
 /// run, because a pause does not cascade.
 ///
-/// NOT FIXED HERE. A subtree inheriting its most urgent member's rank is a lineage change and a
-/// third deviation from "order by last active", so it is the human's call; this test exists so the
-/// next reader meets the behaviour deliberately rather than discovering it on a real fleet.
+/// CHOSEN, not merely tolerated. Asked and answered: "a child belongs with its parent, and the
+/// status bar still counts the needy one". Ranking a parent by the most urgent session in its
+/// subtree was offered and declined, so lineage is the stronger rule and these tiers describe
+/// ROOTS. This test is the record of that, so the next reader meets it deliberately.
 #[test]
 fn a_paused_parent_drags_its_needy_child_to_the_bottom() {
     let mut root = view("a-live-root", Posture::Working, vec![]);

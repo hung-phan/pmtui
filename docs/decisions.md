@@ -1590,8 +1590,12 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   looking for". Reachable today by pausing a coordinator whose children still run, since a pause
   does not cascade. The mirror holds too: a paused child of a live parent is drawn ABOVE running
   rows. `a_paused_parent_drags_its_needy_child_to_the_bottom` pins both so the next reader meets
-  them deliberately. NOT FIXED HERE: a subtree inheriting its most urgent member's rank is a
-  lineage change and a third deviation from "order by last active", so it is the human's call.
+  them deliberately. ASKED AND ANSWERED: "a child belongs with its parent, and the status bar still
+  counts the needy one". So lineage stays the stronger rule and the tiers describe roots — the
+  recommendation on the table was to rank a parent by the most urgent session in its subtree, and it
+  was declined. The fleet-wide `◐ N need you` in the status bar is what makes such a child findable,
+  which is the same safety net the retired `NEEDS YOU` section's count was replaced by. Do not add a
+  `row_order` key to change this without new evidence of a human missing a session: it is settled.
 - **Consequence** — the order inside a machine now has three tiers rather than two for ROOTS, and
   `docs/SPEC.md` says so. The fleet this was found on cannot demonstrate it: it holds one live
   session, which is needy and therefore first anyway, and nine paused ones that keep their activity

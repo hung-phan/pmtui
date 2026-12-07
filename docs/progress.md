@@ -42,6 +42,22 @@ paused row must not outrank a live one on activity alone". THE LIVE RENDER CANNO
 that fleet holds one live session, which is needy and so first regardless, and nine paused ones that
 keep their activity order among themselves. The unit test is the evidence here, not a capture.
 
+**A review before the merge found that the tiers describe ROOTS, not rows.** `push_descendants`
+emits a root's children straight after it with no tier test, so the sink places a row's root and the
+subtree follows: measured in-repo, a needy child of a PAUSED parent goes from second to LAST in its
+machine, which defeats what the previous entry calls the whole implementation of "a row a human must
+act on is never one they must go looking for". Reachable by pausing a coordinator whose children
+still run, since a pause does not cascade. Taken to the human rather than shipped quietly; the
+answer was "a child belongs with its parent, and the status bar still counts the needy one", so
+lineage stays the stronger rule and both that case and its mirror are pinned as tests.
+
+The same review found I had credited this key with a property it does not deliver, in FIVE places
+including a `Rejected` paragraph describing an alternative that is a byte-for-byte duplicate of
+key 1. Pause authority over a frozen question comes from key 1's own `enabled` conjunct. That
+mattered under this repo's own rule: the next reader would have been told key 2 was load-bearing and
+left key 1 alone on that basis. `docs/GUIDE.md` was also missed entirely and its sample frame showed
+an order the product cannot produce (`offline` is an ENABLED row, so it sorts above a paused one).
+
 **Follow-ups** — none. Separately: `cargo` on this laptop was broken mid-change by a homebrew
 `llhttp` 9.4→9.5 move that left `libgit2` without the dylib name it was built against; the human was
 updating cargo and it resolved on retry. Nothing was reinstalled from here.
