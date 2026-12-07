@@ -77,6 +77,20 @@ pub(crate) fn terminal_known_gone(v: &ProjectView) -> bool {
     v.host.is_none() && !v.session_live
 }
 
+/// Does this row want a human RIGHT NOW? A paused row does not, whatever posture it froze on:
+/// nothing is driving it, so nobody is waiting on the answer.
+///
+/// THE ONE PREDICATE for the header's `N need you` count and for `row_order`'s attention key, and
+/// it matches `display::status_category`, which has always kept a paused row out of the status
+/// bar's needy chip because "that count is a call to action about what is live". Seen on the real
+/// fleet after the machine grouping landed: a paused session with a frozen needs-you posture sorted
+/// to the TOP of its machine and was counted on its header, above a live session that had moved
+/// more recently. The row still says `paused`, so the unanswered question stays visible where it
+/// belongs. See `docs/decisions.md`.
+pub(crate) fn row_wants_you(v: &ProjectView) -> bool {
+    v.enabled && v.posture.needs_attention()
+}
+
 /// An enabled row whose terminal is gone and that is not waiting on the human: it cannot be
 /// working, so the row reads `offline`. A Task card leads with the same OFFLINE cue.
 pub(crate) fn row_offline(v: &ProjectView) -> bool {
@@ -270,11 +284,7 @@ fn group_style(group: Option<&str>) -> Style {
 pub(crate) fn row_order(a: &ProjectView, b: &ProjectView) -> std::cmp::Ordering {
     a.host
         .cmp(&b.host)
-        .then_with(|| {
-            b.posture
-                .needs_attention()
-                .cmp(&a.posture.needs_attention())
-        })
+        .then_with(|| row_wants_you(b).cmp(&row_wants_you(a)))
         .then_with(|| std::cmp::Reverse(a.last_activity).cmp(&std::cmp::Reverse(b.last_activity)))
         .then_with(|| a.label().cmp(b.label()))
         .then_with(|| a.id.cmp(&b.id))
@@ -315,7 +325,7 @@ pub(crate) fn project_row_line(v: &ProjectView, content_w: u16, depth: usize) ->
     } else {
         status_glyph(v)
     };
-    let loud = v.enabled && v.posture.needs_attention();
+    let loud = row_wants_you(v);
     // The tie goes before the glyph, so a child's whole row steps right of its parent's.
     let depth = depth.min(ROW_MAX_INDENT);
     let mut spans: Vec<Span<'static>> = Vec::with_capacity(8);
@@ -587,7 +597,7 @@ pub(crate) fn render_sessions(f: &mut Frame, app: &App, area: Rect) {
         // `NEEDS YOU` section: how many of these want a human.
         let needy = members
             .iter()
-            .filter(|&&i| app.projects[i].posture.needs_attention())
+            .filter(|&&i| row_wants_you(&app.projects[i]))
             .count();
         // NO SEPARATE SECTION BLANK: every row owns the blank under it (below), so the gap before a
         // header is the previous section's last row's own spacer — one blank, and every band is uniform.
