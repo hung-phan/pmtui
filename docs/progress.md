@@ -60,7 +60,7 @@ ledger froze.
 
 Added beyond the report: a pane set matching NONE of a host's sessions is discarded, which closes
 the mistyped-`socket` case; and the host LABEL, which is editable at `Settings → Remote hosts → r`,
-was still described in four places as "what the rows show" — the rows stopped showing the host when
+was still described in six places as "what the rows show" — the rows stopped showing the host when
 the sections became machines.
 
 **Follow-ups** — RECORDED NOT FIXED: the pairing is name-based, so a future change to
