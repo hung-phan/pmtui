@@ -360,7 +360,7 @@ pub(crate) struct SessionDeps<'a> {
     pub(crate) env: &'a dyn Fn(&str) -> Option<String>,
     /// The registry used when neither `--registry` nor the environment names one.
     pub(crate) default_registry: &'a dyn Fn() -> PathBuf,
-    /// The tmux the two pane-touching verbs talk to, built from `--socket`. Injected for the
+    /// The tmux the PANE-TOUCHING verbs talk to, built from `--socket`. Injected for the
     /// reason `TmuxDriver::tmux` is a field: `--remove` and `--message` are otherwise only
     /// reachable with a real tmux server.
     pub(crate) driver: &'a dyn Fn(&str) -> Box<dyn agent_manager::tmux::Driver>,
@@ -435,7 +435,35 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 done
             })
         }
-        (Verb::Resume, _) => session_ops::set_enabled(&reg_path, &args.id, true),
+        // NOT `set_enabled(true)` ALONE. `pause` kills the agent, so flipping the switch back
+        // left the row enabled with a dead pane, and on Standard nothing would ever start it —
+        // only a walk to the host fixed it. Shares `session_ops::resume` with the dashboard's
+        // `Enter`, exactly as `--pause` shares `session_ops::pause` with `p`.
+        (Verb::Resume, Some(root)) => {
+            let driver = (deps.driver)(&args.socket);
+            let pmtui_bin = (deps.env)("PMTUI_BIN")
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_exe().ok())
+                .unwrap_or_else(|| PathBuf::from("pmtui"));
+            // THE CLI ONLY PROBES: a pmd on another machine is that machine's to start.
+            let pmd_ready = matches!(
+                agent_manager::lease::is_held(&agent_manager::lease::daemon_lock_path(
+                    &reg_path,
+                    &args.socket
+                )),
+                Ok(Some(true))
+            );
+            session_ops::resume(session_ops::ResumeRequest {
+                reg_path: &reg_path,
+                root: std::path::Path::new(root),
+                id: &args.id,
+                driver: driver.as_ref(),
+                pmtui_bin: &pmtui_bin,
+                claude_home: None,
+                pmd_ready,
+            })
+            .and_then(|r| r.outcome())
+        }
         (Verb::Rename(n), _) => session_ops::rename(&reg_path, &args.id, n),
         (_, None) => Err(Refusal::Terminal(format!(
             "{} is gone from the list",
