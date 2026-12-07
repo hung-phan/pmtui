@@ -50,6 +50,8 @@ This is a JOURNAL, not a specification. It records what happened and when.
 - `scripts/ansi-frame-to-png.py` (new) renders one gallery ANSI frame to a PNG cell by cell, with
   PER-FACE glyph fallback, so the README images are regenerable rather than hand-screenshotted.
   `docs/Sessions.png` and `docs/Tasks.png` regenerated from real frames.
+- `Cargo.lock`: `serde_json` 1.0.151 -> 1.0.157. Unrelated to this change — RUSTSEC-2026-0649
+  and -0650 were published on 2026-12-06 and failed the `audit` job on this PR.
 - Stale doc claims corrected: the child ceiling is 16 and not 5; the lane order in three places; and
   WHICH remote verbs refuse — `r` and `f` are delegated now, `v` refuses and names the host, and
   `g`, `i`, `e`, `w` are not available on a remote row at all (they resolve the selected id against
