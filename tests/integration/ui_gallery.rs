@@ -376,7 +376,20 @@ impl Gallery<'_> {
 /// Whether `line` draws `id`'s Task card title with the selection gutter: `▸ <glyph> <id>`.
 /// The sessions the gallery's fixture puts in the PENDING lane: undriven and not waiting on a
 /// human. Any of them being the selected card proves the lane has the selection.
-const PENDING_MEMBERS: [&str; 4] = ["hands-on", "pending-design", "pending-docs", "monitoring"];
+/// The ids that are ONLY ever in the PENDING lane — the four `Tier::Standard` rows, which
+/// `board_column` sends there whenever they are enabled and not confirmed working.
+///
+/// `monitoring` WAS IN THIS LIST AND IS NOT A MEMBER: it is seeded `Tier::Autopilot`, so it lands
+/// in AUTOPILOT. Both the walk into the lane and the gate on a selected card read this list, so a
+/// non-member let each of them accept a selection in the WRONG LANE — CI stopped the walk on a
+/// selected `monitoring` card in AUTOPILOT at 80x24 and then timed out waiting for `PENDING 4`,
+/// which the window had never reached.
+const PENDING_MEMBERS: [&str; 4] = [
+    "hands-on",
+    "pending-design",
+    "pending-docs",
+    "pending-refactor",
+];
 
 fn selected_card(line: &str, id: &str) -> bool {
     line.match_indices("\u{25b8} ").any(|(at, marker)| {

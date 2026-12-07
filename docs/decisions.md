@@ -1744,4 +1744,8 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   mid-run needs a gate that can fail. The walk to `PENDING` was a fresh instance of the same
   mistake — it stopped when the WORD "PENDING" appeared anywhere, which a 120-column board draws
   while the selection is still in `AUTOPILOT` — and now stops on a SELECTED Pending card, the same
-  read its gate makes.
+  read its gate makes, with a settle after each press because the capture lags the keypress.
+  `PENDING_MEMBERS` had to be corrected for either read to mean anything: it listed `monitoring`,
+  which is seeded `Tier::Autopilot` and therefore never in that lane, so both the walk and the gate
+  would accept a selection in the WRONG lane. Three CI round trips found these in turn, because the
+  gallery runs a size matrix and only 120x32 was ever run here — run `--sizes 80x24,120x32`.
