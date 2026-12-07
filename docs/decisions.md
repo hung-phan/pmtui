@@ -1466,6 +1466,12 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   top, with needy-first sorting in place. A viewport shorter than the distance between two rows
   cannot hold both, so the claim is unachievable in general. `docs/SPEC.md` said MUST and now says
   what the code does; `AGENTS.md` carries the negative result so it is not re-added.
+- **Rejected, and declined again later** — COLLAPSING THE PAUSED TIER to one line per machine
+  ("9 paused, newest gpubox 1w", expandable). Offered after seeing a fleet that is nine paused
+  rows out of ten, where about 27 of 30 lines are dormant; declined. Do not re-propose it as an
+  idea - it has been looked at with the real fleet in view. Also moot: defaulting an unlabelled
+  host's display name to the hostname's first component, since a LABEL is the intended mechanism
+  and setting one gives `@devbox` immediately.
 - **Rejected** — leaving the order purely by activity. The user asked for last-active, but a needy
   row with a stale `last_activity` sorted LAST in its section, which is the opposite of the
   product's one job; needy-first inside the machine is one `then_with` and costs nothing. Also
