@@ -1905,3 +1905,58 @@ fn view_needy() -> ProjectView {
     v.session_live = true;
     v
 }
+
+/// A PAUSED ROW SINKS BELOW THE LIVE ONES inside its machine. Activity alone put a session paused a
+/// week ago above a live one that last moved a month ago, which reads as a ranking of attention
+/// while `paused` means nothing is going to move it again. Seen on a real fleet; the human was
+/// asked, because it is a second deviation from "order by last active".
+#[test]
+fn a_paused_row_sorts_below_the_live_ones_in_its_machine() {
+    let mut live_but_stale = view("stale-live", Posture::Working, vec![]);
+    live_but_stale.session_live = true;
+    live_but_stale.last_activity = Some(1_000);
+    let mut paused_recent = view("recent-paused", Posture::Working, vec![]);
+    paused_recent.enabled = false;
+    paused_recent.last_activity = Some(9_000);
+
+    let mut views = vec![paused_recent, live_but_stale];
+    views.sort_by(row_order);
+    assert_eq!(
+        ids(&views),
+        ["stale-live", "recent-paused"],
+        "a paused row must not outrank a live one on activity alone"
+    );
+
+    // AND NOT LIFTED BACK UP BY A FROZEN QUESTION. `enabled`, not `row_wants_you`: a row paused
+    // mid-question keeps the pause as authoritative, which is what the previous decision settled.
+    let mut paused_asking = view("paused-asking", Posture::NeedsYou, vec![]);
+    paused_asking.enabled = false;
+    paused_asking.last_activity = Some(9_000);
+    let mut live = view("live", Posture::Working, vec![]);
+    live.session_live = true;
+    live.last_activity = Some(1_000);
+    let mut views = vec![paused_asking, live];
+    views.sort_by(row_order);
+    assert_eq!(
+        ids(&views),
+        ["live", "paused-asking"],
+        "a pause stays authoritative"
+    );
+
+    // Among the live ones, activity still decides; among the paused ones too.
+    let mut newer = view("newer", Posture::Working, vec![]);
+    newer.session_live = true;
+    newer.last_activity = Some(5_000);
+    let mut older = view("older", Posture::Working, vec![]);
+    older.session_live = true;
+    older.last_activity = Some(2_000);
+    let mut held_new = view("held-new", Posture::Working, vec![]);
+    held_new.enabled = false;
+    held_new.last_activity = Some(8_000);
+    let mut held_old = view("held-old", Posture::Working, vec![]);
+    held_old.enabled = false;
+    held_old.last_activity = Some(1_000);
+    let mut views = vec![held_old, newer, held_new, older];
+    views.sort_by(row_order);
+    assert_eq!(ids(&views), ["newer", "older", "held-new", "held-old"]);
+}

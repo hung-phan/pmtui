@@ -345,7 +345,9 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   reverted, measured.
 - GROUPED BY MACHINE, ORDERED BY LAST ACTIVE, INDENTED BY LINEAGE. `row_group` is
   `v.host.as_deref()` and `row_groups` lists the sections present (this machine first, then each
-  host by name); `row_order` is host, then NEEDS-ATTENTION, then `Reverse(last_activity)`, then
+  host by name); `row_order` is host, then NEEDS-ATTENTION, then ENABLED (a paused row sinks below
+  the live ones; `enabled`, NOT `row_wants_you`, so a pause stays authoritative over a frozen
+  question), then `Reverse(last_activity)`, then
   label, then id — the host and activity keys fall out of the standard orderings, so `None` sorts
   local-first and a never-reported row sorts LAST.
 - "AN ATTENTION ROW IS NEVER SCROLLED OUT OF SIGHT" WAS NEVER IMPLEMENTED, and is not promised.

@@ -1563,3 +1563,22 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   `session_names.rs` becomes a fleet-wide false `offline` against a host that has not upgraded. The
   skew-proof form is for the far host to report its own name through `SessionSummary`'s one
   constructor, treating an absent field as not known.
+
+### A paused row sorts below the live ones in its machine
+
+- **Decision** — `row_order`'s keys inside a machine are: needs-attention, then ENABLED, then most
+  recently active. The pause test is `enabled`, not `row_wants_you`, so a row paused mid-question
+  is not lifted back up.
+- **Evidence** — seen on the real fleet after the machine grouping landed: activity alone put a
+  session paused a week ago above a live one that last moved a month ago, which reads as a ranking
+  of attention while `paused` means nothing is going to move it again. ASKED AND ANSWERED BY THE
+  HUMAN rather than decided here: the request was "organize by last active", needs-attention-first
+  was already one deviation from that, and a second one is theirs to make. A test pins all three
+  tiers and was checked by removing the key.
+- **Rejected** — using `row_wants_you` for the sink. A row paused mid-question would then rise above
+  the live ones on a frozen posture, which is exactly what the previous entry settled against: the
+  pause is authoritative and the count of needy sessions is about what is live.
+- **Consequence** — the order inside a machine now has three tiers rather than two, and
+  `docs/SPEC.md` says so. The fleet this was found on cannot demonstrate it: it holds one live
+  session, which is needy and therefore first anyway, and nine paused ones that keep their activity
+  order among themselves. The unit test is the evidence, not a capture.

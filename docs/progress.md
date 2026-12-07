@@ -26,6 +26,28 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-07 — A paused row no longer outranks a live one
+
+**What changed** — `row_order` gained an ENABLED key between needs-attention and activity, so inside
+a machine the order is: waiting on you, then running, then paused — each tier newest-active first.
+The test is `enabled`, not `row_wants_you`, so a row paused mid-question is not lifted back up.
+
+**Why** — seen on the real fleet: activity alone put a session paused a week ago above a live one
+that last moved a month ago, which reads as a ranking of attention while `paused` means nothing is
+going to move it again. The human was asked rather than told — the request was "organize by last
+active", needs-attention-first was already one deviation, and a second one is theirs to make.
+
+**Evidence** — a test pins all three tiers and was checked by removing the key; it fails with "a
+paused row must not outrank a live one on activity alone". THE LIVE RENDER CANNOT DEMONSTRATE IT:
+that fleet holds one live session, which is needy and so first regardless, and nine paused ones that
+keep their activity order among themselves. The unit test is the evidence here, not a capture.
+
+**Follow-ups** — none. Separately: `cargo` on this laptop was broken mid-change by a homebrew
+`llhttp` 9.4→9.5 move that left `libgit2` without the dylib name it was built against; the human was
+updating cargo and it resolved on retry. Nothing was reinstalled from here.
+
+---
+
 ## 2026-12-07 — Every remote row now knows whether its pane exists, and review deleted my design
 
 **What changed** — each poll makes two ssh calls over the one held master: the listing, and
