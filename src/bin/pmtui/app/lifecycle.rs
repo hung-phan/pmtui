@@ -91,72 +91,109 @@ impl App {
         }
     }
 
-    /// Enter on a paused row — bring the session back, for the human to drive.
+    /// `Enter` on a paused row: enable it AND start its agent.
     ///
-    /// Re-enabling is the whole of it. Nothing here restores a tier, and since `pause_session` turns
-    /// autopilot off, in practice this always lands on Standard: the session is back, attachable and
-    /// unchanged, and NOTHING is driving it until `m`. That is the user's design — *"only when i
-    /// press m again, then it start again"* — so the status names `m` rather than leaving the human
-    /// to wonder why a resumed session is sitting still.
+    /// FOLDED ONTO `session_ops::resume`, the way `restart_agent` is folded onto
+    /// `session_ops::restart`. Two implementations is how this drifted in the first place: the
+    /// local path always started the agent and the delegated `--resume` was `set_enabled(true)`
+    /// alone, so a paused REMOTE row came back enabled with a dead pane and only a walk to its
+    /// host fixed it. What stays here is the dashboard's own half — it may START a pmd, because a
+    /// human pressed a key on this machine, which a CLI on somebody else's may not.
     ///
-    /// The tier is still READ rather than assumed, because `enabled:false` is reachable without `p`
-    /// (`d`'s confirm path, an out-of-band registry edit), and resuming one of those must honour
-    /// whatever dial it actually carries. `ensure_daemon` runs only if that read says Autopilot:
-    /// starting a daemon "for" a Standard row would drive every OTHER enabled project while doing
-    /// nothing here.
+    /// THE TIER IS READ BEFORE THE DAEMON IS TOUCHED. `enabled:false` is reachable without `p`
+    /// (`d`'s confirm path, an out-of-band registry edit), and `ensure_daemon` is not a probe —
+    /// it SPAWNS a detached pmd and takes the machine-global owner lease. Starting one "for" a
+    /// Standard row would drive every OTHER enabled project while doing nothing here, and leave a
+    /// daemon where the project deliberately has none. `restart_agent` obeys the same rule three
+    /// lines away (`cycle_daemon.then(..)`); folding this function on dropped it, because the gate
+    /// lived in the CALLER rather than in the helper. See `docs/decisions.md`.
     pub(crate) fn resume_session(&mut self, id: &str, root: &Path) {
-        // DECIDE from a plain read, then APPLY under the write lease. The refusals below need the
-        // row's fields and must be able to bail without writing, which `Registry::update`'s
-        // closure cannot do — so the decision reads, and only the one-field mutation runs locked.
-        // (The previous shape mutated the loaded copy and saved it: a lost update, and
-        // `unwrap_or_default` turned a corrupt registry into an empty one it then persisted.)
-        let reg = match Registry::load(&self.registry_path) {
-            Ok(reg) => reg,
-            Err(e) => {
-                self.status = format!("{id}: could not read the list ({e:#})");
-                return;
-            }
-        };
-        let Some(e) = reg.projects.iter().find(|p| p.id == id) else {
-            self.status = format!("{id} is gone from the list");
-            self.refresh();
-            return;
-        };
-        if self.refuse_unstartable(e) {
-            return;
-        }
-        let (engine, mode, worker_model) = (
-            e.engine.unwrap_or(Engine::Claude),
-            e.mode,
-            e.worker_model.clone(),
+        // The dial as it stands, from the session's own config — the same read `session_ops::resume`
+        // makes, done here too because only the ANSWER to "may I start a pmd" belongs to the
+        // dashboard.
+        let driven = agent_manager::daemon::pmd_drives_row(
+            Mode::AgentLoop,
+            Some(
+                state::read_json::<Config>(&ProjectPaths::for_session(root, id).config())
+                    .map(|c| c.autonomy)
+                    .unwrap_or(Tier::Standard),
+            ),
         );
-        if let Err(err) = Registry::update(&self.registry_path, |reg| {
-            if let Some(e) = reg.projects.iter_mut().find(|p| p.id == id) {
-                e.enabled = true;
-            }
-        }) {
-            self.status = format!("{id}: could not resume ({err})");
-            return;
-        }
-        // Read the tier back from the per-session config — the dial as it stood when the session was
-        // paused, which pause deliberately did not touch.
-        let tier = state::read_json::<Config>(&ProjectPaths::for_session(root, id).config())
-            .map(|c| c.autonomy)
-            .unwrap_or(Tier::Standard);
-        // AND START IT. `pause_session` KILLS the agent (*"Pause can stop the current session or
-        // autopilot, then kill claude/codex so it is not running"*), so re-enabling the row on its own
-        // left a session with nothing running in it — and on Standard nothing ever would. User: *"enter
-        // after press p to pause … it should start the session and render it immediately"*.
-        self.status = if tier == Tier::Autopilot {
-            format!("{id} resumed on Autopilot; {}", self.ensure_daemon())
-        } else {
-            let started = self
-                .start_after_lifecycle_key(id, root, engine, mode, worker_model.as_deref())
-                .unwrap_or_default();
-            format!("{id} resumed{started} — you drive it; m starts autopilot")
-        };
+        let daemon = driven.then(|| self.ensure_daemon());
+        // `is_up()`, NOT the lease: `spawn_daemon_from` returns `Started` the instant `spawn`
+        // returns, before the child has flocked anything, so a lease read says "no pmd" about the
+        // one this dashboard just launched — and the human was told to start the thing that had
+        // just been started. `restart_agent` uses the same predicate.
+        let pmd_ready = daemon.as_ref().is_none_or(|d| d.is_up());
+        let outcome = crate::session_ops::resume(crate::session_ops::ResumeRequest {
+            reg_path: &self.registry_path,
+            root,
+            id,
+            driver: &*self.agent_tmux,
+            pmtui_bin: self.pmtui_bin.as_deref().unwrap_or(Path::new("pmtui")),
+            claude_home: self.claude_home.as_deref(),
+            pmd_ready,
+        });
+        // THE WORDING IS THE DASHBOARD'S, phrased like `restart_agent`'s: a human needs to know
+        // both that the row came back AND whether its agent is running, because those were two
+        // different outcomes for the whole life of this bug. `session_ops` messages already name
+        // the session, so there is no `{id}:` prefix to double it.
+        self.status = self.resume_status(id, outcome, daemon.as_ref());
         self.restart_daemon_watch();
         self.refresh();
+    }
+
+    /// The status line a resume leaves, EXTRACTED so every arm is reachable by a test.
+    ///
+    /// Inline, three of these arms were dead to the whole suite — review proved it by replacing
+    /// their bodies with `unreachable!()` and watching 1371 tests still pass. The warning arm also
+    /// performs a side effect (clearing the un-submitted first Message), so "covered by a test of
+    /// `Resumed::outcome`" was not the same claim. `standard_start_status` is extracted for the
+    /// same reason. See `docs/decisions.md`.
+    pub(crate) fn resume_status(
+        &mut self,
+        id: &str,
+        outcome: Result<crate::session_ops::Resumed, crate::session_ops::Refusal>,
+        daemon: Option<&crate::app::DaemonEnsure>,
+    ) -> String {
+        match outcome {
+            // A refusal from `start_refusal` is ALREADY a whole sentence naming the session
+            // ("kid is still being created by a spawn request"); a lease or IO error is not. So
+            // the prefix is added only when the message does not already name the row, rather
+            // than printing "could not resume kid: kid is ...".
+            Err(why) if why.message().starts_with(id) => why.message().to_string(),
+            Err(why) => format!("could not resume {id}: {}", why.message()),
+            Ok(resumed) => {
+                let started = match &resumed.started {
+                    // A LIVE AGENT, left alone — read from its own field rather than inferred
+                    // from `started: None`, which means "pmd owns the launch".
+                    None if resumed.already_running => {
+                        " — its agent was already running".to_string()
+                    }
+                    None => match daemon {
+                        Some(d) => format!(" on Autopilot; {d}"),
+                        // Driven but no daemon fragment: `woken` carries the refusal below.
+                        None => " on Autopilot".to_string(),
+                    },
+                    Some(crate::app::StandardStart::Running) => {
+                        self.initial_message_retries.remove(id);
+                        " and started it (Enter attaches) — you drive it; m starts autopilot"
+                            .to_string()
+                    }
+                    Some(crate::app::StandardStart::RunningWithWarning(why)) => {
+                        self.initial_message_retries.remove(id);
+                        format!(" and started it, but {why}")
+                    }
+                    Some(crate::app::StandardStart::NotStarted(why)) => {
+                        format!(" but could not start it: {why}")
+                    }
+                };
+                match resumed.woken {
+                    Err(why) => why,
+                    Ok(()) => format!("{id} resumed{started}"),
+                }
+            }
+        }
     }
 
     /// `r` — offer to restart the selected row's agent.

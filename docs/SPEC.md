@@ -456,6 +456,13 @@ The dashboard lets the person:
 - change the goal, the directive, the cadence, the worker model and the decider; and
 - pause, resume, restart or remove a session with separate actions.
 
+To pause a session stops its agent. To resume one therefore MUST start the agent again, and not only
+mark the session as active. This is true on the machine of the person and on another machine: a
+session that is resumed from a different machine MUST come back with its agent running. If nothing
+can start the agent, the product MUST say what is missing, and MUST NOT report the resume as
+complete. The session is still marked active, because that mark is what lets a supervisor started
+later pick it up.
+
 The dashboard stays useful if the supervisor is not available. It MUST say that the supervisor is not
 available. It MUST NOT show the automation as active.
 
