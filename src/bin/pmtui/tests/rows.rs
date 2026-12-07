@@ -1860,3 +1860,48 @@ fn a_section_header_fits_its_width_and_never_sheds_the_needy_count() {
         "{text:?}"
     );
 }
+
+/// A PAUSED ROW DOES NOT WANT A HUMAN, whatever posture it froze on. Found by rendering the merged
+/// list against a real fleet: a paused session whose last posture was `needs you` sorted to the TOP
+/// of its machine and was counted on its header, above a live session that had moved more recently.
+/// `display::status_category` has always kept such a row out of the status bar's needy chip, so the
+/// header had been claiming two when one.
+#[test]
+fn a_paused_row_is_not_counted_or_sorted_as_needing_a_human() {
+    let mut frozen = view("was-asking", Posture::NeedsYou, vec![]);
+    frozen.enabled = false;
+    frozen.last_activity = Some(1_000); // long idle, so only the bad key could lift it
+    let mut live = view("moved-recently", Posture::Working, vec![]);
+    live.session_live = true;
+    live.last_activity = Some(9_000);
+
+    assert!(!row_wants_you(&frozen), "a paused row wants nothing");
+    assert!(row_wants_you(&view_needy()), "a live needy row does");
+
+    let mut views = vec![frozen, live];
+    views.sort_by(row_order);
+    assert_eq!(
+        ids(&views),
+        ["moved-recently", "was-asking"],
+        "a paused row must not be lifted above a live one by its frozen posture"
+    );
+
+    // AND THE HEADER DOES NOT COUNT IT, so it cannot disagree with the status bar.
+    let app = app_with(views, UiMode::Normal);
+    let rows = session_rows(&app, 100, 24);
+    assert!(
+        rows.iter().any(|r| r.contains("THIS MACHINE (2)")),
+        "{rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|r| r.contains("need you")),
+        "the header counted a paused row as needing a human: {rows:#?}"
+    );
+}
+
+/// A live row that really is waiting, for the assertion above to lean on.
+fn view_needy() -> ProjectView {
+    let mut v = view("asking", Posture::NeedsYou, vec![]);
+    v.session_live = true;
+    v
+}

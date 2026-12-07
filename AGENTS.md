@@ -345,6 +345,11 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   out of the 16-column name field, so `ROW_FIXED_W` and every trailing admission threshold are
   unchanged, and the indent caps at `ROW_MAX_INDENT`. `refresh` runs `sort_by(row_order)` then
   `arrange_lineage`; that one vec is what ties `j`/`k` to the screen.
+- A PAUSED ROW WANTS NOTHING. `render::row_wants_you` (`enabled && posture.needs_attention()`) is
+  the ONE predicate behind the header's count, `row_order`'s attention key and the loud glyph, and
+  it agrees with `display::status_category`, which has always kept a paused row out of the status
+  bar's needy chip. A frozen `needs you` posture otherwise lifts a paused row to the top of its
+  machine and makes the header claim a number nobody can act on.
 - No VERDICT row. The needy COUNT lives on each machine's section header and is UNSHEDDABLE —
   `group_header` sizes the `\u{b7} N need you` tail FIRST and the machine name takes what is left.
   That count is what replaced the retired `NEEDS YOU` section, whose ordering `docs/decisions.md`

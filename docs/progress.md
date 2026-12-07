@@ -26,6 +26,29 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-06 — A paused session was being counted as wanting a human
+
+**What changed** — `render::row_wants_you` (`v.enabled && v.posture.needs_attention()`) is now the
+one predicate behind the section header's `N need you` count, `row_order`'s attention key and the
+row's loud glyph.
+
+**Why** — found by rendering the merged list against the real fleet. `pmtui-codex` is paused with a
+frozen `needs you` posture, so the new attention key lifted it to the top of its machine above a
+session that had moved eight weeks more recently, and the header read `2 need you` when only one row
+could be acted on. `display::status_category` has always kept a paused row out of the status bar's
+needy chip — "that count is a call to action about what is live" — so the header was contradicting
+the bar two rows above it. The retired `row_group` had enforced the same precedence explicitly, and
+the machine grouping dropped that arm with it.
+
+**Evidence** — before: `@…b45dcce8 (10) · 2 need you`, with the paused `pmtui-codex` (9w) sorted
+above `gpubox` (1w). After: `· 1 need you`, and `gpubox` is second. The test was checked by dropping
+the `v.enabled` conjunct, which fails both halves.
+
+**Follow-ups** — none. This is the kind of thing only using the product finds: the unit suite was
+green across the whole change, and so was the real-tmux suite.
+
+---
+
 ## 2026-12-06 — The list is grouped by machine now, and ordered by what moved last
 
 **What changed** — a section of the SESSIONS list is the machine a session runs on: this one first,
