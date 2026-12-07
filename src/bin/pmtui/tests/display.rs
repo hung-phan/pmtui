@@ -70,6 +70,26 @@ fn status_partition_tracks_pause_attention_activity_and_idle() {
     assert_eq!(status_category(&autopilot), 2);
 }
 
+/// The bar and the row must agree about a dead pane. `row_offline` and `status_category` read the
+/// same liveness, so an autopilot row on a `Running` posture its ledger froze cannot draw `offline`
+/// while being counted under `running` — seen on the UI gallery's own fleet. See `docs/decisions.md`.
+#[test]
+fn an_offline_row_is_never_counted_as_running() {
+    for posture in [Posture::Running, Posture::Working, Posture::Monitoring] {
+        let mut gone = view("gone", posture, vec![]);
+        gone.session_live = false;
+        // What `refresh` writes for a missing pane: `merge_activity(_, _, Missing)`.
+        gone.agent_working = Some(false);
+        assert!(crate::render::row_offline(&gone), "{posture:?}");
+        assert_eq!(status_category(&gone), 2, "{posture:?}");
+
+        gone.session_live = true;
+        gone.agent_working = Some(true);
+        assert!(!crate::render::row_offline(&gone), "{posture:?}");
+        assert_eq!(status_category(&gone), 1, "{posture:?}");
+    }
+}
+
 #[test]
 fn glyphs_use_shape_and_colour_for_each_status_bucket() {
     for (category, glyph, colour) in [

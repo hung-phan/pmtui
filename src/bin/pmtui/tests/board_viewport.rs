@@ -86,11 +86,13 @@ fn wheel_down_over(app: &mut App, area: Rect) -> bool {
 /// lane under the pointer, so the next wheel tick selected a card in the wrong lane.
 #[test]
 fn the_lane_window_holds_still_while_the_wheel_works_its_leftmost_lane() {
+    // THE LANES THIS WHEELS OVER MUST BE IN THE WINDOW. The lanes now read most-wanted first, so a
+    // `working` selection sits at index 1 and the window is the LEFT of the board — the old
+    // fixture's `paused`/`pending` lanes are off the right edge of it and could not be wheeled.
     let mut app = app_with(
         vec![
-            paused_card("paused"),
-            pending_card("pending-a"),
-            pending_card("pending-b"),
+            view("needs-a", Posture::NeedsYou, vec![]),
+            view("needs-b", Posture::NeedsYou, vec![]),
             working_card("working"),
         ],
         UiMode::Board,
@@ -99,23 +101,23 @@ fn the_lane_window_holds_still_while_the_wheel_works_its_leftmost_lane() {
     let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let window = vec![
-        BoardColumn::Pending,
-        BoardColumn::Autopilot,
+        BoardColumn::NeedsYou,
         BoardColumn::Working,
+        BoardColumn::Autopilot,
     ];
     assert_eq!(drawn_columns(&app), window);
-    let pending = column_area(&app, BoardColumn::Pending);
+    let needs = column_area(&app, BoardColumn::NeedsYou);
 
-    wheel_down_over(&mut app, pending);
-    assert_eq!(selected_id(&app), Some("pending-a"));
+    wheel_down_over(&mut app, needs);
+    assert_eq!(selected_id(&app), Some("needs-a"));
     terminal.draw(|frame| render(frame, &app)).unwrap();
     assert_eq!(drawn_columns(&app), window, "the window flipped pages");
-    assert_eq!(column_area(&app, BoardColumn::Pending), pending);
+    assert_eq!(column_area(&app, BoardColumn::NeedsYou), needs);
 
-    wheel_down_over(&mut app, pending);
+    wheel_down_over(&mut app, needs);
     assert_eq!(
         selected_id(&app),
-        Some("pending-b"),
+        Some("needs-b"),
         "the second tick left the lane under the pointer"
     );
 }
@@ -124,47 +126,51 @@ fn the_lane_window_holds_still_while_the_wheel_works_its_leftmost_lane() {
 fn a_two_up_window_keeps_the_wheeled_lane_in_place() {
     let mut app = app_with(
         vec![
-            pending_card("pending"),
-            autopilot_card("autopilot"),
+            view("needs", Posture::NeedsYou, vec![]),
             working_card("working"),
+            autopilot_card("autopilot"),
         ],
         UiMode::Board,
     );
     select(&mut app, "working");
     let mut terminal = Terminal::new(TestBackend::new(80, 28)).unwrap();
     terminal.draw(|frame| render(frame, &app)).unwrap();
-    let window = vec![BoardColumn::Autopilot, BoardColumn::Working];
+    let window = vec![BoardColumn::NeedsYou, BoardColumn::Working];
     assert_eq!(drawn_columns(&app), window);
 
-    let autopilot = column_area(&app, BoardColumn::Autopilot);
-    wheel_down_over(&mut app, autopilot);
-    assert_eq!(selected_id(&app), Some("autopilot"));
+    let needs = column_area(&app, BoardColumn::NeedsYou);
+    wheel_down_over(&mut app, needs);
+    assert_eq!(selected_id(&app), Some("needs"));
     terminal.draw(|frame| render(frame, &app)).unwrap();
     assert_eq!(drawn_columns(&app), window);
 }
 
 #[test]
 fn keyboard_lane_moves_scroll_the_window_only_past_its_edge() {
+    // FIVE LANES, THREE VISIBLE, and the selection starts at the RIGHT end so `h` walks inward and
+    // then past the window's edge. The lanes read most-wanted first now, so the right end is
+    // `PAUSED` rather than `WORKING`.
     let mut app = app_with(
         vec![
             view("needs", Posture::NeedsYou, vec![]),
-            pending_card("pending"),
-            autopilot_card("autopilot"),
             working_card("working"),
+            autopilot_card("autopilot"),
+            pending_card("pending"),
+            paused_card("paused"),
         ],
         UiMode::Board,
     );
-    select(&mut app, "working");
+    select(&mut app, "paused");
     let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
     let late = vec![
-        BoardColumn::Pending,
         BoardColumn::Autopilot,
-        BoardColumn::Working,
+        BoardColumn::Pending,
+        BoardColumn::Paused,
     ];
 
     for (key, selected) in [
-        (KeyCode::Char('h'), "autopilot"),
-        (KeyCode::Left, "pending"),
+        (KeyCode::Char('h'), "pending"),
+        (KeyCode::Left, "autopilot"),
     ] {
         terminal.draw(|frame| render(frame, &app)).unwrap();
         assert_eq!(drawn_columns(&app), late);
@@ -179,12 +185,12 @@ fn keyboard_lane_moves_scroll_the_window_only_past_its_edge() {
     );
 
     handle_key(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
-    assert_eq!(selected_id(&app), Some("needs"));
+    assert_eq!(selected_id(&app), Some("working"));
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let early = vec![
-        BoardColumn::NeedsYou,
-        BoardColumn::Pending,
+        BoardColumn::Working,
         BoardColumn::Autopilot,
+        BoardColumn::Pending,
     ];
     assert_eq!(
         drawn_columns(&app),
@@ -193,7 +199,7 @@ fn keyboard_lane_moves_scroll_the_window_only_past_its_edge() {
     );
 
     handle_key(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
-    assert_eq!(selected_id(&app), Some("pending"));
+    assert_eq!(selected_id(&app), Some("autopilot"));
     terminal.draw(|frame| render(frame, &app)).unwrap();
     assert_eq!(drawn_columns(&app), early, "moving back inside holds still");
 }

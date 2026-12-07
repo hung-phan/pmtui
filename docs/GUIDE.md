@@ -87,9 +87,10 @@ Every terminal that pmtui or pmd launches with `PMTUI_BIN` in its environment fi
 `pmtui-spawn` skill in the project root, so the agent inside knows how to ask for a child
 session. The skill is a short procedure: spawn only independent work, write a self-contained
 Message, run `pmtui spawn` with one generated request id, and act on the JSON `state` even on
-a nonzero exit. Nested spawns are refused and a sixth child waits its turn, and neither
-process ever creates or edits your `AGENTS.md`. See the [`pmtui spawn` section in the
-README](../README.md#handing-work-to-a-child-session-pmtui-spawn) for the command itself.
+a nonzero exit. A child job cannot spawn its own children, sixteen children run at once across the
+whole dashboard and the next one waits its turn, and neither process ever creates or edits your
+`AGENTS.md`. See the [`pmtui spawn` section in the
+README](../README.md#handing-work-out-the-pmtui-spawn-skill) for the command itself.
 
 ### What the dashboard said earlier
 
@@ -393,11 +394,21 @@ What works on a remote row:
 | `s` | a message, typed into the far pane through the same gate as a local one |
 | `s` | with a decision open, the Answer overlay — the question and its options come over the wire, you pick or type, and that host writes the answer |
 | `d` | close the session for good, over there |
+| `r` | restart the agent — you confirm here, the far pmtui ends the pane and starts it again |
+| `f` | fork the conversation into a new session on that host |
 
-`r` (restart) and `v` (the decision log) refuse and name the host: restart needs a driver and a
-terminal on that machine, and the decision log is local — an empty list would look authoritative.
-A decision that needs keys pressed *in* the pane refuses too, the same ones the dashboard over
-there refuses. For any of those, attach with `Enter` or run pmtui on that host.
+A restart the far host cannot complete — a paused driven row, or a host with no `pmd` holding the
+daemon lease — is refused over there *before* its pane is ended, so a refusal never costs you a
+terminal.
+
+One verb refuses and names the host: `v`, the decision log, which reads a ledger on *this*
+machine — an empty list would look authoritative. A decision that needs keys pressed *in* the pane
+refuses too, exactly the ones the dashboard over there refuses. For either, attach with `Enter`.
+
+Four more keys are simply not available on a remote row, because each resolves the selected session
+against *this* machine's registry: `g` (goal), `i` (directive), `e` (decider engine + model) and `w`
+(worker model). Today they answer `<id> is gone from the list`, which names the wrong reason. Attach
+with `Enter`, or run pmtui on that host, to change any of the four.
 
 `Enter` hands the window size to your terminal before it attaches. Without that you land on the
 window the far dashboard sized for its own preview — which was measured at 100×150 against a
@@ -581,6 +592,70 @@ Per row: a state glyph, the session id, what it is doing, the tier, and how long
 last did anything. **The glyph means activity, not liveness:** `●` = the agent is working
 *now*, `○` = idle or finished. A row that wants you is filled — **yellow** if the decision is
 reversible, **red** if it is not.
+
+## Reading the TASKS board (`2`)
+
+The same sessions as cards, in five lanes. **Left to right is most wanted first** — the same
+priority the SESSIONS rail reads by:
+
+```
+┌ NEEDS YOU 2 ─────────────────────────┐ ┌ WORKING 5 ─────────────────────────┐
+│┌ ▸ ◐ needs-security ────────────────┐│ │┌   ● active-build ────────────────┐│
+││ Approve the dependency exception   ││ ││ Run the repository verification  ││
+││                                    ││ ││ matrix                           ││
+││ proj · claude · auto               ││ ││ proj · codex · auto              ││
+││  ACTION REQUIRED   waiting 3m      ││ ││ IN PROGRESS                      ││
+││ NEXT Accept the bounded exception  ││ ││ NEXT working                     ││
+││ or replace the dependency?         ││ ││                                  ││
+││ terminal offline                   ││ ││                                  ││
+│└────────────────────────────────────┘│ │└──────────────────────────────────┘│
+```
+
+| Lane | What is in it |
+|---|---|
+| **NEEDS YOU** | a decision is open, or the session is stuck. Nothing moves until you act. |
+| **WORKING** | the agent is mid-turn *right now* |
+| **AUTOPILOT** | driven by `pmd`, between turns — it will wake itself |
+| **PENDING** | enabled, but nothing is driving it: a Standard session waiting for you |
+| **PAUSED** | switched off with `p`. Nothing nudges it; `p` resumes it (on the board `enter` opens the card). A session a spawn request has staged but not launched waits here too. |
+
+A card carries the **task title** (what `--title` or the create form set), then its **machine**, the
+project folder, the engine and the dial, then one state cue, then `NEXT`, and every card is the same
+nine rows tall. It does **not** repeat the session name its own title bar already shows. An enabled
+session whose terminal is gone leads with `OFFLINE`; a needy or paused one keeps its own cue, and
+either way the last line says `terminal offline`, so a dead pane is never dressed up as work in
+progress.
+
+A lane is a *state*, not a place, so unlike a rail row — which inherits its machine from its section
+header — a card names its host itself, as `@devbox`. On a narrow card the **dial** gives way to it,
+and a long ssh target shortens itself rather than crowding the engine out:
+
+```
+┌   ○ nightly-sweep ───────┐
+│ @devbox · claude         │     ← the dial went; the machine stayed
+│ PAUSED                   │
+│ NEXT you drive it        │
+│                          │
+│                          │
+│                          │
+└──────────────────────────┘
+```
+
+Nothing on this machine is tagged, the same as in the rail. Within a lane the cards are ordered the
+way the rail orders rows — this machine first, then each host by name — so one lane never
+interleaves two machines.
+
+`h`/`l` move between lanes and skip empty ones; `j`/`k` move within one.
+
+**A narrow terminal shows a window of lanes, and the window follows your selection.** So the board
+*opens* on NEEDS YOU, but `l`-ing right far enough scrolls it off the left — the status bar's
+`◐ N need you` is what always counts the fleet. 150 columns show all five lanes, 105 show three, 72
+show two.
+
+The bottom menu lists what the selected card accepts, so `f` (fork) is absent on a working agent.
+It is not the full row keybar: `c`, `g`, `i`, `e`, `w` and `a` are Session-view keys and do nothing
+here, and `m` needs the card detail open (`enter`). `p` pauses or resumes any card even where the
+menu does not advertise it.
 
 ## Registry
 

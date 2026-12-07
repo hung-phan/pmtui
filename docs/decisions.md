@@ -1606,3 +1606,142 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   `docs/SPEC.md` says so. The fleet this was found on cannot demonstrate it: it holds one live
   session, which is needy and therefore first anyway, and nine paused ones that keep their activity
   order among themselves. The unit test is the evidence, not a capture.
+
+### The task lanes read most-wanted first
+
+- **Decision** — `BoardColumn::ALL` is `NeedsYou, Working, Autopilot, Pending, Paused`. It was
+  `Paused, NeedsYou, Pending, Autopilot, Working`.
+- **Evidence** — seen while using the dashboard against a real fleet of nine paused sessions and one
+  needy one: `2` opened on `PAUSED 9` and the session asking for a human was the SECOND lane, off
+  the left of a narrow terminal's window.
+- **WHAT THIS BUYS IS THE OPENING FRAME, NOT A GUARANTEE — and the first draft of this change said
+  otherwise in four places.** `sticky_window_start` windows on the SELECTED lane, so a narrow board
+  pages in BOTH directions: one `l` into `PAUSED` scrolls `NEEDS YOU` off the screen, and this
+  change's own `board_viewport.rs` tests pin exactly that. The claim "the lanes that want a human
+  survive a narrow terminal" was written into `docs/SPEC.md` as a normative guarantee, plus
+  `README.md`, `docs/GUIDE.md` and two code comments; review falsified it with one keypress. All
+  five now say the board OPENS on that order, which is true because the selection starts at index
+  0 — and even that is not a guarantee, since `arrange_lineage` can put a paused parent carrying a
+  needy child first.
+- **Why it drifted** — `docs/SPEC.md` scoped "shows what needs attention first" to the SESSION view
+  and said nothing about these lanes, so the two views were free to disagree. The spec now states
+  the lane order and the paging direction.
+- **Rejected** — sorting lanes by how many cards each holds. It moves the lane a human learned the
+  position of, and a board whose columns reorder under you is worse than one whose first column is
+  occasionally empty.
+- **Consequence** — `tests/integration/ui_gallery.rs` walked to `PENDING` with one `l` press. It now
+  loops, because horizontal navigation skips EMPTY lanes and the number of presses is therefore not
+  a constant: a single `l` landed in `WORKING` and the settle wait then timed out on a pane that was
+  in fact correct.
+
+### A task card does not repeat its own name
+
+- **Decision** — the card's summary row draws `work_summary` or nothing, and the row takes ZERO
+  height when there is none.
+- **Evidence** — the summary used to fall back to the row's LABEL, which the card's own title bar
+  already carries, so every session without a task title printed its name twice. Seen on a real
+  fleet where no session had one — which is the common case, since a title comes from `--title` or
+  the create form. Reserving the two rows regardless was the first fix and only traded the
+  duplication for two blank rows, so the constraint collapses instead.
+- **Consequence** — NOT a shorter card. `CARD_ROWS` is still 9 and the last constraint is
+  `Min(0)`, so the two rows move to the bottom of the card and the lane still fits the same number.
+  Review caught this entry claiming otherwise, and the code comment claiming the blank rows were
+  gone: they are drawn, just relocated. What is fixed is the duplication, which was the defect.
+
+### The status bar and the row agree about a dead pane
+
+- **Decision** — `status_category` buckets a row whose terminal is KNOWN gone as idle, on either
+  machine. The local arm also requires `agent_working == Some(false)`.
+- **Evidence** — the UI gallery's own 120x32 frame: `active-build` and `working-tests` drew
+  `○ offline` while the bar said `● 2 running · ○ 8`. The `Running | Working | Monitoring` arm reads
+  the POSTURE alone, and an agent-loop ledger freezes `Running` when its pane dies, so the bar
+  counted work that had already stopped. After the fix the same frame reads `● 0 running · ○ 10`.
+  `an_offline_row_is_never_counted_as_running` pins `row_offline` and `status_category` together and
+  was checked by reverting the arm.
+- **Why the remote-only form was there** — the previous entry argued a local row always arrives with
+  `agent_working == Some(false)` from `merge_activity`, so the general form would only churn
+  fixtures. The first half is right and is exactly what the local conjunct now tests; the conclusion
+  was wrong, because the POSTURE arm below never consults that field.
+- **Rejected** — dropping the local conjunct, so liveness alone decides. It re-buckets every fixture
+  that leaves `agent_working` unset: measured at 8 failures across `board`, `chrome`, `display` and
+  `rows`, and the first repair (defaulting the shared `view()` helper to `session_live: true`) moved
+  the breakage to 8 DIFFERENT tests, including `fork_refusal` refusing `f` on a paused card. The
+  conjunct is what `refresh` actually produces for a missing pane, not a second opinion about
+  liveness.
+
+### A task card names its own machine, and the dial yields to it
+
+- **Decision** — the card's metadata line is `@host · folder · engine · dial`, the host is admitted
+  FIRST, and each part after it is admitted only if it still fits. So a narrow card sheds the dial
+  and keeps the machine.
+- **Evidence** — asked for directly: *"The UI on task doesn't display useful information about host.
+  I think we should have sth useful to understand where the coding session coming from similar to 1
+  Session. we should sort them by host as well"*. The first implementation admitted the host LAST,
+  after the folder, and was measured against the real devbox fleet: the 28-column `NEEDS YOU` card
+  showed `@devbox · claude · auto` while every 26-column `PAUSED` card showed only
+  `claude · standard` — `claude · standard` is 17 columns and leaves 9, and the chip needs 10 with
+  its separator. The paused lane is where a real fleet keeps most of its rows, so the feature was
+  absent exactly where it was needed. Found by using it, not by a test.
+- **Why the card and not the section header** — a lane is a STATE, not a place. The rail can keep the
+  host OFF a row because its SECTION carries it (that is its own decision, measured at 27 columns of
+  repetition); the board has no host sections to inherit from, so the card is the only place the
+  question can be answered.
+- **Why not the card title** — the title bar has the room, and `overlay_title`'s shape was the
+  obvious model. Rejected because it truncates the ID to pay for the chip: at 26 columns the id
+  budget falls from 16 to 8, so `SoundTroopers` becomes `SoundTr…`. Identity is the one thing a row
+  or card never shortens.
+- **Rejected** — a row of its own on the card. There are spare rows only while a card has no task
+  title, and the cards that HAVE one are the ones a human reads first.
+- **THE BUDGET IS DYNAMIC, and the first version's fixed 18 columns was a second bug of the same
+  shape.** Review measured it against the real UNLABELLED devbox target: `@…hng-2b-b45dcce8` took
+  18 of a 26-column paused card and the ENGINE went out with the dial, so a codex session was
+  indistinguishable from a claude one. Nothing on the card, the lane or the cue names the engine, so
+  it is the worst thing on that line to lose. The chip's budget is now what is left after the
+  engine, capped at 18, which is what makes the ladder shorten a long target instead of evicting
+  anything. The earlier measurement missed it because this machine's `pmtui.json` LABELS the host,
+  and an 8-column `@devbox` left room for everything —
+  `a_long_unlabelled_host_never_costs_the_engine` reproduces the unlabelled case at five lanes and
+  fails on the fixed budget.
+- **Consequence** — losing the DIAL costs little, but less than the first draft of this entry
+  claimed: `AUTOPILOT` and `PAUSED` name it in their lane header, and `NEEDS YOU` and `WORKING` do
+  NOT — their cues are `ACTION REQUIRED` and `IN PROGRESS`. Those are also the two lanes whose cards
+  are widest, so the dial survives there in practice.
+- **Consequence** — sorting needed NO code: the lanes filter `App::projects`, which `refresh` sorts
+  with `row_order` (host first) and THEN runs `arrange_lineage` over — lineage reorders only within
+  one host's group, so the grouping survives. `a_lane_draws_its_cards_in_projects_order` renders a
+  board and pins the half the board owns; the first version of that test sorted a local vec and
+  asserted `row_order` sorts by host, which pinned nothing.
+
+### The UI gallery launched its panes after writing its registry
+
+- **Decision** — `launch_gallery_panes` runs BEFORE `seed_gallery`, and the settle gate reads the
+  state WORD (`offline [A]`) rather than the `○` glyph.
+- **Evidence** — every row in every captured frame read `offline`, including the five whose panes the
+  fixture really launches. A debug dump proved the names, socket and registry roots all matched and
+  the panes were present on the agent socket for the whole run. The cause is that liveness is
+  recomputed only on an IDLE tick — `after_input` suppresses it after a key, because it shells
+  `tmux has-session` per project — and the registry was written first, so the one refresh that
+  loaded the rows saw zero panes and baked `session_live: false` in. Every gate after it was
+  satisfied by the frame already on screen, so the dashboard was never quiet for 500ms again.
+  Verified both ways: a 1200ms sleep after the launch fixes it, and so does swapping the two calls.
+  The product is NOT at fault — reproduced by hand outside the fixture, one row with one pane reads
+  live — and a user cannot reach it, because any state-changing action refreshes itself and any
+  500ms of quiet repairs the view.
+- **Why it went unseen** — `await_pane("the settled fleet")` tested for `\u{25cb} <id>`, and `○` is
+  ALSO the glyph an OFFLINE row draws. The predicate was already true on the dead frame, so it
+  returned on its first poll and proved nothing — and, by returning instantly, denied the dashboard
+  the idle tick it needed. A gate that cannot fail is worse than no gate: this one made a broken
+  fixture look verified for every capture in the gallery's life.
+- **Consequence** — the gate is renamed for what it PROVES, which review had to narrow twice: no
+  DRAWN DRIVEN row is dead. `[A]` is the necessary discrimination, because the three never-launched
+  `pending-*` rows legitimately read `offline [S]`; that leaves `hands-on` — launched but
+  `Tier::Standard` — uncovered, and the later `PENDING 4` gate does not cover it either, since a
+  MISSING pane yields `agent_working == Some(false)` at once and lands it in PENDING exactly as a
+  settled one does. Only rows the viewport draws can be read at all, so at 80x24 two launched `[A]`
+  rows are below the fold. Enough to catch this bug; not enough to call the fleet settled.
+- **Consequence** — nothing in the gallery can catch a pane that dies MID-RUN, because after the
+  first good refresh the key-driven chain still never idles; a future state that must be observed
+  mid-run needs a gate that can fail. The walk to `PENDING` was a fresh instance of the same
+  mistake — it stopped when the WORD "PENDING" appeared anywhere, which a 120-column board draws
+  while the selection is still in `AUTOPILOT` — and now stops on a SELECTED Pending card, the same
+  read its gate makes.

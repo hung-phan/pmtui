@@ -30,30 +30,38 @@ pub(crate) enum AuditTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoardColumn {
-    Paused,
     NeedsYou,
-    Pending,
-    Autopilot,
     Working,
+    Autopilot,
+    Pending,
+    Paused,
 }
 
 impl BoardColumn {
+    /// LEFT TO RIGHT IS MOST WANTED FIRST, the same priority the session rail reads by. The lanes
+    /// used to start with `PAUSED`, so the first thing the eye met was the dormant sessions and the
+    /// one asking for a human was second — seen on a real fleet of nine paused rows and one needy.
+    /// `docs/SPEC.md` scoped "shows what needs attention first" to the SESSION view and said
+    /// nothing about these, which is how the two came apart.
+    ///
+    /// WHAT THIS BUYS IS THE OPENING FRAME, NOT A GUARANTEE. `sticky_window_start` windows on the
+    /// SELECTED lane, so a narrow board pages in BOTH directions and one `l` can scroll `NEEDS YOU`
+    /// off screen — `board_viewport.rs`'s own tests pin that. The board OPENS on this order because
+    /// the selection starts at index 0; do not write "the lanes that want a human survive a narrow
+    /// terminal" anywhere, which the first draft of this did in four places.
     pub(crate) const ALL: [Self; 5] = [
-        Self::Paused,
         Self::NeedsYou,
-        Self::Pending,
-        Self::Autopilot,
         Self::Working,
+        Self::Autopilot,
+        Self::Pending,
+        Self::Paused,
     ];
 
     pub(crate) fn index(self) -> usize {
-        match self {
-            Self::Paused => 0,
-            Self::NeedsYou => 1,
-            Self::Pending => 2,
-            Self::Autopilot => 3,
-            Self::Working => 4,
-        }
+        Self::ALL
+            .iter()
+            .position(|c| *c == self)
+            .unwrap_or(Self::ALL.len())
     }
 
     pub(crate) fn label(self) -> &'static str {

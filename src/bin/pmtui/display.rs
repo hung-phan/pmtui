@@ -127,16 +127,19 @@ pub(crate) fn status_category(v: &ProjectView) -> u8 {
         3
     } else if v.posture.needs_attention() {
         0
-    } else if v.host.is_some() && crate::render::terminal_known_gone(v) {
-        // A REMOTE TERMINAL ITS HOST NO LONGER LISTS CANNOT BE WORKING, so the header counts it
-        // idle and agrees with the `offline` the row draws. Review found the two disagreeing once
-        // liveness could cross ssh: an autopilot remote row whose pane was gone drew `○ offline`
-        // and was tallied under `● N running`, because the arms below read a posture the FAR
-        // ledger froze and a turn-end signal that is `None` for every remote row.
+    } else if crate::render::terminal_known_gone(v)
+        && (v.host.is_some() || v.agent_working == Some(false))
+    {
+        // A TERMINAL THAT IS GONE CANNOT BE WORKING, so the header counts it idle and agrees with
+        // the `offline` the row draws from the same predicate. The two disagreed on BOTH machines:
+        // a remote autopilot row whose host no longer listed the pane, and a LOCAL autopilot row on
+        // a `Running` posture its ledger froze — that one drew `○ offline` while being tallied
+        // under `● N running`, seen on the UI gallery's own fleet, because the `Running | Working`
+        // arm below reads the posture alone.
         //
-        // REMOTE ONLY, deliberately. A local row whose pane is missing already arrives with
-        // `agent_working == Some(false)` from `merge_activity`, so the arms below bucket it idle;
-        // the general form would only churn fixtures that leave that field unset.
+        // The local conjunct is what `refresh` actually produces for a missing pane
+        // (`merge_activity` maps `Missing` to `Some(false)`), NOT a second opinion about liveness:
+        // dropping it would re-bucket every fixture that leaves `agent_working` unset.
         2
     } else if v.tier == Some(Tier::Standard) {
         // A STANDARD agent-loop row is HUMAN-driven: pmd never nudges it, so it never advances
