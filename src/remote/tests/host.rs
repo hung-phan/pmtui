@@ -132,7 +132,7 @@ fn an_attach_carries_a_tty_and_may_prompt() {
             "devbox",
             "--",
             "'tmux' '-L' 'pmd' 'set-option' '-t' 'pm-alpha-1234abcd' 'window-size' 'latest' \
-             || true ; 'tmux' '-L' 'pmd' 'attach-session' '-t' '=pm-alpha-1234abcd:'",
+             || true ; 'tmux' '-L' 'pmd' '-u' 'attach-session' '-t' '=pm-alpha-1234abcd:'",
         ]
     );
     // The size command targets the session by its PLAIN name: `set-option` rejects the `=name:`
@@ -142,6 +142,12 @@ fn an_attach_carries_a_tty_and_may_prompt() {
         script.contains("'set-option' '-t' 'pm-alpha-1234abcd' 'window-size' 'latest'"),
         "{script}"
     );
+    // UTF-8 IS DECLARED, and `-u` sits BEFORE the subcommand because it is a tmux global flag.
+    // Asserted as the PAIR: a bare `contains("-u")` also matches the `set-option` half, so it
+    // would pass with the flag in a place tmux rejects. Without it, a host whose `LANG` comes only
+    // from its login profile renders every glyph as underscores — `ssh host -- cmd` is a
+    // non-login shell. See `docs/decisions.md`.
+    assert!(script.contains("'-u' 'attach-session'"), "{script}");
     // The `;` and the `|| true` are OURS, so they are the only unquoted shell left in the script.
     assert!(script.contains(" || true ; "), "{script}");
     assert!(
