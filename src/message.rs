@@ -183,6 +183,54 @@ impl ReplyInvite {
     }
 }
 
+/// A REPLY WAITING TO BE COLLECTED, written by the far agent under its own state directory.
+///
+/// Cross-host only, and the cost is stated where it is paid: this is a MAILBOX, which `AGENTS.md`
+/// forbids within one fleet because there a reply is just a send back. Across hosts it cannot be —
+/// the side that can open the connection does all the work. So a cross-host reply arrives only
+/// while the sender's dashboard is running, and `message` otherwise needs none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxReply {
+    /// The token from the envelope. The sender matches it against its own invitations, so an entry
+    /// nobody invited is dropped rather than typed into a pane.
+    pub token: String,
+    /// The session that is answering, for the envelope the sender will wrap this in.
+    pub from: String,
+    pub text: String,
+    pub at: Epoch,
+}
+
+/// The longest reply that may wait in an outbox. A reply is one turn of prose; past this it is a
+/// file being used as a transport, and it is REFUSED at write time so the far agent is told rather
+/// than discovering later that nothing arrived.
+pub const OUTBOX_TEXT_MAX: usize = 8 * 1024;
+
+/// How many replies one session may have waiting. Past this the oldest is dropped: an outbox that
+/// grows without bound is a disk leak on somebody else's machine.
+pub const OUTBOX_MAX_ENTRIES: usize = 16;
+
+impl OutboxReply {
+    /// Why this reply cannot be written, or `None` when it may be.
+    pub fn refusal(&self) -> Option<String> {
+        if self.text.trim().is_empty() {
+            return Some("a reply needs text".to_string());
+        }
+        if self.text.len() > OUTBOX_TEXT_MAX {
+            return Some(format!(
+                "a reply is at most {OUTBOX_TEXT_MAX} bytes; this is {}",
+                self.text.len()
+            ));
+        }
+        if ReplyToken::parse(&self.token).is_none() {
+            return Some(format!(
+                "{:?} is not a reply token — use the one the message gave you",
+                self.token
+            ));
+        }
+        None
+    }
+}
+
 /// The hop ledger for one peer: how many sends inside the current window, and when it opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hops {

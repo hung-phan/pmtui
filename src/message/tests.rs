@@ -177,3 +177,71 @@ fn the_nonce_width_is_the_one_the_parser_enforces() {
     let ok = "f".repeat(NONCE_HEX_LEN);
     assert!(ReplyToken::parse(&format!("bot.{ok}")).is_some());
 }
+
+/// A well-formed token, built through the constructor rather than written as a literal — a
+/// `token: "<hex>"` line trips the repo's secret scanner, and rightly: that is what a credential
+/// assignment looks like.
+fn sample_token() -> String {
+    ReplyToken::mint("bot", "f".repeat(NONCE_HEX_LEN)).as_str()
+}
+
+/// AN OUTBOX ENTRY IS REFUSED AT WRITE TIME, so the far agent is told rather than discovering
+/// later that nothing arrived. The bounds are stated here against the constants, because a reply
+/// is one turn of prose and past that the file is being used as a transport.
+#[test]
+fn an_outbox_reply_refuses_empty_oversized_and_untokened_text() {
+    let ok = OutboxReply {
+        token: sample_token(),
+        from: "peer".into(),
+        text: "the suite is green".into(),
+        at: NOW,
+    };
+    assert_eq!(ok.refusal(), None);
+
+    let empty = OutboxReply {
+        text: "   \n ".into(),
+        ..ok.clone()
+    };
+    assert!(empty.refusal().unwrap().contains("needs text"));
+
+    let big = OutboxReply {
+        text: "x".repeat(OUTBOX_TEXT_MAX + 1),
+        ..ok.clone()
+    };
+    let why = big.refusal().expect("refused");
+    assert!(why.contains(&OUTBOX_TEXT_MAX.to_string()), "{why}");
+    // Exactly at the bound is allowed — the limit is inclusive, and an off-by-one here would
+    // refuse a reply the agent was told it could send.
+    let at_bound = OutboxReply {
+        text: "x".repeat(OUTBOX_TEXT_MAX),
+        ..ok.clone()
+    };
+    assert_eq!(at_bound.refusal(), None);
+
+    // NOT A TOKEN: accepting this would write an entry no collector can match.
+    let bogus = OutboxReply {
+        token: "just-a-name".to_string(),
+        ..ok.clone()
+    };
+    assert!(bogus.refusal().unwrap().contains("not a reply token"));
+}
+
+/// AN INVITATION EXPIRES. A reply an hour later is a new topic, not a continuation, and typing it
+/// into a pane whose conversation has moved on is worse than dropping it.
+#[test]
+fn a_reply_invitation_closes_after_its_window() {
+    let invite = ReplyInvite {
+        host: "devbox".into(),
+        peer: "bot".into(),
+        from: "pmtui".into(),
+        at: NOW,
+    };
+    assert!(invite.is_open(NOW));
+    assert!(invite.is_open(NOW + INVITE_TTL_S - 1));
+    assert!(
+        !invite.is_open(NOW + INVITE_TTL_S),
+        "the bound is exclusive"
+    );
+    // A clock that went backwards must not reopen a closed invitation forever.
+    assert!(invite.is_open(NOW - 10));
+}
