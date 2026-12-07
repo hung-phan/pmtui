@@ -405,60 +405,6 @@ impl App {
         self.start_undriven_session(id, root, engine, None, model, initial_prompt)
     }
 
-    /// Bring a row's session back up after `r` or Enter-after-pause, when NOTHING ELSE WILL.
-    ///
-    /// Returns a status fragment to append, or `None` when the launch is somebody else's job — which
-    /// is the interesting half: on a DRIVEN row pmd relaunches within a sweep (~0.5s measured), so
-    /// starting it here as well would race the daemon for the same conversation. On an UNDRIVEN row
-    /// nobody is coming, and that was the bug: both keys ended with a dead agent and an empty pane.
-    ///
-    /// A session that is somehow still ALIVE is left alone rather than re-launched: `r` terminates
-    /// before calling this, so a live session here means something else just started one, and killing
-    /// or duplicating it would be worse than doing nothing.
-    pub(crate) fn start_after_lifecycle_key(
-        &mut self,
-        id: &str,
-        root: &Path,
-        engine: Engine,
-        mode: Mode,
-        model: Option<&str>,
-    ) -> Option<String> {
-        let paths = ProjectPaths::for_session(root, id);
-        let tier = state::read_json::<Config>(&paths.config())
-            .map(|c| c.autonomy)
-            .unwrap_or(Tier::Standard);
-        if agent_manager::daemon::pmd_drives_row(mode, Some(tier)) {
-            return None; // pmd's job, and it is already on its way
-        }
-        if self
-            .agent_tmux
-            .is_alive(&session_name(id, root))
-            .unwrap_or(false)
-        {
-            return None;
-        }
-        // The conversation to resume, under the SAME rule Enter and the refresh use
-        // ([`crate::launch::effective_conversation_id`]), which is also what the far side's
-        // `--restart` reads: the LEDGER first, then the registry seed, then the id the ENGINE
-        // reported. Without that third source a standard codex row loses the human's conversation
-        // on `p` then Enter. User: *"i create a test session under workspace, then chat. after
-        // that i pause, then resume. it doesn't show previous chat"*.
-        let existing = crate::launch::effective_conversation_id(&self.registry_path, id, &paths);
-        Some(
-            match self.start_undriven_session(id, root, engine, existing, model, None) {
-                StandardStart::Running => {
-                    self.initial_message_retries.remove(id);
-                    " and started it (Enter attaches)".to_string()
-                }
-                StandardStart::RunningWithWarning(why) => {
-                    self.initial_message_retries.remove(id);
-                    format!(" and started it, but {why}")
-                }
-                StandardStart::NotStarted(why) => format!(" but could not start it: {why}"),
-            },
-        )
-    }
-
     /// [`crate::launch::start_undriven`], with this dashboard's own driver, registry and
     /// `claude_home`. The logic lives there because `pmtui session --restart` runs it on another
     /// host, with no dashboard at all.

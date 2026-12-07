@@ -704,9 +704,9 @@ fn restarting_a_standard_session_never_replays_its_initial_message() {
     app.initial_message_retries
         .insert("bot".into(), "do not replay me".into());
 
-    let result = app.start_after_lifecycle_key("bot", &root, Engine::Claude, Mode::AgentLoop, None);
+    app.resume_session("bot", &root);
 
-    assert!(result.is_some());
+    assert!(app.status.contains("resumed"), "{}", app.status);
     let launches = pane.launches();
     assert_eq!(launches.len(), 1);
     assert!(!launches[0].2.iter().any(|arg| arg == "do not replay me"));
@@ -1223,4 +1223,168 @@ fn removing_the_last_session_leaves_no_state_folder_behind() {
         state.display()
     );
     assert!(root.is_dir(), "the source tree is untouched");
+}
+
+// ---- resume touches the shared daemon only when the row is driven ---------------------
+
+/// `ensure_daemon` IS NOT A PROBE — it spawns a detached pmd and takes the machine-global owner
+/// lease. Starting one "for" a Standard row would drive every OTHER enabled project while doing
+/// nothing here, and leave a daemon where the project deliberately has none. `restart_agent` obeys
+/// this three lines away (`cycle_daemon.then(..)`); folding `resume_session` onto
+/// `session_ops::resume` dropped it, because the gate lived in the CALLER and not in the helper I
+/// was diffing against. Found by review, with this test. The sibling rule for `r` is pinned by
+/// `restarting_a_standard_row_leaves_the_shared_daemon_alone`.
+#[test]
+fn resuming_a_standard_row_leaves_the_shared_daemon_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (registry, root) = reg_with_agent_loop(dir.path(), "bot");
+    std::fs::create_dir_all(&root).unwrap();
+    let pane = FakePane::default();
+    let mut app = app_with_driver(vec![], UiMode::Normal, Box::new(pane));
+    app.registry_path = registry.clone();
+    let lock = agent_manager::lease::daemon_lock_path(&registry, &app.socket);
+    assert!(!lock.exists(), "precondition");
+
+    app.resume_session("bot", &root);
+
+    assert!(
+        !lock.exists(),
+        "ensure_daemon ran for a STANDARD row: {} exists; status={}",
+        lock.display(),
+        app.status
+    );
+}
+
+/// A LIVE AGENT IS NOT AN AUTOPILOT RESUME. The live-pane guard returned `started: None`, which
+/// already means "pmd owns the launch and was woken", so the caller read it as the Autopilot arm
+/// and a Standard row with a surviving pane reported "resumed on Autopilot" plus a pmd diagnostic.
+/// `Resumed::already_running` is the third state that overloading cost. Reachable in the field
+/// because `pause`'s pane kill is best-effort and says so ("paused, but its pane may still be up").
+#[test]
+fn resuming_a_live_standard_row_never_reports_an_autopilot_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let (registry, root) = reg_with_agent_loop(dir.path(), "bot");
+    std::fs::create_dir_all(&root).unwrap();
+    let session = session_name("bot", &root);
+    let pane = FakePane::live(&session, "> still working");
+    let mut app = app_with_driver(vec![], UiMode::Normal, Box::new(pane));
+    app.registry_path = registry;
+
+    app.resume_session("bot", &root);
+
+    assert!(
+        !app.status.contains("Autopilot;"),
+        "a Standard row with a live pane reported an Autopilot resume: {}",
+        app.status
+    );
+}
+
+/// EVERY RESUME STATUS ARM, and the side effect two of them perform. Inline in `resume_session`
+/// three of these were dead to the entire suite — review proved it by replacing their bodies with
+/// `unreachable!()` and watching all 1371 tests pass. `a_resume_outcome_names_the_family_of_every_arm`
+/// pins `Resumed::outcome`, which is a DIFFERENT function and asserts neither the wording nor the
+/// clearing of the un-submitted first Message. That gap was the honest content of my claim that the
+/// warning arm had been "pinned separately"; it had not. See `docs/decisions.md`.
+#[test]
+fn every_resume_status_arm_is_worded_and_clears_the_first_message_when_it_started() {
+    use crate::app::StandardStart;
+    use crate::session_ops::{Done, Refusal, Resumed};
+
+    let resumed = |started, woken, already_running| Resumed {
+        done: Done::Changed,
+        started,
+        woken,
+        already_running,
+    };
+    let mut app = app_with(vec![], UiMode::Normal);
+
+    // 1. a refusal that already names the row is passed through, not double-prefixed.
+    let s = app.resume_status(
+        "bot",
+        Err(Refusal::Terminal("bot is still being created".into())),
+        None,
+    );
+    assert_eq!(s, "bot is still being created", "no prefix: {s}");
+
+    // 2. one that does not name the row gets the prefix.
+    let s = app.resume_status(
+        "bot",
+        Err(Refusal::Terminal("the list is corrupt".into())),
+        None,
+    );
+    assert_eq!(s, "could not resume bot: the list is corrupt");
+
+    // 3. started cleanly — and the un-submitted first Message is DROPPED, so resume never
+    //    replays it.
+    app.initial_message_retries
+        .insert("bot".into(), "must not replay".into());
+    let s = app.resume_status(
+        "bot",
+        Ok(resumed(Some(StandardStart::Running), Ok(()), false)),
+        None,
+    );
+    assert!(s.contains("resumed") && s.contains("started it"), "{s}");
+    assert!(
+        !app.initial_message_retries.contains_key("bot"),
+        "retry cleared"
+    );
+
+    // 4. THE WARNING ARM: the agent IS running, so this reads as started — and it clears the
+    //    retry too, which a test of `Resumed::outcome` cannot see.
+    app.initial_message_retries
+        .insert("bot".into(), "must not replay".into());
+    let s = app.resume_status(
+        "bot",
+        Ok(resumed(
+            Some(StandardStart::RunningWithWarning(
+                "conversation id unrecorded".into(),
+            )),
+            Ok(()),
+            false,
+        )),
+        None,
+    );
+    assert!(s.contains("started it, but"), "{s}");
+    assert!(s.contains("unrecorded"), "the warning must survive: {s}");
+    assert!(
+        !app.initial_message_retries.contains_key("bot"),
+        "a running agent clears the retry even with a warning"
+    );
+
+    // 5. NOT started: the row is enabled and the human is told why nothing runs. The retry is
+    //    KEPT, because the first Message was never delivered.
+    app.initial_message_retries
+        .insert("bot".into(), "still pending".into());
+    let s = app.resume_status(
+        "bot",
+        Ok(resumed(
+            Some(StandardStart::NotStarted("tmux is gone".into())),
+            Ok(()),
+            false,
+        )),
+        None,
+    );
+    assert!(s.contains("could not start it: tmux is gone"), "{s}");
+    assert!(
+        app.initial_message_retries.contains_key("bot"),
+        "nothing ran, so the un-submitted Message is kept"
+    );
+
+    // 6. a LIVE agent, left alone — and never called Autopilot, which overloading
+    //    `started: None` did.
+    let s = app.resume_status("bot", Ok(resumed(None, Ok(()), true)), None);
+    assert!(s.contains("already running"), "{s}");
+    assert!(
+        !s.contains("Autopilot"),
+        "a live Standard row is not on Autopilot: {s}"
+    );
+
+    // 7. driven with nothing to wake: `woken`'s own words, which must not read as success.
+    let s = app.resume_status(
+        "bot",
+        Ok(resumed(None, Err("no pmd is running there".into()), false)),
+        None,
+    );
+    assert_eq!(s, "no pmd is running there");
+    assert!(!s.contains("resumed"), "it did not come back: {s}");
 }

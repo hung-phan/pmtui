@@ -482,9 +482,20 @@ impl JobScheduler {
                 let mut escalating: Vec<OpenStop> = Vec::new();
                 let mut auto: Vec<(String, crate::worker::StopDraft)> = Vec::new();
                 for (i, draft) in report.stops.iter().enumerate() {
+                    // A UUID, because EVERY OTHER COMPONENT CAN MATCH ACROSS TWO MACHINES.
+                    // `project_id` is the project's folder name, so a collision — the same project
+                    // on a laptop and a devbox — makes it identical by definition; `i` is 0 for a
+                    // first stop, `report_generation` is a per-session count that starts equal,
+                    // and `{now}` is only seconds. Two namesakes blocking in the same second then
+                    // minted the SAME stop id, and the id is the one thing keeping an answer on
+                    // the machine it was typed for. `stops.rs` already mints with a uuid. See
+                    // `docs/decisions.md`.
                     let id = format!(
-                        "stop-{}-{}-{}-{now}",
-                        self.project_id, i, next.report_generation
+                        "stop-{}-{}-{}-{now}-{}",
+                        self.project_id,
+                        i,
+                        next.report_generation,
+                        crate::job_engine::mint_uuid_v4()
                     );
                     let labelled_effective =
                         policy::effective_risk_kind(draft.kind, draft.risk_class);
