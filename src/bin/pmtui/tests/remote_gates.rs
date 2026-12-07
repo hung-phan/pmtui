@@ -24,9 +24,11 @@ fn summary() -> SessionSummary {
 /// A stub `ssh` that answers a LISTING with the listing and anything else with one `done`
 /// document.
 ///
-/// Both arms matter. The fleet's poll thread runs unbidden, so a stub that answered the session
-/// document to everything had the poll overwrite the seeded snapshot — which is how the real
-/// `parse_document` bug was found, and why the poll must not be raced in a test either.
+/// Both arms still matter, but NO LONGER because of a poll: no caller of this spawns one any more
+/// (`RemoteFleet::idle_for_test`). The `--list` arm is read by
+/// `the_fleet_read_keeps_rows_when_the_answer_is_not_a_listing`, which calls `fleet::fetch`
+/// directly. That a stub answering the session document to EVERYTHING fed the poll a garbage pane
+/// set is the bug those fixtures had; see `docs/decisions.md`.
 fn stub_ssh(dir: &std::path::Path) -> String {
     let path = dir.join("ssh-done");
     // The detail ECHOES THE ARGV, so a delegation test can assert WHICH verb crossed rather than
@@ -58,9 +60,11 @@ fn remote_app() -> (crate::app::App, tempfile::TempDir) {
         bin: "pmtui".into(),
         ssh_bin: stub_ssh(dir.path()),
     };
-    app.remote = RemoteFleet::spawn(vec![host.clone()]);
-    // Seeded as well as polled, so a test never waits on the thread; the stub answers the same
-    // listing, so whichever lands first says the same thing.
+    // NO POLL THREAD. It was `spawn`, and "seeded as well as polled" was not a belt-and-braces
+    // measure but a RACE: the thread assigns `HostSnapshot::panes`, which `pane_gone` reads BEFORE
+    // the seeded preview, so `a_remote_row_says_loading_until_its_capture_answers` held only while
+    // the thread had not answered yet — and a loaded CI runner let it answer first.
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
     app.remote
         .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
     (app, dir)
@@ -445,7 +449,7 @@ fn a_composer_needs_the_host_to_have_answered() {
     let mut v = remote_view("devbox", &summary());
     v.host = Some("devbox".into());
     let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
-    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost::new("devbox")]);
     app.begin_send();
     assert!(matches!(app.mode, UiMode::Normal), "{:?}", app.mode);
     assert!(
@@ -515,7 +519,7 @@ fn a_remote_rows_decision_is_shown_with_its_options() {
     assert_eq!(v.stops[0].options, ["yes, ship it", "no, wait"]);
 
     let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
-    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost::new("devbox")]);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
     terminal.draw(|f| crate::render::render(f, &app)).unwrap();
     let screen = crate::tests::screen_text(&terminal);
@@ -537,7 +541,7 @@ fn needy_app() -> (crate::app::App, tempfile::TempDir) {
         bin: "pmtui".into(),
         ssh_bin: stub_ssh(dir.path()),
     };
-    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
     app.remote
         .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
     (app, dir)
@@ -587,7 +591,7 @@ fn a_remote_pane_dialog_still_needs_an_attach() {
     let mut v = remote_view("devbox", &s);
     v.host = Some("devbox".into());
     let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
-    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost::new("devbox")]);
 
     press_s(&mut app);
     assert!(matches!(app.mode, UiMode::Normal), "{:?}", app.mode);
@@ -604,7 +608,7 @@ fn an_unanswerable_remote_submit_reopens_the_same_decision() {
     let mut v = remote_view("devbox", &s);
     v.host = Some("devbox".into());
     let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
-    app.remote = RemoteFleet::spawn(vec![RemoteHost::new("devbox")]);
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost::new("devbox")]);
 
     press_s(&mut app);
     assert!(matches!(app.mode, UiMode::Answering { .. }));
@@ -649,7 +653,7 @@ fn a_paused_remote_row_is_resumed_rather_than_attached() {
         bin: "pmtui".into(),
         ssh_bin: stub_ssh(dir.path()),
     };
-    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
     app.remote
         .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
 
@@ -679,7 +683,7 @@ fn p_on_a_paused_remote_row_resumes_it_too() {
         bin: "pmtui".into(),
         ssh_bin: stub_ssh(dir.path()),
     };
-    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
     app.remote
         .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
 
@@ -728,7 +732,7 @@ fn a_local_row_sharing_an_id_with_a_remote_one_keeps_every_local_gate() {
         bin: "pmtui".into(),
         ssh_bin: stub_ssh(dir.path()),
     };
-    app.remote = RemoteFleet::spawn(vec![host.clone()]);
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
     app.remote
         .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
 

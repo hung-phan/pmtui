@@ -123,6 +123,27 @@ impl RemoteFleet {
         fleet
     }
 
+    /// The fleet with NO POLL THREAD, for a test that seeds what it wants read. Not quite the same
+    /// fleet: `spawn` also makes the ssh control directory, which nothing here needs because the
+    /// only ssh a test runs goes through a stub or an unresolvable name.
+    ///
+    /// A spawned fleet races every such test: the thread runs real ssh and then assigns
+    /// `HostSnapshot::panes`, which `pane_gone` reads BEFORE the seeded preview — so
+    /// "nothing is known about this pane yet" held only while the thread had not answered, and a
+    /// loaded CI runner let it answer first. It also means a unit test shells out to `ssh` against
+    /// whatever its host names, which on a developer's own machine can be a real box.
+    ///
+    /// Not `#[cfg(test)]`: the tests that need it live in the `pmtui` BINARY, which is a separate
+    /// crate from this library. `debug_assertions` keeps it out of a release build, the same gate
+    /// `seed_for_test` uses.
+    #[cfg(any(test, debug_assertions))]
+    pub fn idle_for_test(hosts: Vec<RemoteHost>) -> Self {
+        Self {
+            hosts,
+            ..Default::default()
+        }
+    }
+
     /// ssh will not create its own `ControlPath` directory, and a missing one costs the
     /// multiplexing silently. Made here because this is where the first ssh of the process is
     /// about to run; a failure is ignored, since the only consequence is a slower connection.
