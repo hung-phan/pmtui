@@ -206,6 +206,22 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   `has_clients` asks tmux for `#{client_pid}` and counts only clients whose spawner is alive
   (`src/tmux/orphan_client.rs`). A stale client is LEFT ALONE, never detached, and every unknown (an
   unreadable ppid) counts as a human.
+- WHETHER A REMOTE PANE EXISTS COMES FROM THAT HOST'S OWN TMUX, in a SECOND plain invocation
+  (`panes_argv`) over the held ssh master — about 0.10s against a 2s poll. NEVER append it to the
+  listing: one compound remote line needs a POSIX shell (`shq`'s escaping is csh-incompatible, so
+  a tcsh host loses EVERY row), masks the listing's exit status (hiding `command not found`), and
+  puts a protocol separator beside AGENT-AUTHORED session names. ONLY A ZERO EXIT IS AN ANSWER.
+  FOUR places refuse to read silence as "every pane is dead": the exit-code test, `refresh`'s
+  `is_none_or` (not known means PRESENT), `remote_view` seeding `session_live: true` rather than
+  copying the wire's `live`, and `refresh` DISCARDING a set that matches none of that host's
+  sessions (a mistyped `socket` with a live server of its own would otherwise call a fleet offline).
+  `HostSnapshot::panes` is replaced on every successful poll and NEVER kept across a failure — the
+  rows are replaced and a kept set gets paired with newer ones. NEVER read the listing's own `live`:
+  it is computed from `$TMUX`, which `batch()`'s ssh never has.
+- THE PAIRING IS NAME-BASED and therefore skew-sensitive: `refresh` computes `tmux::session_name`
+  locally against names the far tmux printed. Any change to `session_names.rs` is a fleet-wide false
+  `offline` against a host that has not upgraded. The skew-proof form is the far host reporting its
+  own name through `SessionSummary`'s one constructor, absent meaning not known.
 - A remote row's WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c` and `s` — both of `s`'s
   branches, the message AND the answer — are DELEGATED to that host's own `pmtui session`, and `Enter` on a
   PAUSED remote row resumes it rather than attaching. `r` and `f` are delegated too: `r`'s

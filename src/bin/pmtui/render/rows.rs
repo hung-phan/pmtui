@@ -66,15 +66,16 @@ pub(crate) fn row_groups(views: &[ProjectView]) -> Vec<Option<String>> {
 
 /// Is this row's own terminal KNOWN to be gone?
 ///
-/// NEVER TRUE FOR A REMOTE ROW. `session_live` is the listing's `live`, which the far
-/// `message --list` computes from `$TMUX` — an ssh command has none, so it arrives `false` for
-/// every row on another host, INCLUDING ONE THAT IS WORKING. Reading it marked a healthy remote
-/// session "terminal offline" and filed it under PAUSED; the user found `prototypes` reported that
-/// while it was monitoring and mid-turn. What a far host reports truthfully is its state and its
-/// engine's turn-end signal; whether the pane exists is answered per row, when it is looked at, by
-/// the preview's own capture (`RemoteFleet::pane_gone`). See `docs/decisions.md`.
+/// `session_live` IS NOT THE LISTING'S `live` FOR A REMOTE ROW, and that is what makes this safe to
+/// ask of one. The listing's flag is computed from `$TMUX` on the far side, which an ssh command
+/// never has, so it arrives `false` for every remote row INCLUDING ONE THAT IS WORKING — reading it
+/// once marked a healthy session "terminal offline", which the user found on `prototypes` while it
+/// was monitoring and mid-turn. `App::refresh` now overwrites it with what that host's OWN tmux
+/// listed, asked in the same round trip as the listing, and a host that could not be asked yields
+/// `true` — not known means present. So a remote row reads offline only when its host SAID the pane
+/// is gone. See `docs/decisions.md`.
 pub(crate) fn terminal_known_gone(v: &ProjectView) -> bool {
-    v.host.is_none() && !v.session_live
+    !v.session_live
 }
 
 /// Does this row want a human RIGHT NOW? A paused row does not, whatever posture it froze on:

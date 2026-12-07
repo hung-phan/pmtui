@@ -8,7 +8,7 @@
 //! snapshot keeps its previous sessions beside the failure, because a row that vanished on a
 //! dropped connection would read as a session that ended.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -42,6 +42,13 @@ pub struct HostSnapshot {
     /// As the host itself reported it. A delegated verb must name it: otherwise a host on a
     /// non-default registry has the action applied to the wrong fleet.
     pub registry: Option<String>,
+    /// The tmux sessions the far server listed in the SAME round trip as the listing, or `None`
+    /// when it could not be asked.
+    ///
+    /// `None` IS NOT "NONE OF THEM". A host whose tmux did not answer must read as unknown, not as
+    /// a fleet of dead panes — telling a running session it was offline is the failure this module
+    /// has already shipped twice. Kept across a failed poll for the same reason `sessions` is.
+    pub panes: Option<BTreeSet<String>>,
 }
 
 impl HostSnapshot {
@@ -132,9 +139,17 @@ impl RemoteFleet {
                     let slot = map.entry(host.ssh.clone()).or_default();
                     slot.probed = true;
                     match outcome {
-                        Ok((registry, sessions)) => {
-                            slot.sessions = sessions;
-                            slot.registry = registry;
+                        Ok(answer) => {
+                            slot.sessions = answer.sessions;
+                            slot.registry = answer.registry;
+                            // ASSIGNED UNCONDITIONALLY, which is the opposite of what the first
+                            // cut did. Keeping the last set LOOKS like the cautious choice and is
+                            // the only thing in this design that can say "gone" about a live pane:
+                            // the rows are replaced every poll, so a kept set gets paired with
+                            // NEWER sessions, and one that appeared since is absent from it.
+                            // `unwrap_or(true)` in `App::refresh` already turns a hiccup into
+                            // "present" — that is where the caution belongs. Found by review.
+                            slot.panes = answer.panes;
                             slot.error = None;
                             slot.fetched = Some(Instant::now());
                         }
@@ -230,12 +245,47 @@ impl RemoteFleet {
     /// reported `live: false`. The capture this preview already runs is the only answer that
     /// crosses with the truth in it.
     pub fn pane_gone(&self, host: &RemoteHost, session: &str) -> bool {
+        // THE POLL'S OWN ANSWER FIRST, because it covers EVERY row. A preview is drawn for the
+        // selected row only, so before the poll carried a pane set an unselected row whose pane
+        // had died went on showing its host's last state.
+        if let Some(panes) = self
+            .snapshots
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&host.ssh).and_then(|slot| slot.panes.clone()))
+        {
+            return !panes.contains(session);
+        }
         let key = format!("{}\0{session}", host.ssh);
         self.previews
             .lock()
             .ok()
             .and_then(|map| map.get(&key).map(|slot| slot.gone))
             .unwrap_or(false)
+    }
+
+    /// The tmux sessions this host last listed, or `None` when it could not be asked — which is
+    /// why a row reads nothing rather than "offline" in that case.
+    pub fn panes(&self, host: &str) -> Option<BTreeSet<String>> {
+        self.snapshots
+            .lock()
+            .ok()
+            .and_then(|map| map.get(host).and_then(|slot| slot.panes.clone()))
+    }
+
+    /// Does this host's own tmux say the session's pane is THERE? `None` when it could not be
+    /// asked.
+    pub fn pane_live(&self, host: &str, session: &str) -> Option<bool> {
+        self.panes(host).map(|panes| panes.contains(session))
+    }
+
+    /// Seed a host's known pane set, as if one poll had asked its tmux.
+    #[cfg(any(test, debug_assertions))]
+    pub fn seed_panes_for_test(&self, ssh: &str, panes: &[&str]) {
+        if let Ok(mut map) = self.snapshots.lock() {
+            let slot = map.entry(ssh.to_string()).or_default();
+            slot.panes = Some(panes.iter().map(|s| (*s).to_string()).collect());
+        }
     }
 
     /// Seed a host's snapshot as if a poll had answered, for tests that must get past the
@@ -288,11 +338,11 @@ impl RemoteFleet {
 /// stdout is parsed BEFORE the exit code is judged: a failed listing still prints its document,
 /// and discarding it would turn a partial answer into no answer.
 pub fn fetch(host: &RemoteHost) -> Result<Vec<SessionSummary>, String> {
-    fetch_document(host).map(|(_, sessions)| sessions)
+    fetch_document(host).map(|answer| answer.sessions)
 }
 
-/// [`fetch`], keeping the registry path the far host reported.
-pub fn fetch_document(host: &RemoteHost) -> Result<(Option<String>, Vec<SessionSummary>), String> {
+/// [`fetch`], keeping the registry path the far host reported and the panes its tmux listed.
+pub fn fetch_document(host: &RemoteHost) -> Result<HostAnswer, String> {
     let argv = host.list_argv();
     let out = Command::new(&argv[0])
         .args(&argv[1..])
@@ -300,10 +350,47 @@ pub fn fetch_document(host: &RemoteHost) -> Result<(Option<String>, Vec<SessionS
         .map_err(|e| format!("ssh: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     match parse_document(&stdout) {
-        Some(doc) => Ok(doc),
+        Some((registry, sessions)) => Ok(HostAnswer {
+            registry,
+            sessions,
+            // ASKED ONLY ONCE THE LISTING PARSED, so a host that is not answering at all is not
+            // asked twice per poll.
+            panes: fetch_panes(host),
+        }),
         None if out.status.success() => Err("unreadable listing".to_string()),
         None => Err(short_error(&String::from_utf8_lossy(&out.stderr))),
     }
+}
+
+/// Which tmux sessions the far server lists, or `None` when it could not be asked.
+///
+/// `None` IS NOT "NONE OF THEM". Only a ZERO exit is an answer: a non-zero one is "no server
+/// running", "tmux is not installed" and "ssh could not get there" at once, and the three are not
+/// worth telling apart when reading any of them as "every pane is dead" would call a running
+/// session offline. That is the failure this module has already shipped twice.
+pub fn fetch_panes(host: &RemoteHost) -> Option<BTreeSet<String>> {
+    let argv = host.panes_argv();
+    let out = Command::new(&argv[0]).args(&argv[1..]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// What one poll learned from a host.
+#[derive(Debug, Clone)]
+pub struct HostAnswer {
+    pub registry: Option<String>,
+    pub sessions: Vec<SessionSummary>,
+    /// `None` when its tmux could not be asked — never "no panes". See [`HostSnapshot::panes`].
+    pub panes: Option<BTreeSet<String>>,
 }
 
 /// The sessions in a `pmtui message --list --json` document, or `None` when it is not one.

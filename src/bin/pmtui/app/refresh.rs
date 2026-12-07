@@ -288,12 +288,35 @@ impl App {
         // longer than the whole frame.
         for host in self.remote.hosts() {
             let snapshot = self.remote.snapshot(&host.ssh);
-            views.extend(
-                snapshot
-                    .sessions
-                    .iter()
-                    .map(|s| agent_manager::remote::view::remote_view(host.display(), s)),
-            );
+            // WHAT THAT HOST'S OWN TMUX LISTED, resolved ONCE for the whole host rather than per
+            // row, because the decision below is about the set as a whole.
+            let names: Vec<String> = snapshot
+                .sessions
+                .iter()
+                .map(|s| agent_manager::tmux::session_name(&s.id, std::path::Path::new(&s.root)))
+                .collect();
+            let panes = self.remote.panes(&host.ssh).filter(|panes| {
+                // A SET THAT MATCHES NOTHING IS NOT AN ANSWER. Ten sessions do not die at once; a
+                // set that names none of them means the question went somewhere else — a `socket`
+                // mistyped in `pmtui.json` that happens to have a live server of its own, or a
+                // `tmux` on that host that printed something else entirely. Either way the only
+                // thing this set can do is call every row offline, so it is discarded. The cost of
+                // the rule is one real case: the LAST live session on a host dying is read as not
+                // known until another appears. That is the safe direction.
+                names.is_empty() || names.iter().any(|name| panes.contains(name))
+            });
+            views.extend(snapshot.sessions.iter().zip(&names).map(|(s, name)| {
+                let mut v = agent_manager::remote::view::remote_view(host.display(), s);
+                // THE LISTING CANNOT ANSWER THIS: its `live` is computed from `$TMUX` on the far
+                // side and so is `false` for every row over ssh, which is why reading that flag
+                // once told a working session it was offline.
+                //
+                // NOT KNOWN MEANS PRESENT (`unwrap_or(true)`): a host whose tmux could not be
+                // asked must not have its whole fleet declared dead. `session_live` is a bool, so
+                // this is where the third state is spent — deliberately on the safe side.
+                v.session_live = panes.as_ref().is_none_or(|panes| panes.contains(name));
+                v
+            }));
         }
         views.sort_by(row_order);
         // THEN THE TREE, within each MACHINE's section only: a parent is followed by its own

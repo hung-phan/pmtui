@@ -308,8 +308,8 @@ pub(crate) fn host_field_words(app: &App, edit: HostEdit) -> (String, String, St
             let target = host.map(|h| h.ssh.clone()).unwrap_or_default();
             (
                 "Label this host".into(),
-                format!("what the rows show instead of {target}"),
-                "empty clears it, and the rows show the target again".into(),
+                format!("the name its section header shows instead of {target}"),
+                "empty clears it, and the header shows the target again".into(),
             )
         }
     }

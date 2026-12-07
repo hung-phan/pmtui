@@ -349,7 +349,8 @@ fleets. **Settings → Remote hosts** opens the list:
 
 `a` adds one (type the ssh target, Enter saves — its sessions appear within a few seconds, no
 restart). `e` changes a target, seeded with the current one so a typo is edited rather than
-retyped. `r` sets the label, which is what the rows show; an empty label clears it and the target
+retyped. `r` sets the label, which is the name its section header shows; an empty label clears it
+and the target
 comes back. `d` removes a host, with no confirmation — nothing of yours is destroyed, the sessions
 are that machine's, and re-adding is one keypress. The third column is the last poll's answer: a
 session count, or why it could not be read.

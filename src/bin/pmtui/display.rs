@@ -127,6 +127,17 @@ pub(crate) fn status_category(v: &ProjectView) -> u8 {
         3
     } else if v.posture.needs_attention() {
         0
+    } else if v.host.is_some() && crate::render::terminal_known_gone(v) {
+        // A REMOTE TERMINAL ITS HOST NO LONGER LISTS CANNOT BE WORKING, so the header counts it
+        // idle and agrees with the `offline` the row draws. Review found the two disagreeing once
+        // liveness could cross ssh: an autopilot remote row whose pane was gone drew `○ offline`
+        // and was tallied under `● N running`, because the arms below read a posture the FAR
+        // ledger froze and a turn-end signal that is `None` for every remote row.
+        //
+        // REMOTE ONLY, deliberately. A local row whose pane is missing already arrives with
+        // `agent_working == Some(false)` from `merge_activity`, so the arms below bucket it idle;
+        // the general form would only churn fixtures that leave that field unset.
+        2
     } else if v.tier == Some(Tier::Standard) {
         // A STANDARD agent-loop row is HUMAN-driven: pmd never nudges it, so it never advances
         // this session's ledger and `v.posture` is a FROZEN snapshot — stale in BOTH directions.
@@ -134,10 +145,11 @@ pub(crate) fn status_category(v: &ProjectView) -> u8 {
         // a working or not-yet-classified live pane is running. `refresh` classifies the pane's
         // CONTENT into `agent_working` using the same stability gate pmd uses for a driven row.
         // A blocked ask already won above via `needs_attention()`.
-        // A REMOTE ROW IS RUNNING ONLY IF ITS HOST SAYS SO. Its liveness flag cannot cross ssh,
-        // so reading "not known idle" as running stamped `●` on every remote Standard row forever,
-        // including one whose pane died an hour ago — and the glyph means WORKING, not merely
-        // alive. A local row keeps its own rule exactly: the pane is this machine's to see.
+        // A REMOTE ROW IS RUNNING ONLY IF ITS HOST SAYS SO: its turn-end signal is `None` for
+        // every Standard row, and reading "not known idle" as running stamped `●` on one whose
+        // pane died an hour ago — the glyph means WORKING, not merely alive. A local row keeps its
+        // own rule: the pane is this machine's to see. A terminal that is KNOWN gone was already
+        // bucketed idle above, for both.
         let idle = match v.host {
             Some(_) => v.agent_working != Some(true),
             None => !v.session_live || v.agent_working == Some(false),

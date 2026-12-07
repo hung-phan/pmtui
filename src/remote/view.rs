@@ -46,7 +46,12 @@ pub fn remote_view(host: &str, s: &SessionSummary) -> ProjectView {
         cadence_s: s.cadence_s,
         mode: s.mode,
         engine: engine_of(&s.engine),
-        session_live: s.live,
+        // NOT the wire's `live`, which is computed from `$TMUX` on the far side and so is `false`
+        // for EVERY row that crossed ssh — including a working one. `true` here means NOT KNOWN,
+        // and `App::refresh` replaces it with what that host's own tmux listed. Copying the wire's
+        // flag made a remote view built anywhere else read as a dead terminal, which is how a
+        // working session got called offline once already.
+        session_live: true,
         human_attached: s.attached,
         agent_working: s.working,
 

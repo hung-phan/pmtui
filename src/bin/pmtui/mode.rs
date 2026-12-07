@@ -93,7 +93,7 @@ pub(crate) enum HostEdit {
     New,
     /// Replace host `n`'s ssh target.
     Target(usize),
-    /// Set host `n`'s label — what the rows show instead of the target.
+    /// Set host `n`'s label — what its section header shows instead of the target.
     Label(usize),
 }
 

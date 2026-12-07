@@ -926,17 +926,30 @@ fn the_fork_action_checks_the_host_itself_not_only_the_key() {
 #[test]
 fn a_remote_row_the_host_says_is_working_is_not_called_offline() {
     let (mut app, _d) = remote_app();
-    // What the devbox actually reports for a healthy autopilot session.
+    // THE HOST LISTS ITS PANE, which is the only thing that can vouch for one. Everything else
+    // here is what the devbox actually reports for a healthy autopilot session — including
+    // `live: false`, which is what the wire sends for every remote row.
+    app.remote.seed_panes_for_test(
+        "devbox.invalid",
+        &[&agent_manager::tmux::session_name(
+            "alpha",
+            std::path::Path::new("/w/alpha"),
+        )],
+    );
+    app.refresh();
+    assert!(
+        !summary().live,
+        "the wire's own flag is false for every remote row"
+    );
     let v = &mut app.projects[0];
     v.enabled = true;
     v.tier = Some(agent_manager::state::Tier::Autopilot);
     v.posture = agent_manager::view::Posture::Monitoring;
     v.agent_working = Some(true);
-    assert!(!v.session_live, "live is always false over ssh");
 
     assert!(
         !crate::render::terminal_known_gone(&app.projects[0]),
-        "a remote row's terminal is UNKNOWN, never known-gone"
+        "the host listed this pane, so the listing's own false `live` must not override it"
     );
     assert!(
         !crate::render::row_offline(&app.projects[0]),
@@ -1119,5 +1132,71 @@ fn the_rename_overlay_does_not_put_the_host_in_the_current_name() {
     assert!(
         screen.contains("current: alpha") && !screen.contains("current: alpha @"),
         "the current NAME carries the machine: {screen}"
+    );
+}
+
+/// A REMOTE ROW READS OFFLINE ONLY WHEN ITS HOST SAID THE PANE IS GONE — and says nothing when its
+/// host could not be asked, or when the answer names none of its sessions.
+///
+/// This replaces the old absolute "`terminal_known_gone` is never true for a remote row". That rule
+/// existed because the only signal was the listing's `live`, computed from `$TMUX` on the far side
+/// and so `false` for every row over ssh; the poll now asks that host's own tmux and `App::refresh`
+/// puts the answer on the view.
+///
+/// TWO SESSIONS, because the interesting case needs the set to match ONE row and miss the other: a
+/// set that matches nothing at all is discarded (a mistyped `socket` with a live server of its own
+/// would otherwise call a whole fleet offline), so a one-row fixture can never reach "gone".
+#[test]
+fn a_remote_rows_terminal_is_gone_only_when_its_host_says_so() {
+    let (mut app, _dir) = remote_app();
+    let mut other = summary();
+    other.id = "beta".into();
+    other.name = Some("beta".into());
+    app.remote
+        .seed_for_test("devbox.invalid", "/r/registry.json", vec![summary(), other]);
+    let name = |id: &str| agent_manager::tmux::session_name(id, std::path::Path::new("/w/alpha"));
+    let gone = |app: &crate::app::App, id: &str| {
+        let v = app
+            .projects
+            .iter()
+            .find(|v| v.id == id)
+            .unwrap_or_else(|| panic!("{id} is not in the list"));
+        (
+            crate::render::terminal_known_gone(v),
+            crate::render::row_offline(v),
+        )
+    };
+
+    // NOT ASKED: neither row may claim anything. `refresh` resolves that with `unwrap_or(true)`.
+    app.refresh();
+    assert_eq!(gone(&app, "alpha"), (false, false), "not asked is not gone");
+    assert_eq!(gone(&app, "beta"), (false, false), "not asked is not gone");
+
+    // THE HOST LISTED BOTH: both present.
+    app.remote
+        .seed_panes_for_test("devbox.invalid", &[&name("alpha"), &name("beta")]);
+    app.refresh();
+    assert_eq!(gone(&app, "alpha"), (false, false), "it is there");
+
+    // THE HOST LISTED ONE AND NOT THE OTHER: the missing one is gone, and reads offline.
+    app.remote
+        .seed_panes_for_test("devbox.invalid", &[&name("beta")]);
+    app.refresh();
+    assert_eq!(
+        gone(&app, "alpha"),
+        (true, true),
+        "the host listed its sessions and this one was not among them"
+    );
+    assert_eq!(gone(&app, "beta"), (false, false), "its sibling is fine");
+
+    // A SET THAT MATCHES NOTHING IS NOT AN ANSWER — the mistyped-socket case. Ten sessions do not
+    // die at once, so the set is discarded rather than used to call the fleet offline.
+    app.remote
+        .seed_panes_for_test("devbox.invalid", &["pm-another-fleet-0000"]);
+    app.refresh();
+    assert_eq!(
+        gone(&app, "alpha"),
+        (false, false),
+        "a set naming none of this host's sessions must be discarded"
     );
 }

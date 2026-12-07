@@ -74,6 +74,7 @@ fn a_failure_keeps_the_rows_it_last_saw() {
         registry: Some("/r".into()),
         fetched: Some(Instant::now()),
         probed: true,
+        panes: None,
     };
     assert_eq!(s.sessions.len(), 1, "rows survive the failure");
     assert_eq!(s.trouble(Instant::now()), Some("connection refused"));
@@ -325,12 +326,16 @@ fn stub(dir: &std::path::Path, name: &str, stdout: &str, code: i32) -> RemoteHos
 fn a_fetch_parses_a_real_document() {
     let d = tempfile::tempdir().unwrap();
     let h = stub(d.path(), "ssh-list", LISTING, 0);
-    let (registry, sessions) = crate::remote::fleet::fetch_document(&h).expect("answered");
+    let answer = crate::remote::fleet::fetch_document(&h).expect("answered");
     assert_eq!(
-        registry.as_deref(),
+        answer.registry.as_deref(),
         Some("/home/me/.config/pmd/registry.json")
     );
-    assert_eq!(sessions.len(), 1);
+    assert_eq!(answer.sessions.len(), 1);
+    // The stub answers the LISTING to the pane question too, so its names match no session and
+    // the set is discarded by `refresh`. What this asserts is that the two answers are separate:
+    // a zero exit yields Some, and nothing about the listing leaks into it.
+    assert!(answer.panes.is_some(), "a zero exit is an answer");
     assert_eq!(crate::remote::fleet::fetch(&h).unwrap().len(), 1);
 }
 
@@ -511,4 +516,50 @@ fn a_pane_is_not_gone_until_the_far_tmux_has_refused_it() {
         !fleet.pane_gone(&host, "pm-beta-1234"),
         "the answer is per pane"
     );
+}
+
+/// A HOST WHOSE TMUX COULD NOT BE ASKED KEEPS ITS LAST PANE SET, the same rule its rows follow:
+/// one hiccup must not read as every pane dying.
+#[test]
+fn an_unanswered_pane_question_keeps_the_last_known_set() {
+    let fleet = crate::remote::RemoteFleet::default();
+    fleet.seed_panes_for_test("devbox", &["pm-alpha-1111"]);
+    assert_eq!(fleet.pane_live("devbox", "pm-alpha-1111"), Some(true));
+    assert_eq!(fleet.pane_live("devbox", "pm-gone-9999"), Some(false));
+    // A host never asked at all answers NOT KNOWN rather than gone.
+    assert_eq!(fleet.pane_live("other", "pm-alpha-1111"), None);
+}
+
+/// THE PANE ANSWER IS A ZERO EXIT, AND NOTHING ELSE IS. A non-zero exit is "no server running",
+/// "tmux is not installed" and "ssh could not get there" at once; reading any of them as "every
+/// pane is dead" would call a running session offline, which is the failure this module has already
+/// shipped twice.
+#[test]
+fn only_a_zero_exit_from_the_far_tmux_is_an_answer_about_panes() {
+    use crate::remote::fleet::fetch_panes;
+
+    let d = tempfile::tempdir().unwrap();
+    // The stub stands in for ssh, so its own exit code is the remote tmux's.
+    let listing = stub(d.path(), "ssh-ok", "pm-alpha-1111\npm-beta-2222\n", 0);
+    let panes = fetch_panes(&listing).expect("a zero exit is an answer");
+    assert!(panes.contains("pm-alpha-1111") && panes.contains("pm-beta-2222"));
+    assert_eq!(panes.len(), 2);
+
+    // A ZERO EXIT WITH NO NAMES is still an answer: tmux ran and listed nothing.
+    let empty = stub(d.path(), "ssh-empty", "", 0);
+    assert_eq!(fetch_panes(&empty).map(|p| p.len()), Some(0));
+
+    // ANY NON-ZERO EXIT IS NOT KNOWN, whatever it printed.
+    for (name, code) in [
+        ("ssh-noserver", 1),
+        ("ssh-nocmd", 127),
+        ("ssh-unreach", 255),
+    ] {
+        let bad = stub(d.path(), name, "no server running\n", code);
+        assert_eq!(
+            fetch_panes(&bad),
+            None,
+            "exit {code} must read as not known, never as an empty fleet"
+        );
+    }
 }

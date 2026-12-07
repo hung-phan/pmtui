@@ -894,7 +894,7 @@ fn a_host_can_be_relabelled_retargeted_and_removed() {
     app.submit_host_edit();
     assert!(matches!(app.mode, UiMode::Hosts { cursor: 0 }));
 
-    // `r` SEEDS nothing (there is no label yet) and sets one; the rows show it at once, so the
+    // `r` SEEDS nothing (there is no label yet) and sets one; the section header shows it at once, so the
     // FLEET's copy has to change too — a frame reads the host out of the fleet.
     handle_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
     for c in "devbox".chars() {

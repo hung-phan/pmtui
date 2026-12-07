@@ -262,7 +262,7 @@ impl App {
         };
     }
 
-    /// `r` in the host list: the label, which is what the rows show. An EMPTY label clears it,
+    /// `r` in the host list: the label, which is what its SECTION HEADER shows. An EMPTY label clears it,
     /// and the host falls back to its target — the same rule a session's name follows.
     pub(crate) fn begin_edit_host_label(&mut self) {
         let Some(n) = self.hosts_cursor() else {
