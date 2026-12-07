@@ -302,6 +302,14 @@ impl RemoteHost {
             "tmux",
             "-L",
             &self.socket,
+            // UTF-8 BY DECLARATION, because the locale cannot be relied on: `ssh host -- cmd`
+            // runs a NON-LOGIN shell, and a host that exports `LANG` from its login profile hands
+            // tmux an ASCII locale. tmux then leaves `CLIENT_UTF8` unset and `tty_check_codeset`
+            // writes ONE UNDERSCORE PER COLUMN of every non-ACS glyph — a width-2 glyph arrives
+            // as `__`. Measured on a devbox whose `locale charmap` is ANSI_X3.4-1968 and whose
+            // sshd has no `AcceptEnv`, so the client's `SendEnv LANG` is a no-op. A tmux GLOBAL
+            // flag: it MUST precede the subcommand. See `docs/decisions.md`.
+            "-u",
             "attach-session",
             "-t",
             &exact_pane(session),
