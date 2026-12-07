@@ -4,6 +4,23 @@
 use super::*;
 use crate::job::{LedgerSituation, WakeState};
 
+/// The single id in an `Escalated` tick, asserted to start with `prefix`. The minted stop id ends
+/// in a UUID (see `marker.rs`), so a test pins the part that is stable and returns the whole id
+/// for any later equality against the ledger.
+fn escalated_one(out: &JobTick, prefix: &str) -> String {
+    match out {
+        JobTick::Escalated(ids) if ids.len() == 1 => {
+            assert!(
+                ids[0].starts_with(prefix),
+                "escalated id {:?} does not start with {prefix:?}",
+                ids[0]
+            );
+            ids[0].clone()
+        }
+        other => panic!("expected one escalated stop, got {other:?}"),
+    }
+}
+
 #[test]
 fn marker_mtime_is_not_cached_when_decider_teardown_fails() {
     let (mut fx, _session) = marker_fx(Tier::Autopilot, |_| {});
@@ -65,8 +82,9 @@ fn fresh_blocked_marker_escalates_once_and_does_not_reappend_on_reobservation() 
     write_marker(&fx, BLOCKED_HARD);
     // First tick disposes the bump: a hard `publish` escalates on every tier.
     let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
-    let id = format!("stop-{SESSION_ID}-0-1-{START}");
-    assert_eq!(out, JobTick::Escalated(vec![id.clone()]));
+    // THE TAIL IS A UUID, so the id is matched by its stable prefix. The uuid exists because
+    // every other component is identical across two machines holding one project name.
+    let id = escalated_one(&out, &format!("stop-{SESSION_ID}-0-1-{START}-"));
     let l = ledger(&fx);
     assert_eq!(
         l.run,
@@ -1507,7 +1525,10 @@ fn a_mixed_report_escalates_only_the_human_owned_stop_and_queues_the_ordinary_on
         ]}"#,
     );
     let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
-    let esc_ids = vec![format!("stop-{SESSION_ID}-0-1-{START}")];
+    let esc_ids = vec![escalated_one(
+        &out,
+        &format!("stop-{SESSION_ID}-0-1-{START}-"),
+    )];
     assert_eq!(
         out,
         JobTick::Escalated(esc_ids),

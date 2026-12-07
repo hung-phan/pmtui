@@ -151,7 +151,8 @@ struct Expected {
 /// the negative-control meta-test drives to panic — a green suite over a runner that cannot
 /// fail proves nothing.
 fn assert_outcome(rec: &Recorded, want: &Expected) {
-    assert_eq!(rec.ticks, want.ticks, "tick sequence");
+    let ticks: Vec<JobTick> = rec.ticks.iter().cloned().map(strip_stop_uuid).collect();
+    assert_eq!(ticks, want.ticks, "tick sequence");
     assert_eq!(rec.nudges.len(), want.nudges_len, "delivered nudge count");
     assert_eq!(rec.ledger.digest, want.digest, "digest counters");
     assert_eq!(
@@ -295,10 +296,44 @@ fn runner_side_file_readers_match_a_hand_read() {
 
 use crate::job::{DecisionCounters, DecisionKind, DecisionRecord, WakeState};
 
-/// The stop id the marker disposer synthesizes for stop index `i` disposed at `now`
-/// (`format!("stop-{project_id}-{i}-{now}")`, `marker.rs:277`). `project_id == SESSION_ID`.
+/// The stop id the marker disposer synthesizes for stop index `i` disposed at `now`, WITHOUT its
+/// trailing uuid — the minted id ends in one (see `marker.rs`), and `strip_stop_uuid` below drops
+/// that tail from a recording so a scenario can still state its expectation exactly.
+/// `project_id == SESSION_ID`.
 fn stop_id(i: usize, report_generation: u64, now: Epoch) -> String {
     format!("stop-{SESSION_ID}-{i}-{report_generation}-{now}")
+}
+
+/// Is `s` shaped like a uuid v4 — `8-4-4-4-12` hex groups? Shape only; the value is never read.
+fn looks_like_uuid(s: &str) -> bool {
+    let groups: Vec<&str> = s.split('-').collect();
+    groups.len() == 5
+        && [8, 4, 4, 4, 12] == groups.iter().map(|g| g.len()).collect::<Vec<_>>()[..]
+        && groups
+            .iter()
+            .all(|g| g.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Drop the trailing `-<uuid>` from every id in an `Escalated` tick, so a recording compares
+/// against [`stop_id`]. The uuid is what keeps two machines' identically-named sessions from
+/// minting one id; it carries no meaning a scenario asserts on.
+fn strip_stop_uuid(tick: JobTick) -> JobTick {
+    match tick {
+        JobTick::Escalated(ids) => JobTick::Escalated(
+            ids.into_iter()
+                .map(|id| match id.len().checked_sub(37) {
+                    // A uuid is 36 chars in five dash-separated groups, so ONE `rsplit_once` takes
+                    // only its last group. Strip the whole `-<uuid>` suffix, and only when the
+                    // tail actually has that shape, so an id minted without one is left as it is.
+                    Some(cut) if looks_like_uuid(&id[cut + 1..]) && id.as_bytes()[cut] == b'-' => {
+                        id[..cut].to_string()
+                    }
+                    _ => id,
+                })
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// **S1 — steady-progress `[BASE]`.** N identical `working` bumps, each confirmed-nudged.
@@ -472,10 +507,14 @@ fn s3_auto_flow_supervisor_off_escalates() {
         d.summary.as_deref(),
         Some("Which formatter for the changelog?")
     );
-    assert_eq!(d.stop_ids, vec![stop_id(0, 1, START)]);
+    // The id ends in a uuid, so the prefix is what a scenario can state — and the decision and the
+    // situation must name the SAME id, which is the part that actually matters here.
+    let prefix = format!("{}-", stop_id(0, 1, START));
+    assert_eq!(d.stop_ids.len(), 1);
+    assert!(d.stop_ids[0].starts_with(&prefix), "{:?}", d.stop_ids[0]);
     let sit = rec.ledger.situation.as_ref().unwrap();
     assert_eq!(sit.state, WakeState::Blocked);
-    assert_eq!(sit.open_stops, vec![stop_id(0, 1, START)]);
+    assert_eq!(sit.open_stops, d.stop_ids);
     assert!(rec.ledger.pending_context.is_none());
 }
 
@@ -518,16 +557,23 @@ fn s5_hard_stop_escalates_and_writes_decisions_md() {
         matches!(rec.ledger.run, JobRun::Blocked { .. }),
         "escalation parks Blocked"
     );
+    // `id` is the uuid-stripped form the tick comparison uses; the LEDGER holds the real one.
     assert_eq!(rec.ledger.open_stops.len(), 1);
-    assert_eq!(rec.ledger.open_stops[0].id, id);
+    assert!(
+        rec.ledger.open_stops[0].id.starts_with(&format!("{id}-")),
+        "{:?}",
+        rec.ledger.open_stops[0].id
+    );
     let d = &rec.ledger.decisions[0];
     assert_eq!(d.kind, DecisionKind::Escalated);
     assert_eq!(d.summary.as_deref(), Some("ship it?"));
-    assert_eq!(d.stop_ids, vec![id.clone()]);
+    // The real id, taken from the ledger rather than rebuilt: everything below must name THAT one.
+    let minted = rec.ledger.open_stops[0].id.clone();
+    assert_eq!(d.stop_ids, vec![minted.clone()]);
     // situation refreshes to the stops the session now blocks on (marker.rs:364).
     let sit = rec.ledger.situation.as_ref().unwrap();
     assert_eq!(sit.state, WakeState::Blocked);
-    assert_eq!(sit.open_stops, vec![id.clone()]);
+    assert_eq!(sit.open_stops, vec![minted]);
     let md = rec.decisions_md.as_deref().unwrap();
     assert!(md.contains("pmd escalated:"), "source-attributed: {md}");
     assert!(md.contains("ship it?"), "names the question: {md}");

@@ -317,6 +317,24 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
   implementation, shared by `p` and `--pause`; writing only `registry.enabled` reported "paused"
   over a far agent still running with autopilot armed. It is IDEMPOTENT, because `--pause` must be
   retry-safe: an already-disabled row still has its dial checked and its pane ended.
+- AND A RESUME FLIPS THE SWITCH AND STARTS THE AGENT, for the mirror reason — `pause` KILLED it,
+  so re-enabling the row alone leaves a session with nothing running, and on Standard nothing ever
+  will. `session_ops::resume` is the ONE implementation, shared by `Enter` on a paused row and
+  `--resume`, with `App::resume_session` FOLDED onto it exactly as `restart_agent` is onto
+  `restart`. It kept two copies and they drifted: the delegated verb was `set_enabled(true)` alone,
+  so a paused REMOTE row came back red with a dead pane and only a walk to its host revived it.
+  A driven row is pmd's to start, so resume WAKES pmd and never launches behind its back;
+  `pmd_ready` is the CALLER's answer — and `DaemonEnsure::is_up()`, never the daemon lease: a
+  spawn returns before the child flocks anything, so a lease read says "no pmd" about the one this
+  dashboard just started. `ensure_daemon` SPAWNS, so it is gated on the row being driven; starting
+  one "for" a Standard row drives every OTHER enabled project. `Resumed::outcome` refuses when
+  nothing will bring the agent back, because "resumed" over a session where nothing runs was the
+  dishonest half of that bug. IDEMPOTENT except that A LIVE AGENT IS LEFT ALONE — resume does not
+  end the pane first, and `start_undriven` cannot tell `AlreadyAlive` from a fresh start, so
+  without that guard `seed_conversation_id` writes a freshly minted uuid into `registry.json` for
+  a conversation the agent never had. `Resumed::already_running` is that third state: `started:
+  None` already means "pmd owns the launch", and overloading it reported a Standard row as
+  Autopilot.
 - THE VALUE GUARD TESTS `KNOWN_FLAGS`, never a leading dash. `--message`, `--rename` and
   `--answer` carry human prose, and a dash test refused anything a human began with one.
 - A DELEGATED VERB CARRIES `--socket` as well as `--registry`. `session_argv` was the one form
@@ -638,7 +656,8 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
   either side of it. The TEXT arrives already resolved: only the caller knows whether the human
   meant what they typed or the option they highlighted, so `resolve_answer` runs there and this
   side only checks the stop is still open in the ledger.
-- The two PANE-TOUCHING verbs (`--message`, `--remove`) take their driver from
+- EVERY PANE-TOUCHING VERB (`--message`, `--remove`, `--pause`, `--restart`, `--resume`) takes
+  its driver from
   `SessionDeps::driver`, built from `--socket`. Never construct a `TmuxDriver` in the arm: that
   makes the arm reachable only with a real tmux server, which the coverage gate cannot see.
 

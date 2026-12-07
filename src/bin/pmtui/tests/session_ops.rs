@@ -1071,3 +1071,265 @@ fn pause_reports_a_dial_it_could_not_turn_off() {
     assert!(p.dial.is_err(), "and the dial failure is reported");
     assert_eq!(pane.terminated(), vec![session], "the pane still ended");
 }
+
+// ---- resume flips the switch AND starts the agent -------------------------------------
+
+/// THE SWITCH ALONE IS NOT A RESUME, which is the mirror of `pause_writes_both_switches...`.
+/// `pause` KILLS the agent, so `--resume` being `set_enabled(true)` alone brought a row back
+/// enabled with a DEAD PANE — the dashboard drew it red with an empty preview, and on Standard
+/// nothing would ever start it. Reported by the human on a remote row: "it doesn't display
+/// anything, and render the color red on status. i have to go to the host to press enter into
+/// pmtui to fix it." `Enter` on a LOCAL paused row always started the agent; only the delegated
+/// verb did not. See `docs/decisions.md`.
+#[test]
+fn resume_starts_a_standard_rows_agent_and_does_not_only_flip_the_switch() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    set_enabled(&reg, "alpha", false).unwrap();
+    // Standard is the case that cannot recover on its own: no pmd will ever start it.
+    super::set_tier(&root, "alpha", Tier::Standard).unwrap();
+    let pane = FakePane::default();
+
+    let r = super::resume(super::ResumeRequest {
+        reg_path: &reg,
+        root: &root,
+        id: "alpha",
+        driver: &pane,
+        pmtui_bin: std::path::Path::new("/usr/bin/pmtui"),
+        claude_home: None,
+        pmd_ready: false,
+    })
+    .expect("resumed");
+
+    // 1. the registry switch pmd reads
+    assert!(Registry::load(&reg).unwrap().projects[0].enabled);
+    assert_eq!(r.done, Done::Changed);
+    // 2. AND THE AGENT. This is the half that was missing.
+    assert!(
+        r.started.is_some(),
+        "a Standard row must have its agent started, not just be enabled"
+    );
+    assert!(
+        !pane.launches().is_empty(),
+        "nothing was launched, so the row came back enabled with a dead pane"
+    );
+    // 3. and the outcome is honest about it
+    assert!(r.outcome().is_ok(), "{:?}", r.outcome().err());
+}
+
+/// A DRIVEN ROW IS pmd'S TO START, so resume wakes it rather than launching behind its back — and
+/// when there is no pmd to wake, the outcome SAYS SO instead of reporting plain success. That is
+/// the whole defect: "resumed" while nothing runs.
+#[test]
+fn resuming_a_driven_row_with_no_pmd_refuses_rather_than_claiming_success() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    set_enabled(&reg, "alpha", false).unwrap();
+    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    let pane = FakePane::default();
+
+    let r = super::resume(super::ResumeRequest {
+        reg_path: &reg,
+        root: &root,
+        id: "alpha",
+        driver: &pane,
+        pmtui_bin: std::path::Path::new("/usr/bin/pmtui"),
+        claude_home: None,
+        pmd_ready: false,
+    })
+    .expect("the switch is still flipped");
+
+    // The row IS resumed — the write happened and a retry must not undo it.
+    assert!(Registry::load(&reg).unwrap().projects[0].enabled);
+    // But nothing will start it, and the outcome refuses rather than reporting done.
+    let err = r.outcome().expect_err("nothing started it");
+    assert!(
+        format!("{err:?}").contains("no pmd"),
+        "the refusal must name why: {err:?}"
+    );
+    assert!(
+        pane.launches().is_empty(),
+        "a driven row is pmd's to start; resume must not launch behind its back"
+    );
+}
+
+/// IDEMPOTENT, because this is also `pmtui session --resume` and a retry must be safe: an
+/// already-enabled row still has its agent started. That is the case a human hits by pressing
+/// Enter twice on a row whose pane died.
+#[test]
+fn resuming_an_already_enabled_row_still_starts_its_agent() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    super::set_tier(&root, "alpha", Tier::Standard).unwrap();
+    let pane = FakePane::default();
+
+    let r = super::resume(super::ResumeRequest {
+        reg_path: &reg,
+        root: &root,
+        id: "alpha",
+        driver: &pane,
+        pmtui_bin: std::path::Path::new("/usr/bin/pmtui"),
+        claude_home: None,
+        pmd_ready: false,
+    })
+    .expect("resumed");
+    assert_eq!(r.done, Done::AlreadyThere, "the registry already said so");
+    assert!(
+        !pane.launches().is_empty(),
+        "and the agent was still started"
+    );
+}
+
+/// A LIVE AGENT IS LEFT ALONE, and the harm the guard prevents is a REGISTRY WRITE. Real tmux is
+/// idempotent (`LaunchOutcome::AlreadyAlive`), so no second process starts; but `start_undriven`
+/// cannot tell that from a fresh start, so with no recorded conversation id `seed_conversation_id`
+/// writes a freshly MINTED uuid into `registry.json` for the live session — an id that agent never
+/// had — and the next restart resumes on it, losing the human's chat. `FakePane` is not idempotent,
+/// which is why reverting the guard shows a second launch here; the registry write is the real
+/// consequence. My first comment on this guard named the wrong harm; review corrected it.
+#[test]
+fn resuming_a_row_whose_agent_is_already_running_starts_no_second_one() {
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    super::set_tier(&root, "alpha", Tier::Standard).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    // The pane IS alive — the case `pause` normally rules out and a retry does not.
+    let pane = FakePane::live(&session, "> still working");
+
+    let r = super::resume(super::ResumeRequest {
+        reg_path: &reg,
+        root: &root,
+        id: "alpha",
+        driver: &pane,
+        pmtui_bin: std::path::Path::new("/usr/bin/pmtui"),
+        claude_home: None,
+        pmd_ready: false,
+    })
+    .expect("resumed");
+
+    assert!(
+        Registry::load(&reg).unwrap().projects[0].enabled,
+        "still enabled"
+    );
+    assert!(
+        pane.launches().is_empty(),
+        "a second agent was started on a live conversation: {:?}",
+        pane.launches()
+    );
+    assert!(
+        r.outcome().is_ok(),
+        "and it is not an error: {:?}",
+        r.outcome().err()
+    );
+}
+
+/// `Resumed::outcome` ARM BY ARM, constructed rather than provoked — the same way
+/// `Restarted::outcome` is pinned above. The agent IS running in both of the first two, so a
+/// warning about what was not RECORDED must not read as a failed resume.
+#[test]
+fn a_resume_outcome_names_the_family_of_every_arm() {
+    use crate::app::StandardStart;
+
+    for started in [
+        StandardStart::Running,
+        StandardStart::RunningWithWarning("conversation id unrecorded".into()),
+    ] {
+        let r = super::Resumed {
+            done: Done::Changed,
+            started: Some(started),
+            woken: Ok(()),
+            already_running: false,
+        };
+        assert!(r.outcome().is_ok(), "the agent is running");
+    }
+    // "already starting" is something else doing this right now — ask again.
+    let busy = super::Resumed {
+        done: Done::Changed,
+        started: Some(StandardStart::NotStarted(
+            "pmd is already starting this session".into(),
+        )),
+        woken: Ok(()),
+        already_running: false,
+    };
+    assert!(
+        busy.outcome().expect_err("refused").is_retryable(),
+        "a contended start is ask-again"
+    );
+    // Anything else that stopped the agent coming back is terminal.
+    let dead = super::Resumed {
+        done: Done::Changed,
+        started: Some(StandardStart::NotStarted("tmux is gone".into())),
+        woken: Ok(()),
+        already_running: false,
+    };
+    assert!(!dead.outcome().expect_err("refused").is_retryable());
+    // A driven row with no pmd: the switch is flipped and NOTHING will start it, which is the
+    // dishonest half of the original bug.
+    let unwoken = super::Resumed {
+        done: Done::Changed,
+        started: None,
+        woken: Err("no pmd is running there".into()),
+        already_running: false,
+    };
+    assert!(unwoken.outcome().is_err(), "must not report done");
+    // pmd woken, launch is its job: done.
+    let woken = super::Resumed {
+        done: Done::AlreadyThere,
+        started: None,
+        woken: Ok(()),
+        already_running: false,
+    };
+    assert!(woken.outcome().is_ok());
+}
+
+/// A DRIVEN ROW WHOSE pmd CANNOT BE WOKEN is a refusal, not a resume. `start_driving_now` writes
+/// the human-owned request file pmd consumes; if that write fails the switch is flipped and pmd
+/// will not look until its next cadence, so the caller must not report the agent as back. This arm
+/// had zero coverage — CI's function gate caught it, which is also why the gate counts functions
+/// and not only lines.
+#[test]
+fn a_driven_resume_that_cannot_wake_pmd_refuses() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.daemon_dir()).unwrap();
+    set_enabled(&reg, "alpha", false).unwrap();
+    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    let pane = FakePane::default();
+
+    // `control.json` cannot be written, so the wake request cannot be recorded. Its own directory
+    // is made read-only, because `write_atomic` does `create_dir_all` and would otherwise just
+    // recreate a path that was merely missing.
+    let control_dir = paths.control().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&control_dir).unwrap();
+    let original = std::fs::metadata(&control_dir).unwrap().permissions();
+    std::fs::set_permissions(&control_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let r = super::resume(super::ResumeRequest {
+        reg_path: &reg,
+        root: &root,
+        id: "alpha",
+        driver: &pane,
+        pmtui_bin: std::path::Path::new("/usr/bin/pmtui"),
+        claude_home: None,
+        // A pmd IS there — this is the write failing, not the daemon being absent.
+        pmd_ready: true,
+    });
+    std::fs::set_permissions(&control_dir, original).unwrap();
+
+    let resumed = r.expect("the switch is still flipped");
+    assert!(Registry::load(&reg).unwrap().projects[0].enabled);
+    let err = resumed.outcome().expect_err("pmd was not woken");
+    assert!(
+        err.message().contains("could not wake pmd"),
+        "the refusal must name why: {err:?}"
+    );
+    assert!(
+        pane.launches().is_empty(),
+        "a driven row is pmd's to start; resume must not launch instead"
+    );
+}

@@ -614,20 +614,26 @@ fn standard_start_status_tracks_retry_eligibility_by_launch_truth() {
 }
 
 #[test]
-fn lifecycle_start_reports_running_with_warning_as_started() {
+fn resuming_a_standard_row_reports_that_it_started_the_agent() {
+    // THROUGH `resume_session`, the key's own path: `start_after_lifecycle_key` was retired when
+    // the dashboard folded onto `session_ops::resume`, and a test of a retired helper proves
+    // nothing about what `Enter` does.
     let dir = tempfile::tempdir().unwrap();
+    let (registry, root) = reg_with_agent_loop(dir.path(), "bot");
+    std::fs::create_dir_all(&root).unwrap();
     let pane = FakePane::default();
     let mut app = app_with_driver(vec![], UiMode::Normal, Box::new(pane));
+    app.registry_path = registry;
     app.initial_message_retries
         .insert("bot".into(), "must not replay".into());
 
-    let status = app
-        .start_after_lifecycle_key("bot", dir.path(), Engine::Claude, Mode::AgentLoop, None)
-        .expect("Standard lifecycle start is handled by pmtui");
+    app.resume_session("bot", &root);
 
-    assert!(status.contains("started it"));
-    assert!(status.contains("unrecorded"));
-    assert!(!status.contains("could not start"));
+    let status = app.status.clone();
+    assert!(status.contains("resumed"), "{status}");
+    assert!(status.contains("started it"), "{status}");
+    assert!(!status.contains("could not start"), "{status}");
+    // AND THE UN-SUBMITTED FIRST MESSAGE IS DROPPED, so resuming never replays it.
     assert!(!app.initial_message_retries.contains_key("bot"));
 }
 
@@ -640,17 +646,23 @@ fn a_paused_codex_row_resumes_the_conversation_the_engine_reported() {
     // and the only one codex ever populates.
     const REPORTED: &str = "01a121e0-4863-73c1-aed7-92dd66c2f0c6";
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let paths = ProjectPaths::for_session(root, "bot");
+    let (registry, root) = reg_with_agent_loop(dir.path(), "bot");
+    std::fs::create_dir_all(&root).unwrap();
+    Registry::update(&registry, |reg| {
+        reg.projects[0].engine = Some(Engine::Codex);
+    })
+    .unwrap();
+    let paths = ProjectPaths::for_session(&root, "bot");
     std::fs::create_dir_all(paths.daemon_dir()).unwrap();
     std::fs::write(paths.codex_conversation_id(), REPORTED).unwrap();
     let pane = FakePane::default();
     let mut app = app_with_driver(vec![], UiMode::Normal, Box::new(pane.clone()));
+    app.registry_path = registry;
 
-    let status = app
-        .start_after_lifecycle_key("bot", root, Engine::Codex, Mode::AgentLoop, None)
-        .expect("Standard lifecycle start is handled by pmtui");
+    // The key's own path, not the retired helper.
+    app.resume_session("bot", &root);
 
+    let status = app.status.clone();
     assert!(status.contains("started it"), "{status}");
     let launches = pane.launches();
     assert_eq!(launches.len(), 1, "one terminal: {launches:?}");

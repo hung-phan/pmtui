@@ -151,6 +151,169 @@ pub(crate) fn pause(
     Ok(Paused { done, dial, pane })
 }
 
+/// What a resume did. A resume FLIPS A SWITCH AND STARTS THE AGENT, so like a restart its
+/// failures arrive after the action is half taken — the row is enabled whatever happened next.
+pub(crate) struct Resumed {
+    pub(crate) done: Done,
+    /// How it came back. `None` means pmd owns the launch and was woken to do it.
+    pub(crate) started: Option<crate::app::StandardStart>,
+    /// Whether anything will actually bring the agent back. `Err` when the row is driven and no
+    /// pmd is there to do it: the switch is flipped and nothing is running, which is the state
+    /// this verb used to report as plain success.
+    pub(crate) woken: Result<(), String>,
+    /// THE THIRD STATE, because `started: None` already means "pmd owns the launch and was woken".
+    /// Overloading it made a Standard row with a live pane report "resumed on Autopilot". A live
+    /// agent is left alone, which is neither a launch nor a pmd wake.
+    pub(crate) already_running: bool,
+}
+
+impl Resumed {
+    /// WHICH FAMILY THIS OUTCOME IS. `set_enabled` succeeding is not the question a caller asked:
+    /// `--resume` used to be `set_enabled(true)` ALONE, so a paused remote row came back enabled
+    /// with a dead pane — red status, empty preview — and on Standard nothing would ever start it.
+    /// Reported as done, fixed only by walking to the host and pressing Enter there. See
+    /// `docs/decisions.md`.
+    pub(crate) fn outcome(&self) -> Result<Done, Refusal> {
+        if let Err(why) = &self.woken {
+            return Err(Refusal::Terminal(why.clone()));
+        }
+        use crate::app::StandardStart;
+
+        // The same split `Restarted::outcome` makes: "already starting" is something else doing
+        // this right now, which is ask-again; anything else that stopped the agent is terminal.
+        match &self.started {
+            Some(StandardStart::NotStarted(why)) if why.contains("already starting") => {
+                Err(Refusal::Retryable(format!("resumed, but: {why}")))
+            }
+            Some(StandardStart::NotStarted(why)) => {
+                Err(Refusal::Terminal(format!("resumed, but: {why}")))
+            }
+            Some(StandardStart::Running | StandardStart::RunningWithWarning(_)) | None => {
+                Ok(self.done)
+            }
+        }
+    }
+}
+
+/// What [`resume`] needs. Shaped like [`RestartRequest`] because it does the same second half:
+/// something has to START the agent, and which something depends on the dial.
+pub(crate) struct ResumeRequest<'a> {
+    pub(crate) reg_path: &'a Path,
+    pub(crate) root: &'a Path,
+    pub(crate) id: &'a str,
+    pub(crate) driver: &'a dyn agent_manager::tmux::Driver,
+    pub(crate) pmtui_bin: &'a Path,
+    pub(crate) claude_home: Option<&'a Path>,
+    /// The CALLER's answer, for the reason `RestartRequest`'s is: a dashboard may start a pmd
+    /// because a human pressed a key on this machine; a CLI on somebody else's machine may not.
+    pub(crate) pmd_ready: bool,
+}
+
+/// Resume a paused session: enable the row AND start its agent.
+///
+/// THE ONE IMPLEMENTATION, shared by `Enter` on a paused row and `pmtui session --resume`, for the
+/// same reason `pause` is shared by `p` and `--pause`. `pause` KILLS the agent, so enabling the row
+/// on its own leaves a session with nothing running in it — and on Standard nothing ever will.
+/// The delegated verb was `set_enabled(true)` alone, so a paused REMOTE row could only be revived
+/// by walking to its host. IDEMPOTENT, because a retry must be safe: an already-enabled row still
+/// has its agent started.
+pub(crate) fn resume(req: ResumeRequest<'_>) -> Result<Resumed, Refusal> {
+    let ResumeRequest {
+        reg_path,
+        root,
+        id,
+        driver,
+        pmtui_bin,
+        claude_home,
+        pmd_ready,
+    } = req;
+    let reg = read(reg_path)?;
+    let entry = require_session(&reg, id)?;
+    // A staged spawn or a failed fork has nothing to resume, and the refusal names why.
+    if let Some(why) = crate::app::start_refusal(entry) {
+        return Err(Refusal::Terminal(why));
+    }
+    let engine = entry
+        .engine
+        .unwrap_or(agent_manager::registry::Engine::Claude);
+    let (mode, model) = (entry.mode, entry.worker_model.clone());
+    let done = set_enabled(reg_path, id, true)?;
+    let paths = ProjectPaths::for_session(root, id);
+    // THE DIAL AS IT STOOD WHEN THE SESSION WAS PAUSED — `pause` deliberately leaves `config.json`
+    // alone, so this is the human's own setting rather than a default.
+    let tier = state::read_json::<agent_manager::state::Config>(&paths.config())
+        .map(|c| c.autonomy)
+        .unwrap_or(Tier::Standard);
+    if agent_manager::daemon::pmd_drives_row(mode, Some(tier)) {
+        if !pmd_ready {
+            return Ok(Resumed {
+                done,
+                started: None,
+                already_running: false,
+                woken: Err(format!(
+                    "{id} is resumed on autopilot but no pmd is running there to start it — \
+                     start pmd there, or turn autopilot off"
+                )),
+            });
+        }
+        // pmd's launch, so ask it to look NOW rather than at the next cadence.
+        let woken = crate::edit::start_driving_now(&paths)
+            .map_err(|e| format!("{id}: resumed, but could not wake pmd: {e:#}"));
+        return Ok(Resumed {
+            done,
+            started: None,
+            woken,
+            already_running: false,
+        });
+    }
+    // AN AGENT THAT IS ALREADY RUNNING IS LEFT ALONE — and the harm is a REGISTRY WRITE, not a
+    // second process. `TmuxDriver::launch_interactive` is idempotent (`LaunchOutcome::AlreadyAlive`),
+    // so real tmux never double-launches; but `start_undriven` does not distinguish that from a
+    // fresh start, so with no recorded conversation id it treats the id as MINTED and
+    // `seed_conversation_id` writes a brand-new uuid into `registry.json` as the live session's
+    // conversation — an id that agent never had. The next `r`/`--restart` then resumes on that
+    // bogus id and the human's chat is unreachable. Resume does NOT end the pane first (unlike
+    // `restart`), so this is reachable by a retried `--resume` or a row whose agent never died.
+    // The retired `start_after_lifecycle_key` carried this guard; folding it away dropped it.
+    if driver
+        .is_alive(&agent_manager::tmux::session_name(id, root))
+        .unwrap_or(false)
+    {
+        return Ok(Resumed {
+            done,
+            started: None,
+            woken: Ok(()),
+            already_running: true,
+        });
+    }
+    let deps = crate::launch::UndrivenLaunch {
+        driver,
+        env: agent_manager::tmux::ManagedEnv {
+            session_id: id.to_string(),
+            state_dir: paths.state_dir(),
+            pmtui_bin: Some(pmtui_bin.to_path_buf()),
+            registry: Some(reg_path.to_path_buf()),
+        },
+        claude_home,
+        registry: reg_path,
+    };
+    let existing = crate::launch::effective_conversation_id(reg_path, id, &paths);
+    Ok(Resumed {
+        done,
+        started: Some(crate::launch::start_undriven(
+            &deps,
+            id,
+            root,
+            engine,
+            existing,
+            model.as_deref(),
+            None,
+        )),
+        woken: Ok(()),
+        already_running: false,
+    })
+}
+
 /// What a restart did, so a caller can report the parts that are not the outcome.
 pub(crate) struct Restarted {
     pub(crate) done: Done,
