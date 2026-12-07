@@ -29,7 +29,7 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ## 2026-12-07 — AGENTS.md states rules, not war stories
 
 **What changed** — the nine longest invariant bullets are now the RULE plus a
-`→ docs/decisions.md, "<entry>"` pointer. 740 lines to 681; the Invariants section 385 to 328,
+`→ docs/decisions.md, "<entry>"` pointer. 722 lines to 707; the Invariants section 368 to 353,
 with every rule kept.
 
 **Why** — the human: "the AGENTS.md seems too much on internal details. It should have only
@@ -38,9 +38,16 @@ guidance for development." `AGENTS.md` had said the same thing about itself from
 single bullets had reached 22 lines of measurements and review history, and one carried a sentence
 an earlier edit of mine had mangled into nonsense.
 
-**Evidence** — the set of bullet openings before and after differs by two, both rewordings rather
-than removals, checked mechanically. The length distribution is flat now (max 9 lines, mean 4.2),
-so further cutting would remove rules rather than prose.
+**The first cut went too far, and an audit for LOST RULES caught it.** Worst: the host-chip ladder
+had lost its IPv4 exception, so AGENTS.md CONTRADICTED `host_name`; the create-form bullet had lost
+four constraints and pointed at an entry that does not exist; the remote-writes bullet had lost
+`Stop::needs_attach`'s refusal, the `Applies::LocalAutopilot` chip rule and `f`'s local-first
+refusal. All restored. Three of eight pointers named headings that do not exist — a pointer is only
+useful if the entry exists and carries the dropped evidence, and that check is mechanical.
+
+**Evidence** — heading lists identical; no bullet removed (129 → 130, the one split); four openings
+differ and all four are rewordings; every pointer resolves. 722 → 707 lines, Invariants 368 → 353.
+My first report of these numbers was measured against the wrong base and said 740 → 681.
 
 **Not done** — moving the invariants to their own file. `AGENTS.md` is auto-loaded via
 `CLAUDE.md`, and these are the rules that stop data loss; a file nothing loads is one an agent

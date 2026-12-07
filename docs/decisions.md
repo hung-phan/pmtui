@@ -48,12 +48,25 @@ source. Where an entry has no date, the evidence predates this record; version m
   `AGENTS.md` "what will bite you", so the rules belong there — only the narrative did not.
 - **Rejected: leaving it and promising to stop adding.** The drift was not one careless edit; it
   was the natural result of writing the evidence where the rule goes, every time.
-- **Consequence** — 740 lines to 681, and the Invariants section from 385 to 328 with every rule
-  kept: the nine longest bullets went from 9-22 lines each to 4-7. The distribution is flat now
-  (max 9, mean 4.2), so further cutting would drop RULES rather than prose, which is the floor.
-  Checked mechanically by comparing the set of bullet openings before and after — the only two
-  that differ are rewordings, not removals. A note at the head of the section states the form so
-  the next edit does not re-bloat it.
+- **Consequence** — 722 lines to 707, and the Invariants section from 368 to 353 with every rule
+  kept. Checked mechanically: the heading lists are identical, no bullet was removed (129 → 130,
+  the one split), four openings differ and all four are rewordings, and every
+  `→ docs/decisions.md` pointer resolves to a real heading. A note at the head of the section
+  states the form so the next edit does not re-bloat it.
+- **THE FIRST CUT WENT TOO FAR, and an audit for LOST RULES is what caught it** — the one review
+  I cannot do myself, because the question is what my own prose dropped. It found: the host-chip
+  ladder had lost the IPv4 exception, which made AGENTS.md CONTRADICT `host_name`; the create-form
+  bullet had lost four constraints (the `DirCompletion` cache key, "a tail of just `/` is never
+  offered", the pick's lifetime, what `↑`/`↓` actually DO) and pointed at an entry that does not
+  exist; the remote-writes bullet had lost `Stop::needs_attach`'s refusal, the
+  `Applies::LocalAutopilot` chip rule and `f`'s local-first refusal; the four
+  silence-is-not-death sites had become a bare count; and `RowKey`'s five reachability classes —
+  selection, click, keybar chip, overlay, CACHE KEY — had become "sweep for the pattern" without
+  saying where. All restored. Three pointers also named headings that do not exist, and my own
+  line counts were measured against the wrong base.
+- **A POINTER IS CHECKABLE, so check it.** `→ docs/decisions.md, "<entry>"` is only useful if the
+  entry exists AND carries the evidence the bullet dropped. Three of eight did not. The check is
+  mechanical: match each pointer against `^### ` headings in `docs/decisions.md`.
 
 ## Registry and leases
 

@@ -220,31 +220,42 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   unreadable ppid) counts as a human.
 - WHETHER A REMOTE PANE EXISTS COMES FROM THAT HOST'S OWN TMUX, in a SECOND plain invocation
   (`panes_argv`) — never appended to the listing, and ONLY A ZERO EXIT IS AN ANSWER. Four places
-  refuse to read silence as "every pane is dead", `HostSnapshot::panes` is never kept across a
-  failed poll, and the listing's own `live` is always false over ssh so never read it.
-  → `docs/decisions.md`, "a second invocation" and "only a zero exit".
+  refuse to read silence as "every pane is dead": the exit-code test, `refresh`'s `is_none_or`
+  (not known means PRESENT), `remote_view` seeding `session_live: true` rather than copying the
+  wire's `live`, and `refresh` DISCARDING a set that matches none of that host's sessions.
+  `HostSnapshot::panes` is replaced on every successful poll and never kept across a failure. The
+  listing's own `live` is always false over ssh, so never read it.
+  → `docs/decisions.md`, "the poll asks the far tmux which panes exist, in a second plain
+  invocation".
 - THE PAIRING IS NAME-BASED and therefore skew-sensitive: `refresh` computes `tmux::session_name`
   locally against names the far tmux printed. Any change to `session_names.rs` is a fleet-wide false
   `offline` against a host that has not upgraded. The skew-proof form is the far host reporting its
   own name through `SessionSummary`'s one constructor, absent meaning not known.
 - A ROW'S ONLY ADDRESS IS `RowKey = (host, id)`. An id is unique within ONE registry, and
   `row_order` sorts local first, so `find(|v| v.id == id)` answers with THIS machine's row every
-  time — which made `d` purge the local namesake's state. Sweep for the pattern rather than
-  trusting any list of sites; three reviews each found more.
+  time — which made `d` purge the local namesake's state. A lookup by id alone in anything
+  reachable from a SELECTION, a CLICK, a KEYBAR CHIP, an OVERLAY or a CACHE KEY is that bug
+  (`position/find` both). Sweep for the pattern rather than trusting any list of sites.
 - A DELEGATED VERB'S ANSWER IS THREE-VALUED (`Delegation`): `Local` = do it here, `Sent` = the far
   host DID it, `Refused` = a remote row and nothing done. `Sent` REQUIRES EXIT 0 — exit 3 means the
-  far lease was contended and nothing was written. Collapsing any two arms has caused a bug twice.
+  far lease was contended and nothing was written. Collapsing `Sent` with `Refused` DESTROYS
+  HUMAN-TYPED PROSE: `remove_project`'s delegated branch discards the row's unsent draft, which is
+  right after a removal and wrong after a refusal. `deliver_remote` states the rule in source.
   → `docs/decisions.md`, "a row is named by `(host, id)`".
-- ID-ONLY LOOKUPS SURVIVE and each must say why it is safe. The safe ones are safe because the row
+- ID-ONLY LOOKUPS SURVIVE and each must say why it is safe: `app/create.rs`, `app/forking.rs`,
+  `app/board.rs`, `render/decisions.rs`, `render/turns.rs`. The safe ones are safe because the row
   is LOCAL BY CONSTRUCTION, and they say `view.host.is_none() && view.id == id` rather than resting
-  on local rows sorting first. `host_of` is gone. Sweep; do not trust a list.
+  on local rows sorting first. `host_of` is gone — its last callers `g` and `i` refuse a remote
+  row, so it could only answer `None`. Sweep; this list is a starting point, not a guarantee.
+  → `docs/decisions.md`, "a row is named by `(host, id)`, never by its id alone".
 - A PROMPT OR CONFIRMATION SEPARATES THE KEY'S CAPTURE FROM THE KEYPRESS, and `refresh` clamps the
   selection onto a neighbour in between — the local namesake sorts immediately before the remote
   one. So the MODE carries the host (`Confirming`, `Renaming`, `EditingCadence`; `SendTarget`
   always did) and the submit delegates on what the prompt captured. The overlay reads the host from
   the mode, never by looking it up again. `submit_answer` still reads the selection, taking id,
-  host, stop and mode from ONE read; its residual risk is a stop id.
-  → `docs/decisions.md`, "a prompt is local".
+  host, stop and mode from ONE read SO THEY CANNOT DISAGREE. `refresh` runs on EVERY IDLE TICK,
+  which is what makes the race certain rather than theoretical.
+  → `docs/decisions.md`, "a row is named by `(host, id)`, never by its id alone".
 - A QUEUED ACTION CARRIES ITS ROW. `pending_attach_loop` is `(id, session)`, `pending_fork` is
   `(RowKey, bool)`, and `pending_create_chat` carries its own `label`, because the run is a FRAME
   after the queue and `refresh` clamps the selection in between. There is no production
@@ -255,13 +266,17 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   the human was typing in was left unlocked for pmd.
 - A REMOTE ROW'S WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c`, `s` (message AND answer),
   `r` and `f` are DELEGATED to that host's own `pmtui session`, and `Enter` on a paused remote row
-  resumes it. FIVE verbs refuse instead and the refusal names the host: `v`, `g`, `i`, `e`, `w` —
-  each resolves out of the LOCAL registry, so a namesake got ITS files written. THE PREVIEW IS
-  GATED TOO (`v.host.is_none()` in `render_preview`): it needs no keypress, so no gate in an action
-  can catch it. The gate is `ProjectView::host`, read in the ACTION and never in the key handler,
-  because every verb is reachable by key, pointer and keybar chip. Every gate site has a test in
-  `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.
-  → `docs/decisions.md`, "a remote row's writes belong to its host".
+  resumes it. `r`'s confirmation is LOCAL, and `f`'s view-level refusal runs locally first for
+  either machine. FIVE verbs refuse instead and the refusal names the host: `v` (a local ledger),
+  `g`, `i`, `e`, `w` — each resolves out of the LOCAL registry, so a namesake got ITS files
+  written. Their chips are `Applies::LocalAutopilot`/`LocalAgentLoop`, because a chip for a key
+  that can only refuse is a lie AND IS CLICKABLE. A decision only the PANE can take refuses too,
+  on `Stop::needs_attach`. THE PREVIEW IS GATED (`v.host.is_none()` in `render_preview`): it needs
+  no keypress, so no gate in an action can catch it. The gate is `ProjectView::host`, read in the
+  ACTION and never in the key handler, because every verb is reachable by key, pointer and keybar
+  chip — a missed gate lets `Enter` LAUNCH A LOCAL session under the remote row's id. Every gate
+  site has a test in `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.
+  → `docs/decisions.md`, "the four local prompts refuse a remote row, and name the host".
 - A PROMPT IS LOCAL, the write is delegated. `begin_send`, `begin_cadence_edit`, `begin_rename`,
   `begin_answer`
   and both CONFIRMATIONS (`begin_delete`, `begin_restart`, through `App::confirm_target`)
@@ -356,20 +371,21 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   THIS machine's default — that printed our heartbeat as theirs). The blank line
   separates sessions and doubles as the section gap, and `sessions_full_height` must agree item for
   item. The selection band and `row_hits` cover both content lines, not the blank.
-- THE HOST CHIP IS A LADDER (`render::host_chip`): the label, then without `user@`, then its first
-  dot component, then a TAIL-KEEPING `truncate_left`. Each caller passes its OWN column budget,
+- THE HOST CHIP IS A LADDER (`render::host_chip`): a configured label is left alone while it fits,
+  then without `user@`, then its first dot component — EXCEPT an IPv4 literal, never shortened by
+  component (`10.0.0.5` would become `10`) — then a TAIL-KEEPING `truncate_left`. Each caller passes its OWN column budget,
   never the pane's width. Below `HOST_CHIP_MIN` (8) the chip is EMPTY, because a stub that names no
   machine still spends the age's reserved column. `RemoteHost::display` stays the MATCH KEY and is
   never shortened: two targets can share a short name, and a collision routes a delegated verb to
   the wrong machine.
-  → `docs/decisions.md`, "the host chip is a ladder".
+  → `docs/decisions.md`, "a row's host chip is a ladder, and an overlay truncates the id before it".
 - AN OVERLAY THAT ACTS ON A SESSION NAMES ITS HOST, truncating the ID FIRST and appending the chip
   after (`render::overlay_title`) — the other order mangles the host for an ordinary id and drops
   it for a long one. Covered: both confirmations, cadence, rename, goal, directive, the composer
   band and shelf, the answer title, and each `/` switcher result (where the ROOT yields, not the
   id). NOT the model picker: `e`/`w` refuse a remote row before it opens. A test must COUNT the
   chip — a bare `contains` passes with the fix reverted.
-  → `docs/decisions.md`, "an overlay that acts on a session names its host".
+  → `docs/decisions.md`, "a row's host chip is a ladder, and an overlay truncates the id before it".
 - THE SORT TIERS DESCRIBE ROOTS ONLY. `push_descendants` emits a root's children straight after it
   with no tier test, so a key places a row's ROOT and the subtree follows: a needy child of a PAUSED
   parent is drawn LAST in its machine, and a paused child of a live parent is drawn above running
@@ -433,11 +449,14 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
 - GOTCHA: `KEYBAR_LABELS_W` is 100, so under that width the bar is key-only. GOTCHA: an overlay's
   key line is SILENTLY DROPPED if it does not fit its frame — re-measure after adding a chord.
 - The create form's Directory row answers the ghost tail and the candidate list from one cached
-  `DirCompletion`; `src/bin/pmtui/path_complete.rs` owns the rules and nothing reads a directory to
-  draw a frame. The tail stays a GHOST until `→` at end-of-line accepts it. `Tab` is the form's ONE
-  UNCONDITIONAL EXIT. `↑`/`↓` move between fields only when the row has no list, and a live pick is
-  a SUBLAYER so neither `Enter` nor `Esc` reaches the form.
-  → `docs/decisions.md`, "the create form's Directory row".
+  `DirCompletion`, KEYED ON THE TEXT IT WAS COMPUTED FROM; `src/bin/pmtui/path_complete.rs` owns
+  the rules and nothing reads a directory to draw a frame. The tail stays a GHOST until `→` at
+  end-of-line accepts it, and a tail of just `/` is NEVER offered. `Tab` is the form's ONE
+  UNCONDITIONAL EXIT (always `next_field`). The list expands into the same reserve a focused Model
+  row uses, shows each candidate's WHOLE path, and is picked with `↑`/`↓` — which move between
+  fields only when the row has no list. A live pick is a SUBLAYER: `Enter` takes the candidate and
+  `Esc` drops the pick, so neither reaches the form, and the keybar says which keys are live. A
+  recomputed list drops the pick.
 
 ### Updates
 
