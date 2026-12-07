@@ -1285,3 +1285,51 @@ fn a_resume_outcome_names_the_family_of_every_arm() {
     };
     assert!(woken.outcome().is_ok());
 }
+
+/// A DRIVEN ROW WHOSE pmd CANNOT BE WOKEN is a refusal, not a resume. `start_driving_now` writes
+/// the human-owned request file pmd consumes; if that write fails the switch is flipped and pmd
+/// will not look until its next cadence, so the caller must not report the agent as back. This arm
+/// had zero coverage — CI's function gate caught it, which is also why the gate counts functions
+/// and not only lines.
+#[test]
+fn a_driven_resume_that_cannot_wake_pmd_refuses() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_d, reg, root) = fixture();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.daemon_dir()).unwrap();
+    set_enabled(&reg, "alpha", false).unwrap();
+    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    let pane = FakePane::default();
+
+    // `control.json` cannot be written, so the wake request cannot be recorded. Its own directory
+    // is made read-only, because `write_atomic` does `create_dir_all` and would otherwise just
+    // recreate a path that was merely missing.
+    let control_dir = paths.control().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&control_dir).unwrap();
+    let original = std::fs::metadata(&control_dir).unwrap().permissions();
+    std::fs::set_permissions(&control_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let r = super::resume(super::ResumeRequest {
+        reg_path: &reg,
+        root: &root,
+        id: "alpha",
+        driver: &pane,
+        pmtui_bin: std::path::Path::new("/usr/bin/pmtui"),
+        claude_home: None,
+        // A pmd IS there — this is the write failing, not the daemon being absent.
+        pmd_ready: true,
+    });
+    std::fs::set_permissions(&control_dir, original).unwrap();
+
+    let resumed = r.expect("the switch is still flipped");
+    assert!(Registry::load(&reg).unwrap().projects[0].enabled);
+    let err = resumed.outcome().expect_err("pmd was not woken");
+    assert!(
+        err.message().contains("could not wake pmd"),
+        "the refusal must name why: {err:?}"
+    );
+    assert!(
+        pane.launches().is_empty(),
+        "a driven row is pmd's to start; resume must not launch instead"
+    );
+}

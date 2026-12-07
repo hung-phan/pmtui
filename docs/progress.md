@@ -74,6 +74,18 @@ known environmental set, and the one that was new to this run
 on clean `main` — checked by stashing. The failing set shuffles between runs here, which is itself
 a signal about this machine rather than the tree.
 
+**CI's function gate caught two holes a green local suite could not.** `tests` failed on
+`session_cli.rs` (functions 93.5%) and `session_ops.rs` (94.7%) while every line was covered. The
+two culprits were closures: resume's `map_err` on `start_driving_now` — the "resumed, but could not
+wake pmd" arm, now covered by making `control.json`'s own directory read-only (its parent, because
+`write_atomic` does `create_dir_all` and would recreate a merely-missing path) — and the
+`PMTUI_BIN`/`current_exe` fallback, which I had COPIED into the resume arm from the restart arm.
+That duplicate is now one `managed_pmtui_bin`, and its last tail went from `unwrap_or_else` to
+`unwrap_or`: the closure is only reachable when `current_exe` fails, which no test can arrange, so
+it was an untestable function the gate counted. Measured with `LLVM_COV`/`LLVM_PROFDATA` pointed at
+Homebrew LLVM, reading zero-hit function records rather than the percentages — which is the one
+thing the local mismatch does not spoil, since a function with no executions is zero under any LLVM.
+
 **Follow-ups** — nothing outstanding on resume. Cross-host messaging is parked on its own branch
 with the send leg built and the pulled-reply mechanism designed but not implemented.
 
