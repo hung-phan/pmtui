@@ -542,8 +542,10 @@ grant permission, so it is ignored as authorization and the decider still weighs
 ## Reading the SESSIONS list
 
 Rows are grouped by **the machine they run on** — this one first, then each remote host — and
-inside a machine they run **newest first**, except that anything waiting on you comes above
-everything else. The header counts the sessions and how many of them want you:
+inside a machine they run **newest first**, with anything waiting on you above everything else and
+anything paused below it. A session another session asked for is drawn with its parent, so the tree
+wins over all three: a child stays under its parent even when the parent is paused. The header
+counts the sessions and how many of them want you:
 
 ```
   THIS MACHINE (3) · 1 need you
@@ -551,8 +553,8 @@ everything else. The header counts the sessions and how many of them want you:
   ● driven           working       [A] 12m
 ▸ ○ mine             monitoring    [S]  1h
   @devbox (2)
-  ○ stopped          paused        [S]  2h
   ○ exited           offline       [S]  5m
+  ○ stopped          paused        [S]  2h
 ```
 
 A session's state is on its own second line, in a word and a colour: `needs you`, `working`,
