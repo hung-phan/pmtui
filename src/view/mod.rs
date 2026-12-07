@@ -41,16 +41,6 @@ impl Posture {
         }
     }
 
-    /// Sort key: attention-needing first, in-flight next, terminal last.
-    pub fn sort_rank(self) -> u8 {
-        match self {
-            Posture::NeedsYou | Posture::Stuck => 0,
-            Posture::Running | Posture::Working => 1,
-            Posture::Monitoring | Posture::Fresh => 2,
-            Posture::Done => 3,
-        }
-    }
-
     pub fn needs_attention(self) -> bool {
         matches!(self, Posture::NeedsYou | Posture::Stuck)
     }

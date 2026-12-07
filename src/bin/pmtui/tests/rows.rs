@@ -552,8 +552,17 @@ fn the_cursor_follows_the_session_when_a_refresh_reorders_the_list() {
         Some("zbot"),
         "the cursor must stay on the session the human acted on, not on its old index"
     );
-    // …and it really did move in the list, so the assertion above is not vacuous.
-    assert_ne!(app.selected, bot, "the row should have changed section");
+    // NOT VACUOUS, by a different proof than it used to be. Pausing used to move the row to the
+    // `PAUSED` section, so "the index changed" showed the cursor had tracked it. A section is now a
+    // MACHINE and pausing does not change one, so what is asserted instead is that the action and
+    // its refresh really ran — the cursor surviving a refresh is the claim, and a refresh that did
+    // nothing could not break it. Reordering itself is covered by
+    // `rows_within_a_machine_run_newest_active_first` and
+    // `the_sort_and_the_screen_agree_on_row_order`.
+    assert!(
+        app.selected_view().is_some_and(|v| !v.enabled),
+        "the pause never landed, so no refresh was exercised"
+    );
 }
 
 #[test]
@@ -618,132 +627,241 @@ fn refresh_resets_preview_state_when_the_selected_session_disappears() {
 }
 
 #[test]
-fn the_list_is_sectioned_by_attention_mode_and_availability() {
+fn the_list_is_sectioned_by_machine_with_one_header_each() {
     // Asserted on the RENDERED rows, in order, because the whole feature is about what sits
     // above what — a `contains` over the flattened screen would pass on a list with the
-    // headers in the wrong places or the rows under the wrong ones.
-    let app = live_sectioned_app();
-    let rows = session_rows(&app, 100, 20);
+    // header in the wrong place or the rows under the wrong one.
+    let mut app = live_sectioned_app();
+    // The fixture's four rows are all local; give one of them a machine so there are two sections.
+    let away = app
+        .projects
+        .iter()
+        .position(|v| v.id == "mine")
+        .expect("the fixture's standard row");
+    app.projects[away].host = Some("devbox".into());
+    app.projects.sort_by(row_order);
+    let rows = session_rows(&app, 100, 24);
     let ix = |needle: &str| {
         rows.iter()
             .position(|r| r.contains(needle))
             .unwrap_or_else(|| panic!("{needle:?} never rendered: {rows:#?}"))
     };
 
-    // Every section names itself, counts its rows, and says what it means.
+    // Each section names its machine and counts its rows, and the needy count rides the header
+    // that holds the needy row.
     assert!(
-        rows[ix("NEEDS YOU")].contains("(1) · action needed"),
+        rows[ix("THIS MACHINE")].contains("(3) \u{b7} 1 need you"),
         "{rows:#?}"
     );
+    // The HEADER form, with its count: `@devbox` also appears in the PREVIEW head of the selected
+    // row, so a bare `@devbox` matches twice. (It is no longer on the row itself.)
     assert!(
-        rows[ix("AUTOPILOT")].contains("(1) · pmd drives"),
-        "{rows:#?}"
-    );
-    assert!(
-        rows[ix("STANDARD")].contains("(1) · you drive"),
-        "{rows:#?}"
-    );
-    assert!(
-        rows[ix("PAUSED / OFFLINE")].contains("(1) · not running"),
-        "{rows:#?}"
+        !rows[ix("@devbox (1)")].contains("need you"),
+        "the other machine has no needy row: {rows:#?}"
     );
 
-    // Human attention comes first, then live Autopilot and Standard rows, then stopped rows.
-    // The fixture is deliberately unsorted, so this also proves rendering does not trust the vec.
-    assert!(ix("NEEDS YOU") < ix("asking"));
-    assert!(ix("asking") < ix("AUTOPILOT"));
-    assert!(ix("AUTOPILOT") < ix("driven"));
-    assert!(ix("driven") < ix("STANDARD"));
-    assert!(ix("STANDARD") < ix("mine"));
-    assert!(ix("mine") < ix("PAUSED / OFFLINE"));
-    assert!(ix("PAUSED / OFFLINE") < ix("stopped"));
-    for header in ["NEEDS YOU", "AUTOPILOT", "STANDARD", "PAUSED / OFFLINE"] {
+    // This machine first, and every row sits under its own machine's header.
+    assert!(ix("THIS MACHINE") < ix("asking"), "{rows:#?}");
+    assert!(ix("asking") < ix("@devbox (1)"), "{rows:#?}");
+    assert!(ix("@devbox (1)") < ix("mine"), "{rows:#?}");
+    for header in ["THIS MACHINE", "@devbox (1)"] {
         assert_eq!(
             rows.iter().filter(|r| r.contains(header)).count(),
             1,
             "duplicate {header:?} header: {rows:#?}"
         );
     }
+    // And the retired sections are gone rather than merely unused.
+    for gone in ["NEEDS YOU", "AUTOPILOT (", "STANDARD (", "PAUSED / OFFLINE"] {
+        assert!(
+            !rows.iter().any(|r| r.contains(gone)),
+            "{gone:?} is still drawn: {rows:#?}"
+        );
+    }
 }
 
-/// WHAT THE STACKED TIER STILL GUARANTEES. Every row is three lines now (identity, state, gap), so
-/// four sessions want 18 rows where this tier allots 15 — "every section row visible" is no longer
-/// achievable at this boundary and the list scrolls, which is what `j`/`k` are for.
+/// WHAT A NEEDY ROW IS ACTUALLY GUARANTEED, measured on a list that OVERFLOWS.
 ///
-/// What MUST still hold is the rule the product is shaped around: a row a human has to act on is
-/// never one they must go looking for. So the NEEDS YOU rows and the selection are visible, and
-/// the sections stay in their order.
+/// `AGENTS.md` claimed "an attention row and the selection are never scrolled out of sight" and
+/// `docs/SPEC.md` had been strengthened to a MUST. NEITHER WAS EVER IMPLEMENTED: `ls.select` is the
+/// list's only scroll control and ratatui scrolls to the SELECTION alone, so with eight sessions in
+/// a fifteen-row tier and the selection below the needy row, the needy row and its whole section
+/// header scroll off the top. That was equally true before this change — urgency put the needy row
+/// at the top of the list, which is not the same as on the screen — and it is unachievable in
+/// general, because a short viewport cannot hold two rows far apart.
+///
+/// So this holds what the code really gives: the needy row is FIRST inside its machine (which is
+/// what `row_order`'s attention key is for, and the reason it beats the activity key), and it is
+/// accounted for at every width by the status bar and by its machine's header. See
+/// `docs/decisions.md`.
 #[test]
-fn the_stacked_tier_keeps_attention_and_the_selection_visible_at_its_width_boundary() {
+fn a_needy_row_is_first_in_its_machine_and_always_accounted_for() {
     let mut app = live_sectioned_app();
-    app.selected = app
-        .projects
-        .iter()
-        .position(|v| v.id == "driven")
-        .expect("the fixture's autopilot row");
+    for i in 0..4 {
+        let mut filler = agent_loop_view(&format!("filler-{i}"));
+        filler.session_live = true;
+        filler.last_activity = Some(9_000 + i);
+        app.projects.push(filler);
+    }
+    // The needy row is the LEAST recently active, so activity order alone would sort it LAST.
+    if let Some(v) = app.projects.iter_mut().find(|v| v.id == "asking") {
+        v.last_activity = Some(1);
+    }
+    app.projects.sort_by(row_order);
+    assert_eq!(
+        app.projects.first().map(|v| v.id.as_str()),
+        Some("asking"),
+        "the needy row must sort first in its machine however stale it is"
+    );
+
+    // Selection on the needy row: it and the selection are both on screen, which is the case the
+    // human lands in when they act on what the status bar told them about.
+    app.selected = 0;
+    let mut terminal = Terminal::new(TestBackend::new(NARROW_W, 24)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    let screen = screen_text(&terminal);
+    assert!(screen.contains("asking"), "{screen}");
+    assert!(screen.contains("1 need you"), "{screen}");
+
+    // Selection far below it: the row itself scrolls away — the honest limit — but the fleet-wide
+    // count in the status bar still says a session is waiting. That count is what makes the
+    // session findable, and it is the one thing no width or scroll position can take away.
+    app.selected = app.projects.len() - 1;
     let mut terminal = Terminal::new(TestBackend::new(NARROW_W, 24)).unwrap();
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let screen = screen_text(&terminal);
     assert!(
-        screen.contains("NEEDS YOU") && screen.contains("asking"),
-        "an attention row must never be scrolled out of sight: {screen}"
-    );
-    assert!(
-        screen.contains("driven"),
-        "the selected row must be on screen: {screen}"
+        screen.contains("\u{25d0} 1"),
+        "the status bar lost the fleet's needy count: {screen}"
     );
 }
 
+/// THE SECTION IS THE MACHINE, AND THE STATE IS ON THE ROW. Grouping was by urgency, which
+/// scattered one machine's sessions across four sections and answered "what is wrong" rather than
+/// "whose box is this". The state word and its colour carry what the sections used to.
 #[test]
-fn row_groups_keep_attention_first_and_put_dead_terminals_offline() {
+fn a_rows_section_is_the_machine_it_lives_on() {
     let mut v = view("session", Posture::Working, vec![]);
     v.mode = Mode::AgentLoop;
     v.tier = Some(Tier::Autopilot);
     v.session_live = true;
-    assert_eq!(row_group(&v), RowGroup::Autopilot);
-
-    v.posture = Posture::NeedsYou;
-    assert_eq!(row_group(&v), RowGroup::NeedsYou);
-    v.session_live = false;
     assert_eq!(
         row_group(&v),
-        RowGroup::NeedsYou,
-        "active human attention outranks terminal availability"
+        None,
+        "a local row is in this machine's section"
     );
 
-    // A dead terminal is unavailable whatever its mode, so it leaves the routine groups for
-    // PAUSED / OFFLINE while the row keeps its own mode tag.
+    v.host = Some("devbox".into());
+    assert_eq!(row_group(&v), Some("devbox"));
+
+    // NONE OF THESE MOVE A ROW ANY MORE. Each used to pick a different section; each is now a word
+    // and a hue on the row's own second line.
+    for posture in [Posture::NeedsYou, Posture::Working, Posture::Stuck] {
+        v.posture = posture;
+        for live in [true, false] {
+            v.session_live = live;
+            for enabled in [true, false] {
+                v.enabled = enabled;
+                assert_eq!(
+                    row_group(&v),
+                    Some("devbox"),
+                    "{posture:?} live={live} enabled={enabled} left its machine's section"
+                );
+            }
+        }
+    }
+
+    // And a dead LOCAL terminal still says `offline` on the row, in whatever mode.
+    let mut local = view("gone", Posture::Working, vec![]);
+    local.mode = Mode::AgentLoop;
+    local.session_live = false;
     for (tier, tag) in [(Tier::Autopilot, "[A]"), (Tier::Standard, "[S]")] {
-        v.tier = Some(tier);
-        v.posture = Posture::Working;
-        assert_eq!(row_group(&v), RowGroup::Paused, "{tag} offline row");
-        let text = project_row_detail_text_at(&v, 39, 0, ROW_TEST_NOW);
+        local.tier = Some(tier);
+        let text = project_row_detail_text_at(&local, 39, 0, ROW_TEST_NOW);
         assert!(text.contains("offline") && text.contains(tag), "{text}");
     }
-    v.tier = Some(Tier::Autopilot);
+}
 
-    let mut app = app_with(vec![v.clone()], UiMode::Normal);
-    app.projects[0].id = "gone".into();
+/// THE HEADER CARRIES THE NEEDY COUNT, which is what replaces the retired `NEEDS YOU` section as
+/// the place needy sessions are accounted for (`docs/decisions.md`, "No VERDICT row").
+#[test]
+fn a_machines_header_says_how_many_of_its_sessions_want_a_human() {
+    let mut needy = view("waiting", Posture::NeedsYou, vec![]);
+    needy.mode = Mode::AgentLoop;
+    needy.tier = Some(Tier::Autopilot);
+    needy.session_live = true;
+    let mut calm = view("busy", Posture::Working, vec![]);
+    calm.mode = Mode::AgentLoop;
+    calm.tier = Some(Tier::Autopilot);
+    calm.session_live = true;
+
+    let app = app_with(vec![needy, calm.clone()], UiMode::Normal);
     let rows = session_rows(&app, 100, 20);
-    let header = rows
-        .iter()
-        .position(|row| row.contains("PAUSED / OFFLINE (1)"))
-        .unwrap_or_else(|| panic!("offline row not grouped: {rows:#?}"));
     assert!(
-        rows[header + 1].contains("gone") && rows[header + 2].contains("offline"),
-        "{rows:#?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row.contains("AUTOPILOT")),
+        rows.iter()
+            .any(|r| r.contains("THIS MACHINE (2)") && r.contains("1 need you")),
         "{rows:#?}"
     );
 
-    v.enabled = false;
-    v.posture = Posture::NeedsYou;
+    // No needy session, no count — the header does not say "0 need you".
+    let app = app_with(vec![calm], UiMode::Normal);
+    let rows = session_rows(&app, 100, 20);
+    assert!(
+        rows.iter().any(|r| r.contains("THIS MACHINE (1)")),
+        "{rows:#?}"
+    );
+    assert!(!rows.iter().any(|r| r.contains("need you")), "{rows:#?}");
+}
+
+/// ONE SECTION PER MACHINE, this one first. `Option` orders `None` before `Some`, which is why the
+/// sort key and the drawn order cannot disagree about it.
+#[test]
+fn each_machine_gets_one_section_and_this_one_comes_first() {
+    let mut local = view("here", Posture::Working, vec![]);
+    local.session_live = true;
+    let mut beta = view("on-beta", Posture::Working, vec![]);
+    beta.host = Some("beta".into());
+    let mut alpha = view("on-alpha", Posture::Working, vec![]);
+    alpha.host = Some("alpha".into());
+    let mut alpha2 = view("on-alpha-too", Posture::Working, vec![]);
+    alpha2.host = Some("alpha".into());
+
+    let views = vec![beta, alpha, local, alpha2];
     assert_eq!(
-        row_group(&v),
-        RowGroup::Paused,
-        "an explicit pause stays authoritative"
+        row_groups(&views),
+        vec![None, Some("alpha".to_string()), Some("beta".to_string())],
+        "this machine first, then each host once, by name"
+    );
+
+    let mut app = app_with(views, UiMode::Normal);
+    app.projects.sort_by(row_order);
+    let rows = session_rows(&app, 100, 40);
+    let at = |needle: &str| {
+        rows.iter()
+            .position(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} not drawn: {rows:#?}"))
+    };
+    assert!(at("THIS MACHINE (1)") < at("@alpha (2)"), "{rows:#?}");
+    assert!(at("@alpha (2)") < at("@beta (1)"), "{rows:#?}");
+    assert!(at("here") < at("on-alpha"), "{rows:#?}");
+}
+
+/// MOST RECENTLY ACTIVE FIRST, and a row that never reported goes LAST rather than to the top.
+#[test]
+fn rows_within_a_machine_run_newest_active_first() {
+    let mut old = view("quiet", Posture::Working, vec![]);
+    old.last_activity = Some(1_000);
+    let mut recent = view("busy", Posture::Working, vec![]);
+    recent.last_activity = Some(9_000);
+    let mut never = view("fresh", Posture::Working, vec![]);
+    never.last_activity = None;
+
+    let mut views = vec![never, old, recent];
+    views.sort_by(row_order);
+    assert_eq!(
+        ids(&views),
+        ["busy", "quiet", "fresh"],
+        "newest first, and never-reported last"
     );
 }
 
@@ -754,8 +872,11 @@ fn only_the_sections_that_have_rows_get_a_header() {
     let mut app = live_sectioned_app();
     app.projects.retain(|v| v.id == "mine");
     let rows = session_rows(&app, 100, 20);
-    assert!(rows.iter().any(|r| r.contains("STANDARD (1)")), "{rows:#?}");
-    for absent in ["NEEDS YOU", "AUTOPILOT", "PAUSED / OFFLINE"] {
+    assert!(
+        rows.iter().any(|r| r.contains("THIS MACHINE (1)")),
+        "{rows:#?}"
+    );
+    for absent in ["NEEDS YOU", "AUTOPILOT", "PAUSED / OFFLINE", "@"] {
         assert!(
             !rows.iter().any(|r| r.contains(absent)),
             "{absent} header drawn with no rows: {rows:#?}"
@@ -965,7 +1086,10 @@ fn click_hits_follow_rows_across_all_group_headers() {
         );
     }
     for (y, (row, _)) in screen.iter().enumerate() {
-        if ["NEEDS YOU", "AUTOPILOT", "STANDARD", "PAUSED / OFFLINE"]
+        // THE HEADERS THAT ARE ACTUALLY DRAWN. This loop still named the four retired urgency
+        // sections, so its body never ran and the header-not-selectable guard went untested —
+        // `item_to_proj.push(Some(i))` for a header would have passed. Found by review.
+        if ["THIS MACHINE (", "@devbox ("]
             .iter()
             .any(|header| row.contains(header))
         {
@@ -983,7 +1107,26 @@ fn the_sort_and_the_screen_agree_on_row_order() {
     // handed, and `refresh` sorts them — two independent orderings that MUST match, or `j`
     // walks the list in an order the screen does not show. (They are only linked by both
     // using `row_group`, which is exactly the kind of link that rots.)
-    let app = live_sectioned_app();
+    // A FIXTURE THAT EXERCISES BOTH NEW KEYS. `live_sectioned_app`'s four rows are all local and
+    // all share one `last_activity`, so every new key was fully TIED and this guard could not have
+    // caught a disagreement about either. Found by review. Two machines and four distinct
+    // activities, with the needy row deliberately the LEAST recently active so the attention key
+    // is load-bearing too.
+    let mut app = live_sectioned_app();
+    for (i, v) in app.projects.iter_mut().enumerate() {
+        v.last_activity = Some(100 + i as i64 * 10);
+        if i % 2 == 1 {
+            v.host = Some("devbox".into());
+        }
+    }
+    if let Some(v) = app
+        .projects
+        .iter_mut()
+        .find(|v| v.posture.needs_attention())
+    {
+        v.last_activity = Some(1);
+        v.host = None;
+    }
     let mut sorted = app.projects.clone();
     sorted.sort_by(row_order);
     // The WHOLE pipeline `refresh` runs, not half of it: the lineage pass reorders within a group,
@@ -991,7 +1134,7 @@ fn the_sort_and_the_screen_agree_on_row_order() {
     arrange_lineage(&mut sorted);
     let sorted_app = App {
         projects: sorted.clone(),
-        ..live_sectioned_app()
+        ..app
     };
     let rows = session_rows(&sorted_app, 100, 20);
     let on_screen: Vec<String> = rows
@@ -1007,6 +1150,29 @@ fn the_sort_and_the_screen_agree_on_row_order() {
     assert_eq!(
         on_screen, by_sort,
         "the sort order and the drawn order differ, so j/k would jump"
+    );
+
+    // AND THE SECTION ORDER ITSELF, directly. The comparison above cannot see a disagreement
+    // between `row_groups` and `row_order`'s first key, because it runs `arrange_lineage` — which
+    // reads `row_groups` — over its own expectation, so a change to the group order moves BOTH
+    // sides together. Measured: reversing `row_groups` left that assertion passing. This one is
+    // the seam's real guard — the sections as the screen lays them out, against the order the
+    // sorted rows arrive in.
+    let groups_from_sort: Vec<Option<String>> = {
+        let mut seen: Vec<Option<String>> = Vec::new();
+        let mut by_order = app.projects.clone();
+        by_order.sort_by(row_order);
+        for v in &by_order {
+            if !seen.contains(&v.host) {
+                seen.push(v.host.clone());
+            }
+        }
+        seen
+    };
+    assert_eq!(
+        row_groups(&app.projects),
+        groups_from_sort,
+        "the drawn sections and the sorted rows disagree about machine order"
     );
 }
 
@@ -1158,8 +1324,8 @@ fn a_staged_row_reads_starting_in_rows_and_board() {
     assert!(!row.contains("paused"), "{row}");
     assert_eq!(
         row_group(&staged),
-        RowGroup::Paused,
-        "it sits with the paused rows"
+        None,
+        "it is on this machine like any other row; `starting…` is what marks it"
     );
     assert_eq!(board_card_cue(&staged, ROW_TEST_NOW).0, "STARTING…");
 
@@ -1348,17 +1514,17 @@ fn the_tree_reads_as_the_work_was_structured() {
     );
 }
 
-/// URGENCY OUTRANKS LINEAGE, and this is the assertion that says so. A needy child is drawn at the
-/// top of `NEEDS YOU`, flush, rather than indented under a parent that is in another section — a
-/// row folded under a parent elsewhere is a row a human has to go looking for, and telling them
-/// which agent needs them is the product's one job. Lineage stays a CUE there: `from <parent>` is
-/// in the preview head.
+/// LINEAGE NOW ALWAYS HOLDS, because a section is a MACHINE and a spawn happens on its parent's
+/// machine — so a child and its parent are never in different sections. That is the point of
+/// grouping this way: urgency used to split them, and a needy child was drawn flush at the top of
+/// `NEEDS YOU` with `from <parent>` in the preview head as the only cue.
 #[test]
-fn a_needy_child_is_never_indented_under_a_parent_in_another_section() {
+fn a_child_is_indented_under_its_parent_in_its_machines_section() {
     let mut parent = view("api-migration", Posture::Working, vec![]);
     parent.mode = Mode::AgentLoop;
     parent.tier = Some(Tier::Autopilot);
     parent.session_live = true;
+    parent.last_activity = Some(1_000); // older, so only lineage can put it above the child
     let mut needy = view(
         "docs-pass",
         Posture::NeedsYou,
@@ -1367,21 +1533,16 @@ fn a_needy_child_is_never_indented_under_a_parent_in_another_section() {
     needy.mode = Mode::AgentLoop;
     needy.tier = Some(Tier::Autopilot);
     needy.session_live = true;
+    needy.last_activity = Some(9_000);
     needy.spawned_by = Some("api-migration".into());
 
     let mut views = vec![parent, needy];
     views.sort_by(row_order);
-    arrange_lineage(&mut views);
-
-    // Different groups, so the child roots its own section.
+    // By activity alone the child sorts FIRST; lineage is what pulls it back under its parent.
     assert_eq!(ids(&views), ["docs-pass", "api-migration"]);
-    let needy_at = 0;
-    let members = vec![needy_at];
-    assert_eq!(
-        row_depth(&views, &members, needy_at),
-        0,
-        "an ancestor outside the group does not indent the row"
-    );
+    arrange_lineage(&mut views);
+    assert_eq!(ids(&views), ["api-migration", "docs-pass"]);
+    assert_eq!(row_depth(&views, &[0, 1], 1), 1, "the child is one deep");
 
     let app = App {
         projects: views,
@@ -1391,7 +1552,38 @@ fn a_needy_child_is_never_indented_under_a_parent_in_another_section() {
     let drawn = rows
         .iter()
         .find(|row| row.contains("docs-pass"))
-        .unwrap_or_else(|| panic!("the needy child was not drawn: {rows:?}"));
+        .unwrap_or_else(|| panic!("the child was not drawn: {rows:?}"));
+    assert!(
+        drawn.contains('\u{2514}'),
+        "the child must wear its tie: {drawn:?}"
+    );
+}
+
+/// AN ANCESTOR ON ANOTHER MACHINE DOES NOT INDENT A ROW. A spawn cannot produce this, but the
+/// registry can express it, and a row folded under a parent that is not on the screen above it is
+/// a row drawn as a child of nothing.
+#[test]
+fn a_parent_on_another_machine_leaves_the_child_flush() {
+    let mut parent = view("api-migration", Posture::Working, vec![]);
+    parent.session_live = true;
+    let mut child = view("docs-pass", Posture::Working, vec![]);
+    child.host = Some("devbox".into());
+    child.spawned_by = Some("api-migration".into());
+
+    let mut views = vec![parent, child];
+    views.sort_by(row_order);
+    arrange_lineage(&mut views);
+    assert_eq!(ids(&views), ["api-migration", "docs-pass"]);
+
+    let app = App {
+        projects: views,
+        ..app_with(Vec::new(), UiMode::Normal)
+    };
+    let rows = session_rows(&app, 100, 20);
+    let drawn = rows
+        .iter()
+        .find(|row| row.contains("docs-pass"))
+        .unwrap_or_else(|| panic!("the child was not drawn: {rows:?}"));
     assert!(
         !drawn.contains('\u{2514}'),
         "it must be drawn flush, with no tie: {drawn:?}"
@@ -1473,44 +1665,48 @@ fn a_lineage_that_points_in_a_circle_still_places_every_row_once() {
     assert_eq!(drawn, ["a", "b"], "every row, exactly once");
 }
 
-/// A REMOTE ROW ALWAYS NAMES ITS MACHINE. The chip used to be admitted only if the whole configured
-/// label fit, and an unlabelled devbox ssh target is over fifty columns — so in a real sidebar the
-/// chip was dropped for every remote row and the list said nothing about where a session lived.
+/// THE MACHINE IS NAMED WHERE IT IS NOT REDUNDANT, and that is three places: the section header,
+/// the preview head of the selected row, and any overlay that acts on the session. NOT on the row
+/// itself — its section already says it, and on the real fleet a 27-column chip repeated on ten
+/// rows left no columns for the engine or the cadence.
 #[test]
-fn a_remote_row_names_its_host_even_in_a_narrow_sidebar() {
+fn a_remote_rows_machine_is_named_by_its_section_and_preview_not_by_the_row() {
     let mut v = view("prototypes", Posture::Working, vec![]);
     v.host = Some("phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com".into());
-    v.session_live = true;
+    v.engine = Some(Engine::Claude);
+    v.last_activity = Some(1_000_000);
+    let now = 1_000_000 + 2 * 3_600;
 
-    // 36 columns is a realistic sidebar, and far narrower than the 54 the full target wants.
-    let detail = project_row_detail_text_at(&v, 36, 0, ROW_TEST_NOW);
-    // THE TAIL, not the head: every box in this fleet is `dev-dsk-phahng-…` and differs only in
-    // the final segment, so cutting the end would name the one thing they have in common.
+    // THE ROW: no machine, and the columns it used to spend go to the engine and the age.
+    let detail = project_row_detail_text_at(&v, 36, 0, now);
     assert!(
-        detail.contains("@\u{2026}") && detail.contains("b45dcce8"),
-        "a remote row did not name its machine by its distinguishing tail: {detail}"
-    );
-    // The age survives beside it. Both are wanted, so the chip's budget RESERVES the age column
-    // rather than taking the whole line — the chip's ladder ends in a truncation, so handed every
-    // column it would spend them all and the age would be the thing that disappeared.
-    assert!(detail.contains("0s"), "the age was pushed out: {detail}");
-    // Given room, the whole machine name is there.
-    let roomy = project_row_detail_text_at(&v, 60, 0, ROW_TEST_NOW);
-    assert!(
-        roomy.contains("@dev-dsk-phahng-2b-b45dcce8"),
-        "a roomy line still shortened the machine: {roomy}"
-    );
-    // The `user@` and the domain are what went, not the part that identifies the box.
-    assert!(
-        !detail.contains("phahng@dev"),
-        "the login is still taking columns: {detail}"
+        !detail.contains('@'),
+        "the row repeats its section's machine: {detail}"
     );
     assert!(
-        !detail.contains("amazon.com"),
-        "the domain is still taking columns: {detail}"
+        detail.contains("claude") && detail.contains("2h"),
+        "the reclaimed columns did not reach the engine and the age: {detail}"
     );
-    // The state word is still never shed.
-    assert!(detail.contains("working"), "{detail}");
+
+    // THE SECTION HEADER, and the whole frame, so the preview is drawn too.
+    let app = app_with(vec![v], UiMode::Normal);
+    let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    let screen = screen_text(&terminal);
+    assert!(
+        screen.contains("@dev-dsk-phahng-2b-b45dcce8 (1)"),
+        "the section header does not name the machine: {screen}"
+    );
+    // THE PREVIEW HEAD, which is what answers "which machine is this row" once a long section has
+    // been scrolled past its own header.
+    assert_eq!(
+        screen.matches("@dev-dsk-phahng-2b-b45dcce8").count(),
+        2,
+        "the preview head does not name the machine beside the header: {screen}"
+    );
+    // And neither spells the login or the domain.
+    assert!(!screen.contains("phahng@dev"), "{screen}");
+    assert!(!screen.contains("amazon.com"), "{screen}");
 }
 
 /// A LABEL A HUMAN CHOSE IS LEFT ALONE while it fits — shortening is for the ssh target nobody
@@ -1597,4 +1793,70 @@ fn a_chip_that_cannot_name_a_machine_does_not_spend_the_ages_column() {
             );
         }
     }
+}
+
+/// THE HEADER FITS ITS LINE AND STILL NAMES BOTH THINGS, at every width and count. There was no
+/// direct test of this function, and review found two failures that only arithmetic shows: the
+/// `THIS MACHINE` arm ignored the budget entirely, so at `MIN_W` (24) ratatui clipped the needy
+/// count off the one section every user has; and the host arm went through `host_chip`, which
+/// returns EMPTY below its floor, so a narrow remote section read `" (3)"` and named no machine.
+/// The narrowest header that can carry a machine name, a row count AND a needy count whole.
+const HEADER_FITS_BOTH: usize = 24;
+
+#[test]
+fn a_section_header_fits_its_width_and_never_sheds_the_needy_count() {
+    let host = "phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com";
+    for w in 6u16..=60 {
+        for n in [1usize, 9, 10, 100] {
+            for needy in [0usize, 1, 10] {
+                for group in [None, Some(host), Some("devbox"), Some("10.0.0.5")] {
+                    let line = group_header(group, n, needy, w);
+                    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                    assert!(
+                        text_cols(&text) <= usize::from(w),
+                        "{group:?} n={n} needy={needy} w={w} overflows: {text:?}"
+                    );
+                    // THE COUNT IS WHAT STAYS. It is the only accounting of needy sessions in the
+                    // list now, so it survives every width that can hold it at all.
+                    if needy > 0 && usize::from(w) >= HEADER_FITS_BOTH {
+                        assert!(
+                            text.contains(&format!("{needy} need you")),
+                            "{group:?} n={n} w={w} shed the needy count: {text:?}"
+                        );
+                    }
+                    // AND WHEREVER THE LINE CAN HOLD BOTH, both survive. A header is given
+                    // `area.width - 8`, so the tightest supported terminal leaves it only sixteen
+                    // columns — less than `\u{b7} 10 need you` alone — and there the backstop
+                    // truncates. The width-proof accounting is the STATUS BAR's own fleet-wide
+                    // `\u{25d0} N need you`, which degrades to a glyph and a number.
+                    if usize::from(w) >= HEADER_FITS_BOTH {
+                        assert!(
+                            text.contains(&format!("({n})")),
+                            "{group:?} w={w} lost its count of rows: {text:?}"
+                        );
+                        // Something of the name survives, rather than the arm collapsing to a
+                        // bare `" (3)"` the way the `host_chip` floor used to make it.
+                        match group {
+                            None => assert!(
+                                text.starts_with('T'),
+                                "w={w} lost this machine's name: {text:?}"
+                            ),
+                            Some(_) => assert!(
+                                text.starts_with('@') && !text.starts_with("@ "),
+                                "{group:?} w={w} named no machine: {text:?}"
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The real fleet's shape, at the real header width: both survive whole.
+    let line = group_header(Some(host), 10, 2, 42);
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(
+        text.contains("(10)") && text.contains("2 need you"),
+        "{text:?}"
+    );
 }

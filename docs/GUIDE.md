@@ -540,37 +540,39 @@ grant permission, so it is ignored as authorization and the decider still weighs
 
 ## Reading the SESSIONS list
 
-Rows are grouped by **what they need from you**, then by **who drives them**, because that is
-what decides your next move:
+Rows are grouped by **the machine they run on** — this one first, then each remote host — and
+inside a machine they run **newest first**, except that anything waiting on you comes above
+everything else. The header counts the sessions and how many of them want you:
 
 ```
-  NEEDS YOU (1) · action needed
+  THIS MACHINE (3) · 1 need you
   ◐ asking           needs you     [A]  3m
-  AUTOPILOT (1) · pmd drives
   ● driven           working       [A] 12m
-  STANDARD (1) · you drive
 ▸ ○ mine             monitoring    [S]  1h
-  PAUSED / OFFLINE (2) · not running
+  @devbox (2)
   ○ stopped          paused        [S]  2h
   ○ exited           offline       [S]  5m
 ```
 
-Unless it is paused, a session waiting on you is listed under NEEDS YOU whatever its mode. A
-session whose terminal is gone and that is not waiting on you shows as `offline` under
-PAUSED / OFFLINE, keeping its `[A]`/`[S]` tag.
+A session's state is on its own second line, in a word and a colour: `needs you`, `working`,
+`monitoring`, `paused`, `offline`. A session whose terminal is gone and that is not waiting on you
+shows as `offline`, keeping its `[A]`/`[S]` tag. The row does not repeat the machine — its header
+says that once.
 
-Inside a group, a session you asked another agent to create is indented under it, so a coordinator
+Inside a machine, a session you asked another agent to create is indented under it, so a coordinator
 and its fleet read as the tree they are:
 
 ```
-  AUTOPILOT (3) · pmd drives
+  THIS MACHINE (3)
   ● api-migration    working       [A] 20s
   └ ● schema-split   working       [A]  4s
     └ ○ codegen      monitoring    [A]  1m
 ```
 
-The indent never hides anything: if that child starts waiting on you it moves to NEEDS YOU and is
-drawn flush at the top, where you cannot miss it. The session's own panel names its parent.
+If that child starts waiting on you it rises to the top of its machine, and its header counts it.
+The status bar's own `◐ N need you` counts the whole fleet at every width — that is the count to
+trust, because a long list scrolls to wherever your selection is, so a waiting session further up
+can be off screen. The session's own panel names its parent.
 
 Per row: a state glyph, the session id, what it is doing, the tier, and how long since it
 last did anything. **The glyph means activity, not liveness:** `●` = the agent is working

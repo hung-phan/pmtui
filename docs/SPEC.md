@@ -471,15 +471,23 @@ The dashboard has three numbered views of the same state:
 
 A number key selects a view. It does not switch between two views.
 
-The list of sessions is grouped by what it needs from the person first: the sessions that wait for
-them, then the sessions the supervisor drives, then the sessions they drive, then the sessions that
-are stopped. Inside one group the list reads as the tree of the work: a session is followed by the
-sessions it asked for, each one step further in.
+The list of sessions is grouped by the machine each session runs on. This machine comes first, then
+each remote machine by name. A group is shown only if it holds a session. The header of a group
+gives
+the machine, how many sessions it holds, and how many of those wait for the person. The product MUST
+give that last count whenever it is more than zero, and it shortens the name of the machine instead
+if the line is too narrow for both.
+
+Inside one group the sessions that moved most recently come first. A session that has never reported
+an activity comes last. Inside one group the list also reads as the tree of the work: a session is
+followed by the sessions it asked for, each one step further in.
 
 Each session in the list takes two lines of text and one blank line. The first line gives the name of
 the session and nothing else, so the product MUST NOT shorten a name to show something else beside
 it. The second line gives the state, the mode, the heartbeat, the engine and the age of the last
-activity. The age is at the right edge of the line, so that the ages of all sessions make one column
+activity. It does not give the machine: the header of the group gives that once for all the
+sessions under it. The age is at the right edge of the line, so the ages of all sessions make one
+column
 to read down. The blank line separates one session from the next.
 
 The state and the mode MUST stay visible at every width. The product sheds the age, then the engine,
@@ -490,11 +498,20 @@ sends.
 The selection covers the two lines of text of one session. It MUST NOT cover the blank line, because
 the selection would then touch the next session.
 
-The tree MUST NOT become the outer grouping. A session that waits for a person belongs at the top of
-the list, and not folded under a parent that waits for nothing: a row a person must go looking for is
-a row the product failed to show them. So a session whose parent is in another group is drawn at the
-same level as a session with no parent, and the product names its parent in the detail of the
-session instead.
+The tree MUST NOT become the outer grouping. A session whose parent is in another group is drawn at
+the same level as a session with no parent, and the product names its parent in the detail of the
+session instead. A session asks for a new session on its own machine, so a session and its parent
+are in the same group in practice.
+
+A row a person must go looking for is a row the product failed to show them. The product MUST put a
+session that waits for a person FIRST in the group of its machine, before every other session on
+that machine, however long ago it last moved. The state of the session says that it waits, in a word
+and in a colour. The header of its group counts it, and the status bar counts every such session in
+the whole fleet at every width.
+
+The product does NOT promise that such a session is on the screen. The list scrolls to the
+selection, so a session that waits can scroll out of view when the person has selected a session far
+below it. A viewport shorter than the distance between the two cannot hold both.
 
 The groups in the Task view are observations of the live state. They are not a workflow status that a
 person sets. A card MUST NOT move into a state that the product does not have. There is no Done group. A
@@ -733,8 +750,9 @@ A person can run the product on more than one machine. The dashboard shows the s
 host beside its own. The person names each host by its ssh target. The target belongs in the ssh
 configuration of the person, with its port and its user.
 
-A remote row joins the one session list. It uses the same groups, the same keys, the same selection
-and the same hit areas as a local row. The row names its host.
+A remote row joins the one session list, in the group of the machine it runs on. It uses the same
+keys, the same selection
+and the same hit areas as a local row. The header of its group names its host; the row does not.
 
 The dashboard reads a host in the background. A frame MUST NOT wait for ssh, because one handshake
 is longer than a frame. A host that cannot be reached KEEPS the rows it last gave, and the top bar

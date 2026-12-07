@@ -75,6 +75,8 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
             .expect("capture Task card controls");
         let lines: Vec<_> = pane.lines().collect();
         let visible_start = lines.len().saturating_sub(usize::from(height));
+        // The `Restart` chip exists only on the SELECTED card, so this finds the selection's own
+        // chip whichever session that is.
         let (restart_x, restart_y) = lines
             .iter()
             .enumerate()
@@ -103,8 +105,13 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         g.frame("task-inspector");
 
         g.literal("s");
-        // The overlay title: the inspector keybar already offers `s Answer`.
-        g.await_text("task-answer", "Answer \u{b7} Release Gate");
+        // THE OVERLAY'S OWN TITLE, and NOT a session name. The keybar already offers `s Answer`,
+        // so the separator distinguishes them — and the frame corner proves it is the overlay
+        // rather than the detail behind it. It used to name `Release Gate`, which made this wait
+        // depend on which card the selection landed on: the `Restart` chip is drawn only on the
+        // SELECTED card, so the chain above runs on whatever the list draws first, and grouping by
+        // machine with a last-active order moved another needy session above it.
+        g.await_text("task-answer", "\u{256d} Answer \u{b7} ");
         g.frame("task-answer");
         g.key("Escape");
         g.await_gone(
@@ -131,11 +138,15 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         // One `k` re-reads the settled member list and clamps to its first card: `l` may have
         // landed on row 1 while `hands-on` was still in WORKING. A no-op when it did not.
         g.literal("k");
-        // The selected card's title carries the `▸` gutter. Matched as `▸ <glyph> hands-on`,
-        // because side-by-side lanes put Release Gate's own `▸` on the same screen row as the
-        // unselected hands-on title.
+        // The selected card's title carries the `▸` gutter. Matched as `▸ <glyph> <id>`, because
+        // side-by-side lanes put one lane's `▸` on the same screen row as the other's unselected
+        // title. ANY MEMBER OF THE LANE, not `hands-on` by name: the lane draws its cards in
+        // `app.projects` order, and grouping by machine with a last-active order changes which one
+        // `k` clamps to. What this frame is about is a selected card inside PENDING.
         g.await_pane("tasks-pending", |pane| {
-            pane.lines().any(|line| selected_card(line, "hands-on"))
+            PENDING_MEMBERS
+                .iter()
+                .any(|id| pane.lines().any(|line| selected_card(line, id)))
         });
         g.frame("tasks-pending");
         g.key("1");
@@ -318,6 +329,10 @@ impl Gallery<'_> {
 }
 
 /// Whether `line` draws `id`'s Task card title with the selection gutter: `▸ <glyph> <id>`.
+/// The sessions the gallery's fixture puts in the PENDING lane: undriven and not waiting on a
+/// human. Any of them being the selected card proves the lane has the selection.
+const PENDING_MEMBERS: [&str; 4] = ["hands-on", "pending-design", "pending-docs", "monitoring"];
+
 fn selected_card(line: &str, id: &str) -> bool {
     line.match_indices("\u{25b8} ").any(|(at, marker)| {
         let mut after = line[at + marker.len()..].chars();

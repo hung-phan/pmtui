@@ -102,13 +102,14 @@ impl App {
     }
 
     pub(crate) fn refresh(&mut self) {
-        // WHICH SESSION is selected, not which INDEX. A refresh re-sorts, and an action that
-        // changes a row's section moves it: pausing the top row used to leave the cursor on
-        // whatever slid up into its place, so a reflex second `p` would have paused a DIFFERENT
-        // session. Seen live, one keystroke after the sections landed.
+        // WHICH SESSION is selected, not which INDEX. A refresh re-sorts, so anything that moves a
+        // row would otherwise leave the cursor on whatever slid up into its place and a reflex
+        // second keypress would act on a DIFFERENT session. Seen live, one keystroke after the
+        // urgency sections landed, when pausing a row changed its section.
         //
-        // The same hazard was always there under the posture sort (a row that starts working
-        // moves), just rarer — the sections made it happen on every pause.
+        // THE HAZARD IS WORSE UNDER THE ACTIVITY SORT, not better: a row's section no longer
+        // changes when it is paused, but `last_activity` moves it to the top of its machine every
+        // time its agent writes state — which is every poll, between a human's keystrokes.
         // HOST AND id, not id alone. Two hosts can hold a session with the same id (an id is
         // unique within one registry, and a remote row brings its own registry's), so following
         // the id alone could land the cursor on a different machine's session after a re-sort.
@@ -277,9 +278,9 @@ impl App {
                 v
             })
             .collect();
-        // OTHER HOSTS' SESSIONS, appended BEFORE the sort so urgency groups them by the same
-        // rule as local ones: a remote row that needs a human belongs at the top of NEEDS YOU,
-        // not in a section of its own below everything local. A host the poll cannot currently
+        // OTHER HOSTS' SESSIONS, appended BEFORE the sort so one `row_order` pass places every
+        // row: a remote row lands in its own machine's section, and the attention and activity
+        // keys apply inside it by the same rule as a local one. A host the poll cannot currently
         // reach keeps the rows it last saw (they go stale, they do not vanish — a row that
         // disappeared on a dropped connection would read as a session that ended).
         //
@@ -295,8 +296,8 @@ impl App {
             );
         }
         views.sort_by(row_order);
-        // THEN THE TREE, within each group only: a parent is followed by its own children, which is
-        // the order both the list and `j`/`k` read. Urgency still decides the groups.
+        // THEN THE TREE, within each MACHINE's section only: a parent is followed by its own
+        // children, which is the order both the list and `j`/`k` read.
         arrange_lineage(&mut views);
         self.projects = views;
         // The freshly rebuilt working-vs-idle gate replaces the taken one; entries for rows not

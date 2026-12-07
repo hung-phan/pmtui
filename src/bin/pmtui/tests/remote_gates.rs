@@ -944,8 +944,8 @@ fn a_remote_row_the_host_says_is_working_is_not_called_offline() {
     );
     assert_eq!(
         crate::render::row_group(&app.projects[0]),
-        crate::render::RowGroup::Autopilot,
-        "it belongs with the sessions pmd drives, not the paused ones"
+        Some("devbox"),
+        "a row's section is its machine, and a false `live` must not move it"
     );
 
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
@@ -1065,6 +1065,17 @@ fn an_overlay_acting_on_a_remote_row_names_its_host() {
                 },
             ),
         ];
+        // The same frame with NO overlay, for the comparison below.
+        let baseline = {
+            let (mut app, _dir) = remote_app();
+            app.projects[0].id = id.to_string();
+            app.mode = UiMode::Normal;
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            terminal.draw(|f| crate::render::render(f, &app)).unwrap();
+            crate::tests::screen_text(&terminal)
+                .matches("@devbox")
+                .count()
+        };
         for (what, mode) in cases {
             let (mut app, _dir) = remote_app();
             app.projects[0].id = id.to_string();
@@ -1072,15 +1083,16 @@ fn an_overlay_acting_on_a_remote_row_names_its_host() {
             let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
             terminal.draw(|f| crate::render::render(f, &app)).unwrap();
             let screen = crate::tests::screen_text(&terminal);
-            // COUNTED, not merely found: the sessions list behind the overlay carries its own
-            // `@devbox` chip, so a bare `contains` passes without the overlay naming anything —
-            // measured, the first version of this test did. Two occurrences means the overlay
-            // added one of its own. Counting rather than matching `{id} @devbox` because a long id
-            // is TRUNCATED and the chip appended after it, which is the fix: the host is never the
-            // part that gets cut.
+            // COUNTED AGAINST A BASELINE, not merely found: the frame behind the overlay already
+            // carries `@devbox` twice — its section header and the preview head — so a bare
+            // `contains` passes without the overlay naming anything. Measured: the first version
+            // of this test did exactly that. Calibrating against the same frame with no overlay
+            // keeps the claim true as the chrome changes. Counting rather than matching
+            // `{id} @devbox` because a long id is TRUNCATED and the chip appended after it, which
+            // is the fix: the host is never the part that gets cut.
             assert_eq!(
                 screen.matches("@devbox").count(),
-                2,
+                baseline + 1,
                 "the {what} overlay did not name the machine it acts on, for id {id:?}: {screen}"
             );
         }

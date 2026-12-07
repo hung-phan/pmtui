@@ -7,16 +7,22 @@ use crate::pmstate::{OpenStop, StopKind, StopStatus};
 use crate::state::{Config, ProjectPaths, RiskClass, Tier};
 
 #[test]
-fn sort_puts_attention_first() {
-    let mut v = [
+fn needs_attention_is_the_one_urgency_predicate() {
+    // `Posture::sort_rank` is gone with the urgency sections it keyed. `needs_attention` is what
+    // `row_order` reads to put a waiting session first inside its machine, and it is the only
+    // urgency distinction the product makes now.
+    for p in [Posture::NeedsYou, Posture::Stuck] {
+        assert!(p.needs_attention(), "{p:?}");
+    }
+    for p in [
         Posture::Done,
-        Posture::NeedsYou,
         Posture::Monitoring,
         Posture::Running,
-    ];
-    v.sort_by_key(|p| p.sort_rank());
-    assert_eq!(v[0], Posture::NeedsYou);
-    assert_eq!(v[3], Posture::Done);
+        Posture::Working,
+        Posture::Fresh,
+    ] {
+        assert!(!p.needs_attention(), "{p:?}");
+    }
 }
 
 #[test]

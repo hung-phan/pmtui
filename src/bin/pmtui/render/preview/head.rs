@@ -45,6 +45,12 @@ pub(crate) struct LoopPreviewState<'a> {
 /// `lvl` is passed in rather than resolved here because the `Stops` rule wears the SAME
 /// attention level (see [`render_preview`]), and two reads of it could disagree about one
 /// row inside one frame.
+/// Columns the preview head gives the machine. A SLICE, not the pane's width: this line is drawn
+/// without wrapping and `control \u{2026}`, the waiting count and the engine come after it, so handing
+/// the chip the whole width let the top rung win and then be clipped by the border — the full ssh
+/// target rendered as `@phahng@dev-dsk-phahng-2b-b45dcce8.us-wes`. 30 holds a devbox hostname whole.
+const PREVIEW_HOST_COLS: usize = 30;
+
 pub(crate) fn preview_head(
     v: &ProjectView,
     inner_w: u16,
@@ -155,6 +161,20 @@ pub(crate) fn preview_head(
         ]
     };
     let sep = |line: &mut Vec<Span<'static>>| line.push(Span::styled(" · ", dim));
+
+    // WHICH MACHINE, before ownership and so before anything optional can clip. The SESSIONS list
+    // names it once per section, and a section can be scrolled past its own header; the preview is
+    // always drawn for the selected row, so this is where "which machine is the row I am on" is
+    // answered when the header is off screen. Local rows say nothing, as on the list.
+    if let Some(host) = v.host.as_deref() {
+        sep(&mut line1);
+        line1.push(Span::styled(
+            crate::render::host_chip(host, PREVIEW_HOST_COLS)
+                .trim_start()
+                .to_string(),
+            attention::chip_brand(),
+        ));
+    }
 
     // Input ownership is the first fact after health; it remains visible before optional metadata
     // starts clipping on a narrow preview.
