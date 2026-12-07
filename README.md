@@ -219,7 +219,7 @@ Then, on a remote row:
 | `s` · `m` · `c` · `R` · `d` | message or answer, the dial, the cadence, rename, close — all delegated |
 | `r` · `f` | restart and fork, delegated too. `r` asks you to confirm *here*; `f` goes straight over. |
 | `v` | **refuses, and names the host.** The decision log is this machine's, and an empty one would look authoritative. A decision only the pane itself can settle refuses the same way — attach for those. |
-| `g` · `i` · `e` · `w` | **not available on a remote row** — the goal, the directive and the model pickers read this machine's registry. Attach, or run pmtui on that host. |
+| `g` · `i` · `e` · `w` | **refuse, naming the host** — the goal, the directive and the model pickers read this machine's registry. Attach, or run pmtui on that host. |
 
 Three things worth knowing before you rely on it:
 

@@ -812,9 +812,18 @@ preview.
 
 These controls refuse, and the refusal names the host and the way in:
 
-- the decision log, because the log is local and an empty list would look authoritative; and
+- the decision log, because the log is local and an empty list would look authoritative;
+- the goal, the directive and both model choices, because each reads the session out of this
+  machine's own list of sessions, and the files they change are on the other machine; and
 - a decision that needs keys in the pane. Only an attach can answer one, and the dashboard on that
   host refuses the same decisions.
+
+The dashboard offers no control that can only refuse. A control that refuses a session on another
+machine is absent for that session.
+
+What the dashboard SHOWS for a session on another machine also comes from that machine. The product
+never answers for a remote session out of this machine's own list, even when both machines hold a
+session with the same name.
 
 A host too old for the one-change command is told apart from a host that cannot be reached. The
 product reads the ANSWER, not the words of an error: an answer from a current host names the

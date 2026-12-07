@@ -111,6 +111,11 @@ fn binding_applies(app: &App, binding: &Binding) -> bool {
         Applies::Autopilot => {
             sel.is_some_and(|v| agent_manager::daemon::pmd_drives_row(v.mode, v.tier))
         }
+        // ON THIS MACHINE as well, because these keys REFUSE a remote row rather than delegating.
+        Applies::LocalAutopilot => sel.is_some_and(|v| {
+            v.host.is_none() && agent_manager::daemon::pmd_drives_row(v.mode, v.tier)
+        }),
+        Applies::LocalAgentLoop => sel.is_some_and(|v| v.host.is_none()),
         Applies::JobCommit => sel.is_some_and(|v| v.job && v.job_commit.is_some()),
         Applies::ReachesAgent => sel.is_some_and(|v| {
             matches!(

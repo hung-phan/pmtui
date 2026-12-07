@@ -323,6 +323,19 @@ impl App {
     /// therefore no brief path to write — matching `cycle_tier`'s style. `what`
     /// describes the pressed key's job, so each key's refusal names itself.
     pub(crate) fn selected_brief(&mut self, what: &str) -> Option<(String, PathBuf, String)> {
+        // A REMOTE ROW IS NOT IN THIS REGISTRY, so the lookup below cannot find it and must not
+        // try: it matches on the id ALONE, while `refresh` keys the selection on `(host, id)`
+        // precisely because two hosts can hold one id. A collision therefore edited the LOCAL
+        // session's `brief.md`/`directive.md` from the remote row's selection — a wrong-machine
+        // WRITE, not merely the "gone from the list" the human saw. Refused here, in the ACTION,
+        // because `g` and `i` are reachable by key, pointer and keybar chip.
+        // A NOUN, not `what`: `what` is a sentence fragment for the "(nothing is selected)" and
+        // "gone from the list" messages ("g edits a session's goal"), and `refusal` puts its
+        // argument straight in front of "belongs to <host>" — which read "g edits a session's
+        // goal belongs to devbox" on the real fleet.
+        if self.refuse_if_remote("the goal") {
+            return None;
+        }
         let Some(id) = self.selected_view().map(|v| v.id.clone()) else {
             self.status = format!("{what} (nothing is selected)");
             return None;
@@ -545,6 +558,17 @@ impl App {
     /// write). A missing/unreadable `directive.md` is NOT a refusal: the field opens empty (no
     /// directive yet) and a save creates it. `what` names the pressed key's job.
     pub(crate) fn selected_directive(&mut self, what: &str) -> Option<(String, PathBuf, String)> {
+        // Same gate, same reason as `selected_brief`: the lookup below is by id ALONE against THIS
+        // machine's registry, so a remote row either misses (the misleading "gone from the list")
+        // or HITS A LOCAL NAMESAKE and edits its `directive.md`. A third helper with the same shape
+        // — `selected_brief`, this, and `begin_model_pick` — is why four keys were affected.
+        // A NOUN, not `what`: `what` is a sentence fragment for the "(nothing is selected)" and
+        // "gone from the list" messages ("g edits a session's goal"), and `refusal` puts its
+        // argument straight in front of "belongs to <host>" — which read "g edits a session's
+        // goal belongs to devbox" on the real fleet.
+        if self.refuse_if_remote("the directive") {
+            return None;
+        }
         let Some(id) = self.selected_view().map(|v| v.id.clone()) else {
             self.status = format!("{what} (nothing is selected)");
             return None;

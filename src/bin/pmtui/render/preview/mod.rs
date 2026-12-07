@@ -86,24 +86,33 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
     // ---- read-only facts on disk --------------------------------------------
     // Only an agent-loop row has an agent of its own. Its tmux session name comes from
     // `tmux::session_name`, never re-derived here, so pmtui and pmd cannot disagree about the pane.
-    let loop_entry: Option<(ProjectPaths, String, String)> = if v.mode == Mode::AgentLoop {
-        Registry::load(&app.registry_path)
-            .unwrap_or_default()
-            .projects
-            .iter()
-            .find(|p| p.id == v.id)
-            .map(|p| {
-                (
-                    entry_state_paths(p),
-                    session_name(&p.id, &p.root),
-                    // The same name again: the Log falls back to this pane rather than reporting
-                    // "not running".
-                    session_name(&p.id, &p.root),
-                )
-            })
-    } else {
-        None
-    };
+    // THIS MACHINE'S ROWS ONLY. The lookup below matches on the id ALONE, and a remote row's id
+    // comes from ITS registry — so a local session sharing that id answered for it: the frame read
+    // the LOCAL `needs-you.json`, ledger and checkpoint, drew the LOCAL pane's transcript under a
+    // head whose chip said `@devbox`, and `fit_agent_pane` RESIZED that local session's tmux window
+    // (flipping it to `window-size manual`, which is the hazard `attach_argv` exists to undo).
+    // Worse than the keyed prompts this sits beside: `j`/`k` or a click is enough, so no gate in an
+    // action can catch it. Found live — `personal-wiki` exists on both machines. The remote arm
+    // below (`None if v.host.is_some()`) is what should answer, and could not while this was `Some`.
+    let loop_entry: Option<(ProjectPaths, String, String)> =
+        if v.mode == Mode::AgentLoop && v.host.is_none() {
+            Registry::load(&app.registry_path)
+                .unwrap_or_default()
+                .projects
+                .iter()
+                .find(|p| p.id == v.id)
+                .map(|p| {
+                    (
+                        entry_state_paths(p),
+                        session_name(&p.id, &p.root),
+                        // The same name again: the Log falls back to this pane rather than reporting
+                        // "not running".
+                        session_name(&p.id, &p.root),
+                    )
+                })
+        } else {
+            None
+        };
     // The agent's machine report is the MARKER file (`needs-you.json`) — one file per session,
     // overwritten atomically with a monotonic `seq` at every decision point.
     let report = loop_entry

@@ -4,12 +4,13 @@
 //!
 //! The ssh is a stub script, so these run with no host and no network.
 
+use agent_manager::registry::{Engine, Mode, ProjectEntry, Registry};
 use agent_manager::remote::fleet::parse_listing;
 use agent_manager::remote::view::remote_view;
 use agent_manager::remote::{RemoteFleet, RemoteHost};
 use agent_manager::view::SessionSummary;
 
-use crate::mode::UiMode;
+use crate::mode::{PickTarget, UiMode};
 
 /// The listing the stub host answers with — one agent-loop session, `alpha`, under `/w/alpha`.
 const LISTING: &str = r#"{"registry":"/r/registry.json","sessions":[
@@ -237,6 +238,176 @@ fn forking_a_busy_remote_row_is_refused_without_a_round_trip() {
         app.status
     );
     assert!(app.pending_fork.is_none());
+}
+
+/// THE FOUR PROMPTS THAT READ THIS MACHINE'S REGISTRY refuse a remote row, and the refusal NAMES
+/// the host. Each looked the session up by id ALONE, while `refresh` keys the selection on
+/// `(host, id)` because two hosts can hold one id — so these are the four sites where a collision
+/// wrote to the WRONG MACHINE's session. `AGENTS.md` asked for this gate for `e`/`w` by name.
+/// See `docs/decisions.md`.
+#[test]
+fn the_local_prompts_refuse_a_remote_row_and_name_the_host() {
+    for (key, press) in [("g", 0usize), ("i", 1), ("e", 2), ("w", 3)] {
+        let (mut app, _d) = remote_app();
+        // AUTOPILOT, because `g` and `i` refuse an UNDRIVEN row first and would never reach the
+        // registry lookup this gate protects — the refusal has to be the HOST's, not the dial's.
+        app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+        app.projects[0].mode = agent_manager::registry::Mode::AgentLoop;
+        match press {
+            0 => app.begin_goal_edit(),
+            1 => app.begin_directive_edit(),
+            2 => app.begin_model_pick(PickTarget::Decider),
+            _ => app.begin_model_pick(PickTarget::Worker),
+        }
+        // A NOUN PHRASE then "belongs to <host>". Asserting only that the host is named let
+        // `g` and `i` ship "g edits a session's goal belongs to devbox" — `refusal` puts its
+        // argument straight in front, and these two were handed the fragment the OTHER messages
+        // use. Seen on the real fleet, not here.
+        let expect = match press {
+            0 => "the goal belongs to devbox",
+            1 => "the directive belongs to devbox",
+            2 => "the decider engine + model belongs to devbox",
+            _ => "the worker model belongs to devbox",
+        };
+        assert!(
+            app.status.contains(expect),
+            "{key} must read `{expect}`: {:?}",
+            app.status
+        );
+        assert!(
+            !app.status.contains("gone from the list"),
+            "{key} must not blame a missing row: {:?}",
+            app.status
+        );
+        assert!(
+            matches!(app.mode, UiMode::Normal),
+            "{key} opened an overlay on a remote row: {:?}",
+            app.mode
+        );
+    }
+}
+
+/// A LOCAL session with the same id as the remote row — the collision these gates exist for, and
+/// one that is live on a real fleet (`personal-wiki` on both machines). `app_with` points
+/// `registry_path` at `/nonexistent`, so this repoints it at a writable file first.
+fn seed_local_namesake(
+    app: &mut crate::app::App,
+    dir: &tempfile::TempDir,
+    id: &str,
+) -> std::path::PathBuf {
+    let root = dir.path().join(format!("local-{id}"));
+    std::fs::create_dir_all(&root).unwrap();
+    app.registry_path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    reg.projects.push(ProjectEntry {
+        id: id.into(),
+        display_name: None,
+        root: root.clone(),
+        enabled: true,
+        mode: Mode::AgentLoop,
+        engine: Some(Engine::Claude),
+        worker_model: None,
+        initial_prompt: None,
+        task_title: None,
+        forked_from: None,
+        spawned_by: None,
+        launch: None,
+        conversation_id: None,
+        cadence_s: None,
+    });
+    reg.save(&app.registry_path).unwrap();
+    root
+}
+
+/// A CHIP FOR A KEY THAT CAN ONLY REFUSE IS A LIE, and chips are clickable into the same handler.
+/// `g`, `i`, `e` and `v` refuse a remote row, and `w` does too at EVERY tier — while `c` and `r`
+/// share their old `Applies` variants and ARE delegated, which is why this needed two new
+/// local-only variants rather than a conjunct on the shared ones. See `docs/decisions.md`.
+#[test]
+fn the_keybar_hides_the_local_only_chips_on_a_remote_row() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+
+    let bar = crate::tests::line_text(&crate::tests::keybar_line(&app, 200));
+    for gone in ["Goal", "Directive", "Decider", "Worker", "Audit"] {
+        assert!(!bar.contains(gone), "{gone} is offered but refuses: {bar}");
+    }
+    // The delegated neighbours on the SAME old variants stay — this must not be a blanket gate.
+    for kept in ["Cadence", "Restart"] {
+        assert!(
+            bar.contains(kept),
+            "{kept} is delegated and must stay: {bar}"
+        );
+    }
+
+    // And a LOCAL row still gets all of them.
+    let mut local = crate::tests::view("local", agent_manager::view::Posture::Monitoring, vec![]);
+    local.tier = Some(agent_manager::state::Tier::Autopilot);
+    local.mode = Mode::AgentLoop;
+    local.session_live = true;
+    local.agent_working = Some(false);
+    let local_app = crate::tests::app_with(vec![local], UiMode::Normal);
+    // WIDER, because `w` carries the highest shed rank (9) and does not fit a 200-column bar even
+    // on a local row — absence there proves nothing, which is why this half needs the room.
+    let bar = crate::tests::line_text(&crate::tests::keybar_line(&local_app, 400));
+    for kept in ["Goal", "Directive", "Decider", "Worker", "Audit"] {
+        assert!(bar.contains(kept), "{kept} missing on a LOCAL row: {bar}");
+    }
+}
+
+/// THE PREVIEW RESOLVES A ROW AGAINST THIS MACHINE TOO, and it needs NO KEY PRESS — `j`/`k` or a
+/// click is enough, so no gate in an action can catch it. With a local namesake the frame read that
+/// session's marker, ledger and checkpoint, drew ITS pane under a head chipped `@devbox`, and
+/// `fit_agent_pane` resized ITS tmux window. The remote arm must answer instead.
+/// See `docs/decisions.md`.
+#[test]
+fn the_preview_of_a_remote_row_ignores_a_local_namesake() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].mode = Mode::AgentLoop;
+    let root = seed_local_namesake(&mut app, &dir, "alpha");
+
+    // THE LOCAL SESSION'S OWN MARKER, with a status no remote row could produce. `render_preview`
+    // reads `needs-you.json` out of `loop_entry`'s paths, so this text on screen IS the local
+    // session answering for the remote row. Asserting the remote arm's wording instead proved
+    // nothing: `preview_log_source` reaches the same "no agent running there" for a dead local
+    // pane, so that version of this test passed with the gate reverted.
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.needs_you().parent().unwrap()).unwrap();
+    std::fs::write(
+        paths.needs_you(),
+        r#"{"seq":1,"state":"working","status":"LOCAL-NAMESAKE-MARKER","next_step":"n"}"#,
+    )
+    .unwrap();
+
+    let screen = draw(&app);
+    assert!(
+        !screen.contains("LOCAL-NAMESAKE-MARKER"),
+        "the local namesake answered for the remote row: {screen}"
+    );
+}
+
+/// THE COLLISION THAT MADE IT A WRITE AND NOT A MESSAGE: a LOCAL session sharing the remote row's
+/// id. Before the gate, `g` found that local entry by id and opened ITS brief, so a save wrote the
+/// wrong machine's `brief.md`. The gate must refuse on `host`, never on "was it found".
+#[test]
+fn a_local_session_sharing_the_remote_rows_id_is_not_edited_instead() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = agent_manager::registry::Mode::AgentLoop;
+    seed_local_namesake(&mut app, &dir, "alpha");
+
+    app.begin_goal_edit();
+    assert!(
+        app.status.contains("devbox"),
+        "the remote row's host, not the local namesake: {:?}",
+        app.status
+    );
+    assert!(
+        matches!(app.mode, UiMode::Normal),
+        "no goal overlay opened on the local namesake: {:?}",
+        app.mode
+    );
 }
 
 /// `v` reads a LOCAL ledger, which is empty for a remote row — an authoritative-looking empty
