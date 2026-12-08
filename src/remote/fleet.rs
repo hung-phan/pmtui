@@ -616,6 +616,16 @@ pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
     let mut replies = serde_json::from_str::<Doc>(String::from_utf8_lossy(&out.stdout).trim())
         .map(|d| d.replies)
         .unwrap_or_default();
+    // AND IT DROPS WHAT NO ACK CAN EVER CLEAR — THE TOKEN ARM ALONE. A reply whose token is not a
+    // token matches no invitation, so `collect::plan` queues an ack the far `--ack` refuses on
+    // `ReplyToken::parse`: the file survives its own deletion and every poll lists it again.
+    // NOT `refusal()`, which also covers empty and over-long text: those have a parseable token,
+    // so `collect::plan` acts on them and the ack DOES delete them — over-long reported as
+    // `DROP_TOO_LONG`, empty dropped silently. Filtering them here strands the far file instead,
+    // and silences the one drop a human sees.
+    // `--outbox` still LISTS every parseable file, which `AGENTS.md` pins.
+    // → `docs/decisions.md`, "an outbox is attacker-writable".
+    replies.retain(|r| crate::message::ReplyToken::parse(&r.token).is_some());
     replies.truncate(OUTBOX_COLLECT_MAX);
     replies
 }

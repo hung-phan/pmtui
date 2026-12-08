@@ -314,3 +314,28 @@ fn prune_removes_only_what_can_no_longer_be_answered() {
     assert_eq!(prune_invites(&state, NOW), 0);
     assert_eq!(prune_invites(&dir.path().join("absent"), NOW), 0);
 }
+
+/// AN EMPTY REPLY IS DROPPED, NOT DELIVERED. `message --reply` refuses empty text at the write, so
+/// an empty outbox file is hand-planted, and delivering it spends one of a peer's turns on an
+/// envelope with no body. Silently, unlike `DROP_TOO_LONG`: nothing a human wrote is lost.
+/// Found by review — `fleet::fetch_outbox` stopped filtering these on the assumption this arm
+/// already existed, and it did not.
+#[test]
+fn an_empty_reply_is_dropped_rather_than_typed_into_the_pane() {
+    let t = token("pmtui", 'a');
+    let inv = invites(&[(t.as_str(), invite("devbox", "helper", "pmtui", NOW))]);
+    let got = plan(
+        &inv,
+        &HashSet::new(),
+        "devbox",
+        &[reply(&t, " \t \n ", NOW)],
+        NOW,
+    );
+    assert_eq!(
+        got,
+        vec![Collected::Drop {
+            token: t,
+            why: "empty"
+        }]
+    );
+}

@@ -257,6 +257,8 @@ impl App {
                 branch: found.branch,
                 commit: found.commit,
                 touched: found.touched,
+                // Filled by `write_receipt` when the list has to be cut to fit the reader's cap.
+                touched_total: None,
                 uncommitted: found.dirty,
             }
         });
@@ -353,13 +355,14 @@ impl App {
         let Some(thread) = spawn::codex_thread_id(&log) else {
             return;
         };
-        let Ok(mut reg) = Registry::load(&self.registry_path) else {
-            return;
-        };
-        if let Some(entry) = reg.projects.iter_mut().find(|p| p.id == row.id) {
-            entry.conversation_id = Some(thread);
-            let _ = reg.save(&self.registry_path);
-        }
+        // THROUGH THE LEASE, like every other registry mutation: the hand-rolled
+        // load -> mutate -> save this replaced could discard a concurrent leased writer's row.
+        // Found by a repo-wide review.
+        let _ = Registry::try_update(&self.registry_path, |reg| {
+            if let Some(entry) = reg.projects.iter_mut().find(|p| p.id == row.id) {
+                entry.conversation_id = Some(thread);
+            }
+        });
     }
 
     /// Write a spawned child's `cancelled` receipt, `reason` naming who stopped it. Shared by the
@@ -391,13 +394,13 @@ impl App {
     /// Mark a finished job's row paused, so nothing tries to drive what is already over. Best effort:
     /// the outcome is already in the receipt, which is the durable record.
     fn disable_row(&mut self, id: &str) {
-        let Ok(mut reg) = Registry::load(&self.registry_path) else {
-            return;
-        };
-        if let Some(entry) = reg.projects.iter_mut().find(|p| p.id == id) {
-            entry.enabled = false;
-            let _ = reg.save(&self.registry_path);
-        }
+        // THROUGH THE LEASE, for the same reason as every other mutation. Still best effort: the
+        // outcome is already in the receipt, which is the durable record.
+        let _ = Registry::try_update(&self.registry_path, |reg| {
+            if let Some(entry) = reg.projects.iter_mut().find(|p| p.id == id) {
+                entry.enabled = false;
+            }
+        });
     }
 }
 

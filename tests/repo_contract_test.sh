@@ -131,4 +131,17 @@ if grep -R -n 'fn chat_session_name\|fn loop_session_name' src; then
   exit 1
 fi
 
+# EVERY REGISTRY MUTATION GOES THROUGH THE LEASE. `Registry::save` is a bare atomic replace, so a
+# hand-rolled load -> mutate -> save discards whatever a concurrent LEASED writer committed in
+# between -- an atomic replace stops a torn file and does nothing about a lost update. Four such
+# sites had accumulated (a cadence seed, a child's branch, a codex thread id, a finished job's
+# pause) and a repo-wide review found them, so the rule gets a guard instead of a list of sites.
+# `Registry::try_update` is the only legitimate caller. -> AGENTS.md, "Ownership and writes".
+if grep -R -n --include='*.rs' '\.save(' src \
+  | grep -v '^src/registry' \
+  | grep -v '/tests/'; then
+  echo "registry writes must go through Registry::try_update, which holds the write lease" >&2
+  exit 1
+fi
+
 printf 'repository contract tests: ok\n'

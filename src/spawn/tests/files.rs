@@ -801,3 +801,192 @@ fn listing_names_requests_without_opening_them() {
     assert!(load_request_entry(&dir, OTHER_ID, "service").is_err());
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
 }
+
+/// A RECEIPT ITS OWN READER WOULD REFUSE IS NEVER WRITTEN, which is what stops a job being
+/// dispatched twice for ever.
+///
+/// `read_receipt` caps at `MAX_REQUEST_BYTES` and `ReceiptWork::touched` was the receipt's one
+/// unbounded field. An unreadable receipt reads as NO receipt, so `settle_without_row` finds
+/// `previous = None`, re-claims the request, and the next run writes another oversized receipt —
+/// the tombstone guarantee this module states, broken by its own size cap. Found by review.
+#[test]
+fn a_receipt_with_too_many_touched_paths_is_cut_to_fit_and_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("receipts");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let huge = 4000;
+    let mut r = receipt(ID, ReceiptState::Done);
+    r.work = Some(crate::spawn::ReceiptWork {
+        branch: "am/child".into(),
+        commit: Some("abc1234".into()),
+        touched: (0..huge)
+            .map(|i| format!("crates/some/deeply/nested/path/number/{i}/source_file.rs"))
+            .collect(),
+        touched_total: None,
+        uncommitted: false,
+    });
+    write_receipt(&dir, &r).unwrap();
+
+    // THE READER IS THE TEST. Before the cap this round trip failed, which is the whole defect.
+    let back = read_receipt(&dir, ID)
+        .expect("a receipt this writer produced must be readable")
+        .expect("it is there");
+    let work = back.work.expect("work survives");
+    assert_eq!(work.touched.len(), crate::spawn::files::TOUCHED_MAX);
+    assert_eq!(
+        work.touched_total,
+        Some(huge),
+        "a parent must still be able to tell a 3-file job from a 4000-file one"
+    );
+    assert_eq!(
+        work.commit.as_deref(),
+        Some("abc1234"),
+        "the answer is kept"
+    );
+
+    // AND THE CASE THE COUNT CAP MISSED: 256 paths is under TOUCHED_MAX, but with LONG paths and a
+    // maximal result the document still blows the reader's byte cap. A review MEASURED 67,801
+    // bytes against 65,536 here, which left the infinite re-dispatch reachable.
+    let mut long = receipt(ID, ReceiptState::Done);
+    long.result = Some(crate::spawn::JobResult {
+        outcome: crate::spawn::JobOutcome::Done,
+        summary: "s".repeat(crate::spawn::result::SUMMARY_MAX),
+        detail: Some("d".repeat(crate::spawn::result::DETAIL_MAX)),
+    });
+    long.work = Some(crate::spawn::ReceiptWork {
+        branch: "am/child".into(),
+        commit: Some("abc1234".into()),
+        touched: (0..crate::spawn::files::TOUCHED_MAX)
+            .map(|i| format!("{}/file_{i}.rs", "a_long_directory_component".repeat(6)))
+            .collect(),
+        touched_total: None,
+        uncommitted: false,
+    });
+    write_receipt(&dir, &long).unwrap();
+    let back = read_receipt(&dir, ID)
+        .expect("a BYTE-bounded receipt is readable however long its paths are")
+        .expect("it is there");
+    let work = back.work.expect("work survives");
+    assert!(
+        work.touched.len() < crate::spawn::files::TOUCHED_MAX,
+        "the byte cap had to shed below the count cap: {} kept",
+        work.touched.len()
+    );
+    // AND IT SHEDS THE MINIMUM. The overage here is a couple of KB over ~170-byte entries, so a
+    // correct search keeps most of them; "it fits" alone passes for a search that shed everything.
+    assert!(
+        work.touched.len() > 200,
+        "the search sheds the minimum, not everything: {} of {} kept",
+        work.touched.len(),
+        crate::spawn::files::TOUCHED_MAX
+    );
+    assert_eq!(
+        work.touched_total,
+        Some(crate::spawn::files::TOUCHED_MAX),
+        "and it still says how many there were"
+    );
+    assert_eq!(
+        back.result.and_then(|r| r.detail).map(|d| d.len()),
+        Some(crate::spawn::result::DETAIL_MAX),
+        "the ANSWER is kept; only the path list is shed"
+    );
+
+    // AND A RECEIPT THAT FITS IS NOT TOUCHED: no count appears where nothing was cut.
+    let mut small = receipt(OTHER_ID, ReceiptState::Done);
+    small.work = Some(crate::spawn::ReceiptWork {
+        branch: "am/child".into(),
+        commit: None,
+        touched: vec!["a.rs".into(), "b.rs".into()],
+        touched_total: None,
+        uncommitted: false,
+    });
+    write_receipt(&dir, &small).unwrap();
+    let back = read_receipt(&dir, OTHER_ID).unwrap().unwrap();
+    assert_eq!(back.work.unwrap().touched_total, None);
+}
+
+/// EVERY RECEIPT THIS WRITER PRODUCES IS READABLE, including the ones that land within a field's
+/// own width of the cap. `touched_total` is skipped when `None`, so measuring the document before
+/// adding it under-counts by ~26 bytes — a window in which `fit_receipt` passed its own check and
+/// wrote a receipt `read_receipt` refuses, which is the infinite re-dispatch all over again.
+///
+/// IT TUNES ITSELF ONTO THE BOUNDARY, AND FAILS IF IT CANNOT FIND IT. Two knobs, because one is
+/// not enough: the path length moves the document 256 bytes at a time (every entry grows), so the
+/// detail then walks it onto the cap a byte at a time. The first cut of this test swept the coarse
+/// knob alone, sat 11 KB under the cap throughout, and passed against the defect. Found by review.
+#[test]
+fn a_receipt_near_the_cap_is_still_readable_whatever_the_count_field_weighs() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("receipts");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let cap = crate::spawn::MAX_REQUEST_BYTES;
+    // One over TOUCHED_MAX, so `touched_total` is written and only the count cap has cut anything.
+    let n = crate::spawn::files::TOUCHED_MAX + 1;
+    const FINE: usize = 80;
+    let build = |path_len: usize, detail_len: usize| {
+        let mut r = receipt(ID, ReceiptState::Done);
+        r.result = Some(crate::spawn::JobResult {
+            outcome: crate::spawn::JobOutcome::Done,
+            summary: "s".repeat(crate::spawn::result::SUMMARY_MAX),
+            detail: Some("d".repeat(detail_len)),
+        });
+        r.work = Some(crate::spawn::ReceiptWork {
+            branch: "am/child".into(),
+            commit: Some("abc1234".into()),
+            touched: (0..n)
+                .map(|i| format!("{}_{i}.rs", "p".repeat(path_len)))
+                .collect(),
+            touched_total: None,
+            uncommitted: false,
+        });
+        r
+    };
+    // The document `fit_receipt`'s first check measures: count-capped, `touched_total` still absent.
+    let measured = |path_len: usize, detail_len: usize| {
+        let mut r = build(path_len, detail_len);
+        r.work
+            .as_mut()
+            .unwrap()
+            .touched
+            .truncate(crate::spawn::files::TOUCHED_MAX);
+        serde_json::to_vec_pretty(&r).unwrap().len() as u64 + 1
+    };
+
+    let floor = crate::spawn::result::DETAIL_MAX - FINE;
+    let coarse = (1..400usize)
+        .take_while(|&len| measured(len, floor) <= cap)
+        .last()
+        .expect("some path length fits under the cap");
+
+    let mut hit_the_window = false;
+    for pad in 0..FINE {
+        let detail_len = floor + pad;
+        let size = measured(coarse, detail_len);
+        if size > cap {
+            break;
+        }
+        // Within the skipped field's own width of the cap: this is the window the defect lived in.
+        if cap - size < 40 {
+            hit_the_window = true;
+        }
+        write_receipt(&dir, &build(coarse, detail_len)).unwrap();
+        let back = read_receipt(&dir, ID)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{size} of {cap} bytes measured: the writer produced an unreadable receipt: {e}"
+                )
+            })
+            .expect("it is there");
+        assert_eq!(
+            back.work.expect("work survives").touched_total,
+            Some(n),
+            "the real count is kept whichever bound cut it"
+        );
+    }
+    assert!(
+        hit_the_window,
+        "this test is only worth running if some iteration lands within 40 bytes of the cap"
+    );
+}

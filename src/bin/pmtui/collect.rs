@@ -152,6 +152,16 @@ pub(crate) fn plan(
             });
             continue;
         }
+        // EMPTY IS NOT A REPLY. `message --reply` refuses it at the write, so an empty outbox file
+        // is hand-planted; delivering it spends one of a peer's turns on an envelope with no body.
+        // Dropped SILENTLY (not reported): nothing a human wrote is being lost.
+        if reply.text.trim().is_empty() {
+            plan.push(Collected::Drop {
+                token,
+                why: "empty",
+            });
+            continue;
+        }
         if !invite.is_open(now) {
             // Not an error: a peer answering an hour later is starting a new topic, not
             // continuing this one.

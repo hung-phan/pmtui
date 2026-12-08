@@ -235,11 +235,17 @@ pub(crate) fn apply_cadence_edit(
     // Best-effort, and deliberately NOT fatal: the dial has already moved where it counts.
     // A registry that briefly disagrees about the seed is a cosmetic drift; refusing the
     // whole edit because of it would strand the human at the old cadence.
-    if let Ok(mut reg) = Registry::load(reg_path)
-        && let Some(e) = reg.projects.iter_mut().find(|p| p.id == id)
-    {
-        e.cadence_s = Some(secs);
-        let _ = reg.save(reg_path);
-    }
+    // THROUGH THE LEASE, like every other registry mutation. This was a hand-rolled
+    // load -> mutate -> save, which `Registry::try_update`'s own doc forbids by name: the atomic
+    // replace stops a TORN file and does nothing about a LOST UPDATE, so a leased writer
+    // committing between the load and the save here — a delegated `--rename`, a local `n` — had
+    // its row silently discarded. Best-effort either way: the dial has already moved where it
+    // counts, so a contended lease is a cosmetic drift and not a reason to strand the human at
+    // the old cadence. Found by a repo-wide review.
+    let _ = Registry::try_update(reg_path, |reg| {
+        if let Some(e) = reg.projects.iter_mut().find(|p| p.id == id) {
+            e.cadence_s = Some(secs);
+        }
+    });
     Ok(CadenceEdit::Written { secs, clamped })
 }

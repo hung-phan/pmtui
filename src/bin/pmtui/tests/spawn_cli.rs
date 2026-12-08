@@ -1824,3 +1824,51 @@ fn a_ready_session_ends_the_wait_at_zero_while_a_ready_job_keeps_waiting() {
         assert_eq!(json(&out)["state"], state, "{out}");
     }
 }
+
+/// A SWALLOWED FLAG MUST NOT BECOME THE PAYLOAD. `pmtui spawn --message --json` once stored the
+/// literal `"--json"` as the message and dispatched it as a child job's whole first turn, because this parser took whatever word followed
+/// the flag. `session_cli` has had this guard for a while; its siblings did not, which is the
+/// "one surface knows a rule its sibling does not" pattern a repo-wide review named.
+///
+/// TESTED AGAINST THE FLAG LIST, NOT A LEADING DASH: `--message` carries human prose, so refusing
+/// anything starting with `-` would reject a legitimate message.
+#[test]
+fn a_flag_where_a_value_belongs_is_a_missing_value() {
+    for (args, bad) in [
+        (vec!["--message", "--json"], "--json"),
+        (
+            vec!["--message", "do it", "--model", "--session"],
+            "--session",
+        ),
+        (vec!["--request-id", "--status"], "--status"),
+    ] {
+        let argv: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+        let err = parse(&argv).expect_err("a swallowed flag is a usage error");
+        let text = format!("{err:?}");
+        assert!(
+            text.contains("needs a value") && text.contains(bad),
+            "{args:?} must name the swallowed flag {bad}: {text}"
+        );
+    }
+    // AND PROSE THAT STARTS WITH A DASH IS STILL A VALUE, which a dash test would have refused.
+    let argv: Vec<String> = ["--message", "--force a rebuild, please"]
+        .iter()
+        .map(|a| (*a).to_string())
+        .collect();
+    parse(&argv).expect("a message may start with a dash");
+}
+
+/// A VALUE FLAG MISSING FROM `KNOWN_FLAGS` IS A FLAG THE GUARD CANNOT SEE: `--message --json` would
+/// store the literal `"--json"` as the value. The two tables are hand-maintained and only this
+/// holds them together — the boolean flags have no such check, because they are the `match` arms
+/// above and nothing enumerates them twice.
+#[test]
+fn every_value_flag_is_known() {
+    for flag in &crate::spawn_cli::VALUE_FLAGS {
+        assert!(
+            crate::spawn_cli::KNOWN_FLAGS.contains(flag),
+            "{flag} takes a value but is missing from KNOWN_FLAGS, so the missing-value guard \
+             would accept it as another flag's value"
+        );
+    }
+}

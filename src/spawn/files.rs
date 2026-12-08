@@ -241,10 +241,77 @@ pub fn read_receipt(dir: &Path, id: &str) -> Result<Option<SpawnReceipt>> {
 
 /// Replace `<dir>/<request_id>.receipt.json` atomically (`state::write_json_atomic`). The
 /// directory must already exist and must not be a symlink.
+/// A WRITER AND ITS READER MUST AGREE ABOUT ONE BOUND. `read_receipt` refuses anything over
+/// `MAX_REQUEST_BYTES`, and `ReceiptWork::touched` was the receipt's one unbounded field — every
+/// other worker-authored string goes through `JobResult::clamped`. A job that commits enough files
+/// therefore wrote a receipt its own reader rejects, and an unreadable receipt reads as NO receipt:
+/// `settle_without_row` finds `previous = None`, `claim && previous.is_none()` holds, and the
+/// broker dispatches the same Message as a NEW child. The next run writes another oversized
+/// receipt, so it never settles. That is exactly the tombstone guarantee this module states — "a
+/// cleaned-up request can never be answered with a second child" — broken by its own size cap.
+/// Found by a repo-wide review. → `docs/decisions.md`, "a receipt is bounded by its reader".
 pub fn write_receipt(dir: &Path, receipt: &SpawnReceipt) -> Result<()> {
     ensure_valid_id(&receipt.request_id)?;
     ensure_real_dir(dir)?;
-    state::write_json_atomic(&receipt_path(dir, &receipt.request_id), receipt)
+    let receipt = fit_receipt(receipt);
+    state::write_json_atomic(&receipt_path(dir, &receipt.request_id), &receipt)
+}
+
+/// The most paths a receipt carries, BEFORE the byte check in [`fit_receipt`], which is the bound
+/// that matters. This one keeps the ordinary path to a single serialization.
+pub const TOUCHED_MAX: usize = 256;
+
+/// `receipt`, with `work.touched` shed until the SERIALIZED document fits what `read_receipt` will
+/// accept, and the real count recorded beside it.
+///
+/// BYTES, NOT ENTRIES: a cap on the count alone was measured insufficient, because `touched` is raw
+/// `git diff --name-only` output with no per-entry clamp. It serializes the way `write_json_atomic`
+/// does (`to_vec_pretty` plus a newline), because a cap checked against a different encoding is not
+/// a cap, and sheds by halving rather than one entry at a time.
+/// → `docs/decisions.md`, "a receipt is bounded by its reader".
+pub fn fit_receipt(receipt: &SpawnReceipt) -> SpawnReceipt {
+    let mut out = receipt.clone();
+    let total = out.work.as_ref().map_or(0, |w| w.touched.len());
+    // `touched_total` IS WRITTEN BEFORE THE MEASUREMENT, never after it: the field is skipped when
+    // `None`, so measuring without it under-counts the document by its own ~26 bytes and a receipt
+    // in that window is written over the reader's cap. Caught by review, after this very function
+    // was rewritten to bound bytes.
+    if let Some(work) = out.work.as_mut().filter(|_| total > TOUCHED_MAX) {
+        work.touched.truncate(TOUCHED_MAX);
+        work.touched_total = Some(total);
+    }
+    if written_len(&out) <= MAX_REQUEST_BYTES {
+        return out;
+    }
+    // Still over: shed by halving. `keep` is what provably fits; `probe` is the next thing to try.
+    let mut keep = 0usize;
+    let mut probe = total.min(TOUCHED_MAX);
+    while probe > keep {
+        let mid = keep + (probe - keep).div_ceil(2);
+        let mut candidate = receipt.clone();
+        if let Some(work) = candidate.work.as_mut() {
+            work.touched.truncate(mid);
+            work.touched_total = Some(total);
+        }
+        if written_len(&candidate) <= MAX_REQUEST_BYTES {
+            keep = mid;
+        } else {
+            probe = mid - 1;
+        }
+    }
+    if let Some(work) = out.work.as_mut() {
+        work.touched.truncate(keep);
+        if keep < total {
+            work.touched_total = Some(total);
+        }
+    }
+    out
+}
+
+/// How many bytes `write_json_atomic` would write for `receipt`. `u64::MAX` for one serde cannot
+/// encode, which `write_json_atomic` then refuses anyway.
+fn written_len(receipt: &SpawnReceipt) -> u64 {
+    serde_json::to_vec_pretty(receipt).map_or(u64::MAX, |v| v.len() as u64 + 1)
 }
 
 /// Remove the request file only (NotFound is Ok). Its receipt is kept for good as a small

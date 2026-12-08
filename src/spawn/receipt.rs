@@ -213,8 +213,20 @@ pub struct ReceiptWork {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     /// Paths its commits changed, so a parent can say what moved without reading a diff.
+    ///
+    /// BOUNDED AT WRITE TIME IN BYTES, because this is the receipt's only unbounded field and its
+    /// READER refuses anything over `MAX_REQUEST_BYTES`. `TOUCHED_MAX` caps the count first, but
+    /// the bound that matters is the serialized document's size: a count cap alone was measured
+    /// insufficient. See `fit_receipt`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched: Vec<String>,
+    /// How many paths there really were, when [`Self::touched`] was cut to fit.
+    ///
+    /// Absent when nothing was cut, so an untruncated receipt is byte-identical to before. The
+    /// "keep the answer, name what went" shape `JobResult::clamped` and `checkpoint.json` use —
+    /// a parent must be able to tell a three-file job from a three-thousand-file one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touched_total: Option<usize>,
     /// It left changes it never committed. They exist only in its worktree, which is therefore kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uncommitted: bool,

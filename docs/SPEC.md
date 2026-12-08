@@ -198,7 +198,9 @@ The product tells the job to put its work in one commit. The directory does not 
 but the commit does.
 
 Isolation is not integration. The product MUST NOT merge the work of a child by itself. The receipt names
-the branch, the commit, the files that changed, and any work that the child did not commit. A person then
+the branch, the commit, the files that changed, and any work that the child did not commit. The receipt
+has a size limit. It names only some of the files when there are many. It then also gives the number of
+files that changed. A person then
 applies that commit, and:
 
 - the dashboard MUST ask the person to confirm first;
