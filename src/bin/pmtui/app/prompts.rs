@@ -333,19 +333,16 @@ impl App {
     /// therefore no brief path to write — matching `cycle_tier`'s style. `what`
     /// describes the pressed key's job, so each key's refusal names itself.
     pub(crate) fn selected_brief(&mut self, what: &str) -> Option<(String, PathBuf, String)> {
-        // A REMOTE ROW IS NOT IN THIS REGISTRY, so the lookup below cannot find it and must not
-        // try: it matches on the id ALONE, while `refresh` keys the selection on `(host, id)`
-        // precisely because two hosts can hold one id. A collision therefore edited the LOCAL
-        // session's `brief.md`/`directive.md` from the remote row's selection — a wrong-machine
-        // WRITE, not merely the "gone from the list" the human saw. Refused here, in the ACTION,
-        // because `g` and `i` are reachable by key, pointer and keybar chip.
-        // A NOUN, not `what`: `what` is a sentence fragment for the "(nothing is selected)" and
-        // "gone from the list" messages ("g edits a session's goal"), and `refusal` puts its
-        // argument straight in front of "belongs to <host>" — which read "g edits a session's
-        // goal belongs to devbox" on the real fleet.
-        if self.refuse_if_remote("the goal") {
-            return None;
-        }
+        // PRECONDITION: THE SELECTED ROW IS LOCAL. The lookup below matches on the id ALONE,
+        // while `refresh` keys the selection on `(host, id)` precisely because two hosts can hold
+        // one id — so on a collision this resolves the LOCAL session's `brief.md` from a remote
+        // row's selection, which is a wrong-machine WRITE and not merely the "gone from the list"
+        // a human would see. This used to refuse here, and that refusal is GONE because both
+        // callers now return above it: `begin_goal_edit` and `begin_autopilot_goal` send a remote
+        // row to `open_remote_goal` instead, so the guard was unreachable — a dead branch the
+        // coverage gate counts and a future reader would trust. A THIRD CALLER MUST GATE ON
+        // `host` ITSELF before calling this.
+        // → `docs/decisions.md`, "the goal is delegated like the dial".
         let Some(id) = self.selected_view().map(|v| v.id.clone()) else {
             self.status = format!("{what} (nothing is selected)");
             return None;
@@ -434,6 +431,11 @@ impl App {
         } else {
             UiMode::Normal
         };
+        // CLEARED LIKE EVERY OTHER TERMINAL PATH. Leaving it set made the NEXT overlay — on a
+        // local row, opened from the session list — draw the Task Board behind it and dump the
+        // human into a view they had not asked for. `Esc` and the local submit both clear it;
+        // this one did not, which a review caught.
+        self.return_to_board_after_action = false;
         let key = (Some(host.to_string()), id.to_string());
         let goal_sent = if typed.is_empty() {
             // Nothing to write; the old goal stands, whatever it is.

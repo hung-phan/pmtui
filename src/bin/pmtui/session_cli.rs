@@ -189,6 +189,19 @@ const KNOWN_FLAGS: &[&str] = &[
     "--fork",
 ];
 
+/// Is this session's `brief.md` missing or blank? The one question `--tier autopilot` has to ask
+/// before it arms a drive, and only the owning host can answer it.
+///
+/// A MISSING FILE COUNTS AS EMPTY: a session that has never had a goal written is precisely the
+/// case this guards, not an error to report differently. An UNREADABLE one counts as empty too —
+/// refusing to arm autopilot is the safe direction when the mandate cannot be read.
+fn goal_is_empty(root: &std::path::Path, id: &str) -> bool {
+    let brief = agent_manager::state::ProjectPaths::for_session(root, id).brief();
+    std::fs::read_to_string(&brief)
+        .map(|t| t.trim().is_empty())
+        .unwrap_or(true)
+}
+
 /// Hand-rolled like the other two surfaces. A repeated or conflicting verb is a usage error,
 /// never last-one-wins.
 pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
@@ -211,10 +224,10 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 // A value that is one of THIS SURFACE'S OWN FLAGS is a MISSING value:
                 // `--rename --json` once stored the literal name `"--json"`.
                 //
-                // Tested against the flag LIST, not against a leading dash. Three of these
+                // Tested against the flag LIST, not against a leading dash. FOUR of these
                 // arguments carry human prose delegated from the dashboard (`--message`,
-                // `--rename`, `--answer`), and a dash test rejected anything a human began with
-                // one: typing `--force a rebuild` into the composer on a remote row answered
+                // `--rename`, `--answer`, `--goal`), and a dash test rejected anything a human
+                // began with one: typing `--force a rebuild` into the composer on a remote row answered
                 // `usage_error` while the identical text on a local row was delivered.
                 Some(v) if KNOWN_FLAGS.contains(&v.as_str()) => Err(usage(
                     "session",
@@ -502,6 +515,21 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             "{} is gone from the list",
             args.id
         ))),
+        // AUTOPILOT NEEDS A DIRECTION, and THIS is the machine that can see whether there is one.
+        // `set_tier`'s doc says the goal check belongs to its callers, and this caller had none —
+        // so a dashboard on another machine could arm autopilot over an empty `brief.md`, which is
+        // exactly the directionless nudge the dashboard's own `m` refuses outright. It is reachable
+        // the ordinary way: a Standard session normally HAS an empty brief (its intent went into
+        // the launch Message), the delegating composer cannot show the far goal, and an empty save
+        // deliberately sends no `--goal`. Terminal, not retryable: another attempt changes nothing
+        // until a goal is written. Found by review AFTER the first cut of the delegated goal
+        // claimed to close this. → `docs/decisions.md`, "the goal is delegated like the dial".
+        (Verb::SetTier(Tier::Autopilot), Some(root)) if goal_is_empty(root, &args.id) => {
+            Err(session_ops::Refusal::Terminal(format!(
+                "{}: autopilot needs a goal to steer by — send --goal first",
+                args.id
+            )))
+        }
         (Verb::SetTier(t), Some(root)) => session_ops::set_tier(root, &args.id, *t),
         (Verb::SetGoal(g), Some(root)) => session_ops::set_goal(root, &args.id, g),
         (Verb::SetCadence(s), Some(root)) => {

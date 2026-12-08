@@ -84,6 +84,11 @@ pub(crate) enum Scope {
 pub(crate) enum Applies {
     /// Always — needs no selection.
     Always,
+    /// An overlay key that only works on a LOCAL session: `^X^E` in the goal field hands the
+    /// buffer to `$EDITOR` and ends in a write to THIS machine's `brief.md`, which names nothing
+    /// for a row on another host. A chip for a key that can only refuse is a lie, and chips are
+    /// clickable.
+    LocalOverlay,
     /// Needs at least one row to move between.
     AnyRow,
     /// Needs a selected row that is NOT a native autonomous (`Mode::Auto`) row: pmd
@@ -104,7 +109,7 @@ pub(crate) enum Applies {
     /// Tier-aware, unlike [`Applies::Driven`], which is mode-only. User: *"make the bottom menu to
     /// only display cadence if we change to autopilot"*.
     Autopilot,
-    /// [`Applies::Autopilot`], and ON THIS MACHINE (`g`, `i`, `e`, `v`). These read the selected
+    /// [`Applies::Autopilot`], and ON THIS MACHINE (`i`, `e`, `v`; `g` is delegated now). These read the selected
     /// session out of the LOCAL registry or ledger, so they REFUSE a remote row and name its host —
     /// unlike `c` and `r`, which share the two variants above and are DELEGATED. A chip for a key
     /// that can only refuse is the lie this enum's doc forbids, and it is clickable.
@@ -715,7 +720,8 @@ pub(crate) const BINDINGS: &[Binding] = &[
         help: "",
         group: KeyGroup::Overlays,
         scope: Scope::Goal,
-        applies: Applies::Always,
+        // NOT on a far row: the editor path writes this machine's `brief.md`.
+        applies: Applies::LocalOverlay,
         rank: 2,
     },
     Binding {

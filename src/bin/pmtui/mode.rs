@@ -199,6 +199,9 @@ pub(crate) enum UiMode {
         /// The `brief.md` this edit lands on — resolved ONCE at open (via
         /// [`App::selected_brief`], the same resolution `g` uses), so a selection change
         /// or a registry rewrite while the overlay is up cannot re-target the write.
+        ///
+        /// MEANINGLESS WHEN `host` IS SET: that file is on the other machine, which resolves its
+        /// own, so the remote path leaves this empty and never reads it.
         brief: PathBuf,
         /// The goal as it stood on disk when the overlay opened. Read ONCE here, never
         /// per frame: the render path deliberately does no file I/O (same rule as the

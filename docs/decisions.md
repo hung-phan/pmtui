@@ -1495,7 +1495,17 @@ which stands as written — this entry bounds WHEN the keeping applies.
   "leave it alone" because a human can see the field they cleared; over ssh an empty argument is
   far more likely a shell that expanded to nothing, and reporting success for a write that did not
   happen leaves a far session on a stale mandate. On the autopilot path an empty save sends the
-  dial alone.
+  dial alone — which is only safe because of the next bullet.
+- **AND `--tier autopilot` REFUSES WITH NO GOAL ON DISK**, checked on the OWNING host, because that
+  is the only machine that can read `brief.md`. The first cut of this change did not have it and
+  was therefore only HALF a fix: `set_tier`'s doc says the goal check belongs to its callers, and
+  this caller had none, so `m` on a remote row with an empty composer still armed autopilot with no
+  direction. That is the ORDINARY case, not an edge one — a Standard session's intent goes into its
+  launch Message, so its `brief.md` is normally empty, the delegating composer cannot show the far
+  goal, and an empty save deliberately sends no `--goal`. The dashboard's local `m` has always
+  refused that flip; the CLI now does too, which also closes scripted
+  `pmtui session --tier autopilot`. TERMINAL (exit 1), because retrying changes nothing until a
+  goal exists. Found by review AFTER this entry's first version claimed the hole was closed.
 - **A FAILED GOAL MUST NOT FLIP THE DIAL**, the same rule as the local path: `Delegation::Sent`
   requires exit 0, so a contended far lease (exit 3) is not a write and the dial is not sent.
 - **`^X^E` REFUSES on a remote goal.** The editor path ends in a local `brief.md` write, which for

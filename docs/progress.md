@@ -52,9 +52,23 @@ reported. It is not the same size of problem: the audit view reads `decider_runs
 never serialized. Making it work needs a new published projection on the wire, not a gate change,
 so it is written up rather than half-built.
 
+**Then a review found the fix was HALF a fix**, and the missing half was the reported bug itself:
+nothing checked the far `brief.md` before arming the dial, so `m` + Enter on a remote Standard row
+(whose brief is normally empty) still turned autopilot on with no direction — while `AGENTS.md` and
+this entry both read as though it could not. `--tier autopilot` now refuses on the owning host,
+which is the only machine that can read the file. Four more defects from the same review: the
+delegating submit leaked `return_to_board_after_action`, so the NEXT overlay drew the Task Board
+behind it; `^X^E` was advertised on a far goal where it can only refuse (chip and key line both);
+a dead `refuse_if_remote` was left inside `selected_brief`, which no caller can now reach; and
+three of the new tests asserted nothing falsifiable — one passed with `--goal ""` crossing the
+wire. The stub now RECORDS every argv to a file, because the delegating submit composes its own
+status and overwrote the evidence those tests were reading.
+
 **Follow-ups** — `i`, `e` and `w` still refuse for the same reason `g` used to; none has a
 delegated verb yet. A `Mode` conjunct was dropped from the new remote arm because `Mode` has one
-variant left.
+variant left. NOT addressed: against a host too old to know `--goal`, `m` into autopilot now fails
+where it used to flip the dial — the status shows the far host's own usage error, but nothing reads
+exit 2 as "that host needs an update".
 
 ## 2026-12-08 — two flaky fleet tests, found by a release going red
 

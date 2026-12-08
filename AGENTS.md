@@ -298,7 +298,9 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   that order, from one prompt — delegating the dial alone armed a far session with no direction and
   left no way to give it one. The far goal is NOT read, so that composer opens EMPTY and says so.
   FOUR verbs refuse instead and the refusal names the host: `v` (a local ledger), `i`, `e`, `w` —
-  each resolves out of the LOCAL registry, so a namesake got ITS files written. Their chips are `Applies::LocalAutopilot`/`LocalAgentLoop`, because a chip for a key
+  each resolves out of the LOCAL registry, so a namesake got ITS files written. Their chips are
+  `Applies::LocalAutopilot`/`LocalAgentLoop` (and `LocalOverlay` for `^X^E` inside a far goal,
+  which writes this machine's `brief.md`), because a chip for a key
   that can only refuse is a lie AND IS CLICKABLE. A decision only the PANE can take refuses too,
   on `Stop::needs_attach`. THE PREVIEW IS GATED (`v.host.is_none()` in `render_preview`): it needs
   no keypress, so no gate in an action can catch it. The gate is `ProjectView::host`, read in the
@@ -365,8 +367,8 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   uuid into `registry.json` for a conversation the agent never had. `Resumed::already_running` is
   that third state — `started: None` already means "pmd owns the launch".
   → `docs/decisions.md`, "resume flips the switch and starts the agent".
-- THE VALUE GUARD TESTS `KNOWN_FLAGS`, never a leading dash. `--message`, `--rename` and
-  `--answer` carry human prose, and a dash test refused anything a human began with one.
+- THE VALUE GUARD TESTS `KNOWN_FLAGS`, never a leading dash. `--message`, `--rename`, `--answer`
+  and `--goal` carry human prose, and a dash test refused anything a human began with one.
 - A DELEGATED VERB CARRIES `--socket` as well as `--registry`. `session_argv` was the one form
   that dropped it, so a host on a non-default socket had `--message` probe the wrong tmux server
   and `--remove` terminate a pane there while purging the real session's state.
