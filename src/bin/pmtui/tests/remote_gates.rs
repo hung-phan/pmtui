@@ -62,9 +62,10 @@ fn remote_app() -> (crate::app::App, tempfile::TempDir) {
         ssh_bin: stub_ssh(dir.path()),
     };
     // NO POLL THREAD. It was `spawn`, and "seeded as well as polled" was not a belt-and-braces
-    // measure but a RACE: the thread assigns `HostSnapshot::panes`, which `pane_gone` reads BEFORE
-    // the seeded preview, so `a_remote_row_says_loading_until_its_capture_answers` held only while
-    // the thread had not answered yet — and a loaded CI runner let it answer first.
+    // measure but a RACE: the thread assigns `HostSnapshot::panes` with a stamp newer than the
+    // seeded preview's, and `pane_gone` takes the newer answer, so
+    // `a_remote_row_says_loading_until_its_capture_answers` held only while the thread had not
+    // answered yet — and a loaded CI runner let it answer first.
     app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
     app.remote
         .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
@@ -1331,6 +1332,100 @@ fn an_enabled_remote_row_with_no_pane_is_not_told_to_press_enter() {
     assert!(
         !screen.contains("Enter to resume"),
         "Enter attaches on an enabled row, so it cannot be offered as the fix: {screen}"
+    );
+}
+
+/// GONE BEATS KEPT TEXT. The background fetch keeps its last capture when a capture FAILS, which
+/// is right — a pane that could not be READ has not gone blank. But the poll saying the pane is
+/// ABSENT is an answer, not a failed read, and the kept text is then a dead agent's transcript
+/// drawn under a `· live` title. Reported against a real paused remote row (`blackbolt`): its
+/// pause killed the far pane and the preview went on showing the conversation.
+///
+/// The three tests above all pass with the bug present, because none of them seeds a capture
+/// first — the `gone` arm was only ever reached by a row that had never captured at all.
+#[test]
+fn a_paused_remote_row_stops_showing_the_transcript_its_dead_pane_left_behind() {
+    let (mut app, _d) = remote_app();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    app.projects[0].enabled = false;
+    // A capture that LANDED, and then a pause that killed the pane.
+    app.remote.seed_preview_for_test(
+        &host.ssh,
+        &session,
+        "● I finished the refactor and pushed it",
+    );
+    app.remote.seed_pane_gone_for_test(&host.ssh, &session);
+
+    let screen = draw(&app);
+    assert!(
+        !screen.contains("finished the refactor"),
+        "a dead pane's kept transcript must not be drawn: {screen}"
+    );
+    assert!(
+        !screen.contains("· live"),
+        "nothing is live about a pane the far tmux no longer lists: {screen}"
+    );
+    assert!(
+        screen.contains("no agent running there") && screen.contains("Enter to resume"),
+        "a paused row's way back is Enter: {screen}"
+    );
+}
+
+/// THE SAME FRAME, REACHED THROUGH THE OTHER SOURCE. `gone` has two: this row's own capture exit
+/// code (above) and the poll's pane set. Review found the test above argued from the LISTING while
+/// seeding the CAPTURE, leaving the pane-set branch with no coverage at all — and that is the
+/// branch carrying the hazard, because a set can be stale while a capture is current.
+#[test]
+fn a_remote_row_absent_from_the_latest_pane_set_also_stops_showing_its_transcript() {
+    let (mut app, _d) = remote_app();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    app.projects[0].enabled = false;
+    app.remote.seed_preview_for_test(
+        &host.ssh,
+        &session,
+        "● I finished the refactor and pushed it",
+    );
+    // A LATER poll listing this host's other panes, and not this one.
+    app.remote
+        .seed_panes_for_test(&host.ssh, &["pm-somethingelse-0000"]);
+
+    let screen = draw(&app);
+    assert!(
+        !screen.contains("finished the refactor"),
+        "the newest answer says the pane is absent: {screen}"
+    );
+    assert!(
+        screen.contains("no agent running there") && screen.contains("Enter to resume"),
+        "{screen}"
+    );
+}
+
+/// AND THE CONVERSE, which is the regression the first cut of this fix introduced: a pane set that
+/// does not know about the session yet must NOT blank a capture that came back after it. A fresh
+/// set predates every pane started since it was taken, so this is the frame for the second after
+/// any resume, restart or fork.
+#[test]
+fn a_capture_newer_than_the_pane_set_still_renders_the_running_agent() {
+    let (app, _d) = remote_app();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    // The poll ran BEFORE this session's pane existed...
+    app.remote
+        .seed_panes_for_test(&host.ssh, &["pm-somethingelse-0000"]);
+    // ...and then its capture came back with the agent's own output.
+    app.remote
+        .seed_preview_for_test(&host.ssh, &session, "● I am still working on it");
+
+    let screen = draw(&app);
+    assert!(
+        screen.contains("still working on it"),
+        "a live agent's transcript must survive a pane set older than it: {screen}"
+    );
+    assert!(
+        !screen.contains("no agent running there"),
+        "and it must not be declared stopped: {screen}"
     );
 }
 
