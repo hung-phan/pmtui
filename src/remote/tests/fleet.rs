@@ -742,3 +742,143 @@ fn only_a_zero_exit_from_the_far_tmux_is_an_answer_about_panes() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The cross-host reply legs. Both run on the poll thread, over the connection
+// the listing already holds open, so both are reachable through the same `ssh_bin` stub.
+// ---------------------------------------------------------------------------
+
+/// What a conforming `message --outbox --json` prints.
+fn outbox_doc(token: &str, text: &str) -> String {
+    format!(
+        r#"{{"command":"message","ok":true,"replies":[{{"token":"{token}","from":"helper","text":"{text}","at":1700000000}}]}}"#
+    )
+}
+
+/// A HOST OFFERING ONE REPLY: it is parsed, and the fields the collector needs survive.
+#[test]
+fn an_outbox_fetch_parses_what_a_host_offers() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(
+        d.path(),
+        "ssh-outbox",
+        &outbox_doc("asker.aaaaaaaaaaaaaaaa", "the suite is green"),
+        0,
+    );
+    let got = crate::remote::fleet::fetch_outbox(&h);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].token, "asker.aaaaaaaaaaaaaaaa");
+    assert_eq!(got[0].text, "the suite is green");
+}
+
+/// ONLY A ZERO EXIT IS AN ANSWER. A nonzero exit prints a document too, and that document is a
+/// FAILURE report whose `replies` key is absent — reading it as "nothing waiting" would be the
+/// same mistake as reading ssh silence as "every pane is dead".
+#[test]
+fn a_refused_outbox_is_not_an_empty_one() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(
+        d.path(),
+        "ssh-outbox-fail",
+        &outbox_doc("asker.aaaaaaaaaaaaaaaa", "never read"),
+        1,
+    );
+    assert!(
+        crate::remote::fleet::fetch_outbox(&h).is_empty(),
+        "a nonzero exit yields nothing rather than a parsed reply"
+    );
+}
+
+/// AN UNPARSEABLE ANSWER IS NOT A PANIC. An outbox is attacker-writable on a machine this
+/// dashboard does not own, so the document can be anything at all.
+#[test]
+fn an_unparseable_outbox_answer_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    for (name, body) in [
+        ("ssh-outbox-junk", "{{{ not json"),
+        ("ssh-outbox-empty", ""),
+        ("ssh-outbox-nokey", r#"{"command":"message","ok":true}"#),
+    ] {
+        let h = stub(d.path(), name, body, 0);
+        assert!(
+            crate::remote::fleet::fetch_outbox(&h).is_empty(),
+            "{name} must yield nothing"
+        );
+    }
+}
+
+/// THE COLLECTOR BOUNDS WHAT IT READS, and the file bound the far side applies is not that bound:
+/// `OUTBOX_MAX_ENTRIES` is enforced in `write_outbox_reply`, which a PLANTED file never goes
+/// through. Without this, N planted files became N megabytes parsed per poll and N sequential
+/// blocking ssh acks on the poll thread.
+#[test]
+fn an_oversized_outbox_answer_is_refused_whole() {
+    let d = tempfile::tempdir().unwrap();
+    let huge = "x".repeat(crate::remote::fleet::OUTBOX_ANSWER_MAX + 1);
+    let h = stub(d.path(), "ssh-outbox-huge", &huge, 0);
+    assert!(
+        crate::remote::fleet::fetch_outbox(&h).is_empty(),
+        "past the answer cap nothing is parsed at all"
+    );
+}
+
+/// AND IT BOUNDS THE COUNT, so a directory of plausible replies cannot become a round trip each.
+#[test]
+fn an_outbox_offering_more_than_the_cap_is_truncated() {
+    let d = tempfile::tempdir().unwrap();
+    let many: Vec<String> = (0..crate::remote::fleet::OUTBOX_COLLECT_MAX + 20)
+        .map(|i| {
+            format!(
+                r#"{{"token":"asker.{:016x}","from":"helper","text":"n{i}","at":1700000000}}"#,
+                i
+            )
+        })
+        .collect();
+    let doc = format!(
+        r#"{{"command":"message","ok":true,"replies":[{}]}}"#,
+        many.join(",")
+    );
+    let h = stub(d.path(), "ssh-outbox-many", &doc, 0);
+    let got = crate::remote::fleet::fetch_outbox(&h);
+    assert_eq!(
+        got.len(),
+        crate::remote::fleet::OUTBOX_COLLECT_MAX,
+        "the count cap holds, and it is the cap rather than the document that decides"
+    );
+}
+
+/// AN ACK IS CONFIRMED BY THE FAR SIDE OR IT IS NOT AN ACK. A failed one is not an error worth
+/// reporting — the far side re-offers until it lands — but it must not be read as success, or the
+/// reply is dropped from the queue while still waiting over there.
+#[test]
+fn an_ack_reports_only_what_the_far_side_confirmed() {
+    let d = tempfile::tempdir().unwrap();
+    let ok = stub(d.path(), "ssh-ack-ok", r#"{"ok":true}"#, 0);
+    assert!(crate::remote::fleet::ack_outbox(
+        &ok,
+        "asker.aaaaaaaaaaaaaaaa"
+    ));
+    let bad = stub(d.path(), "ssh-ack-bad", r#"{"ok":false}"#, 1);
+    assert!(!crate::remote::fleet::ack_outbox(
+        &bad,
+        "asker.aaaaaaaaaaaaaaaa"
+    ));
+}
+
+/// AN UNREACHABLE `ssh` IS NOT A PARSED ANSWER EITHER. The binary not existing is a different
+/// failure from a nonzero exit, and both must yield nothing rather than panic.
+#[test]
+fn a_missing_ssh_binary_yields_nothing() {
+    let h = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "/nonexistent/ssh-for-tests".into(),
+    };
+    assert!(crate::remote::fleet::fetch_outbox(&h).is_empty());
+    assert!(!crate::remote::fleet::ack_outbox(
+        &h,
+        "asker.aaaaaaaaaaaaaaaa"
+    ));
+}
