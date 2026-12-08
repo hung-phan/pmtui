@@ -839,22 +839,30 @@ fn an_oversized_outbox_answer_is_refused_whole() {
 #[test]
 fn an_outbox_reply_whose_token_is_not_a_token_is_never_collected() {
     let d = tempfile::tempdir().unwrap();
-    // One good reply and three that no `--ack` could ever delete: a bad nonce, an absolute-path
-    // id, and empty text. Each is refused by `OutboxReply::refusal`, which is the predicate.
-    let doc = concat!(
-        r#"{"command":"message","ok":true,"replies":["#,
-        r#"{"token":"asker.aaaaaaaaaaaaaaaa","from":"helper","text":"the real one","at":1700000000},"#,
-        r#"{"token":"asker.nothex","from":"helper","text":"bad nonce","at":1700000000},"#,
-        r#"{"token":"/tmp/x.aaaaaaaaaaaaaaaa","from":"helper","text":"not one component","at":1700000000},"#,
-        r#"{"token":"asker.bbbbbbbbbbbbbbbb","from":"helper","text":"   ","at":1700000000}"#,
-        r#"]}"#,
+    // Two replies whose TOKEN no `--ack` could ever parse — a bad nonce and an absolute-path id —
+    // beside two the far side CAN delete, because their token parses: one over `OUTBOX_TEXT_MAX`,
+    // which `collect::plan` reports as `DROP_TOO_LONG` and acks, and one empty, which `plan` drops
+    // silently and acks. Those two are what the first cut wrongly swallowed with `refusal()`,
+    // stranding the far file for ever and, for the long one, silencing the only drop a human sees.
+    let over_long = "x".repeat(crate::message::OUTBOX_TEXT_MAX + 1);
+    let doc = format!(
+        concat!(
+            r#"{{"command":"message","ok":true,"replies":["#,
+            r#"{{"token":"asker.aaaaaaaaaaaaaaaa","from":"helper","text":"the real one","at":1700000000}},"#,
+            r#"{{"token":"asker.nothex","from":"helper","text":"bad nonce","at":1700000000}},"#,
+            r#"{{"token":"/tmp/x.aaaaaaaaaaaaaaaa","from":"helper","text":"nope","at":1700000000}},"#,
+            r#"{{"token":"asker.bbbbbbbbbbbbbbbb","from":"helper","text":"   ","at":1700000000}},"#,
+            r#"{{"token":"asker.cccccccccccccccc","from":"helper","text":"{over_long}","at":1700000000}}"#,
+            r#"]}}"#,
+        ),
+        over_long = over_long
     );
-    let h = stub(d.path(), "ssh-outbox-mixed", doc, 0);
+    let h = stub(d.path(), "ssh-outbox-mixed", &doc, 0);
     let got = crate::remote::fleet::fetch_outbox(&h);
     assert_eq!(
-        got.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
-        vec!["the real one"],
-        "only a reply an ack could clear may be collected"
+        got.iter().map(|r| r.text.len()).collect::<Vec<_>>(),
+        vec!["the real one".len(), 3, over_long.len()],
+        "an unparseable TOKEN is dropped; every parseable one is kept for `plan` to act on and ack"
     );
 }
 

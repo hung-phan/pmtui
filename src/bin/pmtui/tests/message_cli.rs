@@ -3007,3 +3007,18 @@ fn a_flag_where_a_value_belongs_is_a_missing_value() {
         .collect();
     parse(&argv).expect("a message may start with a dash");
 }
+
+/// A VALUE FLAG MISSING FROM `KNOWN_FLAGS` IS A FLAG THE GUARD CANNOT SEE: `--message --json` would
+/// store the literal `"--json"` as the value. The two tables are hand-maintained and only this
+/// holds them together — the boolean flags have no such check, because they are the `match` arms
+/// above and nothing enumerates them twice.
+#[test]
+fn every_value_flag_is_known() {
+    for flag in crate::message_cli::VALUE_FLAGS {
+        assert!(
+            crate::message_cli::KNOWN_FLAGS.contains(flag),
+            "{flag} takes a value but is missing from KNOWN_FLAGS, so the missing-value guard \
+             would accept it as another flag's value"
+        );
+    }
+}

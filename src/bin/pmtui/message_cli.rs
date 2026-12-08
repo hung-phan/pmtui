@@ -87,7 +87,7 @@ pub(crate) struct MessageCli {
     pub(crate) json: bool,
 }
 
-const VALUE_FLAGS: &[&str] = &["--to", "--message", "--registry", "--reply", "--ack"];
+pub(crate) const VALUE_FLAGS: &[&str] = &["--to", "--message", "--registry", "--reply", "--ack"];
 
 /// Every flag this surface knows, value-taking and boolean alike — the table the missing-value
 /// guard tests against.
@@ -96,7 +96,12 @@ const VALUE_FLAGS: &[&str] = &["--to", "--message", "--registry", "--reply", "--
 /// refuses anything a human began with one; `session_cli` learned that the hard way and this
 /// surface must not relearn it. The guard itself is what was missing: without it
 /// `pmtui message --message --json` stored the literal `"--json"` as the payload — typed into another agent's pane as its next turn.
-const KNOWN_FLAGS: &[&str] = &[
+///
+/// ADD A NEW ARGUMENT HERE IN THE SAME COMMIT THAT PARSES IT, or the guard stops protecting it —
+/// an argument missing from this table is accepted as the VALUE of the flag before it.
+/// `every_value_flag_is_known` holds the `VALUE_FLAGS` half of that; the boolean half has only
+/// this note.
+pub(crate) const KNOWN_FLAGS: &[&str] = &[
     "-h",
     "--help",
     "--json",
@@ -1119,8 +1124,11 @@ fn write_outbox_reply(
         text: text.to_string(),
         at: deps.clock.now(),
     };
-    // REFUSED HERE, not at collection: the agent is told now rather than discovering later that
-    // nothing arrived. All three refusals are terminal — none becomes valid by retrying.
+    // REFUSED HERE SO THE AGENT IS TOLD NOW, rather than discovering later that nothing arrived.
+    // All three refusals are terminal — none becomes valid by retrying. The COLLECTOR re-checks
+    // only the token arm (`fleet::fetch_outbox`), because a file this writer never wrote can still
+    // appear in the directory; the other two it leaves to `collect::plan`, which drops an empty
+    // reply silently and reports an over-long one as `DROP_TOO_LONG`.
     if let Some(why) = reply.refusal() {
         return failed(token, from, 0, why);
     }

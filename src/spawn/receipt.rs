@@ -214,8 +214,10 @@ pub struct ReceiptWork {
     pub commit: Option<String>,
     /// Paths its commits changed, so a parent can say what moved without reading a diff.
     ///
-    /// BOUNDED AT WRITE TIME by [`TOUCHED_MAX`], because this is the receipt's only unbounded
-    /// field and its READER refuses anything over `MAX_REQUEST_BYTES`. See `write_receipt`.
+    /// BOUNDED AT WRITE TIME IN BYTES, because this is the receipt's only unbounded field and its
+    /// READER refuses anything over `MAX_REQUEST_BYTES`. `TOUCHED_MAX` caps the count first, but
+    /// the bound that matters is the serialized document's size: a count cap alone was measured
+    /// insufficient. See `fit_receipt`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched: Vec<String>,
     /// How many paths there really were, when [`Self::touched`] was cut to fit.

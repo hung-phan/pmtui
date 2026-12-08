@@ -203,7 +203,12 @@ pub(crate) fn wants_json(argv: &[String]) -> bool {
 /// refuses anything a human began with one; `session_cli` learned that the hard way and this
 /// surface must not relearn it. The guard itself is what was missing: without it
 /// `pmtui spawn --message --json` stored the literal `"--json"` as the payload — dispatched as a child job's whole first turn.
-const KNOWN_FLAGS: &[&str] = &[
+///
+/// ADD A NEW ARGUMENT HERE IN THE SAME COMMIT THAT PARSES IT, or the guard stops protecting it —
+/// an argument missing from this table is accepted as the VALUE of the flag before it.
+/// `every_value_flag_is_known` holds the `VALUE_FLAGS` half of that; the boolean half has only
+/// this note.
+pub(crate) const KNOWN_FLAGS: &[&str] = &[
     "-h",
     "--help",
     "--json",
@@ -220,7 +225,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--wait",
 ];
 
-const VALUE_FLAGS: [&str; 8] = [
+pub(crate) const VALUE_FLAGS: [&str; 8] = [
     "--message",
     "--title",
     "--name",

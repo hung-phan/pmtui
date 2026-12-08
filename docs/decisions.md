@@ -1471,8 +1471,23 @@ which stands as written — this entry bounds WHEN the keeping applies.
 
 ### A reply no ack can clear is never collected (2026-12-08)
 
-- **Decision** — `fleet::fetch_outbox` drops every reply whose `OutboxReply::refusal` is `Some`,
-  before the count cap. `message --outbox` still LISTS them, which `AGENTS.md` pins.
+- **Decision** — `fleet::fetch_outbox` drops every reply whose TOKEN does not parse
+  (`ReplyToken::parse`), before the count cap. `message --outbox` still LISTS them, which
+  `AGENTS.md` pins.
+- **Narrowed after review (same day).** The first cut filtered on `OutboxReply::refusal`, which
+  covers three arms, and only ONE of them is unackable. Empty text and text over `OUTBOX_TEXT_MAX`
+  have a token that parses, so `collect::plan` matches them to their invitation and the ack deletes
+  the far file — the self-healing path. Filtering them here instead left the far side re-offering
+  them for ever AND silenced `DROP_TOO_LONG`, the only drop reason a human sees and the one that
+  loses prose a human wrote.
+- **And `plan` gained the arm the narrowing assumed it had.** A review found it had no empty-text
+  arm at all: a whitespace-only reply under an open invitation was DELIVERED, spending one of a
+  peer's turns on an envelope with no body. It is now dropped SILENTLY and acked — silently
+  because nothing a human wrote is lost, unlike the over-long case. `message --reply` already
+  refuses empty text at the write, so such a file is hand-planted, which is exactly the class the
+  collector is responsible for. The push leg's filter
+  (`serve_cli::scan_once`) is `refusal()`-wide and is left alone: it drops nothing durable, because
+  the far outbox keeps the file until the POLL collects and acks it.
 - **Why** — a reply whose TOKEN is not a token cannot match an invitation, so `collect::plan` takes
   its forgery arm and queues an ack; the far `--ack` refuses it on `ReplyToken::parse` BEFORE
   touching the directory, so the file survives its own deletion and the next poll lists it again. A
@@ -1485,8 +1500,17 @@ which stands as written — this entry bounds WHEN the keeping applies.
 
 ### A receipt is bounded by its reader (2026-12-08)
 
-- **Decision** — `write_receipt` cuts `ReceiptWork::touched` to `TOUCHED_MAX` (256) and records the
-  real count in a new `touched_total`, absent when nothing was cut.
+- **Decision** — `write_receipt` sheds `ReceiptWork::touched` until the SERIALIZED document fits
+  `MAX_REQUEST_BYTES`, and records the real count in a new `touched_total`, absent when nothing was
+  cut. `TOUCHED_MAX` (256) caps the count first, so the ordinary path serializes once.
+- **BYTES, NOT ENTRIES, and the first cut got that wrong.** It capped the count at 256 and claimed
+  the rest of the document could not reach the limit behind it. A review MEASURED that false: 256
+  paths of 174 characters plus a maximal `JobResult` serializes to 67,801 bytes against the 65,536
+  cap. `touched` is raw `git diff --name-only` output with no per-entry clamp, and `SUMMARY_MAX` +
+  `DETAIL_MAX` (plus the summary copied into `error.message`) already spend ~25 KB, so a monorepo
+  with long repo-relative paths still reached the infinite re-dispatch below. Shedding is now a
+  halving search against `to_vec_pretty` + a newline — the encoding `write_json_atomic` uses,
+  because a cap checked against a different encoding is not a cap.
 - **Why** — `read_receipt` refuses anything over `MAX_REQUEST_BYTES`, and `touched` was the
   receipt's ONE unbounded field: every other worker-authored string goes through
   `JobResult::clamped`. A job that commits enough files wrote a receipt its own reader rejects —
@@ -1495,8 +1519,11 @@ which stands as written — this entry bounds WHEN the keeping applies.
   The next run writes another oversized receipt, so it never settles. That is the tombstone
   guarantee `spawn/files.rs` states in its own doc — "a cleaned-up request can never be answered
   with a second child" — broken by its own size cap.
-- **Evidence** — `a_receipt_with_too_many_touched_paths_is_cut_to_fit_and_says_so`. With the bound
-  reverted it fails on "a receipt this writer produced must be readable", which IS the defect.
+- **Evidence** — `a_receipt_with_too_many_touched_paths_is_cut_to_fit_and_says_so`, which now has
+  a second leg carrying 256 long paths beside a maximal `JobResult`. With the byte check reverted
+  to the count-only cap it fails on "a BYTE-bounded receipt is readable however long its paths
+  are"; with the bound removed entirely, on "a receipt this writer produced must be readable".
+  Both ARE the defect.
 - **Shape** — "keep the answer, name what went", as `JobResult::clamped` and `checkpoint.json`
   already do: a parent must still be able to tell a 3-file job from a 4000-file one.
 
@@ -1528,6 +1555,14 @@ which stands as written — this entry bounds WHEN the keeping applies.
   human prose, and refusing anything beginning with `-` rejects a legitimate message.
 - **Evidence** — `a_flag_where_a_value_belongs_is_a_missing_value` on both surfaces, each asserting
   the refusal NAMES the swallowed flag, plus a prose-starting-with-a-dash case that must still pass.
+- **And a drift guard, added after review** — `every_value_flag_is_known` holds
+  `VALUE_FLAGS ⊆ KNOWN_FLAGS` on both surfaces. The two tables are hand-maintained, and a value
+  flag missing from `KNOWN_FLAGS` is precisely the defect above restored silently: the guard cannot
+  see it, so it is accepted as the value of the flag before it. Checked by deleting `--ack` from
+  the table, which the guard then names. The BOOLEAN half has no such check and cannot easily have
+  one — those flags are the `match` arms themselves and nothing enumerates them twice — so it
+  keeps the "add a new argument in the same commit that parses it" note the session surface
+  already carried.
 
 ### Arming autopilot clears the pause (2026-12-08)
 
