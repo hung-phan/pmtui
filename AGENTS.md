@@ -223,10 +223,26 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   refuse to read silence as "every pane is dead": the exit-code test, `refresh`'s `is_none_or`
   (not known means PRESENT), `remote_view` seeding `session_live: true` rather than copying the
   wire's `live`, and `refresh` DISCARDING a set that matches none of that host's sessions.
-  `HostSnapshot::panes` is replaced on every successful poll and never kept across a failure. The
-  listing's own `live` is always false over ssh, so never read it.
+  Only the FIRST of those four feeds `RemoteFleet::pane_gone`; the other three feed `session_live`,
+  which `pane_gone` never reads — so do not reason from "a guard exists" to "the preview is safe".
+  `HostSnapshot::panes` is replaced on every successful poll — but IS KEPT across a FAILED one
+  (this note claimed otherwise until 2026-12-07; the field's own doc is the authority), and even a
+  FRESH set predates every pane started since it was taken. So A PANE SET ALONE NEVER DECLARES
+  ABSENCE: the reader supplies the caution, as `refresh` does with `is_none_or` and
+  `pane_gone` does by taking whichever of its two sources is NEWER (not whichever KIND — see the
+  next rule). The listing's own `live` is always false over ssh, so never read it.
   → `docs/decisions.md`, "the poll asks the far tmux which panes exist, in a second plain
   invocation".
+- A PANE'S STATE HAS TWO CLOCKS AND THEY ARE NOT INTERCHANGEABLE. `PreviewSlot::at` is the RETRY
+  clock and advances on EVERY capture, a failed one included, or an unreachable host is re-asked
+  every frame. `answered_at` is when that host's tmux last SAID something. `pane_gone` must read
+  `answered_at`: reading `at` let an ssh outage present stale text as a fresh "present" and outrank
+  a pane set that did answer, which redrew a dead pane's transcript for the whole outage. For the
+  same reason `Capture::Unreachable` changes NO answer — not `gone`, not `text` — and both
+  `answered_at` and `fetched` are stamped when the command was SENT, not when it returned, so a set
+  taken before a pane existed cannot outrank a capture that already saw it. `apply_capture` is
+  split out of the fetch thread to make exactly this testable without ssh.
+  → `docs/decisions.md`, "an absent pane outranks the capture that was kept for a failed read".
 - THE PAIRING IS NAME-BASED and therefore skew-sensitive: `refresh` computes `tmux::session_name`
   locally against names the far tmux printed. Any change to `session_names.rs` is a fleet-wide false
   `offline` against a host that has not upgraded. The skew-proof form is the far host reporting its
@@ -296,6 +312,15 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   listing's `live` for it — that is computed from `$TMUX`, which `batch()`'s ssh never has, so it
   arrives `false` for every row and told running sessions they were stopped. And only a PAUSED
   remote row may be told to press Enter: on an enabled one Enter attaches.
+- AN ABSENT PANE OUTRANKS THE KEPT CAPTURE. `render_preview`'s remote arm tests `gone` BEFORE the
+  kept text, because the keeping is for a FAILED READ while an absent pane is an ANSWER — the other
+  order drew a paused row's dead transcript under a `· live` title. It must stay an ARM
+  (`_ if gone`), never a short-circuit above the `match`: the scrutinee is what starts the
+  background fetch, so a row whose pane returns would stop re-fetching until a poll contradicted
+  `gone`. `gone` is therefore
+  load-bearing for what is DRAWN, so weakening any of the four "silence is not death" guards above
+  now blanks LIVE previews. → `docs/decisions.md`, "an absent pane outranks the capture that was
+  kept for a failed read".
 - A DELEGATED PAUSE WRITES BOTH SWITCHES AND ENDS THE AGENT. `session_ops::pause` is the ONE
   implementation, shared by `p` and `--pause`; writing only `registry.enabled` reported "paused"
   over a far agent still running with autopilot armed. It is IDEMPOTENT, because `--pause` must be

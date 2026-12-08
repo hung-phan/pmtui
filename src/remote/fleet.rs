@@ -77,15 +77,23 @@ impl HostSnapshot {
 
 /// One remote pane's last capture, for the preview.
 #[derive(Debug, Clone, Default)]
-struct PreviewSlot {
-    text: Option<String>,
-    at: Option<Instant>,
+pub(super) struct PreviewSlot {
+    pub(super) text: Option<String>,
+    pub(super) at: Option<Instant>,
     /// Without this, a cache miss spawns a thread every frame and the ssh connections pile up
     /// faster than they finish.
-    inflight: bool,
+    pub(super) inflight: bool,
     /// THE FAR TMUX ANSWERED, AND SAID THERE IS NO SUCH PANE — told from an unreachable host by
     /// the exit code, never by the empty capture both produce. See [`Capture`].
-    gone: bool,
+    ///
+    /// Meaningless on its own: read it only with `answered_at`, which says whether it is an answer
+    /// at all and how old it is.
+    pub(super) gone: bool,
+    /// WHEN THE FAR TMUX LAST SAID SOMETHING about this pane — text, or a refusal. `None` until it
+    /// has. Distinct from `at`, which is the retry clock and advances on a FAILED capture too: an
+    /// unreachable host must not look like a fresh answer, or it outranks a pane set that did
+    /// answer. See the match in [`RemoteFleet::preview`].
+    pub(super) answered_at: Option<Instant>,
 }
 
 /// How long a remote pane's capture is reused before the next draw re-fetches it.
@@ -128,9 +136,9 @@ impl RemoteFleet {
     /// only ssh a test runs goes through a stub or an unresolvable name.
     ///
     /// A spawned fleet races every such test: the thread runs real ssh and then assigns
-    /// `HostSnapshot::panes`, which `pane_gone` reads BEFORE the seeded preview — so
-    /// "nothing is known about this pane yet" held only while the thread had not answered, and a
-    /// loaded CI runner let it answer first. It also means a unit test shells out to `ssh` against
+    /// `HostSnapshot::panes` with a stamp NEWER than any seed the test wrote, and `pane_gone`
+    /// takes the newer answer — so "nothing is known about this pane yet" held only while the
+    /// thread had not answered, and a loaded CI runner let it answer first. It also means a unit test shells out to `ssh` against
     /// whatever its host names, which on a developer's own machine can be a real box.
     ///
     /// Not `#[cfg(test)]`: the tests that need it live in the `pmtui` BINARY, which is a separate
@@ -151,10 +159,48 @@ impl RemoteFleet {
         let _ = std::fs::create_dir_all(crate::remote::host::control_dir());
     }
 
+    /// Fold one capture outcome into its slot.
+    ///
+    /// TWO CLOCKS, AND CONFUSING THEM RE-OPENS THE BUG THIS FUNCTION EXISTS FOR. `at` is the RETRY
+    /// clock and moves on EVERY attempt, a failed one included, or an unreachable host would be
+    /// re-asked on every frame. `answered_at` is when the far tmux last SAID something, so a
+    /// failure must not touch it — nor `gone`, nor `text`.
+    ///
+    /// `slot.gone = matches!(outcome, NoPane)` ran unconditionally before, which made an ssh
+    /// outage ERASE an established refusal and then pose as a fresh "present" on the strength of
+    /// old text, for as long as the outage lasted — redrawing a dead pane's transcript, which is
+    /// the very bug the preview's `gone` arm had just fixed.
+    ///
+    /// SEPARATE FROM THE THREAD so this discipline is testable without a real ssh: an outage is
+    /// the case that matters and the one a unit test could not otherwise reach.
+    pub(super) fn apply_capture(slot: &mut PreviewSlot, outcome: &Capture, asked: Instant) {
+        match outcome {
+            // A failed capture keeps the previous text: a pane that could not be read has not
+            // gone blank, and blanking it reads as an agent that stopped.
+            Capture::Text(text) => {
+                slot.text = Some(text.clone());
+                slot.gone = false;
+                slot.answered_at = Some(asked);
+            }
+            Capture::NoPane => {
+                slot.gone = true;
+                slot.answered_at = Some(asked);
+            }
+            // SAYS NOTHING ABOUT THE PANE, so it changes no answer — only the retry clock below.
+            Capture::Unreachable => {}
+        }
+        slot.at = Some(Instant::now());
+    }
+
     /// Detached, so the dashboard can exit while a poll waits out an unreachable host.
     fn poll(snapshots: Arc<Mutex<BTreeMap<String, HostSnapshot>>>, host: RemoteHost) {
         std::thread::spawn(move || {
             loop {
+                // AS OLD AS THE MOMENT WE ASKED, not the moment the answer landed. `pane_gone`
+                // weighs this against a capture's stamp, and the round trip is ~0.1s warm but up
+                // to `CONNECT_TIMEOUT_S` cold — so a completion stamp would let a set taken
+                // BEFORE a pane existed outrank a capture that had already seen the agent.
+                let asked = Instant::now();
                 let outcome = fetch_document(&host);
                 if let Ok(mut map) = snapshots.lock() {
                     let slot = map.entry(host.ssh.clone()).or_default();
@@ -172,7 +218,7 @@ impl RemoteFleet {
                             // "present" — that is where the caution belongs. Found by review.
                             slot.panes = answer.panes;
                             slot.error = None;
-                            slot.fetched = Some(Instant::now());
+                            slot.fetched = Some(asked);
                         }
                         // The previous sessions are LEFT IN PLACE. See the module doc.
                         Err(e) => slot.error = Some(e),
@@ -240,17 +286,13 @@ impl RemoteFleet {
             let (host, session) = (host.clone(), session.to_string());
             let previews = Arc::clone(&self.previews);
             std::thread::spawn(move || {
+                // Stamped BEFORE the round trip, for the reason `poll` stamps `fetched` early.
+                let asked = Instant::now();
                 let outcome = capture(&host, &session);
                 if let Ok(mut map) = previews.lock() {
                     let slot = map.entry(key).or_default();
                     slot.inflight = false;
-                    // A failed capture keeps the previous text: a pane that could not be read
-                    // has not gone blank, and blanking it reads as an agent that stopped.
-                    if let Capture::Text(text) = &outcome {
-                        slot.text = Some(text.clone());
-                    }
-                    slot.gone = matches!(outcome, Capture::NoPane);
-                    slot.at = Some(Instant::now());
+                    RemoteFleet::apply_capture(slot, &outcome, asked);
                 }
             });
         }
@@ -266,23 +308,45 @@ impl RemoteFleet {
     /// reported `live: false`. The capture this preview already runs is the only answer that
     /// crosses with the truth in it.
     pub fn pane_gone(&self, host: &RemoteHost, session: &str) -> bool {
-        // THE POLL'S OWN ANSWER FIRST, because it covers EVERY row. A preview is drawn for the
-        // selected row only, so before the poll carried a pane set an unselected row whose pane
-        // had died went on showing its host's last state.
-        if let Some(panes) = self
-            .snapshots
-            .lock()
-            .ok()
-            .and_then(|map| map.get(&host.ssh).and_then(|slot| slot.panes.clone()))
-        {
-            return !panes.contains(session);
-        }
+        // TWO SOURCES ANSWER THIS, AND THE NEWER ONE WINS — neither outranks the other by kind,
+        // because both are positive evidence and both go stale. A fixed order is wrong in one
+        // direction or the other: the pane set says "gone" about a live pane whenever it is KEPT
+        // across a failed poll (see `HostSnapshot::panes` — and the far `pmtui` can fail `--list`
+        // while the far `tmux` still captures, since they are different programs) or whenever a
+        // pane STARTED since it was taken, which is every resume, restart and fork; while this
+        // row's capture is the stale one just after a poll contradicts it. The assignment site
+        // says the caution belongs in the reader, and this is the reader `App::refresh` is not.
+        // → `docs/decisions.md`, "an absent pane outranks the capture that was kept for a failed
+        // read".
         let key = format!("{}\0{session}", host.ssh);
-        self.previews
-            .lock()
-            .ok()
-            .and_then(|map| map.get(&key).map(|slot| slot.gone))
-            .unwrap_or(false)
+        // `answered_at`, NEVER `at`: `at` is the retry clock and advances on an UNREACHABLE
+        // capture too, which concludes nothing about the pane. Reading `at` here let an ssh
+        // outage present stale text as a fresh "present" and outrank a pane set that did answer —
+        // which redrew a dead pane's transcript for the whole outage.
+        let capture = self.previews.lock().ok().and_then(|map| {
+            map.get(&key)
+                .and_then(|slot| slot.answered_at.map(|at| (at, slot.gone)))
+        });
+        let poll = self.snapshots.lock().ok().and_then(|map| {
+            map.get(&host.ssh).and_then(|slot| {
+                // `None` is not known, and not known is PRESENT.
+                let panes = slot.panes.as_ref()?;
+                Some((slot.fetched?, !panes.contains(session)))
+            })
+        });
+        match (capture, poll) {
+            (Some((c_at, c_gone)), Some((p_at, p_gone))) => {
+                if c_at >= p_at {
+                    c_gone
+                } else {
+                    p_gone
+                }
+            }
+            (Some((_, gone)), None) | (None, Some((_, gone))) => gone,
+            // Nothing has answered yet, so the row is not known — and not known is PRESENT. This
+            // is what keeps a newly selected row on "loading" rather than declaring it dead.
+            (None, None) => false,
+        }
     }
 
     /// The tmux sessions this host last listed, or `None` when it could not be asked — which is
@@ -306,6 +370,9 @@ impl RemoteFleet {
         if let Ok(mut map) = self.snapshots.lock() {
             let slot = map.entry(ssh.to_string()).or_default();
             slot.panes = Some(panes.iter().map(|s| (*s).to_string()).collect());
+            // A real poll stamps this, and `pane_gone` weighs the set by its age, so a set with
+            // no stamp would be an answer no reader counts.
+            slot.fetched = Some(Instant::now());
         }
     }
 
@@ -322,9 +389,6 @@ impl RemoteFleet {
         }
     }
 
-    /// Seed one pane's last capture, as if the background fetch had landed. The fetch is a
-    /// thread, so a renderer's first look at a real host always says "loading"; this is how a
-    /// test reaches the frame AFTER that.
     /// Seed one pane as DECLARED GONE by the far tmux, as if a capture had come back refused.
     #[cfg(any(test, debug_assertions))]
     pub fn seed_pane_gone_for_test(&self, ssh: &str, session: &str) {
@@ -332,15 +396,21 @@ impl RemoteFleet {
             let slot = map.entry(format!("{ssh}\0{session}")).or_default();
             slot.gone = true;
             slot.at = Some(Instant::now());
+            slot.answered_at = Some(Instant::now());
         }
     }
 
+    /// Seed one pane's last capture, as if the background fetch had landed. The fetch is a
+    /// thread, so a renderer's first look at a real host always says "loading"; this is how a
+    /// test reaches the frame AFTER that.
     #[cfg(any(test, debug_assertions))]
     pub fn seed_preview_for_test(&self, ssh: &str, session: &str, text: &str) {
         if let Ok(mut map) = self.previews.lock() {
             let slot = map.entry(format!("{ssh}\0{session}")).or_default();
             slot.text = Some(text.to_string());
             slot.at = Some(Instant::now());
+            // Text IS an answer, so the answer clock moves with it.
+            slot.answered_at = Some(Instant::now());
         }
     }
 

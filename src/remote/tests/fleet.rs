@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::remote::fleet::{HostSnapshot, STALE_AFTER, parse_document, parse_listing, short_error};
+use crate::remote::fleet::{
+    Capture, HostSnapshot, PreviewSlot, STALE_AFTER, parse_document, parse_listing, short_error,
+};
 use crate::remote::{RemoteFleet, RemoteHost};
 
 /// The real document `pmtui message --list --json` prints, trimmed to the fields a row needs.
@@ -563,22 +565,135 @@ fn a_spawned_poll_fills_its_hosts_snapshot() {
     // made the dashboard fixtures race in the first place.
 }
 
-/// THE POLL'S PANE SET OUTRANKS A SEEDED PREVIEW, which is why a test that wants "not known yet"
-/// must build its fleet WITHOUT a poll thread (`RemoteFleet::idle_for_test`). A spawned fleet
-/// assigns `panes` from real ssh at a moment the test does not control, and this precedence then
-/// decides the answer: `a_remote_row_says_loading_until_its_capture_answers` passed locally and
-/// failed on a loaded CI runner for exactly that reason. See `docs/decisions.md`.
+/// A LATER PANE SET OVERRIDES AN EARLIER CAPTURE. This was written as "the poll's set outranks any
+/// seeded preview" and the name said so; the ordering is by AGE, not by kind, so it is renamed
+/// rather than kept — the fixed order it described declared live panes dead.
+///
+/// A test that wants "not known yet" must still build its fleet WITHOUT a poll thread
+/// (`RemoteFleet::idle_for_test`): a spawned fleet assigns `panes` from real ssh at a moment the
+/// test does not control, and that answer then decides this one.
+/// `a_remote_row_says_loading_until_its_capture_answers` passed locally and failed on a loaded CI
+/// runner for exactly that reason. See `docs/decisions.md`.
 #[test]
-fn a_polled_pane_set_answers_before_any_seeded_preview() {
+fn a_later_pane_set_overrides_an_earlier_capture() {
     let fleet = RemoteFleet::idle_for_test(Vec::new());
     let host = RemoteHost::new("devbox");
-    // The preview says gone; the poll then says the pane is there. The poll wins.
+    // The capture says gone; the poll then says the pane is there. The poll is NEWER, so it wins.
     fleet.seed_pane_gone_for_test(&host.ssh, "pm-alpha-1234");
-    assert!(fleet.pane_gone(&host, "pm-alpha-1234"), "preview alone");
+    assert!(fleet.pane_gone(&host, "pm-alpha-1234"), "capture alone");
     fleet.seed_panes_for_test(&host.ssh, &["pm-alpha-1234"]);
     assert!(
         !fleet.pane_gone(&host, "pm-alpha-1234"),
-        "the poll's own set is the answer once it exists"
+        "the newer answer is the poll's"
+    );
+}
+
+/// AND A LATER CAPTURE OVERRIDES AN EARLIER PANE SET — the direction that was broken, and the one
+/// that matters, because a pane set goes out of date in two ORDINARY ways while a capture is being
+/// refreshed every `PREVIEW_TTL`:
+///
+/// 1. it is KEPT across a failed poll, and the far `pmtui` answering `--list` and the far `tmux`
+///    answering `capture-pane` are DIFFERENT PROGRAMS — one can be broken (mid-update, a document
+///    this build cannot parse, a moved `bin`) while the other is perfect; and
+/// 2. even a FRESH set predates any pane started since it was taken, which is every resume,
+///    restart and fork, for up to one `POLL_INTERVAL`.
+///
+/// Either way the row is mid-turn and its capture is returning text. Under the fixed order this
+/// replaced, the preview declared "no agent running there" over a live agent — and case 2 did it
+/// to an enabled row IMMEDIATELY after its host started it, which is exactly when a human is
+/// watching for the result.
+#[test]
+fn a_later_capture_overrides_a_pane_set_that_never_saw_the_session() {
+    let fleet = RemoteFleet::idle_for_test(Vec::new());
+    let host = RemoteHost::new("devbox");
+    // A poll that listed the host's OTHER panes — this session is simply not in it.
+    fleet.seed_panes_for_test(&host.ssh, &["pm-other-5678"]);
+    assert!(
+        fleet.pane_gone(&host, "pm-alpha-1234"),
+        "with only the set to go on, absent from it is the answer"
+    );
+    // Then a capture comes back with the agent's own output.
+    fleet.seed_preview_for_test(&host.ssh, "pm-alpha-1234", "● working on it");
+    assert!(
+        !fleet.pane_gone(&host, "pm-alpha-1234"),
+        "text came back from that pane, so it is there"
+    );
+}
+
+/// AN SSH OUTAGE MUST NOT ERASE AN ANSWER, NOR BECOME ONE. This is the case the arm reorder
+/// re-opened the original bug through, and the one a seeded slot cannot reach: review found that
+/// `slot.gone = matches!(outcome, NoPane)` ran unconditionally, so after a refusal ONE
+/// `Capture::Unreachable` reset `gone` to false, kept the old text, and re-stamped the clock — and
+/// `pane_gone` then read that as "present, as of now", redrawing a dead pane's transcript for as
+/// long as the outage lasted. The retry clock must move; nothing else may.
+#[test]
+fn an_unreachable_capture_moves_only_the_retry_clock() {
+    let mut slot = PreviewSlot::default();
+    let first = Instant::now();
+    RemoteFleet::apply_capture(&mut slot, &Capture::Text("● working".into()), first);
+    assert_eq!(slot.answered_at, Some(first), "text is an answer");
+    assert!(!slot.gone);
+
+    // The far tmux then refuses the pane: that IS an answer, and a newer one.
+    let refused = Instant::now();
+    RemoteFleet::apply_capture(&mut slot, &Capture::NoPane, refused);
+    assert!(slot.gone);
+    assert_eq!(slot.answered_at, Some(refused));
+    let retry_before = slot.at;
+
+    // Now ssh itself fails. The refusal must survive it, in every field that carries an answer.
+    RemoteFleet::apply_capture(&mut slot, &Capture::Unreachable, Instant::now());
+    assert!(slot.gone, "an outage must not erase the far tmux's refusal");
+    assert_eq!(
+        slot.answered_at,
+        Some(refused),
+        "and must not pose as a newer answer than the refusal it kept"
+    );
+    assert_eq!(
+        slot.text.as_deref(),
+        Some("● working"),
+        "the kept text stays — a pane that could not be read has not gone blank"
+    );
+    assert!(
+        slot.at > retry_before,
+        "only the RETRY clock moves, or an unreachable host is re-asked every frame"
+    );
+}
+
+/// AND THE ANSWER IS STAMPED WHEN WE ASKED, not when the reply landed. A pane started during a
+/// pane set's round trip must not be ruled absent by a set that lands with a newer stamp than the
+/// capture which already saw the agent.
+#[test]
+fn an_answer_is_dated_from_when_it_was_asked() {
+    let mut slot = PreviewSlot::default();
+    let asked = Instant::now();
+    // A slow round trip: the caller's stamp is older than the moment the fold happens.
+    std::thread::sleep(Duration::from_millis(5));
+    RemoteFleet::apply_capture(&mut slot, &Capture::NoPane, asked);
+    assert_eq!(slot.answered_at, Some(asked));
+    assert!(
+        slot.at.is_some_and(|at| at > asked),
+        "the retry clock is the completion time, so the TTL measures the wait"
+    );
+}
+
+/// AN UNREACHABLE HOST CONCLUDES NOTHING, even though its capture has an `at` stamp. Reading a
+/// failed capture as an answer is how this module told running sessions they were offline; here it
+/// would also let an ssh hiccup override a pane set that DID answer.
+#[test]
+fn a_capture_that_reached_nothing_does_not_answer_for_the_pane() {
+    let fleet = RemoteFleet::idle_for_test(Vec::new());
+    let host = RemoteHost::new("devbox");
+    fleet.seed_panes_for_test(&host.ssh, &["pm-alpha-1234"]);
+    // `Capture::Unreachable` keeps no text and sets no `gone` — the slot is stamped and says
+    // nothing, so the poll's set still decides.
+    assert!(
+        !fleet.pane_gone(&host, "pm-alpha-1234"),
+        "the set says present and nothing contradicts it"
+    );
+    assert!(
+        fleet.pane_gone(&host, "pm-beta-1234"),
+        "and absent from that same set is still absent"
     );
 }
 
