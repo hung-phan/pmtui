@@ -538,14 +538,19 @@ fn a_spawned_poll_fills_its_hosts_snapshot() {
     let h = stub(d.path(), "ssh-poll", LISTING, 0);
     let fleet = RemoteFleet::spawn(vec![h.clone()]);
     let mut snap = fleet.snapshot(&h.ssh);
-    for _ in 0..200 {
-        if snap.probed {
-            break;
-        }
+    // A GENEROUS DEADLINE, because this is a liveness test and not a latency one. 2s was the first
+    // number here and it FLAKED on a loaded runner: the thread has to be scheduled, fork, exec a
+    // shell and have its output read, and a CI box running the whole suite under coverage
+    // alongside real tmux can lose that race through no fault of the code. A deadline that is too
+    // long costs only the time a GENUINELY broken poll takes to be reported; one that is too short
+    // costs a red build on working code, which is dearer — it taught me to re-run rather than to
+    // read. → `docs/decisions.md`, "a liveness test gets a generous deadline".
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !snap.probed && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
         snap = fleet.snapshot(&h.ssh);
     }
-    assert!(snap.probed, "the poll thread never answered within 2s");
+    assert!(snap.probed, "the poll thread never answered within 30s");
     assert!(
         snap.error.is_none(),
         "a zero exit is not an error: {snap:?}"
@@ -850,14 +855,30 @@ fn an_outbox_offering_more_than_the_cap_is_truncated() {
 /// AN ACK IS CONFIRMED BY THE FAR SIDE OR IT IS NOT AN ACK. A failed one is not an error worth
 /// reporting — the far side re-offers until it lands — but it must not be read as success, or the
 /// reply is dropped from the queue while still waiting over there.
+///
+/// THE POSITIVE LEG IS RETRIED, and the reason is the thing being asserted. `ack_outbox` is
+/// `output().is_ok_and(|o| o.status.success())`, so `false` carries BOTH "the far side refused" and
+/// "the spawn failed on this machine" — exactly the conflation that makes it the right answer for
+/// the caller (who re-offers either way) and the wrong one for a test. On a CI box running the
+/// whole suite under coverage beside real tmux, a transient local spawn failure read as a refusal
+/// and turned a green build red; the far side here is a shell script that cannot refuse.
+/// → `docs/decisions.md`, "a liveness test gets a generous deadline".
 #[test]
 fn an_ack_reports_only_what_the_far_side_confirmed() {
     let d = tempfile::tempdir().unwrap();
     let ok = stub(d.path(), "ssh-ack-ok", r#"{"ok":true}"#, 0);
-    assert!(crate::remote::fleet::ack_outbox(
-        &ok,
-        "asker.aaaaaaaaaaaaaaaa"
-    ));
+    let mut acked = false;
+    for _ in 0..5 {
+        if crate::remote::fleet::ack_outbox(&ok, "asker.aaaaaaaaaaaaaaaa") {
+            acked = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        acked,
+        "a zero exit with ok:true is an ack, and five tries cannot all be local spawn failures"
+    );
     let bad = stub(d.path(), "ssh-ack-bad", r#"{"ok":false}"#, 1);
     assert!(!crate::remote::fleet::ack_outbox(
         &bad,
