@@ -216,11 +216,15 @@ pub(crate) fn pump(
 
 /// Read whole lines from `input` onto a channel, LOSSILY.
 ///
+/// `dyn` RATHER THAN A GENERIC, because a coverage gate counts each monomorphization as its own
+/// function: `read_lines::<StdinLock>` was zero-hit however many times a test called
+/// `read_lines::<Cursor>`. One instantiation, one thing to cover.
+///
 /// `BufRead::lines` yields `Err(InvalidData)` on one non-UTF-8 byte and `map_while(Result::ok)`
 /// then ended the channel with exit 0 — indistinguishable from an orderly shutdown, and a
 /// contradiction of the rule one layer up that an unreadable frame is skipped rather than fatal.
 /// Reading to the delimiter and converting lossily keeps a mangled line a SKIPPED FRAME.
-pub(crate) fn read_lines(mut input: impl BufRead, tx: Sender<String>) {
+pub(crate) fn read_lines(input: &mut dyn BufRead, tx: Sender<String>) {
     let mut buf = Vec::new();
     loop {
         buf.clear();
@@ -235,8 +239,18 @@ pub(crate) fn read_lines(mut input: impl BufRead, tx: Sender<String>) {
     }
 }
 
-/// Hold the channel open. Thin on purpose: everything with a rule in it lives in [`pump`].
-pub(crate) fn run(cli: &ServeCli, deps: &MessageDeps<'_>) -> i32 {
+/// Hold the channel open.
+///
+/// THE STREAMS ARE PARAMETERS so this is reachable from a test. It is thin, but "thin" is not
+/// "trivial": it owns the reader THREAD, and a version that reached for `std::io::stdin` itself
+/// left the thread, the channel teardown and the exit code measurable only by running a process —
+/// which is how `pump`'s own defects stayed hidden. `main` passes the real streams.
+pub(crate) fn run(
+    cli: &ServeCli,
+    deps: &MessageDeps<'_>,
+    mut input: Box<dyn BufRead + Send>,
+    out: &mut dyn Write,
+) -> i32 {
     let message_cli = MessageCli {
         list: false,
         outbox: true,
@@ -248,10 +262,11 @@ pub(crate) fn run(cli: &ServeCli, deps: &MessageDeps<'_>) -> i32 {
         json: true,
     };
     let (tx, rx) = std::sync::mpsc::channel::<String>();
-    std::thread::spawn(move || read_lines(std::io::stdin().lock(), tx));
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    pump(&message_cli, deps, &rx, &mut out)
+    // The reader runs on its own thread so the scan keeps its cadence while nothing is being
+    // acked. Its handle is dropped deliberately: when `pump` returns, `rx` goes with it and the
+    // next `send` fails, so the thread ends on its own rather than being joined on a blocking read.
+    std::thread::spawn(move || read_lines(input.as_mut(), tx));
+    pump(&message_cli, deps, &rx, out)
 }
 
 #[cfg(test)]

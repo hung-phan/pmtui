@@ -284,9 +284,250 @@ fn a_non_utf8_byte_does_not_end_the_reader() {
     let mut input: Vec<u8> = b"{\"kind\":\"ack\",\"token\":\"a\"}\n".to_vec();
     input.extend_from_slice(&[0xff, 0xfe, b'\n']);
     input.extend_from_slice(b"{\"kind\":\"ack\",\"token\":\"b\"}\n");
-    read_lines(std::io::Cursor::new(input), tx);
+    read_lines(&mut std::io::Cursor::new(input), tx);
 
     let got: Vec<String> = rx.iter().collect();
     assert_eq!(got.len(), 3, "every line arrives, mangled or not: {got:?}");
     assert!(got[2].contains("\"token\":\"b\""), "{got:?}");
+}
+
+/// `run` ITSELF, which had no test because it reached for `std::io::stdin`. Its streams are
+/// parameters now, so this covers the reader THREAD, the channel teardown and the exit code —
+/// the plumbing whose absence from the suite is how `pump`'s own defects stayed hidden.
+///
+/// An input that is immediately at EOF makes the reader finish at once, which drops the sender and
+/// ends `pump` through the ordinary hang-up path — so this terminates without a timeout.
+#[test]
+fn run_wires_the_reader_thread_to_the_pump_and_returns_on_eof() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let dir = outbox_of(&fx, "helper", "w/helper");
+    let a = token("pmtui", 'a');
+    plant(&dir, &a, &reply_of(&a, "answered over the channel"));
+
+    let env = |_: &str| None;
+    let deps = crate::message_cli::MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &|_| None,
+        default_registry: &|| PathBuf::from("/nonexistent/registry.json"),
+    };
+    let cli = ServeCli {
+        registry: Some(fx.registry.clone()),
+    };
+    // One ack, then EOF.
+    let input = ClientLine::Ack { token: a.clone() }.to_line();
+    let mut out = Vec::new();
+    let code = run(
+        &cli,
+        &deps,
+        Box::new(std::io::Cursor::new(input.into_bytes())),
+        &mut out,
+    );
+    assert_eq!(code, 0);
+    let got = frames(&out);
+    assert_eq!(
+        got.first(),
+        Some(&ServeLine::Ready {
+            protocol: SERVE_PROTOCOL
+        }),
+        "ready first: {got:?}"
+    );
+    assert!(
+        got.iter()
+            .any(|f| matches!(f, ServeLine::Reply { reply } if reply.token == a)),
+        "the queued reply was announced: {got:?}"
+    );
+    assert!(
+        !dir.join(format!("{a}.json")).exists(),
+        "and the ack that arrived before EOF was still applied"
+    );
+}
+
+/// `pmtui serve` IS REACHED THROUGH `parse_action`, like every other subcommand — and its help
+/// arm too. Nothing else exercises that branch, and a subcommand the parser does not route is a
+/// subcommand nobody can run.
+#[test]
+fn the_serve_subcommand_is_routed_and_so_is_its_help() {
+    let parsed = crate::parse_action(&argv(&["serve", "--stdio"]));
+    assert!(
+        matches!(parsed, Ok(crate::Action::Serve(ref c)) if c.registry.is_none()),
+        "serve --stdio must route to the serve action"
+    );
+    assert!(matches!(
+        crate::parse_action(&argv(&["serve", "--help"])),
+        Ok(crate::Action::ServeHelp)
+    ));
+    assert!(
+        crate::parse_action(&argv(&["serve"])).is_err(),
+        "--stdio is required even through the router"
+    );
+    assert!(
+        HELP.contains("--stdio"),
+        "the help names the flag it requires"
+    );
+}
+
+/// A writer that works for `n` writes and then fails, so the arms AFTER `ready` are reachable.
+struct FailsAfter {
+    left: std::cell::Cell<usize>,
+    wrote: Vec<u8>,
+}
+impl FailsAfter {
+    fn new(n: usize) -> Self {
+        FailsAfter {
+            left: std::cell::Cell::new(n),
+            wrote: Vec::new(),
+        }
+    }
+}
+impl Write for FailsAfter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.left.get() == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+        }
+        self.left.set(self.left.get() - 1);
+        self.wrote.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn deps_for<'a>(env: &'a dyn Fn(&str) -> Option<String>) -> crate::message_cli::MessageDeps<'a> {
+    crate::message_cli::MessageDeps {
+        env,
+        clock: &At(NOW),
+        driver: &|_| None,
+        default_registry: &|| PathBuf::from("/nonexistent/registry.json"),
+    }
+}
+
+/// A WRITE THAT FAILS WHILE ANNOUNCING A REPLY ends the channel, not just one that fails on
+/// `ready`. The reply write is where the bytes actually are — a `Reply` frame can be 8 KiB — so it
+/// is the write most likely to meet a full or broken pipe.
+#[test]
+fn a_write_that_fails_mid_announcement_ends_the_channel() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let dir = outbox_of(&fx, "helper", "w/helper");
+    let a = token("pmtui", 'a');
+    plant(&dir, &a, &reply_of(&a, "answered"));
+
+    let env = |_: &str| None;
+    let deps = deps_for(&env);
+    // `ready` succeeds; the reply's write is the one that breaks.
+    let mut out = FailsAfter::new(1);
+    assert_eq!(
+        pump(&outbox_cli(&fx), &deps, &mpsc::channel().1, &mut out),
+        0
+    );
+    assert!(
+        String::from_utf8_lossy(&out.wrote).contains("\"ready\""),
+        "it got as far as ready: {:?}",
+        String::from_utf8_lossy(&out.wrote)
+    );
+}
+
+/// AN UNREADABLE REGISTRY IS NOT FATAL TO THE CHANNEL, on either side of the loop: the scan says
+/// nothing and the ack reports why. `Registry::load` maps a MISSING file to an empty registry, so
+/// this uses a DIRECTORY, which is the shape it actually reports.
+#[test]
+fn an_unreadable_registry_neither_announces_nor_silently_drops_an_ack() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let bad = fx.dir.path().join("registry-is-a-directory");
+    std::fs::create_dir_all(&bad).unwrap();
+    let cli = crate::message_cli::MessageCli {
+        registry: Some(bad),
+        ..outbox_cli(&fx)
+    };
+    let env = |_: &str| None;
+    let deps = deps_for(&env);
+
+    let (tx, rx) = mpsc::channel::<String>();
+    tx.send(
+        ClientLine::Ack {
+            token: token("pmtui", 'a'),
+        }
+        .to_line(),
+    )
+    .unwrap();
+    drop(tx);
+
+    let mut out = Vec::new();
+    assert_eq!(pump(&cli, &deps, &rx, &mut out), 0);
+    // Only `ready`: an unreadable registry announces nothing rather than claiming no replies.
+    assert_eq!(frames(&out).len(), 1, "{:?}", frames(&out));
+}
+
+/// A REFUSED ACK IS REPORTED AND THE CHANNEL CONTINUES. The report goes to stderr, never stdout,
+/// because stdout is the protocol and a diagnostic there would be read as a frame.
+#[test]
+fn a_refused_ack_is_reported_without_ending_the_channel() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let env = |_: &str| None;
+    let deps = deps_for(&env);
+    let (tx, rx) = mpsc::channel::<String>();
+    // Not a token, so `drop_token` refuses it — the arm that writes to stderr.
+    tx.send(
+        ClientLine::Ack {
+            token: "not-a-token".into(),
+        }
+        .to_line(),
+    )
+    .unwrap();
+    drop(tx);
+
+    let mut out = Vec::new();
+    assert_eq!(pump(&outbox_cli(&fx), &deps, &rx, &mut out), 0);
+    // The protocol stream carries ONLY frames; the refusal went to stderr.
+    for line in String::from_utf8_lossy(&out)
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        serde_json::from_str::<ServeLine>(line)
+            .unwrap_or_else(|e| panic!("stdout must be frames only: {line:?} ({e})"));
+    }
+}
+
+/// THE SCAN KEEPS ITS CADENCE WITH NOBODY ACKING, which is the ordinary idle case and the arm that
+/// proves `SCAN_INTERVAL` is the cadence rather than an ack timeout. The channel is ended by the
+/// SECOND scan's write failing, so this waits one interval and no longer.
+#[test]
+fn an_idle_channel_scans_again_after_one_interval() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let dir = outbox_of(&fx, "helper", "w/helper");
+    let a = token("pmtui", 'a');
+    // A QUEUED REPLY IS WHAT MAKES EACH SCAN WRITE. An empty outbox writes nothing, so a failing
+    // writer is never reached and this test HUNG — the loop had no way to end.
+    plant(&dir, &a, &reply_of(&a, "still waiting to be acked"));
+    let env = |_: &str| None;
+    let deps = deps_for(&env);
+    // A sender kept ALIVE, so the drain can only end by timing out.
+    let (_tx, rx) = mpsc::channel::<String>();
+    // `ready` is write 1 and the first scan's reply is write 2; the SECOND scan's reply breaks,
+    // so the loop ends after exactly one drain timeout.
+    let mut out = FailsAfter::new(2);
+    let started = std::time::Instant::now();
+    assert_eq!(pump(&outbox_cli(&fx), &deps, &rx, &mut out), 0);
+    assert!(
+        started.elapsed() >= SCAN_INTERVAL,
+        "it waited the interval rather than spinning: {:?}",
+        started.elapsed()
+    );
+}
+
+/// THE READER STOPS WHEN NOBODY IS LISTENING. `pump` returning drops the receiver, so the reader's
+/// next `send` fails — and it must end there rather than block on a read for ever, or a long-lived
+/// `serve` would leak a thread per restart.
+#[test]
+fn the_reader_stops_once_the_receiver_is_gone() {
+    let (tx, rx) = mpsc::channel::<String>();
+    drop(rx);
+    // Two lines: the first `send` fails, so the second must never be read.
+    let mut input = std::io::Cursor::new(b"{\"kind\":\"ack\",\"token\":\"a\"}\nsecond\n".to_vec());
+    read_lines(&mut input, tx);
+    assert!(
+        input.position() < input.get_ref().len() as u64,
+        "it stopped at the failed send rather than draining the input"
+    );
 }

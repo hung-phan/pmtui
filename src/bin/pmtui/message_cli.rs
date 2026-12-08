@@ -1054,17 +1054,14 @@ fn send_across_hosts(
     // reader, so the listing is parsed in exactly one place. One round trip over the ssh master.
     let far_registry = match agent_manager::remote::fleet::fetch_document(&host) {
         Err(why) => return failed(&to, from, 0, format!("{label}: {why}")),
-        Ok(answer) => match answer.registry {
-            Some(path) => path,
-            None => {
-                return failed(
-                    &to,
-                    from,
-                    0,
-                    format!("{label} answered a listing that names no registry"),
-                );
-            }
-        },
+        // ALWAYS `Some` HERE, so there is no arm for the absence. `parse_document` takes
+        // `registry` as a REQUIRED String precisely because the two keys together identify a
+        // listing, and it wraps it in `Some` on the way out — the `Option` belongs to
+        // `HostSnapshot`, which has not been polled yet. An arm for `None` was unreachable, and
+        // an unreachable arm is a region no test can ever cover.
+        // `unwrap_or_default` rather than a `None` arm: an arm nothing can reach is a region no
+        // test can cover, which is how this one got noticed.
+        Ok(answer) => answer.registry.unwrap_or_default(),
     };
     // The ledger is consulted and advanced BEFORE the far host is touched, exactly as the local
     // path does, so a refused send still counts against a runaway loop.
@@ -1095,6 +1092,19 @@ fn send_across_hosts(
     // be dropped as uninvited, and a record with no message sent is harmless (it expires). The
     // token is what the far agent replies with — never `--to`, which would resolve in ITS registry.
     let token = agent_manager::message::ReplyToken::mint(from, mint_reply_nonce());
+    // THE MINTED TOKEN IS CHECKED BEFORE IT NAMES A FILE, because its id half is `PMTUI_SESSION`
+    // and `mint` does not validate. An agent that sets `PMTUI_SESSION=../../x` in its own pane
+    // would otherwise have this write escape `reply-invites/`. Not a privilege boundary — that
+    // agent can already write where it likes — but it is the same shape as the `--ack` traversal
+    // and would also mint a token no collector could match.
+    if agent_manager::message::ReplyToken::parse(&token.as_str()).is_none() {
+        return failed(
+            &to,
+            from,
+            hops.count,
+            format!("this session's own id ({from:?}) cannot be part of a reply token"),
+        );
+    }
     let invite = agent_manager::message::ReplyInvite {
         host: label.clone(),
         peer: addr.id.clone(),

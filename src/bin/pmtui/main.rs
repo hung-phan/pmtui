@@ -375,7 +375,15 @@ fn dispatch(
         }
         // THE LONG-LIVED FORM: it returns only when the dashboard's ssh closes stdin, so it has
         // no document and no exit family of its own.
-        Ok(Action::Serve(cli)) => Ok(serve_cli::run(&cli, message)),
+        Ok(Action::Serve(cli)) => {
+            let stdout = std::io::stdout();
+            Ok(serve_cli::run(
+                &cli,
+                message,
+                Box::new(std::io::BufReader::new(std::io::stdin())),
+                &mut stdout.lock(),
+            ))
+        }
         Ok(Action::ServeHelp) => {
             emit(err, serve_cli::HELP);
             Ok(0)
