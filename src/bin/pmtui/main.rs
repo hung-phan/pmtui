@@ -313,6 +313,59 @@ fn dispatch(
                 Ok(1)
             }
         },
+        // A LISTING TOO, so it exits 0 whenever the registry could be read.
+        Ok(Action::Message(cli)) if cli.outbox => match message_cli::run_outbox(&cli, message) {
+            Ok((path, replies)) => {
+                let text = if cli.json {
+                    message_cli::render_outbox_json(&path, &replies)
+                } else {
+                    message_cli::render_outbox_plain(&path, &replies)
+                };
+                emit(out, &format!("{text}\n"));
+                Ok(0)
+            }
+            Err(why) => {
+                if cli.json {
+                    emit(
+                        out,
+                        &format!("{}\n", message_cli::render_list_error_json(&why)),
+                    );
+                } else {
+                    emit(err, &format!("message --outbox: {why}\n"));
+                }
+                Ok(1)
+            }
+        },
+        // AN OUTCOME, not a listing — but an idempotent one, so a token nobody is holding is 0.
+        Ok(Action::Message(cli)) if cli.ack.is_some() => {
+            match message_cli::run_ack(&cli, message) {
+                Ok(detail) => {
+                    if cli.json {
+                        emit(
+                            out,
+                            &format!(
+                                "{}\n",
+                                serde_json::json!({ "status": "delivered", "detail": detail, "exit_code": 0, "ok": true })
+                            ),
+                        );
+                    } else {
+                        emit(out, &format!("{detail}\n"));
+                    }
+                    Ok(0)
+                }
+                Err(why) => {
+                    if cli.json {
+                        emit(
+                            out,
+                            &format!("{}\n", message_cli::render_list_error_json(&why)),
+                        );
+                    } else {
+                        emit(err, &format!("message --ack: {why}\n"));
+                    }
+                    Ok(1)
+                }
+            }
+        }
         Ok(Action::SessionUsage(doc, json)) => {
             let code = session_cli::exit_code(&doc);
             emit(out, &format!("{}\n", session_cli::render(&doc, json)));

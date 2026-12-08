@@ -184,7 +184,10 @@ impl Fx {
 
     fn cli(&self, to: &str, message: &str) -> MessageCli {
         MessageCli {
+            reply: None,
             list: false,
+            outbox: false,
+            ack: None,
             to: Some(to.into()),
             message: Some(message.into()),
             registry: Some(self.registry.clone()),
@@ -348,7 +351,10 @@ fn whether_a_missing_agent_is_retryable_comes_from_the_tier_on_disk() {
 fn the_listing_marks_this_session_and_names_an_empty_registry() {
     let fx = Fx::new(&[("peer", "peer"), ("me", "mine")]);
     let listing = MessageCli {
+        reply: None,
         list: true,
+        outbox: false,
+        ack: None,
         to: None,
         message: None,
         registry: Some(fx.registry.clone()),
@@ -619,7 +625,10 @@ fn a_hop_ledger_that_cannot_be_written_stops_the_send() {
 fn the_listing_separates_reachable_from_attached() {
     let fx = Fx::new(&[("peer", "peer"), ("busy", "busy")]);
     let listing = MessageCli {
+        reply: None,
         list: true,
+        outbox: false,
+        ack: None,
         to: None,
         message: None,
         registry: Some(fx.registry.clone()),
@@ -826,7 +835,10 @@ fn asking_for_help_prints_the_message_help_and_exits_zero() {
 fn omitting_the_registry_falls_back_to_the_dashboards_path() {
     let fx = Fx::new(&[("peer", "peer")]);
     let no_registry = MessageCli {
+        reply: None,
         list: false,
+        outbox: false,
+        ack: None,
         to: Some("peer".into()),
         message: Some("hi".into()),
         registry: None,
@@ -842,7 +854,10 @@ fn omitting_the_registry_falls_back_to_the_dashboards_path() {
 
     // And the listing takes the same fallback.
     let listing = MessageCli {
+        reply: None,
         list: true,
+        outbox: false,
+        ack: None,
         to: None,
         message: None,
         registry: None,
@@ -889,7 +904,10 @@ fn same_folder_same_name_sessions_are_still_addressed_by_id() {
     );
 
     let listing = MessageCli {
+        reply: None,
         list: true,
+        outbox: false,
+        ack: None,
         to: None,
         message: None,
         registry: Some(fx.registry.clone()),
@@ -1067,7 +1085,10 @@ fn a_job_is_not_a_peer_so_it_is_unlisted_and_addressing_one_does_not_invite_a_re
     make_job(&fx.registry, "kid");
 
     let listing = MessageCli {
+        reply: None,
         list: true,
+        outbox: false,
+        ack: None,
         to: None,
         message: None,
         registry: Some(fx.registry.clone()),
@@ -1163,7 +1184,10 @@ fn the_session_list_comes_from_this_session_unless_a_human_names_another() {
         )
     };
     let bare = MessageCli {
+        reply: None,
         list: true,
+        outbox: false,
+        ack: None,
         to: None,
         message: None,
         registry: None,
@@ -1209,4 +1233,537 @@ fn the_session_list_comes_from_this_session_unless_a_human_names_another() {
     // And with no variable at all, the default is still the answer.
     let (path, _) = listing(&bare, None).expect("the default");
     assert_eq!(path, PathBuf::from("/nonexistent/pmtui-test/registry.json"));
+}
+
+// ---- `--reply`: answering a cross-host message -----------------------------------------
+
+/// A reply token built through the constructor, not written as a literal — a `token: "<hex>"` line
+/// trips the repo's secret scanner, correctly.
+fn a_token(id: &str) -> String {
+    agent_manager::message::ReplyToken::mint(id, "a".repeat(agent_manager::message::NONCE_HEX_LEN))
+        .as_str()
+}
+
+fn reply_cli(token: &str, text: &str) -> MessageCli {
+    MessageCli {
+        reply: Some(token.to_string()),
+        list: false,
+        outbox: false,
+        ack: None,
+        to: None,
+        message: Some(text.to_string()),
+        registry: None,
+        json: false,
+    }
+}
+
+/// ANSWERING TOUCHES NO SESSION LIST AND NO PANE. The reply's recipient is on another machine, so
+/// `--reply` writes to this host's outbox and must not read the registry or ask for a driver —
+/// which is also what lets it work on a host whose registry is unreadable.
+#[test]
+fn reply_writes_the_outbox_without_a_registry_or_a_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let token = a_token("pmtui");
+    let asked = std::cell::RefCell::new(false);
+    let env = |k: &str| match k {
+        "PMTUI_SESSION" => Some("bot".to_string()),
+        "PMTUI_STATE_DIR" => Some(state.display().to_string()),
+        _ => None,
+    };
+    let out = run_message(
+        &reply_cli(&token, "the suite is green"),
+        &MessageDeps {
+            env: &env,
+            clock: &At(1_700_000_000),
+            driver: &|_| {
+                *asked.borrow_mut() = true;
+                None
+            },
+            default_registry: &|| std::path::PathBuf::from("/nonexistent/registry.json"),
+        },
+    );
+    assert_eq!(out.status, Status::Delivered, "{}", out.detail);
+    assert!(!*asked.borrow(), "answering must not ask for a pane driver");
+
+    let written = state.join("outbox").join(format!("{token}.json"));
+    let got: agent_manager::message::OutboxReply =
+        serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
+    assert_eq!(got.token, token);
+    assert_eq!(got.from, "bot", "the ANSWERING session, for the envelope");
+    assert_eq!(got.text, "the suite is green");
+}
+
+/// REFUSED AT WRITE TIME, so the agent is told now rather than finding out later that nothing
+/// arrived. A token it made up is the important one: that entry would match no invitation.
+#[test]
+fn reply_refuses_a_made_up_token_and_an_oversized_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let env = |k: &str| match k {
+        "PMTUI_SESSION" => Some("bot".to_string()),
+        "PMTUI_STATE_DIR" => Some(state.display().to_string()),
+        _ => None,
+    };
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(1_700_000_000),
+        driver: &|_| None,
+        default_registry: &|| std::path::PathBuf::from("/nonexistent/registry.json"),
+    };
+
+    let made_up = run_message(&reply_cli("i-made-this-up", "hello"), &deps);
+    assert_eq!(made_up.status, Status::Failed);
+    assert!(
+        made_up.detail.contains("not a reply token"),
+        "{}",
+        made_up.detail
+    );
+    assert_eq!(exit_code(&made_up), 1, "a bad token never becomes good");
+
+    let huge = "x".repeat(agent_manager::message::OUTBOX_TEXT_MAX + 1);
+    let big = run_message(&reply_cli(&a_token("pmtui"), &huge), &deps);
+    assert_eq!(big.status, Status::Failed);
+    assert!(big.detail.contains("at most"), "{}", big.detail);
+
+    // Neither wrote anything: a refusal must leave no entry for a collector to find.
+    assert!(
+        !state.join("outbox").exists()
+            || std::fs::read_dir(state.join("outbox")).unwrap().count() == 0,
+        "a refused reply must not leave an entry"
+    );
+}
+
+/// THE OUTBOX IS BOUNDED, oldest out first — a peer that keeps answering must not fill somebody
+/// else's disk. The cap is how many may WAIT, so after the write the count equals it exactly.
+#[test]
+fn the_outbox_keeps_only_its_cap_and_drops_the_oldest() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let outbox = state.join("outbox");
+    std::fs::create_dir_all(&outbox).unwrap();
+    let cap = agent_manager::message::OUTBOX_MAX_ENTRIES;
+    // One more than the cap already waiting, with distinct ages so "oldest" is well defined.
+    for i in 0..=cap {
+        let f = outbox.join(format!("old-{i:03}.json"));
+        // `File::set_modified` is std, so the ages are exact without adding a dev-dependency or
+        // sleeping between writes (which would be slow and still flaky).
+        let handle = std::fs::File::create(&f).unwrap();
+        let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000 + i as u64);
+        handle.set_modified(t).unwrap();
+    }
+    let env = |k: &str| match k {
+        "PMTUI_SESSION" => Some("bot".to_string()),
+        "PMTUI_STATE_DIR" => Some(state.display().to_string()),
+        _ => None,
+    };
+    let token = a_token("pmtui");
+    let out = run_message(
+        &reply_cli(&token, "the newest"),
+        &MessageDeps {
+            env: &env,
+            clock: &At(1_700_000_000),
+            driver: &|_| None,
+            default_registry: &|| std::path::PathBuf::from("/nonexistent/registry.json"),
+        },
+    );
+    assert_eq!(out.status, Status::Delivered, "{}", out.detail);
+
+    let names: Vec<String> = std::fs::read_dir(&outbox)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(names.len(), cap, "exactly the cap may wait: {names:?}");
+    assert!(
+        names.contains(&format!("{token}.json")),
+        "the new reply is kept: {names:?}"
+    );
+    assert!(
+        !names.contains(&"old-000.json".to_string()),
+        "the OLDEST was dropped: {names:?}"
+    );
+}
+
+// ---- `--outbox` and `--ack`: the collector's two halves --------------------------------
+
+fn outbox_cli(registry: &Path) -> MessageCli {
+    MessageCli {
+        list: false,
+        outbox: true,
+        reply: None,
+        ack: None,
+        to: None,
+        message: None,
+        registry: Some(registry.to_path_buf()),
+        json: false,
+    }
+}
+
+fn ack_cli(registry: &Path, token: &str) -> MessageCli {
+    MessageCli {
+        list: false,
+        outbox: false,
+        reply: None,
+        ack: Some(token.to_string()),
+        to: None,
+        message: None,
+        registry: Some(registry.to_path_buf()),
+        json: false,
+    }
+}
+
+/// THE ROUND TRIP, through the real writer: `--reply` writes, `--outbox` finds it, `--ack` drops it.
+///
+/// `--outbox` SCANS every session, and that is the point of the form rather than an optimisation:
+/// the token names the SENDER's session while the file sits under whichever LOCAL session answered,
+/// and a dashboard reaching in over ssh has a `PMTUI_STATE_DIR` for neither. So the listing has to
+/// find a reply nobody told it about.
+#[test]
+fn a_written_reply_is_listed_then_dropped_by_its_ack() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let root = fx.dir.path().join("w/helper");
+    let state = ProjectPaths::for_session(&root, "helper").state_dir();
+    let token = a_token("pmtui");
+    let env = |k: &str| match k {
+        "PMTUI_SESSION" => Some("helper".to_string()),
+        "PMTUI_STATE_DIR" => Some(state.display().to_string()),
+        _ => None,
+    };
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &|_| None,
+        default_registry: &|| PathBuf::from("/nonexistent/registry.json"),
+    };
+    assert_eq!(
+        run_message(&reply_cli(&token, "the suite is green"), &deps).status,
+        Status::Delivered
+    );
+
+    let (listed_from, replies) =
+        run_outbox(&outbox_cli(&fx.registry), &deps).expect("outbox reads");
+    assert_eq!(listed_from, fx.registry);
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0].token, token);
+    assert_eq!(
+        replies[0].from, "helper",
+        "the ANSWERING session, so the sender can name who replied"
+    );
+    assert_eq!(replies[0].text, "the suite is green");
+
+    // The ack drops it, and acking AGAIN is still done: the sender acks after the text is in its
+    // pane, and a retried ack must not fail.
+    let ack = ack_cli(&fx.registry, &token);
+    assert!(run_ack(&ack, &deps).unwrap().contains("dropped"));
+    let (_, after) = run_outbox(&outbox_cli(&fx.registry), &deps).unwrap();
+    assert!(after.is_empty(), "the ack removed it: {after:?}");
+    assert!(
+        run_ack(&ack, &deps).unwrap().contains("nothing waiting"),
+        "acking twice is acking once"
+    );
+}
+
+/// AN ACK JOINS ITS ARGUMENT ONTO A PATH, so the token is validated FIRST. This is a trust
+/// boundary, not tidiness: `ReplyToken::parse` admits no separator and demands a fixed-width hex
+/// nonce, so no argument can name a file outside the outbox.
+#[test]
+fn ack_refuses_anything_that_is_not_a_reply_token() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let env = |_: &str| None;
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &|_| None,
+        default_registry: &|| PathBuf::from("/nonexistent/registry.json"),
+    };
+    // THE FIRST FOUR ARE THE ONES THAT MATTER, and the first draft of this test had NONE of them:
+    // every input it tried was refused by the NONCE check, so it passed with the id entirely
+    // unconstrained and taught me the guard was sound. Each of these carries a VALID 16-hex nonce,
+    // so only the id check can refuse it — and an absolute id is the worst, because `Path::join`
+    // discards the directory it is joined to rather than merely climbing out of it.
+    let hex = "a".repeat(agent_manager::message::NONCE_HEX_LEN);
+    let escapes = [
+        format!("/tmp/escaped.{hex}"),
+        format!("../../../../etc/passwd.{hex}"),
+        format!("..\\..\\windows.{hex}"),
+        format!("pmtui/../../secrets.{hex}"),
+        format!("a\0b.{hex}"),
+        format!("..{}{hex}", '.'),
+        format!("{}.{hex}", "x".repeat(agent_manager::message::ID_MAX + 1)),
+    ];
+    for bad in escapes.iter().map(String::as_str).chain([
+        "../../../../etc/passwd",
+        "pmtui",
+        "pmtui.notevenhex",
+        "",
+    ]) {
+        let why = run_ack(&ack_cli(&fx.registry, bad), &deps)
+            .expect_err(&format!("{bad:?} must be refused"));
+        assert!(why.contains("not a reply token"), "{bad:?}: {why}");
+    }
+}
+
+/// AND THE SAME ID IS REFUSED ON THE WRITE PATH, which is the half an attacker reaches first: the
+/// token comes from whoever sent the message, and `write_atomic` does `create_dir_all`, so an
+/// absolute or climbing id was an arbitrary directory create plus an arbitrary file write.
+#[test]
+fn reply_refuses_a_token_whose_id_is_not_one_path_component() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let hex = "a".repeat(agent_manager::message::NONCE_HEX_LEN);
+    let env = |k: &str| match k {
+        "PMTUI_SESSION" => Some("bot".to_string()),
+        "PMTUI_STATE_DIR" => Some(state.display().to_string()),
+        _ => None,
+    };
+    let escape = dir.path().join("pwned");
+    for token in [
+        format!("{}.{hex}", escape.display()),
+        format!("../../pwned.{hex}"),
+    ] {
+        let out = run_message(
+            &reply_cli(&token, "payload"),
+            &MessageDeps {
+                env: &env,
+                clock: &At(NOW),
+                driver: &|_| None,
+                default_registry: &|| PathBuf::from("/nonexistent/registry.json"),
+            },
+        );
+        assert_eq!(out.status, Status::Failed, "{token:?}: {}", out.detail);
+        assert!(
+            out.detail.contains("not a reply token"),
+            "{token:?}: {}",
+            out.detail
+        );
+    }
+    assert!(
+        !escape.with_extension("json").exists()
+            && !dir.path().join("pwned").with_extension("json").exists(),
+        "nothing may be written outside the outbox"
+    );
+}
+
+/// A FILE WHOSE NAME DISAGREES WITH ITS BODY IS STILL DROPPED. The ack used to rebuild the filename
+/// from the token, so such a file — writable directly, no CLI needed — was listed under its inner
+/// token and then undeletable: the sender acked, got exit 0, and had the reply typed into its pane
+/// again on every poll for ever.
+#[test]
+fn ack_drops_a_reply_whose_filename_disagrees_with_its_token() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let state = ProjectPaths::for_session(fx.dir.path().join("w/helper"), "helper").state_dir();
+    let token = a_token("pmtui");
+    let dir = state.join("outbox");
+    std::fs::create_dir_all(&dir).unwrap();
+    let reply = agent_manager::message::OutboxReply {
+        token: token.clone(),
+        from: "helper".into(),
+        text: "answered".into(),
+        at: NOW,
+    };
+    // The NAME is unrelated to the token inside.
+    std::fs::write(
+        dir.join("something-else.json"),
+        serde_json::to_string(&reply).unwrap(),
+    )
+    .unwrap();
+
+    let env = |_: &str| None;
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &|_| None,
+        default_registry: &|| PathBuf::from("/nonexistent/registry.json"),
+    };
+    let (_, listed) = run_outbox(&outbox_cli(&fx.registry), &deps).unwrap();
+    assert_eq!(listed.len(), 1, "it is collected under its inner token");
+
+    assert!(
+        run_ack(&ack_cli(&fx.registry, &token), &deps)
+            .unwrap()
+            .contains("dropped"),
+        "and the ack must find it by that token, not by its name"
+    );
+    let (_, after) = run_outbox(&outbox_cli(&fx.registry), &deps).unwrap();
+    assert!(after.is_empty(), "or it is redelivered for ever: {after:?}");
+}
+
+/// AN OVERSIZED PLANT IS SKIPPED, not read. `OUTBOX_TEXT_MAX` bounds what `--reply` WRITES, which
+/// bounds nothing a collector READS — the directory is ordinary agent-writable state. `read_json`
+/// is `read_to_string`, so the file would be held whole in memory and shipped over ssh.
+#[test]
+fn an_oversized_outbox_file_is_skipped_rather_than_read() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let state = ProjectPaths::for_session(fx.dir.path().join("w/helper"), "helper").state_dir();
+    let dir = state.join("outbox");
+    std::fs::create_dir_all(&dir).unwrap();
+    let reply = agent_manager::message::OutboxReply {
+        token: a_token("pmtui"),
+        from: "helper".into(),
+        text: "x".repeat(agent_manager::message::OUTBOX_FILE_MAX + 1),
+        at: NOW,
+    };
+    std::fs::write(
+        dir.join("huge.json"),
+        serde_json::to_string(&reply).unwrap(),
+    )
+    .unwrap();
+
+    let env = |_: &str| None;
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &|_| None,
+        default_registry: &|| PathBuf::from("/nonexistent/registry.json"),
+    };
+    let (_, listed) = run_outbox(&outbox_cli(&fx.registry), &deps).unwrap();
+    assert!(
+        listed.is_empty(),
+        "over the file cap, so not read: {listed:?}"
+    );
+}
+
+/// AN EMPTY OUTBOX IS AN ANSWER, not a failure — a listing is not an outcome, so it exits 0 and
+/// names the registry it read. A session whose state directory was never created is simply skipped
+/// rather than failing the scan for every other session.
+#[test]
+fn an_outbox_with_nothing_waiting_still_reads() {
+    let fx = Fx::new(&[("helper", "w/helper"), ("other", "w/other")]);
+    let env = |_: &str| None;
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &|_| None,
+        default_registry: &|| PathBuf::from("/nonexistent/registry.json"),
+    };
+    let (path, replies) = run_outbox(&outbox_cli(&fx.registry), &deps).expect("still reads");
+    assert_eq!(path, fx.registry);
+    assert!(replies.is_empty(), "{replies:?}");
+    assert!(render_outbox_plain(&path, &replies).contains("no replies waiting"));
+}
+
+/// THE FORMS ARE EXCLUSIVE, and each refusal says which argument to drop rather than listing all
+/// five forms at the caller.
+#[test]
+fn outbox_and_ack_take_no_other_argument() {
+    for (line, want) in [
+        (
+            vec!["--outbox", "--to", "peer"],
+            "--outbox takes no other argument",
+        ),
+        (
+            vec!["--outbox", "--message", "hi"],
+            "--outbox takes no other argument",
+        ),
+        (
+            vec!["--ack", "tok", "--message", "hi"],
+            "--ack drops a collected reply",
+        ),
+        (vec!["--list", "--outbox"], "--list takes no other argument"),
+    ] {
+        let err = parse(&argv(&line)).expect_err(&format!("{line:?} must be refused"));
+        assert!(err.message.contains(want), "{line:?}: {}", err.message);
+    }
+}
+
+/// THE DISPATCH ARMS, which the direct `run_outbox`/`run_ack` tests above never reach. Both forms
+/// have four paths (ok/err x json/plain) and main.rs is measured by the same 95% per-file coverage
+/// gate as everything else, so an untested arm is a CI failure rather than a style note. This also
+/// pins the exit codes and the JSON keys an agent branches on, which no other test does.
+#[test]
+fn the_outbox_and_ack_command_lines_exit_as_documented() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let reg = fx.registry.to_str().unwrap().to_string();
+    let state = ProjectPaths::for_session(fx.dir.path().join("w/helper"), "helper").state_dir();
+    let token = a_token("pmtui");
+    let dir = state.join("outbox");
+    std::fs::create_dir_all(&dir).unwrap();
+    let reply = agent_manager::message::OutboxReply {
+        token: token.clone(),
+        from: "helper".into(),
+        text: "the suite is green".into(),
+        at: NOW,
+    };
+    std::fs::write(
+        dir.join(format!("{token}.json")),
+        serde_json::to_string(&reply).unwrap(),
+    )
+    .unwrap();
+
+    // A LISTING IS NOT AN OUTCOME: 0, and the token is on the line because an ack needs it.
+    let (code, out, _) = dispatch_message(&["message", "--outbox", "--registry", &reg], &fx, None);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&token) && out.contains("the suite is green"),
+        "{out}"
+    );
+
+    let (code, out, _) = dispatch_message(
+        &["message", "--outbox", "--json", "--registry", &reg],
+        &fx,
+        None,
+    );
+    assert_eq!(code, 0);
+    let doc: serde_json::Value = serde_json::from_str(&out).expect("one JSON document");
+    assert_eq!(doc["replies"][0]["token"], serde_json::json!(token));
+    assert_eq!(doc["replies"][0]["from"], serde_json::json!("helper"));
+
+    // THE ACK IS AN OUTCOME, and its document carries the keys a send's does.
+    let (code, out, _) = dispatch_message(
+        &["message", "--ack", &token, "--json", "--registry", &reg],
+        &fx,
+        None,
+    );
+    assert_eq!(code, 0, "{out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).expect("one JSON document");
+    assert_eq!(doc["ok"], serde_json::json!(true));
+    assert_eq!(doc["exit_code"], serde_json::json!(0));
+    assert!(
+        doc["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("dropped")),
+        "{doc}"
+    );
+
+    // Acking again is still 0 — plain this time, which is the other arm.
+    let (code, out, _) =
+        dispatch_message(&["message", "--ack", &token, "--registry", &reg], &fx, None);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("nothing waiting"), "{out}");
+}
+
+/// AND BOTH FAILURE ARMS. A JSON command must print its document on a NONZERO exit, so that an
+/// agent reads the document rather than trusting the code alone (`docs/SPEC.md`); the plain arm
+/// sends its reason to stderr instead.
+#[test]
+fn a_refused_ack_prints_its_document_on_both_arms() {
+    let fx = Fx::new(&[("helper", "w/helper")]);
+    let reg = fx.registry.to_str().unwrap().to_string();
+
+    let (code, out, err) = dispatch_message(
+        &["message", "--ack", "not-a-token", "--registry", &reg],
+        &fx,
+        None,
+    );
+    assert_eq!(code, 1, "out={out} err={err}");
+    assert!(err.contains("not a reply token"), "{err}");
+    assert!(out.is_empty(), "the reason belongs on stderr: {out}");
+
+    let (code, out, _) = dispatch_message(
+        &[
+            "message",
+            "--ack",
+            "not-a-token",
+            "--json",
+            "--registry",
+            &reg,
+        ],
+        &fx,
+        None,
+    );
+    assert_eq!(code, 1);
+    let doc: serde_json::Value = serde_json::from_str(&out).expect("a document on a nonzero exit");
+    assert_eq!(doc["ok"], serde_json::json!(false));
+    assert_eq!(doc["exit_code"], serde_json::json!(1));
 }

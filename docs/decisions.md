@@ -556,6 +556,54 @@ source. Where an entry has no date, the evidence predates this record; version m
 - **Consequence** — a refused job send costs no hop budget. Ask about a job with
   `spawn --status`.
 
+### A reply token's id is one path component (2026-12-07)
+
+- **Decision** — `ReplyToken::parse` requires the id half to be a single path component: non-empty,
+  not `.` or `..`, no `/`, `\`, NUL or control byte, at most `ID_MAX` (128) bytes. And `--ack`
+  COMPARES rather than joins: it reads each outbox file and matches the token INSIDE it, so the
+  argument never becomes a path at all.
+- **Evidence** — the first cut checked only the NONCE, so the id was entirely unconstrained. Found
+  by review, then proved: `/tmp/escaped.<16 hex>` and `../../../../etc/passwd.<16 hex>` both parse.
+  `Path::join` with an ABSOLUTE path DISCARDS the directory it is joined to, so this was an
+  arbitrary file delete through `--ack` (`remove_file` on the joined path, reported as "dropped",
+  exit 0) and an arbitrary directory create plus file write through `--reply`, because
+  `state::write_atomic` does `create_dir_all`. It is a CONFUSED DEPUTY: the far agent chooses the
+  token, and the collector's own ack performs the delete.
+- **THE TEST TAUGHT THE AUTHOR THE GUARD WAS SOUND, which is the part worth remembering.** Its
+  inputs were `../../../../etc/passwd`, `pmtui/../../secrets`, `pmtui`, `pmtui.notevenhex` and `""`
+  — every one refused by the NONCE check, none by anything resembling a component check. It passed
+  against the vulnerable code AND against a build with the id check removed. A guard's test must
+  carry an input that ONLY that guard can refuse: the inputs now all end `.<16 hex>`.
+- **Rejected: validating in `run_ack` alone.** `--reply`'s write path joins a token too, and that
+  is the half an attacker reaches first. One validation site in `parse` covers both.
+- **Rejected: keeping the filename join with the id hardened.** Comparing is LESS code than the
+  join plus its guard, and it fixes a second bug for free: a file whose name disagreed with its
+  body was listed under its inner token and was then undeletable, so the sender acked, got exit 0,
+  and had the reply typed into a human's pane again on every poll for ever.
+- **Consequence** — `--ack` now drops EVERY copy of a token and reports failures after the scan
+  instead of ending it; two sessions holding one token used to leave the second redelivered for
+  ever, and one unremovable file hid every later session's copy.
+
+### An outbox is attacker-writable, so write-time bounds are not a control (2026-12-07)
+
+- **Decision** — the collector bounds what it READS: `read_outbox_dir` skips anything that is not a
+  regular file and anything over `OUTBOX_FILE_MAX`, and `render_outbox_plain` replaces every
+  control byte in the token, the sender and the body.
+- **Evidence** — `OutboxReply::refusal` bounds text at 8 KiB at WRITE time, which bounds nothing: an
+  outbox directory is ordinary agent-writable state, so a local agent plants a file with `echo` and
+  never touches the CLI. `read_json` is `read_to_string`, so a 500 MB plant is held whole in memory
+  and shipped over ssh, and a FIFO — or a symlink to one — named `x.<16 hex>.json` BLOCKS THE
+  READER FOREVER, hanging the poll that called it. Found by review.
+- **STILL OPEN, and stated rather than implied** — nothing reads `reply-invites/` yet, so the nonce
+  that makes a forgery useless is not checked by anybody. `ReplyInvite::is_open` has no production
+  caller. Until the collector lands, EVERY parseable file in every non-job session's outbox is
+  listed to the caller, forgeries included, with no TTL check. `OutboxReply::from` is also
+  self-declared by the writer, so the collector must name the replier from the invite's `peer`, not
+  from the file. The invite directory has no prune either, while the outbox has a 16-entry cap.
+- **Consequence** — the doc comment on `run_outbox` says this in source, because an earlier version
+  claimed the collector "matches tokens against its own invitations" and described code that does
+  not exist.
+
 ---
 
 ## Remote fleet

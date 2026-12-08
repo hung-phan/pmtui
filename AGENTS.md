@@ -555,8 +555,30 @@ that has its own goal, its own human and its own turn in flight.
 
 ```bash
 pmtui message --to <session-id> --message <text> [--json] [--registry <path>]
+pmtui message --reply <token> --message <text> [--json]
 pmtui message --list [--json] [--registry <path>]
+pmtui message --outbox [--json] [--registry <path>]      # replies waiting on THIS host
+pmtui message --ack <token> [--json] [--registry <path>] # drop one collected reply
 ```
+
+The five forms are EXCLUSIVE and each refusal names the argument to drop, not all five forms.
+`--reply`, `--outbox` and `--ack` are the cross-host reply leg: see "Children and messaging" for
+why a cross-host reply is PULLED, and `docs/decisions.md` for the two defects that leg has already
+shipped.
+
+- A REPLY TOKEN'S ID IS ONE PATH COMPONENT (`ReplyToken::parse`), and `--ack` COMPARES the token
+  inside each file rather than joining the argument onto a path. Checking only the nonce left the
+  id unconstrained, so `/tmp/x.<16 hex>` parsed and `Path::join` DISCARDED the outbox prefix — an
+  arbitrary delete through `--ack` and, because `write_atomic` does `create_dir_all`, an arbitrary
+  write through `--reply`. A test for this guard MUST carry an input only the id check can refuse
+  (ending `.<16 hex>`); the first one was refused entirely by the nonce check and passed against
+  the vulnerable build.
+- AN OUTBOX IS ATTACKER-WRITABLE, so a write-time bound is not a control. The COLLECTOR bounds what
+  it reads (`OUTBOX_FILE_MAX`, regular files only — a FIFO hangs `read_to_string` forever) and
+  strips control bytes before any of it reaches a terminal. `OutboxReply::from` is self-declared.
+- NOTHING READS `reply-invites/` YET, so no nonce is checked by anybody: every parseable outbox file
+  is listed, forgeries included. Do not describe the invite check as existing until it does.
+  → `docs/decisions.md`, "an outbox is attacker-writable".
 
 | Code | Meaning |
 |---|---|

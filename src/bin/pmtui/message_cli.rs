@@ -34,19 +34,33 @@ use crate::spawn_cli::{UsageError, wants_json};
 pub(crate) const HELP: &str = concat!(
     "pmtui message — send one message to another session's agent\n\n",
     "Usage: pmtui message --to <session-id> --message <text> [--json] [--registry <path>]\n",
-    "       pmtui message --list [--json] [--registry <path>]\n\n",
+    "       pmtui message --reply <token> --message <text> [--json]\n",
+    "       pmtui message --list [--json] [--registry <path>]\n",
+    "       pmtui message --outbox [--json] [--registry <path>]\n",
+    "       pmtui message --ack <token> [--json] [--registry <path>]\n\n",
     "Run it inside a pmtui-managed session. The message arrives in the other agent's pane as\n",
     "one ordinary user turn, labelled with this session's id and how to reply.\n\n",
-    "--to <session-id>   who to send to, as shown by --list\n",
-    "--message <text>    what to say (required with --to)\n",
+    "--to <session-id>   who to send to, as shown by --list. `id@host` names a peer in another\n",
+    "                    fleet; a bare id means this one\n",
+    "--message <text>    what to say (required with --to and --reply)\n",
+    "--reply <token>     answer a message that gave you a token instead of an id. Use the token\n",
+    "                    exactly as the envelope printed it, never --to\n",
     "--list              every session this one can reach, one line each: what it is doing, then\n",
     "                    whether its pane can take a message (no child jobs: a job reports a\n",
     "                    result and exits, so nothing reads a message to it)\n",
+    "--outbox            every reply waiting on THIS host for a dashboard to collect\n",
+    "--ack <token>       drop one collected reply. Asking twice is asking once\n",
     "--registry <path>   registry JSON (default: this session's own, from PMTUI_REGISTRY, else\n",
     "                    ~/.config/pmd/registry.json)\n",
     "--json              print one JSON document instead of one line\n\n",
-    "A reply is just a send back: the recipient runs `pmtui message --to <this session>`.\n",
-    "Nothing blocks and nothing is queued — their answer arrives as a turn in this pane.\n\n",
+    "WITHIN ONE FLEET A REPLY IS JUST A SEND BACK: the recipient runs\n",
+    "`pmtui message --to <this session>`. Nothing blocks and nothing is queued — their answer\n",
+    "arrives as a turn in this pane.\n\n",
+    "ACROSS HOSTS IT CANNOT BE, because the side that can open the connection does all the work\n",
+    "and the sender is often not reachable from there. So the envelope hands you a TOKEN: you\n",
+    "run --reply, which writes the answer to an outbox on your OWN host, and the sender's\n",
+    "dashboard collects it on the poll it already runs. That means a cross-host reply arrives\n",
+    "only while their dashboard is running.\n\n",
     "Exit codes: 0 delivered (or listed) · 3 try again shortly (a human is attached there, a\n",
     "dialog is up, the pane has an unsent draft, or another input is mid-delivery) · 1 failed\n",
     "(no such session, a child job rather than a peer, its agent is not running, or the hop\n",
@@ -57,13 +71,23 @@ pub(crate) const HELP: &str = concat!(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MessageCli {
     pub(crate) list: bool,
+    /// `--reply <token>`: answer a cross-host message by writing to THIS host's outbox, which the
+    /// sender's dashboard collects. Never `--to`, which would resolve in this machine's registry.
+    pub(crate) reply: Option<String>,
+    /// `--outbox`: every reply waiting on THIS host, for the sender's dashboard to collect over
+    /// ssh. It takes no session: a dashboard reaching in has no `PMTUI_STATE_DIR` for somebody
+    /// else's session, so the far side is the only one that can enumerate them.
+    pub(crate) outbox: bool,
+    /// `--ack <token>`: drop one collected reply. Collection alone would redeliver it on every
+    /// poll, so the pair is the protocol — the sender acks only after the text is in the pane.
+    pub(crate) ack: Option<String>,
     pub(crate) to: Option<String>,
     pub(crate) message: Option<String>,
     pub(crate) registry: Option<PathBuf>,
     pub(crate) json: bool,
 }
 
-const VALUE_FLAGS: &[&str] = &["--to", "--message", "--registry"];
+const VALUE_FLAGS: &[&str] = &["--to", "--message", "--registry", "--reply", "--ack"];
 
 /// Parse a whole `message` command line. `Ok(None)` asks for help.
 pub(crate) fn parse(argv: &[String]) -> Result<Option<MessageCli>, UsageError> {
@@ -74,6 +98,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<MessageCli>, UsageError> {
     let mut values: Vec<(&str, String)> = Vec::new();
     let mut json = false;
     let mut list = false;
+    let mut outbox = false;
     let mut i = 0;
     while i < argv.len() {
         let flag = argv[i].as_str();
@@ -81,6 +106,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<MessageCli>, UsageError> {
             "-h" | "--help" => return Ok(None),
             "--json" => json = true,
             "--list" => list = true,
+            "--outbox" => outbox = true,
             _ if VALUE_FLAGS.contains(&flag) => {
                 let value = argv
                     .get(i + 1)
@@ -103,25 +129,77 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<MessageCli>, UsageError> {
     };
     let to = take("--to");
     let message = take("--message");
-    if list {
-        if to.is_some() || message.is_some() {
-            return Err(usage("--list takes no other argument".into()));
-        }
+    let reply = take("--reply");
+    let ack = take("--ack");
+    // THE FORMS ARE EXCLUSIVE, and each says so IN ITS OWN WORDS: "--list takes no other
+    // argument" tells the caller what to drop, where one message naming all five forms makes them
+    // work out which of their arguments was the extra one.
+    if list && (outbox || to.is_some() || message.is_some() || reply.is_some() || ack.is_some()) {
+        return Err(usage("--list takes no other argument".into()));
+    }
+    if outbox && (to.is_some() || message.is_some() || reply.is_some() || ack.is_some()) {
+        return Err(usage("--outbox takes no other argument".into()));
+    }
+    if ack.is_some() && (to.is_some() || message.is_some() || reply.is_some()) {
+        return Err(usage(
+            "--ack drops a collected reply; it takes no other argument".into(),
+        ));
+    }
+    if list || outbox {
         return Ok(Some(MessageCli {
-            list: true,
+            list,
+            outbox,
+            reply: None,
+            ack: None,
             to: None,
             message: None,
             registry: take("--registry").map(PathBuf::from),
             json,
         }));
     }
-    let to = to.ok_or_else(|| usage("--to is required (or --list)".into()))?;
+    if let Some(token) = ack {
+        return Ok(Some(MessageCli {
+            list: false,
+            outbox: false,
+            reply: None,
+            ack: Some(token),
+            to: None,
+            message: None,
+            registry: take("--registry").map(PathBuf::from),
+            json,
+        }));
+    }
+    // `--reply` ANSWERS; `--to` INITIATES. Both at once names two different recipients, so it is
+    // a usage error rather than a precedence rule nobody would remember.
+    if let Some(token) = reply {
+        if to.is_some() {
+            return Err(usage(
+                "--reply answers a message; --to starts one. Give one".into(),
+            ));
+        }
+        let message = message.ok_or_else(|| usage("--message is required with --reply".into()))?;
+        return Ok(Some(MessageCli {
+            list: false,
+            outbox: false,
+            reply: Some(token),
+            ack: None,
+            to: None,
+            message: Some(message),
+            registry: take("--registry").map(PathBuf::from),
+            json,
+        }));
+    }
+    let to =
+        to.ok_or_else(|| usage("--to is required (or --reply, --ack, --list, --outbox)".into()))?;
     if to.trim().is_empty() {
         return Err(usage("--to needs a session id".into()));
     }
     let message = message.ok_or_else(|| usage("--message is required with --to".into()))?;
     Ok(Some(MessageCli {
         list: false,
+        outbox: false,
+        reply: None,
+        ack: None,
         to: Some(to),
         message: Some(message),
         registry: take("--registry").map(PathBuf::from),
@@ -205,6 +283,57 @@ pub(crate) fn render_list_json(path: &Path, peers: &[Peer]) -> String {
         &serde_json::json!({ "registry": path.to_string_lossy(), "sessions": peers }),
     )
     .unwrap_or_default()
+}
+
+/// The replies waiting here, as the collector reads them. `OutboxReply` serializes itself, so the
+/// wire shape has ONE definition and the far side cannot drift from the near one.
+pub(crate) fn render_outbox_json(
+    path: &Path,
+    replies: &[agent_manager::message::OutboxReply],
+) -> String {
+    serde_json::to_string_pretty(
+        &serde_json::json!({ "registry": path.to_string_lossy(), "replies": replies }),
+    )
+    .unwrap_or_default()
+}
+
+/// For a human at a terminal. The TOKEN is what an ack needs, so it is on the line.
+pub(crate) fn render_outbox_plain(
+    path: &Path,
+    replies: &[agent_manager::message::OutboxReply],
+) -> String {
+    if replies.is_empty() {
+        return format!("no replies waiting ({})", path.display());
+    }
+    replies
+        .iter()
+        .map(|reply| {
+            // One line each, so a long reply cannot push the next token off the screen.
+            let short: String = one_line(&reply.text).chars().take(60).collect();
+            // `from` IS SANITIZED TOO: the writer declares it, so it is agent-authored text on the
+            // same line and no more trustworthy than the body.
+            format!(
+                "{} \u{b7} from {} \u{b7} {short}",
+                one_line(&reply.token),
+                one_line(&reply.from)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Agent-authored text, safe to put on a terminal line.
+///
+/// EVERY control byte goes, not just the newline. This text was written by another machine's agent
+/// into a file this host does not own, and it is printed straight to a terminal — so ESC (and the
+/// OSC and CSI sequences it opens), CR, and BEL would be executed by the terminal rather than
+/// shown. AGENTS.md requires escaping agent-authored text that reaches a control sequence; this is
+/// the broader case of the same rule, done locally rather than through `advise::sanitize_control_
+/// bytes`, which is for harness-quoted worker text.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// The document a FAILED `--list` prints under `--json`, on stdout, alongside its exit 1. Same keys
@@ -327,6 +456,133 @@ fn failed(to: &str, from: &str, hop: u32, detail: impl Into<String>) -> MessageO
         hop,
         detail: detail.into(),
     }
+}
+
+/// Every reply waiting on THIS host, oldest first.
+///
+/// IT SCANS EVERY SESSION, because the token names the SENDER's session while the file sits under
+/// whichever LOCAL session answered — and the dashboard reaching in over ssh knows neither. That
+/// is also why the form takes no session argument: a remote caller has no `PMTUI_STATE_DIR` for
+/// somebody else's session, so only this side can enumerate them.
+///
+/// A LISTING IS NOT AN OUTCOME: exit 0 whenever the registry could be read, like `--list` and
+/// `spawn --status`. An unreadable or malformed entry is SKIPPED rather than failing the listing —
+/// one bad file must not hide every other reply.
+///
+/// WHAT THIS DOES NOT DO: it does not check that anyone invited the reply. An outbox directory is
+/// ordinary agent-writable state, so a local agent on this host can drop a file in without the CLI,
+/// naming a token it was never given. The nonce check that makes a forgery useless belongs to the
+/// COLLECTOR, which matches each token against its own `ReplyInvite` records — and that collector
+/// IS NOT WRITTEN YET. Until it is, treat every line of this listing as unauthenticated.
+pub(crate) fn run_outbox(
+    cli: &MessageCli,
+    deps: &MessageDeps<'_>,
+) -> Result<(PathBuf, Vec<agent_manager::message::OutboxReply>), String> {
+    let (path, registry) = load_registry(cli, deps)?;
+    let mut replies: Vec<(PathBuf, agent_manager::message::OutboxReply)> = Vec::new();
+    for dir in outbox_dirs(&registry) {
+        replies.extend(read_outbox_dir(&dir));
+    }
+    // OLDEST FIRST, so a peer that answered twice is delivered in the order it spoke; then by
+    // token, because `at` has one-second resolution and `read_dir` order is not defined — without
+    // the tiebreak two replies in one tick come back in a different order each call.
+    replies.sort_by(|a, b| (a.1.at, &a.1.token).cmp(&(b.1.at, &b.1.token)));
+    Ok((path, replies.into_iter().map(|(_, reply)| reply).collect()))
+}
+
+/// Every outbox directory on this host. ONE definition, shared with [`run_ack`]: the job filter and
+/// the path construction had a copy each, so a fix had to land twice.
+fn outbox_dirs(registry: &Registry) -> impl Iterator<Item = PathBuf> + '_ {
+    registry
+        .projects
+        .iter()
+        // A JOB IS NOT A PEER, so nothing ever hands one a reply token.
+        .filter(|entry| !entry.is_job())
+        .map(|entry| outbox_dir(&ProjectPaths::for_session(&entry.root, &entry.id).state_dir()))
+}
+
+/// The readable replies in one outbox, with the file each came from.
+///
+/// BOUNDED AND REGULAR-FILES-ONLY, because this directory is attacker-writable and these bytes
+/// cross an ssh connection: `read_json` is `read_to_string`, so a planted 500 MB file would be held
+/// in memory and shipped, and a FIFO (or a symlink to one) would BLOCK THE CALLER FOREVER — hanging
+/// the poll. `metadata` follows links deliberately, so the check describes what will be read.
+fn read_outbox_dir(dir: &Path) -> Vec<(PathBuf, agent_manager::message::OutboxReply)> {
+    let Ok(items) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for item in items.flatten() {
+        let file = item.path();
+        if file.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let readable = std::fs::metadata(&file).is_ok_and(|m| {
+            m.is_file() && m.len() <= agent_manager::message::OUTBOX_FILE_MAX as u64
+        });
+        if !readable {
+            continue;
+        }
+        if let Ok(reply) =
+            agent_manager::state::read_json::<agent_manager::message::OutboxReply>(&file)
+        {
+            found.push((file, reply));
+        }
+    }
+    found
+}
+
+/// Drop one collected reply. IDEMPOTENT: acking a token that is not there is done, not an error,
+/// because the sender acks after delivery and a retried ack must not fail.
+///
+/// IT COMPARES, IT DOES NOT JOIN, and that is the whole security of this function. Building a path
+/// out of the argument was an arbitrary-file-delete: `ReplyToken::parse` constrained only the
+/// NONCE, so `/tmp/x.<16 hex>` passed and `Path::join` with an ABSOLUTE path discards the directory
+/// it was joined to. The id is now one path component (see `ReplyToken::parse`) AND the argument
+/// never becomes a path — it is matched against the token INSIDE each file, which also means a
+/// file whose name disagrees with its body can still be dropped. Reading the name instead left
+/// such a file undeletable, so the sender acked, believed it done, and had the reply typed into a
+/// human's pane again on every poll forever.
+/// → `docs/decisions.md`, "a reply token's id is one path component".
+///
+/// EVERY COPY GOES, and one failure does not end the scan: two sessions can hold the same token,
+/// and dropping only the first left the other to be redelivered for ever.
+pub(crate) fn run_ack(cli: &MessageCli, deps: &MessageDeps<'_>) -> Result<String, String> {
+    let token = cli.ack.as_deref().unwrap_or_default();
+    if agent_manager::message::ReplyToken::parse(token).is_none() {
+        return Err(format!(
+            "{token:?} is not a reply token — use the one the reply carried"
+        ));
+    }
+    let (_, registry) = load_registry(cli, deps)?;
+    let mut dropped = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    for dir in outbox_dirs(&registry) {
+        for (file, reply) in read_outbox_dir(&dir) {
+            if reply.token != token {
+                continue;
+            }
+            match std::fs::remove_file(&file) {
+                Ok(()) => dropped += 1,
+                // Already gone is done. Anything else would have the reply redelivered, so it is
+                // collected and reported AFTER the scan rather than ending it.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => failed.push(format!("{}: {e}", file.display())),
+            }
+        }
+    }
+    if !failed.is_empty() {
+        return Err(format!(
+            "cannot drop {token} ({dropped} dropped, {} refused): {}",
+            failed.len(),
+            failed.join("; ")
+        ));
+    }
+    Ok(match dropped {
+        0 => format!("{token}: nothing waiting"),
+        1 => format!("{token}: dropped"),
+        n => format!("{token}: dropped {n} copies"),
+    })
 }
 
 /// Resolve the registry path, then load it.
@@ -455,6 +711,21 @@ pub(crate) fn run_message(cli: &MessageCli, deps: &MessageDeps<'_>) -> MessageOu
             0,
             "that is this session — pick another from --list",
         );
+    }
+    // ANSWERING TOUCHES NO SESSION LIST, NO PANE AND NOT `send_precheck`. That gate's refusals
+    // are pane-shaped ("press Enter and paste it there"), which is nonsense for a file write, and
+    // `OutboxReply::refusal` covers the same two cases — empty and too long — with a reply's own
+    // bound and wording. It checks nothing else, so nothing is lost by dispatching above it.
+    if let Some(token) = cli.reply.clone() {
+        let Some(state_dir) = (deps.env)(ENV_STATE_DIR).map(PathBuf::from) else {
+            return failed(
+                &token,
+                &from,
+                0,
+                "PMTUI_STATE_DIR is not set — run this inside a pmtui-managed session",
+            );
+        };
+        return write_outbox_reply(deps, &token, &from, &text, &state_dir);
     }
     if let Some(SendPlan::Refuse(why)) = send_precheck(&text) {
         return failed(&to, &from, 0, why);
@@ -634,6 +905,79 @@ fn mint_reply_nonce() -> String {
         .filter(|c| c.is_ascii_hexdigit())
         .take(agent_manager::message::NONCE_HEX_LEN)
         .collect()
+}
+
+/// Where replies wait on THIS host for the sender's dashboard to collect.
+fn outbox_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("outbox")
+}
+
+/// Answer a cross-host message: write the reply to this host's outbox under the token the envelope
+/// gave. The sender matches that token against its own invitations, so an entry nobody invited is
+/// dropped rather than typed into a pane.
+///
+/// NO PANE AND NO REGISTRY. The recipient of this reply is on another machine; nothing local is
+/// being typed into, which is why this arm sits above every registry read.
+fn write_outbox_reply(
+    deps: &MessageDeps<'_>,
+    token: &str,
+    from: &str,
+    text: &str,
+    state_dir: &Path,
+) -> MessageOutput {
+    let reply = agent_manager::message::OutboxReply {
+        token: token.to_string(),
+        from: from.to_string(),
+        text: text.to_string(),
+        at: deps.clock.now(),
+    };
+    // REFUSED HERE, not at collection: the agent is told now rather than discovering later that
+    // nothing arrived. All three refusals are terminal — none becomes valid by retrying.
+    if let Some(why) = reply.refusal() {
+        return failed(token, from, 0, why);
+    }
+    let dir = outbox_dir(state_dir);
+    // OLDEST FIRST OUT, so a peer that keeps answering cannot fill somebody else's disk. Counted
+    // before the write, so the cap is the number that can WAIT rather than the number plus one.
+    prune_outbox(
+        &dir,
+        agent_manager::message::OUTBOX_MAX_ENTRIES.saturating_sub(1),
+    );
+    let path = dir.join(format!("{token}.json"));
+    match agent_manager::state::write_json_atomic(&path, &reply) {
+        Err(error) => failed(token, from, 0, format!("cannot write the reply: {error}")),
+        Ok(()) => MessageOutput {
+            status: Status::Delivered,
+            detail: "the reply waits for their dashboard to collect it".into(),
+            to: token.to_string(),
+            from: from.to_string(),
+            hop: 0,
+        },
+    }
+}
+
+/// Keep at most `keep` entries, dropping the OLDEST by modification time. A failure to read the
+/// directory leaves it alone: refusing to write a reply because the prune could not run would
+/// trade a bounded disk cost for a lost message.
+fn prune_outbox(dir: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| {
+            let at = e.metadata().and_then(|m| m.modified()).ok()?;
+            Some((at, e.path()))
+        })
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by_key(|(at, _)| *at);
+    for (_, path) in files.iter().take(files.len() - keep) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Deliver to a peer in ANOTHER host's fleet, through that host's own `pmtui session --message`.

@@ -133,14 +133,23 @@ impl ReplyToken {
 
     /// Parse what a far agent passed to `--reply`. `None` when it is not a token at all, so the
     /// far side can refuse rather than write an outbox entry nobody will read.
+    ///
+    /// THE ID IS A SINGLE PATH COMPONENT, and that is a TRUST BOUNDARY rather than tidiness: a
+    /// token is joined onto a directory to name a file, the id half is chosen by whoever sent the
+    /// message, and `Path::join` with an ABSOLUTE id discards the directory entirely. An earlier
+    /// version checked only the nonce, so `/tmp/x.<16 hex>` and `../../etc/passwd.<16 hex>` both
+    /// parsed — arbitrary write through `--reply` (`write_atomic` does `create_dir_all`) and
+    /// arbitrary delete through `--ack`. The test that was supposed to cover this passed for the
+    /// wrong reason: every input it tried was refused by the NONCE check.
+    /// → `docs/decisions.md`, "a reply token's id is one path component".
     pub fn parse(s: &str) -> Option<Self> {
         let (id, nonce) = s.rsplit_once('.')?;
         // A nonce is hex and fixed-width; anything else is a typo or a forgery attempt, and
         // accepting it would create an entry no poller matches.
-        if id.is_empty()
-            || nonce.len() != NONCE_HEX_LEN
-            || !nonce.chars().all(|c| c.is_ascii_hexdigit())
-        {
+        if nonce.len() != NONCE_HEX_LEN || !nonce.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        if !id_is_one_component(id) {
             return None;
         }
         Some(ReplyToken {
@@ -149,6 +158,23 @@ impl ReplyToken {
         })
     }
 }
+
+/// Is `id` usable as ONE path component? Rejects empty, the two directory names, any separator
+/// (both kinds, because a token crosses machines and the far host's rules are not ours), NUL and
+/// control bytes, and anything long enough to be an attack on the filesystem rather than a name.
+fn id_is_one_component(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id.len() <= ID_MAX
+        && !id
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c == '\0' || c.is_control())
+}
+
+/// The longest session id a token may name. A session id is a sanitized folder name, so this is
+/// generous; past it the argument is a filesystem probe rather than an address.
+pub const ID_MAX: usize = 128;
 
 /// Hex characters in a reply nonce. 16 hex = 64 bits, which is unguessable for this purpose and
 /// still short enough that the envelope's reply line stays one line.
@@ -208,6 +234,12 @@ pub const OUTBOX_TEXT_MAX: usize = 8 * 1024;
 /// How many replies one session may have waiting. Past this the oldest is dropped: an outbox that
 /// grows without bound is a disk leak on somebody else's machine.
 pub const OUTBOX_MAX_ENTRIES: usize = 16;
+
+/// The largest outbox FILE a collector will read. [`OUTBOX_TEXT_MAX`] bounds what `--reply` will
+/// WRITE, which is no bound at all on what a collector READS: an outbox directory is ordinary
+/// agent-writable state, so a file can be planted without the CLI. Generous against the text cap,
+/// because the file carries the token, sender and timestamp too.
+pub const OUTBOX_FILE_MAX: usize = OUTBOX_TEXT_MAX + 4 * 1024;
 
 impl OutboxReply {
     /// Why this reply cannot be written, or `None` when it may be.
