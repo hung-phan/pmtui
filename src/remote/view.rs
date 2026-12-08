@@ -13,8 +13,15 @@ use crate::view::{Posture, ProjectView, SessionSummary};
 
 /// The posture for a `state` word this build does not know, which a newer remote can send.
 ///
-/// `Running` neither claims the row is idle (hiding work) nor that it needs a human (crying wolf
-/// in the one section a human must trust).
+/// `Running` does not claim the row needs a human, which would cry wolf in the one count a human
+/// must trust.
+///
+/// IT NO LONGER KEEPS THE ROW OUT OF THE IDLE BUCKET, on an UNDRIVEN row. `status_category` answers
+/// for an undriven far row from `agent_working` alone, before it reads any posture, so an unknown
+/// state word there buckets idle unless that host says the pane is working — which is the safe
+/// direction and the same answer a known-but-quiet state word gets. The choice still governs a
+/// DRIVEN far row, which keeps the posture arms.
+/// → `docs/decisions.md`, "a far row's glyph follows its host's answer".
 pub const UNKNOWN_POSTURE: Posture = Posture::Running;
 
 /// One remote session as a dashboard row. `host` is the label drawn, not the ssh target.

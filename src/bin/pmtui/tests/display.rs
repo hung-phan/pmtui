@@ -247,3 +247,96 @@ fn age_and_clock_labels_cover_boundaries_and_wraparound() {
     assert_eq!(fmt_clock(86_399, 3_600), "00:59:59");
     assert_eq!(clock_label(0).len(), 8);
 }
+
+/// A FAR ROW'S GLYPH FOLLOWS ITS HOST'S ANSWER, WHATEVER ITS TIER.
+///
+/// Reported from a real fleet: a remote claude mid-turn drew `○`. The rule was real but lived
+/// inside the `Standard` arm, so it was reached only for a row whose listing carried
+/// `tier: "standard"` — and `SessionSummary::tier` is an `Option` the far side OMITS when it does
+/// not know, which is every session with no `config.json`. Such a row fell past every arm that
+/// reads `agent_working` to the final `else`: idle for ever, however hard it was working. The
+/// state below is the one measured on the real host (`tier: None`, `state: "fresh"`).
+#[test]
+fn a_remote_row_goes_green_on_its_hosts_answer_even_with_no_tier() {
+    // THE UNDRIVEN TIERS ONLY. An Autopilot row is DRIVEN, so it keeps the posture arms and
+    // answers as it would on its own machine — see the sibling test below for why.
+    for tier in [None, Some(Tier::Standard)] {
+        let mut far = view("far", Posture::Fresh, vec![]);
+        far.host = Some("devbox".to_string());
+        far.tier = tier;
+        far.session_live = true;
+
+        assert!(
+            !agent_manager::daemon::pmd_drives_row(far.mode, tier),
+            "this test is about the rows nothing drives, tier {tier:?}"
+        );
+        far.agent_working = Some(true);
+        assert_eq!(status_category(&far), 1, "working, tier {tier:?}");
+        assert!(crate::display::status_is_working(&far));
+
+        // NOT KNOWN IS NOT GREEN: `refresh` blanks a stale host's rows to `None` precisely so an
+        // outage cannot keep a loud glyph on a row nobody can see.
+        far.agent_working = None;
+        assert_eq!(status_category(&far), 2, "not known, tier {tier:?}");
+        far.agent_working = Some(false);
+        assert_eq!(status_category(&far), 2, "idle, tier {tier:?}");
+    }
+}
+
+/// A DRIVEN FAR ROW KEEPS THE POSTURE ARMS, so it answers the same on both machines.
+///
+/// The arm above excludes it, and that conjunct is the whole difference between this and the
+/// version a review caught. Without it a far AUTOPILOT row on a `Monitoring` posture went idle
+/// whenever its host answered `working: null` -- which is the whole first nudged turn of every
+/// session, because the engine hook appends on turn COMPLETION so the signal file does not exist
+/// yet, and for ever with the hook off. `tests/chrome.rs` pins the LOCAL answer for exactly that
+/// state as running; one session would have read two different glyphs on two dashboards.
+#[test]
+fn a_driven_far_row_answers_the_same_as_it_does_on_its_own_machine() {
+    for posture in [Posture::Monitoring, Posture::Running, Posture::Working] {
+        let mut far = view("far", posture, vec![]);
+        far.host = Some("devbox".to_string());
+        far.tier = Some(Tier::Autopilot);
+        far.session_live = true;
+        far.agent_working = None;
+        assert_eq!(
+            status_category(&far),
+            1,
+            "no turn-end signal yet is not idle on a DRIVEN row, {posture:?}"
+        );
+        // And the posture arms still report a driven row idle when its signal says so.
+        far.agent_working = Some(false);
+        far.posture = Posture::Monitoring;
+        assert_eq!(status_category(&far), 2);
+    }
+}
+
+/// AND THE OTHER BUCKETS STILL WIN OVER IT. A far row that needs a human, or is paused, or whose
+/// host no longer lists its pane, is not green because its last listing said `working`.
+///
+/// AN ARM-ORDER PIN, NOT COVERAGE OF THE FIX: every assertion here passes against the unfixed
+/// build too, because the three arms above the host arm — and `terminal_known_gone` — already gave
+/// these answers. What it catches is the host arm being inserted ABOVE them, which would make a
+/// far row that needs a human look busy. Said plainly because a review had to establish it.
+#[test]
+fn a_remote_rows_attention_pause_and_absence_outrank_its_hosts_working() {
+    let far = |posture| {
+        let mut v = view("far", posture, vec![]);
+        v.host = Some("devbox".to_string());
+        v.session_live = true;
+        v.agent_working = Some(true);
+        v
+    };
+    assert_eq!(status_category(&far(Posture::NeedsYou)), 0);
+    assert_eq!(status_category(&far(Posture::Stuck)), 3);
+    let mut paused = far(Posture::Fresh);
+    paused.enabled = false;
+    assert_eq!(status_category(&paused), 2);
+    let mut gone = far(Posture::Fresh);
+    gone.session_live = false;
+    assert_eq!(
+        status_category(&gone),
+        2,
+        "a pane its host no longer lists cannot be working"
+    );
+}

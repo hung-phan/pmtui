@@ -48,7 +48,7 @@ pub use real::{LAUNCH_COMMAND_MAX_BYTES, SUBMIT_UNPROVEN, TmuxDriver, launch_com
 pub(crate) use real::shq;
 pub use send_gate::{
     classify_pane_styled, claude_draft_in_box, codex_draft_in_box, feedback_survey,
-    styled_activity, unstyled,
+    pane_is_executing, styled_activity, unstyled,
 };
 pub use send_text::sanitize_send_text;
 pub use session_names::{job_session_name, session_name, supervisor_session_name};

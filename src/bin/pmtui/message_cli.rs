@@ -759,18 +759,19 @@ pub(crate) fn run_list(
                 if live {
                     if let Ok(styled) =
                         d.capture_tail_styled(&session, crate::app::refresh::ACTIVITY_CAPTURE_LINES)
-                        // AN EMPTY FIRST CAPTURE IS NO ANSWER EITHER, and this is the same guard
-                        // the recheck below carries. `capture_tail_styled` maps a nonzero tmux
-                        // exit to `Ok("")`, and `classify_with` answers `Busy` for a capture with
-                        // no content at all — so without this, a pane that went away between
-                        // `has-session` and the capture, or one that has not drawn its first
-                        // frame, reports a blank or dead agent as WORKING and the frozen-ledger
-                        // correction below then overwrites its real `needs you` posture.
+                        // AN EMPTY CAPTURE ARMS NOTHING. `capture_tail_styled` maps a nonzero tmux
+                        // exit to `Ok("")`, so a pane that went away between `has-session` and the
+                        // capture must leave this row's `working` exactly as the turn-signal file
+                        // left it — and a fingerprint of nothing would call the pane's return
+                        // MOVEMENT.
                         && !styled.trim().is_empty()
                     {
                         let plain = tmux::unstyled(&styled);
-                        if tmux::classify_pane_styled(&styled) == tmux::PaneActivity::Busy {
-                            // An explicit busy banner or a dialog needs no second look.
+                        // `pane_is_executing` AND NOT the send gate's `classify_pane_styled`: the
+                        // gate answers "may I type here?", where a dialog and a human's unsent
+                        // draft are both Busy. Neither is WORK.
+                        if tmux::pane_is_executing(&styled) {
+                            // An explicit busy banner needs no second look.
                             view.agent_working = Some(true);
                         } else {
                             recheck = Some((session.clone(), tmux::idle_fingerprint(&plain)));

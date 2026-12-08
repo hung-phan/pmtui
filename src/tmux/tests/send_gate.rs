@@ -6,7 +6,7 @@ use super::*;
 use crate::tmux::activity::has_composer;
 use crate::tmux::activity::{PaneActivity, classify_pane};
 use crate::tmux::send_gate::{
-    classify_pane_styled, claude_draft_in_box, feedback_survey, unstyled,
+    classify_pane_styled, claude_draft_in_box, feedback_survey, pane_is_executing, unstyled,
 };
 
 #[test]
@@ -327,4 +327,89 @@ fn the_styled_verdict_is_busy_on_a_dialog_even_inside_a_box() {
         classify_pane_styled(FIXTURE_CLAUDE_STYLED_HINT),
         PaneActivity::Idle
     );
+}
+
+/// THE SEND GATE AND THE LISTING ASK DIFFERENT QUESTIONS OF THE SAME PANE, and
+/// `pane_is_executing` is the second one. `classify_pane_styled` answers "may I type here?", so a
+/// dialog and a person's unsent draft are both `Busy` — typing into either destroys something.
+/// Neither is the agent WORKING: a dialog is a question waiting for a human, and a draft is a human
+/// mid-sentence. Reported as work they make a row that NEEDS a human look busy, and the listing's
+/// frozen-ledger correction then overwrites its `needs you`.
+#[test]
+fn executing_is_not_the_same_question_as_the_send_gate_asks() {
+    let dialog = concat!(
+        " Do you want to create hello.txt?\n",
+        " \u{276f} 1. Yes\n",
+        "   2. No\n",
+        "\n",
+        " Esc to cancel \u{b7} Tab to amend\n",
+    );
+    for (what, styled) in [
+        ("a dialog", dialog),
+        ("a draft", FIXTURE_CLAUDE_STYLED_DRAFT),
+        ("a multi-line draft", FIXTURE_CLAUDE_STYLED_MULTILINE_DRAFT),
+    ] {
+        assert_eq!(
+            classify_pane_styled(styled),
+            PaneActivity::Busy,
+            "{what} must stay Busy for the send gate"
+        );
+        assert!(
+            !pane_is_executing(styled),
+            "{what} is not the agent working"
+        );
+    }
+}
+
+/// AND A DRAFT DOES NOT MAKE A STREAMING AGENT IDLE. This is the other half, and the half the
+/// first cut got backwards: claude keeps its composer on screen and QUEUES typed input for the
+/// whole turn, so a person's half-written line sitting above a live transcript is ordinary. An
+/// explicit `claude_draft_in_box` exclusion called that pane not-working -- the exact symptom the
+/// predicate exists to fix -- while buying nothing for the idle case, because a drafted box is
+/// already a prompt row. Only the two drafted fixtures above keep that honest; this one is what
+/// fails if the exclusion comes back.
+#[test]
+fn a_draft_above_a_streaming_transcript_is_still_work() {
+    let streaming_with_draft = concat!(
+        "\x1b[39m\u{23fa} reading the file\n",
+        "\x1b[38;5;246m\u{273b} Thinking\u{2026} (esc to interrupt)\x1b[39m\n",
+        "\x1b[38;5;244m\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n",
+        "\x1b[39m\u{276f} half typed\n",
+        "\x1b[38;5;244m\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n",
+    );
+    assert!(
+        claude_draft_in_box(streaming_with_draft),
+        "the box really does hold a draft, so the gate's reason to refuse is real"
+    );
+    assert_eq!(
+        classify_pane_styled(streaming_with_draft),
+        PaneActivity::Busy,
+        "and the gate still refuses to type into it"
+    );
+    assert!(
+        pane_is_executing(streaming_with_draft),
+        "but the agent is plainly working, and the listing must say so"
+    );
+}
+
+/// AND AN EMPTY CAPTURE IS NOT WORK. `capture_tail_styled` maps a nonzero tmux exit to `Ok("")`,
+/// which `classify_with` calls `Busy` so an unreadable pane is never called idle — right for that
+/// reader, a false green for this one.
+#[test]
+fn an_empty_capture_is_not_executing_though_the_gate_calls_it_busy() {
+    for blank in ["", "   \n \n", "\n\n\n"] {
+        assert_eq!(classify_pane_styled(blank), PaneActivity::Busy);
+        assert!(!pane_is_executing(blank), "{blank:?} is no answer at all");
+    }
+}
+
+/// A STREAMING PANE IS STILL WORK, which is the whole point of the predicate: the exclusions above
+/// must not swallow the one state it exists to report.
+#[test]
+fn a_busy_banner_is_executing() {
+    let streaming = concat!(
+        " \u{b7} Thinking\u{2026} (esc to interrupt)\n",
+        " \u{276f} \n",
+    );
+    assert!(pane_is_executing(streaming));
 }

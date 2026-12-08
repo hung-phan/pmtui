@@ -425,7 +425,8 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   FIRST, because `resize_window` flips tmux to `window-size manual`; the run loop forgets the fit so
   the next frame re-fits.
 - A SESSION IS THREE LINES. Identity = glyph + name only, never shortened. The state line is
-  indented `ROW_DETAIL_INDENT` (4) and carries the state word, `[A]`/`[S]`, the
+  indented `ROW_DETAIL_INDENT` (4) and carries the state word, `[A]`/`[S]`/`[?]` (the third is a
+  dial nobody wrote, and is never guessed — see `docs/decisions.md`), the
   `user` chip, the cadence, the engine and the age flush RIGHT; the state word and tier tag are
   never shed, the rest are admitted
   against the room left, the engine yields its columns to the age, and the cadence is

@@ -141,6 +141,32 @@ pub(crate) fn status_category(v: &ProjectView) -> u8 {
         // (`merge_activity` maps `Missing` to `Some(false)`), NOT a second opinion about liveness:
         // dropping it would re-bucket every fixture that leaves `agent_working` unset.
         2
+    } else if v.host.is_some() && !agent_manager::daemon::pmd_drives_row(v.mode, v.tier) {
+        // AN UNDRIVEN REMOTE ROW IS RUNNING ONLY IF ITS HOST SAYS SO, WHATEVER ITS TIER — and the
+        // tier is the part that bit. This rule used to live inside the `Standard` arm below, so it
+        // was reached only for a row whose listing carried `tier: "standard"`.
+        // `SessionSummary::tier` is an `Option` the far side OMITS when it cannot read a dial,
+        // which is every session with no `config.json`, and such a row fell past every arm that
+        // reads `agent_working` to the final `else` — idle, for ever, however hard it was working.
+        // Reported from a real fleet: a remote claude mid-turn drew `○`.
+        //
+        // Its `posture` cannot answer instead: a far row's posture is a snapshot of ANOTHER
+        // machine's files, and nothing advances an undriven row's ledger, so `Fresh` is what a
+        // session with no ledger reports whatever its pane is doing. Only the pane can say, and
+        // only the far side can see it. NOT KNOWN (`None`) is NOT green here — a stale host's rows
+        // are blanked to `None` by `refresh` for exactly that reason.
+        //
+        // A DRIVEN ROW IS EXCLUDED, and that conjunct is the whole difference between this and the
+        // version a review caught. Without it a far AUTOPILOT row on a `Monitoring` posture went
+        // idle whenever its host answered `working: null` — which is the WHOLE FIRST NUDGED TURN of
+        // every session (the hook appends on turn COMPLETION, so the signal file does not exist
+        // yet) and for ever with the hook off. That contradicts the local rule for the same
+        // session, pinned in `tests/chrome.rs` as "no turn-end hook ⇒ keep the running default":
+        // one session would have read `●` on its own machine and `○` on the fleet dashboard, beside
+        // a state line still counting down to its next check-in. A driven row keeps the posture
+        // arms below, so both machines answer alike.
+        // → `docs/decisions.md`, "a far row's glyph follows its host's answer".
+        if v.agent_working == Some(true) { 1 } else { 2 }
     } else if v.tier == Some(Tier::Standard) {
         // A STANDARD agent-loop row is HUMAN-driven: pmd never nudges it, so it never advances
         // this session's ledger and `v.posture` is a FROZEN snapshot — stale in BOTH directions.
@@ -148,15 +174,12 @@ pub(crate) fn status_category(v: &ProjectView) -> u8 {
         // a working or not-yet-classified live pane is running. `refresh` classifies the pane's
         // CONTENT into `agent_working` using the same stability gate pmd uses for a driven row.
         // A blocked ask already won above via `needs_attention()`.
-        // A REMOTE ROW IS RUNNING ONLY IF ITS HOST SAYS SO: its turn-end signal is `None` for
-        // every Standard row, and reading "not known idle" as running stamped `●` on one whose
-        // pane died an hour ago — the glyph means WORKING, not merely alive. A local row keeps its
-        // own rule: the pane is this machine's to see. A terminal that is KNOWN gone was already
-        // bucketed idle above, for both.
-        let idle = match v.host {
-            Some(_) => v.agent_working != Some(true),
-            None => !v.session_live || v.agent_working == Some(false),
-        };
+        // AN UNDRIVEN REMOTE ROW NEVER REACHES HERE — the host arm above answers for it, whatever
+        // its tier, which is where "running only if its host says so" now lives. A `Standard` row
+        // is undriven by definition, so what is left here is LOCAL: the pane is this machine's to
+        // see, so a live one that is not CONFIRMED idle counts as running. A terminal that is KNOWN
+        // gone was already bucketed idle above.
+        let idle = !v.session_live || v.agent_working == Some(false);
         if idle { 2 } else { 1 }
     } else if v.posture == Posture::Monitoring && v.agent_working == Some(false) {
         // A DRIVEN session idle at its prompt between nudges is genuinely idle right now (`○`), per
