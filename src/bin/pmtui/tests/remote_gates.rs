@@ -768,6 +768,19 @@ fn a_remote_rows_preview_shows_the_far_pane() {
     let screen = crate::tests::screen_text(&terminal);
     assert!(screen.contains("loading from the host"), "{screen}");
 
+    // LET THE FETCH LAND BEFORE SEEDING. The draw above STARTED a background capture against the
+    // stub ssh, and whichever of it and the seed writes last wins — so seeding immediately passed
+    // only while the fetch was still in flight. On a fast machine it is not, and the stub's own
+    // JSON echo was drawn instead; measured failing on a Linux devbox and passing on macOS, which
+    // is the same race `remote_app` already removed the poll thread for.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !app
+        .remote
+        .preview_answered_for_test("devbox.invalid", &session)
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     app.remote
         .seed_preview_for_test("devbox.invalid", &session, "> the far agent is working");
     app.preview_capture.borrow_mut().take();

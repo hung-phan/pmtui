@@ -460,6 +460,22 @@ impl RemoteFleet {
         }
     }
 
+    /// Whether a preview fetch has ANSWERED for this pane yet.
+    ///
+    /// FOR ORDERING A TEST AGAINST THE FETCH THREAD, which is the only way to seed a preview
+    /// deterministically: the first draw STARTS a background capture, and whichever of it and
+    /// `seed_preview_for_test` writes last wins. A test that seeds first passes only while the
+    /// fetch is still in flight — on a fast machine it is not, and the stub's own answer is drawn
+    /// instead. Wait for this, THEN seed, and nothing can overwrite: the slot is fresh, so no
+    /// second fetch starts within `PREVIEW_TTL`.
+    #[cfg(any(test, debug_assertions))]
+    pub fn preview_answered_for_test(&self, ssh: &str, session: &str) -> bool {
+        self.previews.lock().is_ok_and(|map| {
+            map.get(&format!("{ssh}\0{session}"))
+                .is_some_and(|s| s.at.is_some())
+        })
+    }
+
     /// Ask the poll threads to collect outboxes, or stop.
     ///
     /// CALLED EVERY REFRESH with "do I hold an open invitation?", so it must be cheap and
