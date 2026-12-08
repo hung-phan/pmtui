@@ -827,6 +827,37 @@ fn an_oversized_outbox_answer_is_refused_whole() {
     );
 }
 
+/// AND IT DROPS A REPLY NO ACK CAN EVER CLEAR, which is what stops a planted file costing an ssh
+/// round trip per poll for ever.
+///
+/// `--outbox` lists every PARSEABLE FILE, forgeries included, because the nonce is checked on this
+/// side. But a reply whose TOKEN is not a token cannot be matched to an invitation, so
+/// `collect::plan` takes its forgery arm and queues an ack — and the far `--ack` refuses it on
+/// `ReplyToken::parse` BEFORE touching the directory, so the file survives its own deletion and
+/// the next poll lists it again. The push leg (`serve_cli::scan_once`) already filtered on
+/// `refusal()`; this leg did not. Found by a repo-wide review.
+#[test]
+fn an_outbox_reply_whose_token_is_not_a_token_is_never_collected() {
+    let d = tempfile::tempdir().unwrap();
+    // One good reply and three that no `--ack` could ever delete: a bad nonce, an absolute-path
+    // id, and empty text. Each is refused by `OutboxReply::refusal`, which is the predicate.
+    let doc = concat!(
+        r#"{"command":"message","ok":true,"replies":["#,
+        r#"{"token":"asker.aaaaaaaaaaaaaaaa","from":"helper","text":"the real one","at":1700000000},"#,
+        r#"{"token":"asker.nothex","from":"helper","text":"bad nonce","at":1700000000},"#,
+        r#"{"token":"/tmp/x.aaaaaaaaaaaaaaaa","from":"helper","text":"not one component","at":1700000000},"#,
+        r#"{"token":"asker.bbbbbbbbbbbbbbbb","from":"helper","text":"   ","at":1700000000}"#,
+        r#"]}"#,
+    );
+    let h = stub(d.path(), "ssh-outbox-mixed", doc, 0);
+    let got = crate::remote::fleet::fetch_outbox(&h);
+    assert_eq!(
+        got.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+        vec!["the real one"],
+        "only a reply an ack could clear may be collected"
+    );
+}
+
 /// AND IT BOUNDS THE COUNT, so a directory of plausible replies cannot become a round trip each.
 #[test]
 fn an_outbox_offering_more_than_the_cap_is_truncated() {

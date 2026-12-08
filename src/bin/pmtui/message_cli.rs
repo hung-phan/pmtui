@@ -89,6 +89,26 @@ pub(crate) struct MessageCli {
 
 const VALUE_FLAGS: &[&str] = &["--to", "--message", "--registry", "--reply", "--ack"];
 
+/// Every flag this surface knows, value-taking and boolean alike — the table the missing-value
+/// guard tests against.
+///
+/// TESTED AGAINST THE LIST, NEVER A LEADING DASH. `--message` carries human prose, and a dash test
+/// refuses anything a human began with one; `session_cli` learned that the hard way and this
+/// surface must not relearn it. The guard itself is what was missing: without it
+/// `pmtui message --message --json` stored the literal `"--json"` as the payload — typed into another agent's pane as its next turn.
+const KNOWN_FLAGS: &[&str] = &[
+    "-h",
+    "--help",
+    "--json",
+    "--list",
+    "--outbox",
+    "--to",
+    "--message",
+    "--registry",
+    "--reply",
+    "--ack",
+];
+
 /// Parse a whole `message` command line. `Ok(None)` asks for help.
 pub(crate) fn parse(argv: &[String]) -> Result<Option<MessageCli>, UsageError> {
     let usage = |message: String| UsageError {
@@ -108,9 +128,16 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<MessageCli>, UsageError> {
             "--list" => list = true,
             "--outbox" => outbox = true,
             _ if VALUE_FLAGS.contains(&flag) => {
-                let value = argv
-                    .get(i + 1)
-                    .ok_or_else(|| usage(format!("{flag} needs a value")))?;
+                let value = match argv.get(i + 1) {
+                    None => return Err(usage(format!("{flag} needs a value"))),
+                    // A VALUE THAT IS ONE OF THIS SURFACE'S OWN FLAGS IS A MISSING VALUE.
+                    Some(v) if KNOWN_FLAGS.contains(&v.as_str()) => {
+                        return Err(usage(format!(
+                            "{flag} needs a value, but was followed by the flag {v:?}"
+                        )));
+                    }
+                    Some(v) => v,
+                };
                 if values.iter().any(|(seen, _)| *seen == flag) {
                     return Err(usage(format!("{flag} was given twice")));
                 }

@@ -196,6 +196,30 @@ pub(crate) fn wants_json(argv: &[String]) -> bool {
     argv.iter().any(|arg| arg == "--json")
 }
 
+/// Every flag this surface knows, value-taking and boolean alike — the table the missing-value
+/// guard tests against.
+///
+/// TESTED AGAINST THE LIST, NEVER A LEADING DASH. `--message` carries human prose, and a dash test
+/// refuses anything a human began with one; `session_cli` learned that the hard way and this
+/// surface must not relearn it. The guard itself is what was missing: without it
+/// `pmtui spawn --message --json` stored the literal `"--json"` as the payload — dispatched as a child job's whole first turn.
+const KNOWN_FLAGS: &[&str] = &[
+    "-h",
+    "--help",
+    "--json",
+    "--cancel",
+    "--status",
+    "--session",
+    "--message",
+    "--title",
+    "--name",
+    "--dir",
+    "--agent",
+    "--model",
+    "--request-id",
+    "--wait",
+];
+
 const VALUE_FLAGS: [&str; 8] = [
     "--message",
     "--title",
@@ -229,9 +253,16 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<SpawnCli>, UsageError> {
             "--status" => status = true,
             "--session" => session = true,
             _ if VALUE_FLAGS.contains(&flag) => {
-                let value = argv
-                    .get(i + 1)
-                    .ok_or_else(|| usage(format!("{flag} needs a value")))?;
+                let value = match argv.get(i + 1) {
+                    None => return Err(usage(format!("{flag} needs a value"))),
+                    // A VALUE THAT IS ONE OF THIS SURFACE'S OWN FLAGS IS A MISSING VALUE.
+                    Some(v) if KNOWN_FLAGS.contains(&v.as_str()) => {
+                        return Err(usage(format!(
+                            "{flag} needs a value, but was followed by the flag {v:?}"
+                        )));
+                    }
+                    Some(v) => v,
+                };
                 if values.iter().any(|(seen, _)| *seen == flag) {
                     return Err(usage(format!("{flag} was given twice")));
                 }

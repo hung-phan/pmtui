@@ -2977,3 +2977,33 @@ fn a_listing_reads_neither_a_dialog_nor_a_draft_as_work() {
         assert_eq!(me.summary.working, None, "{what} is not the agent working");
     }
 }
+
+/// A SWALLOWED FLAG MUST NOT BECOME THE PAYLOAD. `pmtui message --message --json` once stored the
+/// literal `"--json"` as the message and typed it into another agent's pane as its next turn, because this parser took whatever word followed
+/// the flag. `session_cli` has had this guard for a while; its siblings did not, which is the
+/// "one surface knows a rule its sibling does not" pattern a repo-wide review named.
+///
+/// TESTED AGAINST THE FLAG LIST, NOT A LEADING DASH: `--message` carries human prose, so refusing
+/// anything starting with `-` would reject a legitimate message.
+#[test]
+fn a_flag_where_a_value_belongs_is_a_missing_value() {
+    for (args, bad) in [
+        (vec!["--to", "bot", "--message", "--json"], "--json"),
+        (vec!["--to", "--message", "hello"], "--message"),
+        (vec!["--reply", "--ack"], "--ack"),
+    ] {
+        let argv: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+        let err = parse(&argv).expect_err("a swallowed flag is a usage error");
+        let text = format!("{err:?}");
+        assert!(
+            text.contains("needs a value") && text.contains(bad),
+            "{args:?} must name the swallowed flag {bad}: {text}"
+        );
+    }
+    // AND PROSE THAT STARTS WITH A DASH IS STILL A VALUE, which a dash test would have refused.
+    let argv: Vec<String> = ["--to", "bot", "--message", "--force a rebuild, please"]
+        .iter()
+        .map(|a| (*a).to_string())
+        .collect();
+    parse(&argv).expect("a message may start with a dash");
+}

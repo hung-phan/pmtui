@@ -241,10 +241,44 @@ pub fn read_receipt(dir: &Path, id: &str) -> Result<Option<SpawnReceipt>> {
 
 /// Replace `<dir>/<request_id>.receipt.json` atomically (`state::write_json_atomic`). The
 /// directory must already exist and must not be a symlink.
+/// A WRITER AND ITS READER MUST AGREE ABOUT ONE BOUND. `read_receipt` refuses anything over
+/// `MAX_REQUEST_BYTES`, and `ReceiptWork::touched` was the receipt's one unbounded field — every
+/// other worker-authored string goes through `JobResult::clamped`. A job that commits enough files
+/// therefore wrote a receipt its own reader rejects, and an unreadable receipt reads as NO receipt:
+/// `settle_without_row` finds `previous = None`, `claim && previous.is_none()` holds, and the
+/// broker dispatches the same Message as a NEW child. The next run writes another oversized
+/// receipt, so it never settles. That is exactly the tombstone guarantee this module states — "a
+/// cleaned-up request can never be answered with a second child" — broken by its own size cap.
+/// Found by a repo-wide review. → `docs/decisions.md`, "a receipt is bounded by its reader".
 pub fn write_receipt(dir: &Path, receipt: &SpawnReceipt) -> Result<()> {
     ensure_valid_id(&receipt.request_id)?;
     ensure_real_dir(dir)?;
-    state::write_json_atomic(&receipt_path(dir, &receipt.request_id), receipt)
+    let receipt = fit_receipt(receipt);
+    state::write_json_atomic(&receipt_path(dir, &receipt.request_id), &receipt)
+}
+
+/// The most paths a receipt carries. Generous for a human reading "what moved", and small enough
+/// that the rest of the document cannot reach [`MAX_REQUEST_BYTES`] behind it.
+pub const TOUCHED_MAX: usize = 256;
+
+/// `receipt` with `work.touched` cut to [`TOUCHED_MAX`] and the real count recorded beside it.
+///
+/// Cuts NOTHING when it already fits, so the common receipt is byte-identical to before. Separate
+/// from [`write_receipt`] so a test can check the arithmetic without a directory.
+pub fn fit_receipt(receipt: &SpawnReceipt) -> SpawnReceipt {
+    let over = receipt
+        .work
+        .as_ref()
+        .is_some_and(|w| w.touched.len() > TOUCHED_MAX);
+    if !over {
+        return receipt.clone();
+    }
+    let mut out = receipt.clone();
+    if let Some(work) = out.work.as_mut() {
+        work.touched_total = Some(work.touched.len());
+        work.touched.truncate(TOUCHED_MAX);
+    }
+    out
 }
 
 /// Remove the request file only (NotFound is Ok). Its receipt is kept for good as a small

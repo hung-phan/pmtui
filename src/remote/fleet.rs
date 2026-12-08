@@ -616,6 +616,16 @@ pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
     let mut replies = serde_json::from_str::<Doc>(String::from_utf8_lossy(&out.stdout).trim())
         .map(|d| d.replies)
         .unwrap_or_default();
+    // AND IT DROPS WHAT NO ACK CAN EVER CLEAR. `--outbox` lists every PARSEABLE FILE, forgeries
+    // included — that is deliberate, because the nonce is checked here and not there — but a
+    // reply whose TOKEN is not a token is a different thing: `collect::plan` cannot find it among
+    // the invitations, so it takes the forgery arm and is queued for an ack, and the far `--ack`
+    // refuses it on `ReplyToken::parse` BEFORE touching the directory. The file therefore survives
+    // its own deletion and the next poll lists it again — a blocking ssh round trip per poll per
+    // planted file, for as long as any invitation is open, and nothing on screen. `serve_cli`'s
+    // push leg already filtered on `refusal()`; this leg did not.
+    // → `docs/decisions.md`, "an outbox is attacker-writable".
+    replies.retain(|r| r.refusal().is_none());
     replies.truncate(OUTBOX_COLLECT_MAX);
     replies
 }

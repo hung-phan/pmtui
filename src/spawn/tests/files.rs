@@ -801,3 +801,60 @@ fn listing_names_requests_without_opening_them() {
     assert!(load_request_entry(&dir, OTHER_ID, "service").is_err());
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
 }
+
+/// A RECEIPT ITS OWN READER WOULD REFUSE IS NEVER WRITTEN, which is what stops a job being
+/// dispatched twice for ever.
+///
+/// `read_receipt` caps at `MAX_REQUEST_BYTES` and `ReceiptWork::touched` was the receipt's one
+/// unbounded field. An unreadable receipt reads as NO receipt, so `settle_without_row` finds
+/// `previous = None`, re-claims the request, and the next run writes another oversized receipt —
+/// the tombstone guarantee this module states, broken by its own size cap. Found by review.
+#[test]
+fn a_receipt_with_too_many_touched_paths_is_cut_to_fit_and_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("receipts");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let huge = 4000;
+    let mut r = receipt(ID, ReceiptState::Done);
+    r.work = Some(crate::spawn::ReceiptWork {
+        branch: "am/child".into(),
+        commit: Some("abc1234".into()),
+        touched: (0..huge)
+            .map(|i| format!("crates/some/deeply/nested/path/number/{i}/source_file.rs"))
+            .collect(),
+        touched_total: None,
+        uncommitted: false,
+    });
+    write_receipt(&dir, &r).unwrap();
+
+    // THE READER IS THE TEST. Before the cap this round trip failed, which is the whole defect.
+    let back = read_receipt(&dir, ID)
+        .expect("a receipt this writer produced must be readable")
+        .expect("it is there");
+    let work = back.work.expect("work survives");
+    assert_eq!(work.touched.len(), crate::spawn::files::TOUCHED_MAX);
+    assert_eq!(
+        work.touched_total,
+        Some(huge),
+        "a parent must still be able to tell a 3-file job from a 4000-file one"
+    );
+    assert_eq!(
+        work.commit.as_deref(),
+        Some("abc1234"),
+        "the answer is kept"
+    );
+
+    // AND A RECEIPT THAT FITS IS NOT TOUCHED: no count appears where nothing was cut.
+    let mut small = receipt(OTHER_ID, ReceiptState::Done);
+    small.work = Some(crate::spawn::ReceiptWork {
+        branch: "am/child".into(),
+        commit: None,
+        touched: vec!["a.rs".into(), "b.rs".into()],
+        touched_total: None,
+        uncommitted: false,
+    });
+    write_receipt(&dir, &small).unwrap();
+    let back = read_receipt(&dir, OTHER_ID).unwrap().unwrap();
+    assert_eq!(back.work.unwrap().touched_total, None);
+}

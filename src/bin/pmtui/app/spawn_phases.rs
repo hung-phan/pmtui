@@ -400,20 +400,25 @@ impl App {
     ///
     /// Both halves have to land: a row that names neither is a worktree nobody can find again.
     fn record_worktree(&mut self, id: &str, branch: &str, base: &str) -> bool {
-        let Ok(mut reg) = Registry::load(&self.registry_path) else {
-            return false;
-        };
-        let Some(launch) = reg
-            .projects
-            .iter_mut()
-            .find(|p| p.id == id)
-            .and_then(|entry| entry.launch.as_mut())
-        else {
-            return false;
-        };
-        launch.branch = Some(branch.to_string());
-        launch.base_commit = Some(base.to_string());
-        reg.save(&self.registry_path).is_ok()
+        // THROUGH THE LEASE: a hand-rolled load -> mutate -> save loses a concurrent leased
+        // writer's row, which for THIS field means a child's branch recorded over a sibling's
+        // whole entry. The flag is how a closure that cannot return reports "the row was there".
+        // Found by a repo-wide review.
+        let mut recorded = false;
+        let wrote = Registry::try_update(&self.registry_path, |reg| {
+            if let Some(launch) = reg
+                .projects
+                .iter_mut()
+                .find(|p| p.id == id)
+                .and_then(|entry| entry.launch.as_mut())
+            {
+                launch.branch = Some(branch.to_string());
+                launch.base_commit = Some(base.to_string());
+                recorded = true;
+            }
+        })
+        .is_ok();
+        recorded && wrote
     }
 
     /// Launch the staged row once, under its `driver.lock` like interactive New, with `attempted`
