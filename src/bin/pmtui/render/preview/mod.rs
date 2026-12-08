@@ -187,8 +187,11 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                 // A REMOTE ROW HAS NO LOCAL ENTRY, so it landed on the message below and read
                 // "agent-loop sessions only". The capture comes from that host's own tmux, fetched in
                 // the BACKGROUND (ssh outlasts a frame), so the first look says "loading".
+                // The scrutinee still runs when `gone`: it is what kicks the background fetch off,
+                // so short-circuiting above the `match` would stop re-fetching a row whose pane
+                // came back — until the next poll's set contradicted `gone`, which is the only
+                // thing that would restart it.
                 None if v.host.is_some() => match remote_pane_log(app, v) {
-                    Some(text) => PreviewLog::Pane(text),
                     // A PANE THAT IS NOT THERE IS NOT LOADING. The background fetch keeps its
                     // last text on a failed capture (deliberately — a pane that could not be read
                     // has not gone blank), so a row whose terminal is gone had NOTHING to keep and
@@ -198,7 +201,11 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                     // is computed from `$TMUX` on the far side and arrives `false` for every row
                     // (see `RemoteFleet::pane_gone`), so reading it here told a running session it
                     // was not running.
-                    None if gone => PreviewLog::Empty(if v.enabled {
+                    //
+                    // GONE OUTRANKS THE KEPT TEXT: the keeping is for a FAILED READ, and an
+                    // absent pane is an answer. → `docs/decisions.md`, "an absent pane outranks
+                    // the capture that was kept for a failed read".
+                    _ if gone => PreviewLog::Empty(if v.enabled {
                         // ENABLED AND GONE: there is no key here that starts it. `Enter` on an
                         // enabled remote row attaches, and attaching to a session that is not
                         // there is not a way out — `r` is one of the three verbs that still
@@ -207,6 +214,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                     } else {
                         "no agent running there — press Enter to resume it"
                     }),
+                    Some(text) => PreviewLog::Pane(text),
                     None => PreviewLog::Empty("loading from the host…"),
                 },
                 None => PreviewLog::Empty("agent-loop sessions only"),
