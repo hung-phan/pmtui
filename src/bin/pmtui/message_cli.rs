@@ -759,6 +759,14 @@ pub(crate) fn run_list(
                 if live {
                     if let Ok(styled) =
                         d.capture_tail_styled(&session, crate::app::refresh::ACTIVITY_CAPTURE_LINES)
+                        // AN EMPTY FIRST CAPTURE IS NO ANSWER EITHER, and this is the same guard
+                        // the recheck below carries. `capture_tail_styled` maps a nonzero tmux
+                        // exit to `Ok("")`, and `classify_with` answers `Busy` for a capture with
+                        // no content at all — so without this, a pane that went away between
+                        // `has-session` and the capture, or one that has not drawn its first
+                        // frame, reports a blank or dead agent as WORKING and the frozen-ledger
+                        // correction below then overwrites its real `needs you` posture.
+                        && !styled.trim().is_empty()
                     {
                         let plain = tmux::unstyled(&styled);
                         if tmux::classify_pane_styled(&styled) == tmux::PaneActivity::Busy {

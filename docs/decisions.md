@@ -1361,6 +1361,61 @@ which stands as written — this entry bounds WHEN the keeping applies.
   `remote_view` still seeds `session_live: true` and ignores it, and that guard is what stops ssh
   silence being read as death.
 
+### A blank capture is no evidence of work, on the FIRST read as well as the recheck
+
+- **Decision** — `run_list`'s first pass sets `working: Some(true)` only when the capture has
+  content AND classifies `Busy` (`src/bin/pmtui/message_cli.rs`). An empty one arms nothing and
+  changes nothing, so the row keeps whatever the turn-signal file said — `null` for a Standard row.
+- **Why** — two correct rules composed into a false green. `capture_tail_styled` maps a NONZERO
+  TMUX EXIT to `Ok("")` (`src/tmux/real.rs`) so the render path can degrade, and `classify_with`
+  answers `Busy` for a capture with no content at all (`src/tmux/activity.rs`) so a pane it cannot
+  read is never called idle. Read as evidence of WORK, the pair reports a pane that vanished
+  between `has-session` and the capture — or one that has not drawn its first frame — as a working
+  agent, to every peer calling `--list` and every remote dashboard. The frozen-ledger correction
+  then overwrites that row's real `needs you` posture with `working`, so a session that DOES need a
+  human stops asking. The recheck pass already carried this guard; the `Busy` arm did not.
+- **Found by review**, not by the suite: the same "do not trust a capture" rule the corpse fix
+  established, reached through a different door. Pinned by
+  `a_listing_does_not_read_a_blank_pane_as_work`, checked by reverting the guard.
+- **Rejected** — treating an empty capture as `Some(false)`. A read that failed says nothing in
+  EITHER direction, and `null` is the field's word for that.
+
+### A host that cannot serve is asked once per invitation, not once per interval
+
+- **Decision** — `serve_channel` returns whether the host is worth asking again, and
+  `start_serve_channel` clears the per-host `channel` guard only when it is. A far side that
+  REFUSED keeps the guard SET, so no later poll restarts it; `tend_serve_channel`'s
+  not-collecting arm frees it when the invitation closes. The discriminator is the one
+  `RemoteFleet::pane_gone` already uses: a greeting means it speaks the protocol, otherwise 255 or
+  a signal is ssh failing to get there and any other code is the far side refusing.
+- **Why** — `collect` is FLEET-WIDE (`set_collecting(!invites.is_empty())`) and `INVITE_TTL_S` is
+  3600, so one cross-host message opened a channel against EVERY configured host for an hour. A
+  host whose pmtui predates `serve` answers its usage error in milliseconds, the thread ends, the
+  guard clears, and the next poll tries again — about 1800 ssh execs per host per invitation, with
+  `stderr` discarded and nothing recorded, so entirely invisible. The comment claiming a dropped
+  connection is "reconnected rather than hammered" was true only of a far side that had greeted.
+- **Why no per-host state** — the latch IS the existing guard, left set. Resetting it when the
+  invitation closes costs one probe per conversation, which is the right price for noticing that a
+  host has been upgraded.
+- **Found by review.** Pinned by `a_far_side_that_refuses_latches_off_but_an_unreachable_one_does
+  _not` (exits 2, 127 and 255) and `starting_a_channel_keeps_the_guard_for_a_host_that_refused`,
+  checked by reverting the latch.
+
+### A channel thread owns one child, by pid
+
+- **Decision** — `serve_channel` refuses to store into an occupied slot, and its tail takes the
+  child back only when the slot still holds the pid it stored.
+- **Why** — `end_serve_channel` kills the child and clears the guard but does NOT wait for the
+  channel thread, so an orphan can still be between its last line and its tail when the next poll
+  starts a channel. The unconditional `slot.take()` then killed the NEW channel's child, and the
+  mirror case — the orphan clearing the guard while a live channel held the slot — let the next
+  start OVERWRITE a live handle, dropping a `Child` nobody killed or reaped. Neither loses a reply
+  (the poll is the fallback and the far outbox is durable), but one costs an interval of latency
+  and the other leaves a zombie per occurrence.
+- **Found by review.** Pinned by `a_second_channel_refuses_to_overwrite_the_slot`, checked by
+  reverting the guard. What is NOT pinned, and says so in the test: that the tail KILLS and WAITS
+  rather than merely dropping the handle — a bare `take()` passes every test here.
+
 ## Dashboard rendering
 
 ### A session is three lines

@@ -252,8 +252,10 @@ impl RemoteFleet {
                 // It BLOCKS for as long as the far side keeps it open, so it is started on its own
                 // thread and only while this dashboard holds an invitation. One at a time per
                 // host: `channel` is the guard, and it is cleared when the thread ends, so a far
-                // side that drops the connection is reconnected on the next poll rather than
-                // hammered. The poll keeps running underneath — the channel only makes it sooner.
+                // side that drops the connection is reconnected on the next poll — while one that
+                // REFUSED keeps the guard set for the rest of the invitation, so a host whose
+                // pmtui has no `serve` costs one ssh exec and not one per interval. The poll keeps
+                // running underneath — the channel only makes it sooner.
                 if tend_serve_channel(
                     mail.collect.load(std::sync::atomic::Ordering::Relaxed),
                     &channel,
@@ -666,11 +668,20 @@ pub(crate) fn apply_listing(
 /// THE POLL REMAINS THE FALLBACK. This returns on any failure — an ssh that will not start, a
 /// protocol it does not know, a closed pipe — and the caller simply tries again later. Nothing
 /// here is required for a reply to arrive; it only arrives sooner.
+///
+/// RETURNS WHETHER THIS HOST IS WORTH ASKING AGAIN while the same invitation is open. A pmtui
+/// that predates `serve` answers its own usage error in milliseconds, so "reconnect on the next
+/// poll" would be an ssh exec every `POLL_INTERVAL` for the invitation's whole hour — about 1800
+/// of them, invisibly, since stderr is discarded. The discriminator is the one `pane_gone`
+/// already uses: a greeting means it speaks this protocol; otherwise 255 or a signal is ssh
+/// failing to get there (ask again) and any other code is the far side REFUSING (do not).
+/// → `docs/decisions.md`, "a host that cannot serve is asked once per invitation".
+#[must_use]
 pub(crate) fn serve_channel(
     host: &RemoteHost,
     mail: &ReplyMail,
     running: &Mutex<Option<std::process::Child>>,
-) {
+) -> bool {
     let argv = host.serve_argv();
     // STDIN IS PIPED AND HELD OPEN, and that one word is the difference between a channel and a
     // duplicate poll. With `Stdio::null()` ssh sees EOF immediately and closes the remote
@@ -686,30 +697,56 @@ pub(crate) fn serve_channel(
         .stderr(std::process::Stdio::null())
         .spawn()
     else {
-        return;
+        // A LOCAL failure, which says nothing about the far side.
+        return true;
     };
     let Some(out) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        return;
+        return true;
     };
     // THE POLL THREAD MUST BE ABLE TO END THIS, because the client cannot: a far side with an
     // empty outbox writes NOTHING after its greeting, so this thread blocks in `read_line` and
     // would never notice `collect` going false — a thread, an ssh session and a remote `serve`
     // leaked per host until the dashboard exits. Handing the child over is what makes
     // "only while an invitation is open" true rather than aspirational.
+    let mine = child.id();
     if let Ok(mut slot) = running.lock() {
+        // ONLY INTO AN EMPTY SLOT. `end_serve_channel` does not WAIT for this thread, so an
+        // orphan can still be between its last line and its tail while the next poll starts a
+        // channel; overwriting a live handle would drop a `Child` nobody killed or reaped.
+        if slot.is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return true;
+        }
         *slot = Some(child);
     } else {
-        return;
+        return true;
     }
-    consume_serve_lines(&mut std::io::BufReader::new(out), host, mail);
+    let greeted = consume_serve_lines(&mut std::io::BufReader::new(out), host, mail);
+    // AND THIS THREAD REAPS ONLY ITS OWN CHILD, by pid. The slot may already hold the NEXT
+    // channel's child by now (same reason as above), and taking that one would kill a connection
+    // that just came up — the poll would recover it, but only after another interval.
+    let mut again = true;
     if let Ok(mut slot) = running.lock()
+        && slot.as_ref().is_some_and(|c| c.id() == mine)
         && let Some(mut child) = slot.take()
     {
+        // KILL FIRST, THEN READ THE STATUS `wait` GIVES BACK, which is what makes the verdict
+        // race-free. EOF on stdout is not the same event as the process becoming reapable, so
+        // `try_wait` here answered `None` under load and reported a REFUSING host as retryable —
+        // caught by the full suite, where the two latch tests failed while passing alone. SIGKILL
+        // to a child that already exited does not disturb the status its zombie carries, so an
+        // exit of its own still reads as its own code; one we interrupted reads as a SIGNAL, and
+        // a signal is exactly "we learned nothing".
         let _ = child.kill();
-        let _ = child.wait();
+        let status = child.wait();
+        if !greeted {
+            again = !matches!(status, Ok(st) if st.code().is_some_and(|c| c != 255));
+        }
     }
+    again
 }
 
 /// Put a host's push channel on its own thread.
@@ -719,7 +756,10 @@ pub(crate) fn serve_channel(
 /// put two dozen untested regions inside a thread body no test enters.
 ///
 /// THE GUARD IS CLEARED BY THE THREAD ITSELF when `serve_channel` returns, so a far side that
-/// drops the connection is reconnected on the next poll rather than hammered.
+/// drops the connection is reconnected on the next poll — UNLESS it refused, in which case the
+/// guard is LEFT SET and this host is not asked again until the invitation closes and
+/// `tend_serve_channel` clears it. That is the whole latch: no per-host state, and one probe per
+/// collection window instead of one per interval.
 pub(crate) fn start_serve_channel(
     host: &RemoteHost,
     mail: &ReplyMail,
@@ -735,8 +775,9 @@ pub(crate) fn start_serve_channel(
     let channel = Arc::clone(channel);
     let running = Arc::clone(running);
     std::thread::spawn(move || {
-        serve_channel(&host, &mail, &running);
-        channel.store(false, std::sync::atomic::Ordering::SeqCst);
+        if serve_channel(&host, &mail, &running) {
+            channel.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
     });
 }
 
@@ -746,7 +787,9 @@ pub(crate) fn start_serve_channel(
 /// part worth testing, and a thread that sleeps between iterations is not a unit test's shape.
 ///
 /// NOT COLLECTING ENDS IT FROM HERE, because the channel cannot end itself: it blocks in
-/// `read_line` on a far side that says nothing while no reply waits.
+/// `read_line` on a far side that says nothing while no reply waits. That same arm is what clears
+/// a REFUSING host's latched guard ([`start_serve_channel`]), so the next invitation probes it
+/// once more rather than never.
 pub(crate) fn tend_serve_channel(
     collecting: bool,
     channel: &std::sync::atomic::AtomicBool,
@@ -778,11 +821,14 @@ pub(crate) fn end_serve_channel(running: &Mutex<Option<std::process::Child>>) {
 
 /// The channel's RULES, split from the process so every arm is testable without ssh — the same
 /// reason `apply_capture` and `drain_reply_mail` are their own functions.
+///
+/// Returns whether the greeting ever arrived, which is the only thing that tells a far side
+/// speaking this protocol from one that cannot — see [`serve_channel`]'s own return value.
 pub(crate) fn consume_serve_lines(
     lines: &mut dyn std::io::BufRead,
     host: &RemoteHost,
     mail: &ReplyMail,
-) {
+) -> bool {
     let mut ready = false;
     let mut buf = String::new();
     loop {
@@ -838,6 +884,7 @@ pub(crate) fn consume_serve_lines(
             _ => break,
         }
     }
+    ready
 }
 
 /// One poll's worth of cross-host reply traffic for `host`: collect what it offers, then send the

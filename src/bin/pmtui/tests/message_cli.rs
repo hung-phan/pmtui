@@ -2869,3 +2869,49 @@ fn a_listing_does_not_read_a_ticking_footer_as_work() {
         "a moving footer is not work, and a still pane is NOT KNOWN rather than idle"
     );
 }
+
+/// AN EMPTY CAPTURE IS NO ANSWER ON THE FIRST READ EITHER, which is the same rule the recheck
+/// carries and the one the first cut of this path left out of its `Busy` arm.
+///
+/// `capture_tail_styled` maps a NONZERO TMUX EXIT to `Ok("")` and `classify_with` answers `Busy`
+/// for a capture with no content at all — deliberately, so a pane it cannot read is not called
+/// idle. Read as evidence of WORK, those two correct rules compose into a false green: a pane that
+/// went away between `has-session` and the capture, or one that has not drawn its first frame,
+/// crosses to every peer and every remote dashboard as a working agent. Found by review, in the
+/// same family as the corpse above.
+#[test]
+fn a_listing_does_not_read_a_blank_pane_as_work() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let session = agent_manager::tmux::session_name("me", &fx.dir.path().join("w/me"));
+    // Alive, not a corpse, and nothing on screen: whitespace only, exactly as an unreadable
+    // capture arrives.
+    let pane = FakePane::live_quiet(&session);
+    let listing = MessageCli {
+        list: true,
+        outbox: false,
+        ack: None,
+        reply: None,
+        to: None,
+        message: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    let env = |key: &str| match key {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        _ => None,
+    };
+    let driver = |_: &str| Some(Box::new(pane.clone()) as Box<dyn tmux::Driver>);
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &driver,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+    assert!(me.summary.live, "`has-session` says it is there");
+    assert_eq!(
+        me.summary.working, None,
+        "a capture with nothing in it says nothing about work"
+    );
+}

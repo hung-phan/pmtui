@@ -1251,7 +1251,6 @@ fn a_channel_keeps_the_far_sides_stdin_open() {
         bin: "pmtui".into(),
         ssh_bin: stub.display().to_string(),
     };
-    let mail = mail_for(true, &[]);
     let running = std::sync::Arc::new(std::sync::Mutex::new(None));
 
     // The channel blocks, as it should, so it runs on a thread while this one inspects the child.
@@ -1260,10 +1259,7 @@ fn a_channel_keeps_the_far_sides_stdin_open() {
         mail_for(true, &[]),
         std::sync::Arc::clone(&running),
     );
-    let _ = &m2;
-    let channel = std::thread::spawn(move || {
-        crate::remote::fleet::serve_channel(&h2, &m2, &r2);
-    });
+    let channel = std::thread::spawn(move || crate::remote::fleet::serve_channel(&h2, &m2, &r2));
     // WAIT FOR THE SLOT rather than for a duration: the assertion is about the child, not timing.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -1287,12 +1283,14 @@ fn a_channel_keeps_the_far_sides_stdin_open() {
     }
     // And the poll thread's ender really does end it, which is the only way out of that block.
     crate::remote::fleet::end_serve_channel(&running);
-    channel.join().unwrap();
+    assert!(
+        channel.join().unwrap(),
+        "a far side that greeted is worth asking again"
+    );
     assert!(
         running.lock().unwrap().is_none(),
         "nothing is left running afterwards"
     );
-    let _ = mail;
 }
 
 /// AN ssh THAT WILL NOT START IS NOT A CHANNEL, and must leave no child behind for the poll thread
@@ -1308,7 +1306,10 @@ fn a_channel_that_cannot_start_leaves_nothing_running() {
     };
     let mail = mail_for(true, &[]);
     let running = std::sync::Mutex::new(None);
-    crate::remote::fleet::serve_channel(&host, &mail, &running);
+    assert!(
+        crate::remote::fleet::serve_channel(&host, &mail, &running),
+        "a LOCAL failure says nothing about the far side, so it must not latch the host off"
+    );
     assert!(mail.replies.lock().unwrap().is_empty());
     assert!(running.lock().unwrap().is_none());
 }
@@ -1419,11 +1420,16 @@ fn an_unprobed_host_reports_connecting() {
     assert!(!slot.is_stale(now), "nothing asked yet is not staleness");
 }
 
-/// A CHANNEL THAT ENDS ON ITS OWN IS REAPED BY `serve_channel` ITSELF, not by the poll thread: the
-/// far side closing the pipe is the ordinary exit, and the child must be killed and waited there
-/// or a dashboard that runs for days collects one zombie per dropped connection.
+/// A CHANNEL THAT ENDS ON ITS OWN EMPTIES THE SLOT ITSELF, not from the poll thread: the far side
+/// closing the pipe is the ordinary exit, and the poll only ever ends a channel it believes is
+/// still up.
+///
+/// WHAT THIS DOES NOT PIN, because a test cannot see it: that the tail KILLS and WAITS. A bare
+/// `slot.take()` would pass here and still leave a zombie per dropped connection — dropping a
+/// `Child` does neither. Said plainly because an earlier version of this comment claimed the
+/// reaping was covered.
 #[test]
-fn a_channel_whose_far_side_exits_reaps_its_own_child() {
+fn a_channel_whose_far_side_exits_empties_its_own_slot() {
     let d = tempfile::tempdir().unwrap();
     let stub = d.path().join("ssh-greets-and-goes");
     let greeting = crate::message::ServeLine::Ready {
@@ -1445,15 +1451,103 @@ fn a_channel_whose_far_side_exits_reaps_its_own_child() {
     };
     let mail = mail_for(true, &[]);
     let running = std::sync::Mutex::new(None);
-    crate::remote::fleet::serve_channel(&host, &mail, &running);
+    assert!(
+        crate::remote::fleet::serve_channel(&host, &mail, &running),
+        "it greeted, so the host is worth asking again"
+    );
     assert!(
         running.lock().unwrap().is_none(),
         "the slot is emptied by the channel's own tail"
     );
 }
 
+/// A FAR SIDE THAT REFUSES IS NOT ASKED AGAIN THIS INVITATION. A pmtui that predates `serve`
+/// answers its usage error in milliseconds, so clearing the guard would buy an ssh exec every
+/// `POLL_INTERVAL` for the invitation's hour. 2 is "the far side refused"; 255 is ssh never
+/// getting there, which says nothing and must stay retryable.
+#[test]
+fn a_far_side_that_refuses_latches_off_but_an_unreachable_one_does_not() {
+    let d = tempfile::tempdir().unwrap();
+    for (code, again) in [(2, false), (127, false), (255, true)] {
+        let stub = d.path().join(format!("ssh-exit-{code}"));
+        std::fs::write(&stub, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let host = RemoteHost {
+            ssh: "h.invalid".into(),
+            label: Some("h".into()),
+            socket: "pmd".into(),
+            bin: "pmtui".into(),
+            ssh_bin: stub.display().to_string(),
+        };
+        let mail = mail_for(true, &[]);
+        let running = std::sync::Mutex::new(None);
+        assert_eq!(
+            crate::remote::fleet::serve_channel(&host, &mail, &running),
+            again,
+            "exit {code} with no greeting"
+        );
+        assert!(running.lock().unwrap().is_none());
+    }
+}
+
+/// A CHANNEL NEVER OVERWRITES A HANDLE ALREADY IN THE SLOT. `end_serve_channel` does not WAIT for
+/// the channel thread, so an orphan can still be between its last line and its tail when the next
+/// poll starts one; storing over a live handle would drop a `Child` nobody killed or reaped.
+#[test]
+fn a_second_channel_refuses_to_overwrite_the_slot() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = d.path().join("ssh-greets-and-goes");
+    let greeting = crate::message::ServeLine::Ready {
+        protocol: crate::message::SERVE_PROTOCOL,
+    }
+    .to_line();
+    std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s' '{greeting}'\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub.display().to_string(),
+    };
+    // An occupant standing in for the orphan's child, with a pid this channel cannot claim.
+    let occupant = std::process::Command::new(stub.display().to_string())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let occupant_pid = occupant.id();
+    let mail = mail_for(true, &[]);
+    let running = std::sync::Mutex::new(Some(occupant));
+    assert!(
+        crate::remote::fleet::serve_channel(&host, &mail, &running),
+        "refusing the slot is not the far side refusing, so the host stays retryable"
+    );
+    let mut slot = running.lock().unwrap();
+    assert_eq!(
+        slot.as_ref().map(std::process::Child::id),
+        Some(occupant_pid),
+        "the occupant is still there, so nothing was dropped unreaped"
+    );
+    let mut left = slot.take().unwrap();
+    let _ = left.kill();
+    let _ = left.wait();
+}
+
 /// STARTING A CHANNEL PUTS IT ON A THREAD AND CLEARS THE GUARD WHEN IT ENDS, which is what lets
 /// the next poll reconnect a far side that dropped the connection.
+///
+/// WHAT THIS DOES NOT PIN: that the work is on a THREAD. A synchronous call followed by the same
+/// store would pass identically, and the thread is what keeps the poll loop from blocking for the
+/// channel's whole lifetime. `a_channel_keeps_the_far_sides_stdin_open` is where a blocking
+/// channel is actually exercised.
 #[test]
 fn starting_a_channel_clears_its_guard_when_the_thread_ends() {
     let host = RemoteHost {
@@ -1477,4 +1571,45 @@ fn starting_a_channel_clears_its_guard_when_the_thread_ends() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(running.lock().unwrap().is_none());
+}
+
+/// AND LEAVES IT SET FOR A HOST THAT REFUSED, which is the whole latch: no per-host state, one
+/// probe per collection window, and `tend_serve_channel`'s not-collecting arm is what frees it.
+#[test]
+fn starting_a_channel_keeps_the_guard_for_a_host_that_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = d.path().join("ssh-refuses");
+    std::fs::write(&stub, "#!/bin/sh\nexit 2\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub.display().to_string(),
+    };
+    let mail = mail_for(true, &[]);
+    let channel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let running = std::sync::Arc::new(std::sync::Mutex::new(None));
+    crate::remote::fleet::start_serve_channel(&host, &mail, &channel, &running);
+    // ASSERTING A THING DOES NOT HAPPEN needs a bounded wait, so give the thread far longer than
+    // the few milliseconds a `sh` that only exits takes. The sibling test above proves the guard
+    // IS cleared on this timescale, so a silent "never ran" cannot make this one pass.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        assert!(
+            channel.load(std::sync::atomic::Ordering::SeqCst),
+            "a refusing host must stay latched off for the rest of the invitation"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        !crate::remote::fleet::tend_serve_channel(false, &channel, &running),
+        "and the not-collecting arm is what frees it"
+    );
+    assert!(!channel.load(std::sync::atomic::Ordering::SeqCst));
 }

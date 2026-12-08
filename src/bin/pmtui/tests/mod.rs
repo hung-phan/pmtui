@@ -307,7 +307,7 @@ impl FakePane {
         }))
     }
     /// A driver reporting `session` alive with an EMPTY pane (launched, silent).
-    fn live_quiet(session: &str) -> Self {
+    pub(crate) fn live_quiet(session: &str) -> Self {
         Self::live(session, "   \n \n")
     }
     /// A driver reporting `session` alive with `tail`, and a HUMAN attached to it.
