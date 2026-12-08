@@ -573,7 +573,12 @@ pub(crate) fn rename(path: &Path, id: &str, name: &str) -> Result<Done, Refusal>
 
 /// The autonomy dial, in the per-session `config.json` the daemon reads — not the registry,
 /// which would give the daemon a second answer. The goal check belongs to the callers.
-pub(crate) fn set_tier(root: &Path, id: &str, tier: Tier) -> Result<Done, Refusal> {
+pub(crate) fn set_tier(
+    root: &Path,
+    reg_path: &Path,
+    id: &str,
+    tier: Tier,
+) -> Result<Done, Refusal> {
     let paths = ProjectPaths::for_session(root, id);
     let config = paths.config();
     // `read_config` is the reader the daemon and the dashboard both use, so a config written by
@@ -595,13 +600,33 @@ pub(crate) fn set_tier(root: &Path, id: &str, tier: Tier) -> Result<Done, Refusa
             Err(e) => return Err(Refusal::Terminal(format!("default config: {e}"))),
         }
     };
-    if cfg.autonomy == tier {
-        return Ok(Done::AlreadyThere);
+    let dial_moves = cfg.autonomy != tier;
+    if dial_moves {
+        cfg.autonomy = tier;
+        state::write_json_atomic(&config, &cfg).map_err(|e| {
+            Refusal::Terminal(format!("could not write {}: {e:#}", config.display()))
+        })?;
     }
-    cfg.autonomy = tier;
-    state::write_json_atomic(&config, &cfg)
-        .map_err(|e| Refusal::Terminal(format!("could not write {}: {e:#}", config.display())))?;
-    Ok(Done::Changed)
+    // ARMING AUTOPILOT CLEARS THE PAUSE, which is the mirror of `pause` disarming autopilot — and
+    // without it this surface reported "autopilot on" over a row the daemon skips. `pause` writes
+    // BOTH switches (`enabled:false` and the dial back to Standard), so after `p` a row is paused
+    // AND Standard; the dashboard's own `m` captures `paused` and calls `set_row_enabled(id, true)`
+    // on its way into Autopilot. The delegated path sent only `--tier autopilot`, so a far row
+    // came back Autopilot-with-`enabled:false` — and `Daemon`'s sweep returns on `!p.enabled`
+    // before it ever reads the tier, so nothing drove it and nothing said so. Found by review of
+    // the commit that introduced the delegated goal.
+    //
+    // ONE DIRECTION ONLY: turning autopilot OFF must not resume a paused row.
+    let lifted = if tier == Tier::Autopilot {
+        matches!(set_enabled(reg_path, id, true)?, Done::Changed)
+    } else {
+        false
+    };
+    if dial_moves || lifted {
+        Ok(Done::Changed)
+    } else {
+        Ok(Done::AlreadyThere)
+    }
 }
 
 /// Write a session's GOAL -- the `brief.md` the nudge injects on every wake.

@@ -348,6 +348,47 @@ fn an_empty_goal_is_refused_rather_than_kept() {
     }
 }
 
+/// ARMING AUTOPILOT CLEARS THE PAUSE, the mirror of `pause` disarming autopilot.
+///
+/// `pause` writes BOTH switches, so after `p` a row is `enabled: false` AND Standard. The
+/// dashboard's own `m` unpauses on its way into Autopilot; this surface did not, so a delegated
+/// `m` on a paused remote row reported "autopilot on" over a row `Daemon`'s sweep skips on
+/// `!p.enabled` before it ever reads the tier — nothing drove it and nothing said so. Found by a
+/// repo-wide review of the commit that introduced the delegated goal.
+#[test]
+fn arming_autopilot_unpauses_the_row_and_disarming_does_not() {
+    let (_d, reg) = fixture();
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--goal", "a direction"]).state,
+        "done"
+    );
+    assert_eq!(run_verb(&reg, &["--id", "alpha", "--pause"]).state, "done");
+    assert!(
+        !Registry::load(&reg).unwrap().projects[0].enabled,
+        "paused is the state under test"
+    );
+
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--tier", "autopilot"]).state,
+        "done"
+    );
+    assert!(
+        Registry::load(&reg).unwrap().projects[0].enabled,
+        "a row the daemon skips is not `autopilot on`"
+    );
+
+    // AND THE REVERSE MUST NOT RESUME ANYTHING. Turning autopilot off is not a resume.
+    assert_eq!(run_verb(&reg, &["--id", "alpha", "--pause"]).state, "done");
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--tier", "standard"]).state,
+        "done"
+    );
+    assert!(
+        !Registry::load(&reg).unwrap().projects[0].enabled,
+        "disarming autopilot must leave a paused row paused"
+    );
+}
+
 /// An unknown id is the TERMINAL family — polling will not make the row appear.
 #[test]
 fn an_unknown_id_exits_one() {

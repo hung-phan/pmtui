@@ -68,20 +68,20 @@ fn a_control_character_in_a_name_is_refused_terminally() {
 /// It must be created, not reported as an error; that cost the first live `--tier` an exit 1.
 #[test]
 fn the_tier_creates_a_config_that_does_not_exist_yet() {
-    let (_d, _reg, root) = fixture();
+    let (_d, reg, root) = fixture();
     let config = ProjectPaths::for_session(&root, "alpha").config();
     assert!(!config.exists());
     assert_eq!(
-        set_tier(&root, "alpha", Tier::Autopilot).unwrap(),
+        set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap(),
         Done::Changed
     );
     assert!(config.exists());
     assert_eq!(
-        set_tier(&root, "alpha", Tier::Autopilot).unwrap(),
+        set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap(),
         Done::AlreadyThere
     );
     assert_eq!(
-        set_tier(&root, "alpha", Tier::Standard).unwrap(),
+        set_tier(&root, &reg, "alpha", Tier::Standard).unwrap(),
         Done::Changed
     );
 }
@@ -90,11 +90,11 @@ fn the_tier_creates_a_config_that_does_not_exist_yet() {
 /// dial, which is the opposite of the defaulting that protects a MISSING one.
 #[test]
 fn a_corrupt_config_is_refused_rather_than_reset() {
-    let (_d, _reg, root) = fixture();
+    let (_d, reg, root) = fixture();
     let config = ProjectPaths::for_session(&root, "alpha").config();
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, "{not json").unwrap();
-    let r = set_tier(&root, "alpha", Tier::Autopilot).expect_err("refused");
+    let r = set_tier(&root, &reg, "alpha", Tier::Autopilot).expect_err("refused");
     assert!(!r.is_retryable());
     assert_eq!(std::fs::read_to_string(&config).unwrap(), "{not json");
 }
@@ -491,7 +491,7 @@ fn an_unwritable_root_is_terminal_for_every_file_verb() {
     let original = std::fs::metadata(&root).unwrap().permissions();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-    let tier = set_tier(&root, "alpha", Tier::Autopilot).expect_err("refused");
+    let tier = set_tier(&root, &reg, "alpha", Tier::Autopilot).expect_err("refused");
     let cadence = super::set_cadence(&root, &reg, "alpha", 600).expect_err("refused");
     let enabled = {
         // The REGISTRY's own directory, which is the one `try_update` writes in.
@@ -696,7 +696,7 @@ fn pause_writes_both_switches_and_ends_the_agent() {
     let (_d, reg, root) = fixture();
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
-    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap();
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live(&session, "> working");
 
@@ -722,8 +722,11 @@ fn pausing_an_already_paused_row_still_finishes_the_other_two_halves() {
     let (_d, reg, root) = fixture();
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
+    // THE DIAL FIRST, THEN THE PAUSE, because arming autopilot now clears a pause — the mirror of
+    // this function disarming the dial. Setting them the other way round silently undid the pause
+    // this test is about.
+    super::set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap();
     set_enabled(&reg, "alpha", false).unwrap();
-    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live(&session, "> still going");
 
@@ -840,7 +843,7 @@ fn restarting_an_undriven_row_ends_its_pane_and_starts_the_same_conversation() {
     let (_d, reg, root) = fixture();
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
-    super::set_tier(&root, "alpha", Tier::Standard).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Standard).unwrap();
     crate::launch::seed_conversation_id(&reg, "alpha", "11111111-2222-4333-8444-555555555555")
         .unwrap();
     let session = agent_manager::tmux::session_name("alpha", &root);
@@ -878,7 +881,7 @@ fn restarting_a_driven_row_ends_its_pane_and_wakes_pmd_instead_of_launching() {
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
     agent_manager::state::write_control(&paths, &agent_manager::state::Control::default()).unwrap();
-    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap();
     let before = agent_manager::state::read_control(&paths)
         .unwrap()
         .wake_generation;
@@ -907,7 +910,7 @@ fn restarting_a_driven_row_with_no_pmd_refuses_before_touching_the_pane() {
     let (_d, reg, root) = fixture();
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
-    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap();
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = crate::tests::FakePane::live(&session, "> working");
 
@@ -930,7 +933,7 @@ fn restarting_a_paused_driven_row_refuses_rather_than_waking_nobody() {
     let (_d, reg, root) = fixture();
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
-    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap();
     set_enabled(&reg, "alpha", false).unwrap();
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = crate::tests::FakePane::live(&session, "> working");
@@ -1033,7 +1036,7 @@ fn a_driven_restart_that_cannot_write_the_wake_says_so() {
     let (_d, reg, root) = fixture();
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
-    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap();
     // UNPARSEABLE control.json: `start_driving_now` reads before it writes, so this is the
     // failure a full disk or a half-written file produces.
     std::fs::write(paths.control(), "{not json").unwrap();
@@ -1058,7 +1061,7 @@ fn pause_reports_a_dial_it_could_not_turn_off() {
     let (_d, reg, root) = fixture();
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
-    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap();
     // A DIRECTORY where the config file belongs: the read succeeds from the autopilot write above,
     // and the write back cannot land.
     std::fs::remove_file(paths.config()).unwrap();
@@ -1088,7 +1091,7 @@ fn resume_starts_a_standard_rows_agent_and_does_not_only_flip_the_switch() {
     std::fs::create_dir_all(paths.state_dir()).unwrap();
     set_enabled(&reg, "alpha", false).unwrap();
     // Standard is the case that cannot recover on its own: no pmd will ever start it.
-    super::set_tier(&root, "alpha", Tier::Standard).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Standard).unwrap();
     let pane = FakePane::default();
 
     let r = super::resume(super::ResumeRequest {
@@ -1127,7 +1130,7 @@ fn resuming_a_driven_row_with_no_pmd_refuses_rather_than_claiming_success() {
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
     set_enabled(&reg, "alpha", false).unwrap();
-    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap();
     let pane = FakePane::default();
 
     let r = super::resume(super::ResumeRequest {
@@ -1163,7 +1166,7 @@ fn resuming_an_already_enabled_row_still_starts_its_agent() {
     let (_d, reg, root) = fixture();
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
-    super::set_tier(&root, "alpha", Tier::Standard).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Standard).unwrap();
     let pane = FakePane::default();
 
     let r = super::resume(super::ResumeRequest {
@@ -1195,7 +1198,7 @@ fn resuming_a_row_whose_agent_is_already_running_starts_no_second_one() {
     let (_d, reg, root) = fixture();
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.state_dir()).unwrap();
-    super::set_tier(&root, "alpha", Tier::Standard).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Standard).unwrap();
     let session = agent_manager::tmux::session_name("alpha", &root);
     // The pane IS alive — the case `pause` normally rules out and a retry does not.
     let pane = FakePane::live(&session, "> still working");
@@ -1299,7 +1302,7 @@ fn a_driven_resume_that_cannot_wake_pmd_refuses() {
     let paths = ProjectPaths::for_session(&root, "alpha");
     std::fs::create_dir_all(paths.daemon_dir()).unwrap();
     set_enabled(&reg, "alpha", false).unwrap();
-    super::set_tier(&root, "alpha", Tier::Autopilot).unwrap();
+    super::set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap();
     let pane = FakePane::default();
 
     // `control.json` cannot be written, so the wake request cannot be recorded. Its own directory

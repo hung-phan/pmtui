@@ -530,7 +530,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 args.id
             )))
         }
-        (Verb::SetTier(t), Some(root)) => session_ops::set_tier(root, &args.id, *t),
+        (Verb::SetTier(t), Some(root)) => session_ops::set_tier(root, &reg_path, &args.id, *t),
         (Verb::SetGoal(g), Some(root)) => session_ops::set_goal(root, &args.id, g),
         (Verb::SetCadence(s), Some(root)) => {
             session_ops::set_cadence(root, &reg_path, &args.id, *s)
