@@ -46,7 +46,8 @@ pub fn remote_view(host: &str, s: &SessionSummary) -> ProjectView {
         cadence_s: s.cadence_s,
         mode: s.mode,
         engine: engine_of(&s.engine),
-        // NOT the wire's `live`, which is computed from `$TMUX` on the far side and so is `false`
+        // NOT the wire's `live`. It is now usually right (`run_list` falls back to `DEFAULT_SOCKET`),
+        // but a host whose pmd owns another socket still reports `false`, and so does one
         // for EVERY row that crossed ssh — including a working one. `true` here means NOT KNOWN,
         // and `App::refresh` replaces it with what that host's own tmux listed. Copying the wire's
         // flag made a remote view built anywhere else read as a dead terminal, which is how a

@@ -6,7 +6,9 @@ use crate::*;
 
 /// How many lines of the live pane to capture when classifying a managed row's activity —
 /// matches the daemon drive loop's capture depth (`src/job_engine/drive.rs`).
-const ACTIVITY_CAPTURE_LINES: usize = 40;
+/// How many rows a busy/idle classification reads. Shared with `message --list`, which asks the
+/// same question of a pane on its own machine, so the two cannot answer from different evidence.
+pub(crate) const ACTIVITY_CAPTURE_LINES: usize = 40;
 /// Consecutive byte-stable Idle observations required before a managed row flips to idle (`○`) —
 /// mirrors the daemon's `IDLE_CONFIRMATIONS_REQUIRED`. Two ~500ms ticks of a STABLE transcript.
 const ACTIVITY_IDLE_CONFIRMATIONS: u32 = 2;
@@ -307,7 +309,7 @@ impl App {
             });
             views.extend(snapshot.sessions.iter().zip(&names).map(|(s, name)| {
                 let mut v = agent_manager::remote::view::remote_view(host.display(), s);
-                // THE LISTING CANNOT ANSWER THIS: its `live` is computed from `$TMUX` on the far
+                // THE LISTING IS NOT THE AUTHORITY HERE: its `live` needs the far side's socket, which
                 // side and so is `false` for every row over ssh, which is why reading that flag
                 // once told a working session it was offline.
                 //

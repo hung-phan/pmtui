@@ -129,10 +129,10 @@ pub struct RemoteFleet {
 }
 
 /// The reply-channel state one poll thread needs, so `poll` keeps two arguments instead of five.
-struct ReplyMail {
-    replies: Arc<Mutex<BTreeMap<String, Vec<crate::message::OutboxReply>>>>,
-    collect: Arc<std::sync::atomic::AtomicBool>,
-    acks: Arc<Mutex<Vec<(String, String)>>>,
+pub(crate) struct ReplyMail {
+    pub(crate) replies: Arc<Mutex<BTreeMap<String, Vec<crate::message::OutboxReply>>>>,
+    pub(crate) collect: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) acks: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl RemoteFleet {
@@ -259,41 +259,8 @@ impl RemoteFleet {
                         Err(e) => slot.error = Some(e),
                     }
                 }
-                // THE REPLY LEGS, after the listing and on the SAME held-open connection. Both are
-                // skipped entirely while this dashboard holds no invitation, so a fleet with no
-                // cross-host conversation in flight pays nothing for them.
-                if mail.collect.load(std::sync::atomic::Ordering::Relaxed) {
-                    let found = fetch_outbox(&host);
-                    if let Ok(mut map) = mail.replies.lock() {
-                        // REPLACED, not merged: the far outbox is the queue, so what it is not
-                        // offering any more has been acked or pruned and must not linger here.
-                        // A FAILED READ CLEARS IT TOO, which is the opposite of what this module
-                        // does with sessions and panes — and right for the opposite reason: the
-                        // durable copy is the far outbox, so re-offering costs one poll, while a
-                        // kept reply would be re-planned against an invitation that may have gone.
-                        map.insert(host.ssh.clone(), found);
-                    }
-                    // Acks the dashboard queued after the text reached a pane. Taken out under the
-                    // lock so a failed one is simply re-queued by the next delivery pass rather
-                    // than retried here for ever.
-                    let mine: Vec<String> = mail
-                        .acks
-                        .lock()
-                        .map(|mut q| {
-                            let (mine, rest): (Vec<_>, Vec<_>) =
-                                q.drain(..).partition(|(ssh, _)| *ssh == host.ssh);
-                            *q = rest;
-                            mine.into_iter().map(|(_, token)| token).collect()
-                        })
-                        .unwrap_or_default();
-                    // ONE BUDGET PER POLL. Each ack is a blocking round trip on this thread,
-                    // ahead of the sleep and the next listing, and every dropped reply queues
-                    // one — so an unbounded batch let a far host stall its own rows for minutes.
-                    // What is left over is re-queued by the next delivery pass, not lost.
-                    for token in mine.into_iter().take(ACKS_PER_POLL) {
-                        ack_outbox(&host, &token);
-                    }
-                }
+                // THE REPLY LEGS, after the listing and on the SAME held-open connection.
+                drain_reply_mail(&host, &mail);
                 std::thread::sleep(POLL_INTERVAL);
             }
         });
@@ -380,7 +347,8 @@ impl RemoteFleet {
     /// Has the far tmux told us this pane does not exist?
     ///
     /// Read ONLY to choose what an empty preview says, and deliberately not from the listing's own
-    /// `live` flag: that is computed from `$TMUX` on the far side (`message_cli::run_list`), which
+    /// `live` flag: that needs the far side's socket (`message_cli::run_list`, which falls back to
+    /// `DEFAULT_SOCKET` and so cannot answer for a host on another one), and
     /// an ssh command never has, so it arrives `false` for every row — including a running one.
     /// Measured against a real host: a session whose pane was visibly rendering its transcript was
     /// reported `live: false`. The capture this preview already runs is the only answer that
@@ -610,6 +578,50 @@ pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
         .unwrap_or_default();
     replies.truncate(OUTBOX_COLLECT_MAX);
     replies
+}
+
+/// One poll's worth of cross-host reply traffic for `host`: collect what it offers, then send the
+/// acks the dashboard queued.
+///
+/// SPLIT OUT OF THE POLL THREAD so it can be driven without one, the same reason `apply_capture`
+/// is — a thread that sleeps `POLL_INTERVAL` between iterations is not a unit test's shape, and
+/// the whole body went uncovered while CI held the file to 95%.
+///
+/// BOTH LEGS ARE SKIPPED while this dashboard holds no invitation, so a fleet with no cross-host
+/// conversation in flight pays nothing for them existing.
+pub(crate) fn drain_reply_mail(host: &RemoteHost, mail: &ReplyMail) {
+    if !mail.collect.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let found = fetch_outbox(host);
+    if let Ok(mut map) = mail.replies.lock() {
+        // REPLACED, not merged: the far outbox is the queue, so what it is not offering any more
+        // has been acked or pruned and must not linger here. A FAILED READ CLEARS IT TOO, which is
+        // the opposite of what this module does with sessions and panes — and right for the
+        // opposite reason: the durable copy is the far outbox, so re-offering costs one poll, while
+        // a kept reply would be re-planned against an invitation that may have gone.
+        map.insert(host.ssh.clone(), found);
+    }
+    // Acks the dashboard queued after the text reached a pane. Taken out under the lock so a
+    // failed one is simply re-queued by the next delivery pass rather than retried here for ever.
+    // ONLY THIS HOST'S: the queue is shared by every poll thread, so another host's ack must be
+    // left exactly where it is.
+    let mine: Vec<String> = mail
+        .acks
+        .lock()
+        .map(|mut q| {
+            let (mine, rest): (Vec<_>, Vec<_>) = q.drain(..).partition(|(ssh, _)| *ssh == host.ssh);
+            *q = rest;
+            mine.into_iter().map(|(_, token)| token).collect()
+        })
+        .unwrap_or_default();
+    // ONE BUDGET PER POLL. Each ack is a blocking round trip on this thread, ahead of the sleep and
+    // the next listing, and every dropped reply queues one — so an unbounded batch let a far host
+    // stall its own rows for minutes. What is left over is re-queued by the next delivery pass
+    // rather than lost, because the far side re-offers until the ack lands.
+    for token in mine.into_iter().take(ACKS_PER_POLL) {
+        ack_outbox(host, &token);
+    }
 }
 
 /// Drop one collected reply on `host`. `true` when the far side confirmed it.

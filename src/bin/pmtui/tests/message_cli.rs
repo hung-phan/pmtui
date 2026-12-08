@@ -2534,3 +2534,233 @@ fn a_reply_that_cannot_be_written_is_reported() {
         out.detail
     );
 }
+
+// ---------------------------------------------------------------------------
+// `working` from the pane the listing can see. A remote dashboard has no pane of its own, so if
+// the listing cannot answer this, nothing can: a far row never goes green while its agent runs.
+// ---------------------------------------------------------------------------
+
+/// A PANE THAT IS WORKING IS REPORTED AS WORKING. A Standard row has no turn-end signal FILE at
+/// all — pmd never drove it — so the file read leaves `working` null for ever, and a dashboard on
+/// another host has no pane to look at. Measured over real ssh before this: a session visibly
+/// mid-turn crossed the wire as `working: null` and its row could not go green.
+#[test]
+fn a_listing_reports_a_busy_pane_as_working() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let session = agent_manager::tmux::session_name("me", &fx.dir.path().join("w/me"));
+    // No prompt row anywhere, which is what a mid-turn pane looks like.
+    let pane = FakePane::live(&session, "thinking hard\nno prompt here\n");
+    let listing = MessageCli {
+        list: true,
+        outbox: false,
+        ack: None,
+        to: None,
+        message: None,
+        reply: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    // NO `$TMUX`, which is what every poll over ssh looks like: the fallback to the default socket
+    // is the whole reason this can answer at all.
+    let env = |key: &str| match key {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        _ => None,
+    };
+    let driver = |_: &str| Some(Box::new(pane.clone()) as Box<dyn tmux::Driver>);
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &driver,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+    assert_eq!(
+        me.summary.working,
+        Some(true),
+        "a busy pane is working, however the row got there"
+    );
+    assert!(
+        !me.summary.working_confirmed,
+        "but NOT confirmed: one capture has no cross-tick stability gate behind it"
+    );
+}
+
+/// AN IDLE-LOOKING PANE STAYS NOT KNOWN, and that asymmetry is the rule. The dashboard needs TWO
+/// byte-stable captures before it trusts idle, because claude leaves its bare prompt visible
+/// through a silent tool call. Reading one quiet frame as `false` here would be the mirror of the
+/// bug that stamped a green glyph on a pane dead for an hour.
+#[test]
+fn a_listing_leaves_an_idle_looking_pane_not_known() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let session = agent_manager::tmux::session_name("me", &fx.dir.path().join("w/me"));
+    let pane = FakePane::live(
+        &session,
+        "did some work\n\u{2500}\u{2500}\u{2500}\u{2500}\n\u{276f} \n\u{2500}\u{2500}\u{2500}\u{2500}\n",
+    );
+    let listing = MessageCli {
+        list: true,
+        outbox: false,
+        ack: None,
+        to: None,
+        message: None,
+        reply: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    let env = |key: &str| match key {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        _ => None,
+    };
+    let driver = |_: &str| Some(Box::new(pane.clone()) as Box<dyn tmux::Driver>);
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &driver,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+    assert_eq!(
+        me.summary.working, None,
+        "null means NOT KNOWN; a caller that reads it as idle is wrong, and so would we be"
+    );
+    assert!(
+        me.summary.live,
+        "it is alive, which is a different question"
+    );
+}
+
+/// A LISTING WITH NO DRIVER AT ALL still lists. The ids are what the caller needs, and a listing
+/// is not an outcome — so a machine with no tmux reports `live: false` rather than failing.
+///
+/// IT PINS NOTHING ABOUT THE PANE READ, and is not claimed to: with no driver both the socket
+/// fallback and the classification are unreachable, so it passes with either reverted. It is here
+/// for the `driver.is_none()` arm WITH a row present — the older no-driver test uses an empty
+/// registry, so its per-row closure never runs.
+#[test]
+fn a_listing_without_a_driver_still_answers() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let listing = MessageCli {
+        list: true,
+        outbox: false,
+        ack: None,
+        to: None,
+        message: None,
+        reply: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    let env = |key: &str| match key {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        _ => None,
+    };
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &|_| None,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+    assert!(!me.summary.live);
+    assert_eq!(me.summary.working, None);
+}
+
+/// A CORPSE IS NOT WORKING, and this is the one state a capture cannot tell on its own: under
+/// `remain-on-exit` the pane still LISTS and still shows the last frame of an exited process, so
+/// a capture of it reads Busy. Without the `pane_dead` conjunct the far side reported a dead agent
+/// as working FOR EVER — nothing ages `working` out — and the row drew the loud glyph on a process
+/// that had exited. That is the precise defect `display::status_category` carries a warning about.
+#[test]
+fn a_listing_never_reports_a_corpse_as_working() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let session = agent_manager::tmux::session_name("me", &fx.dir.path().join("w/me"));
+    // A busy-LOOKING last frame: no prompt row, which is what a crash tail looks like.
+    let pane = FakePane::corpse(&session, "thinking hard\nno prompt here\n");
+    let listing = MessageCli {
+        list: true,
+        outbox: false,
+        ack: None,
+        reply: None,
+        to: None,
+        message: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    let env = |key: &str| match key {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        _ => None,
+    };
+    let driver = |_: &str| Some(Box::new(pane.clone()) as Box<dyn tmux::Driver>);
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &driver,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+    assert!(
+        !me.summary.live,
+        "a pane whose process exited is not live, however much `has-session` says otherwise"
+    );
+    assert_eq!(
+        me.summary.working,
+        Some(false),
+        "and it is positively NOT working, which one read does settle"
+    );
+}
+
+/// A FROZEN MARKER DOES NOT OUTRANK A WORKING AGENT, the same correction the dashboard applies to
+/// its own undriven rows. Without it the reported bug SURVIVES in another shape: a far Standard
+/// session genuinely mid-turn, but still holding a stale `needs-you.json`, crosses as `needs you`
+/// — `status_category` tests `needs_attention()` BEFORE the Standard arm — so it never goes green
+/// and is counted on its header as needing a human it does not need.
+#[test]
+fn a_listing_does_not_let_a_frozen_marker_outrank_a_working_pane() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let root = fx.dir.path().join("w/me");
+    let session = agent_manager::tmux::session_name("me", &root);
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "me");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    // STANDARD, written to `config.json`: a frozen marker only lifts a row to `needs you` on a
+    // row pmd never drives, which is exactly the row nothing will ever advance.
+    agent_manager::state::write_text_atomic(&paths.config(), r#"{"autonomy":"standard"}"#).unwrap();
+    // A blocked marker nobody has cleared, on a row pmd never drives: nothing will ever advance it.
+    agent_manager::state::write_text_atomic(
+        &paths.needs_you(),
+        r#"{"seq":1,"state":"blocked","status":"asked","next_step":"wait","stops":[{"kind":"ambiguity","effect":{"scope":"local","reversibility":"reversible","authority":"ordinary"},"risk_class":"low","question":"which?","options":["a","b"]}]}"#,
+    )
+    .unwrap();
+    let pane = FakePane::live(&session, "thinking hard\nno prompt here\n");
+    let listing = MessageCli {
+        list: true,
+        outbox: false,
+        ack: None,
+        reply: None,
+        to: None,
+        message: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    let env = |key: &str| match key {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        _ => None,
+    };
+    let driver = |_: &str| Some(Box::new(pane.clone()) as Box<dyn tmux::Driver>);
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &driver,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+    assert_eq!(me.summary.working, Some(true), "the pane is busy");
+    assert_ne!(
+        me.summary.state, "needs you",
+        "a working pane outranks a marker nothing will advance: {:?}",
+        me.summary.state
+    );
+}

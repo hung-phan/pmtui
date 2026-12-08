@@ -24,7 +24,7 @@ use agent_manager::clock::Clock;
 use agent_manager::registry::{Mode, Registry};
 use agent_manager::state::{Config, ProjectPaths};
 use agent_manager::tmux::{self, ENV_SESSION, ENV_STATE_DIR};
-use agent_manager::view::{ProjectView, SessionSummary};
+use agent_manager::view::{Posture, ProjectView, SessionSummary};
 
 use agent_manager::message::{Address, HOP_MAX, HOP_WINDOW_S, Hops, Reply, envelope, next_hop};
 
@@ -682,9 +682,17 @@ pub(crate) fn run_list(
     let (path, registry) = load_registry(cli, deps)?;
     let me = (deps.env)(ENV_SESSION).unwrap_or_default();
     let now = deps.clock.now();
+    // THE SOCKET, FROM `$TMUX` OR THE DEFAULT. Inside a managed pane `$TMUX` names the server this
+    // fleet runs on. Over ssh it is UNSET — and that left the listing with no driver at all, so
+    // every row crossed the wire as `live: false` and, worse, `working: null`: nothing could say a
+    // far session was busy, and a remote row could never go green while its agent executed. The
+    // default is what `pmd` uses, so falling back to it answers the common fleet; a host whose pmd
+    // owns another socket is no worse off than before, because `--list` carries no `--socket` and
+    // ADDING one would make every un-upgraded host fail the poll outright with exit 2.
     let driver = (deps.env)("TMUX")
         .as_deref()
         .and_then(socket_from_tmux_env)
+        .or_else(|| Some(agent_manager::remote::host::DEFAULT_SOCKET.to_string()))
         .and_then(|socket| (deps.driver)(&socket));
     let peers = registry
         .projects
@@ -701,10 +709,14 @@ pub(crate) fn run_list(
             let session = tmux::session_name(&entry.id, &entry.root);
             // No driver (not inside tmux) is reported as "not live" rather than failing the
             // listing: a listing is not an outcome, and the ids are still what the caller needs.
-            let live = driver
-                .as_ref()
-                .and_then(|d| d.is_alive(&session).ok())
-                .unwrap_or(false);
+            // A CORPSE IS NOT LIVE, and `has-session` cannot tell: under `remain-on-exit` a pane
+            // whose process has exited still LISTS and still shows its last frame, so a capture
+            // of it reads as Busy and would report a dead agent as working — for ever, since
+            // nothing ages it out. `Driver::pane_dead` says this in its own doc: consult it BEFORE
+            // trusting a capture. Mirrors `App::refresh`, which has always taken both.
+            let live = driver.as_ref().is_some_and(|d| {
+                d.is_alive(&session).unwrap_or(false) && !d.pane_dead(&session).unwrap_or(false)
+            });
             // The ledger, config and marker — a pure file read, the same one the dashboard does.
             // A missing or half-written session renders as `fresh` with no stops rather than
             // failing the listing, because `read_agent_loop` already tolerates that.
@@ -716,6 +728,46 @@ pub(crate) fn run_list(
                     .as_ref()
                     .and_then(|d| d.has_clients(&session).ok())
                     .unwrap_or(false);
+            // WORKING, FROM THE PANE THIS MACHINE CAN SEE. A Standard row has no turn-end signal
+            // file at all — pmd never drove it — so the file read above leaves `working` null for
+            // ever, and a dashboard on another host has no pane of its own to look at. Here the
+            // pane IS local, so one capture answers it and the ONE ssh call the poll already makes
+            // carries the answer.
+            //
+            // ONLY `Busy` IS EVIDENCE OF WORK, and that asymmetry is the whole rule. A single
+            // capture cannot confirm idle — the dashboard needs two byte-stable ones, because
+            // claude leaves its bare prompt visible through a silent tool call — so an idle-looking
+            // pane stays NOT KNOWN rather than becoming `false`. Reading one quiet frame as idle
+            // would be the mirror of the bug that stamped a green glyph on a pane dead an hour.
+            if let Some(d) = driver.as_ref() {
+                if live {
+                    if let Ok(styled) =
+                        d.capture_tail_styled(&session, crate::app::refresh::ACTIVITY_CAPTURE_LINES)
+                        && tmux::classify_pane_styled(&styled) == tmux::PaneActivity::Busy
+                    {
+                        view.agent_working = Some(true);
+                    }
+                } else {
+                    // NOT LIVE IS KNOWABLE FROM ONE READ, unlike idle: a terminal that is gone —
+                    // or a corpse under `remain-on-exit` — cannot be working. There is no second
+                    // `pane_dead` probe here: `live` above already took it, and asking again of a
+                    // session `has-session` refused answers `Ok(false)` whatever is true.
+                    view.agent_working = Some(false);
+                }
+            }
+            // A FROZEN LEDGER DOES NOT OUTRANK A WORKING AGENT, the same correction `App::refresh`
+            // applies. Without it a far Standard row that is genuinely mid-turn but still holds a
+            // stale `needs-you.json` crosses as `needs you` — `status_category` tests
+            // `needs_attention()` BEFORE the Standard arm — so it never goes green and is counted
+            // on its header as needing a human it does not need. The reported bug, in the shape
+            // the first fix missed.
+            if !agent_manager::daemon::pmd_drives_row(entry.mode, view.tier)
+                && view.posture.needs_attention()
+                && view.agent_working == Some(true)
+            {
+                view.posture = Posture::Working;
+                view.next_action = "working".to_string();
+            }
             Peer {
                 // NOT CONFIRMED: this command has no cross-tick state, so `working` is the hook's
                 // own turn-end file without the dashboard's pane confirmation over it.

@@ -239,7 +239,9 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   FRESH set predates every pane started since it was taken. So A PANE SET ALONE NEVER DECLARES
   ABSENCE: the reader supplies the caution, as `refresh` does with `is_none_or` and
   `pane_gone` does by taking whichever of its two sources is NEWER (not whichever KIND — see the
-  next rule). The listing's own `live` is always false over ssh, so never read it.
+  next rule). The listing's own `live` is no longer always false over ssh (`run_list` falls back to
+  `DEFAULT_SOCKET`), but it is still never read: `remote_view` seeds `session_live: true` and that
+  seed is the guard.
   → `docs/decisions.md`, "the poll asks the far tmux which panes exist, in a second plain
   invocation".
 - A PANE'S STATE HAS TWO CLOCKS AND THEY ARE NOT INTERCHANGEABLE. `PreviewSlot::at` is the RETRY
@@ -317,10 +319,24 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   window on `window-size manual`. Measured at 100x150 against a 160x45 client.
 - A REMOTE CAPTURE PASSES `-e`, like `capture_tail_styled`, or the transcript renders flat. Its
   EXIT CODE is also the only honest answer to "is that pane there" (`RemoteFleet::pane_gone`:
-  255/signal is an unreachable host, any other non-zero is the far tmux refusing). NEVER read the
-  listing's `live` for it — that is computed from `$TMUX`, which `batch()`'s ssh never has, so it
-  arrives `false` for every row and told running sessions they were stopped. And only a PAUSED
-  remote row may be told to press Enter: on an enabled one Enter attaches.
+  255/signal is an unreachable host, any other non-zero is the far tmux refusing). STILL NEVER read
+  the listing's `live` for it: `remote_view` seeds `session_live: true` and ignores the wire's
+  value, and that is the guard. (The wire's `live` was `false` for EVERY row until 2026-12-07,
+  because the driver came from `$TMUX`, which `batch()`'s ssh never has. `run_list` now falls back
+  to `DEFAULT_SOCKET`, so it is usually right — which is a reason to keep ignoring it rather than
+  to start trusting it.)
+- A FAR ROW'S `working` COMES FROM THE FAR SIDE'S OWN PANE, because nothing else can see it. A
+  Standard row has no turn-end signal file at all, so the file read answers `null` for ever, and a
+  dashboard on another machine has no pane to classify — a remote row could never go green while
+  its agent executed. `run_list` classifies its own panes, and ONLY `Busy` is evidence of work: one
+  capture cannot confirm idle (the dashboard needs two byte-stable ones), so an idle-looking pane
+  stays `null` rather than becoming `false`. A pane that is GONE is `false`, which one read does
+  settle. `--list` carries no `--socket`: an un-upgraded host would answer exit 2, which FREEZES
+  that host's rows as `stale` rather than losing them (`fetch_document` errors and the poll keeps
+  `slot.sessions`), and only EMPTIES them on a cold start that never listed successfully. The
+  skew-free way to pass it is an `env PMTUI_SOCKET=` prefix, which an older build ignores — until
+  then a host whose pmd owns a non-default socket still reads `working: null`. → `docs/decisions.md`, "a far row's working comes from the far side's pane".
+- AND ONLY A PAUSED REMOTE ROW MAY BE TOLD TO PRESS Enter: on an enabled one Enter attaches.
 - AN ABSENT PANE OUTRANKS THE KEPT CAPTURE. `render_preview`'s remote arm tests `gone` BEFORE the
   kept text, because the keeping is for a FAILED READ while an absent pane is an ANSWER — the other
   order drew a paused row's dead transcript under a `· live` title. It must stay an ARM

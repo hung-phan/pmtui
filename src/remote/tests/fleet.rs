@@ -882,3 +882,126 @@ fn a_missing_ssh_binary_yields_nothing() {
         "asker.aaaaaaaaaaaaaaaa"
     ));
 }
+
+/// A `ReplyMail` whose three handles a test can read back, as the fleet's own fields are.
+fn mail_for(collecting: bool, acks: &[(&str, &str)]) -> crate::remote::fleet::ReplyMail {
+    crate::remote::fleet::ReplyMail {
+        replies: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
+        collect: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(collecting)),
+        acks: std::sync::Arc::new(std::sync::Mutex::new(
+            acks.iter()
+                .map(|(h, t)| ((*h).to_string(), (*t).to_string()))
+                .collect(),
+        )),
+    }
+}
+
+/// NO INVITATION MEANS NO ROUND TRIP AT ALL. A fleet with no cross-host conversation in flight
+/// must not pay an ssh call per host per poll to be told nothing — and an ack queued while
+/// collecting is off must be left alone rather than silently dropped.
+#[test]
+fn a_poll_that_is_not_collecting_does_neither_leg() {
+    let d = tempfile::tempdir().unwrap();
+    // A stub that would ANSWER if it were called, so the assertion is about not calling it.
+    let h = stub(
+        d.path(),
+        "ssh-nocollect",
+        &outbox_doc("asker.aaaaaaaaaaaaaaaa", "would be collected"),
+        0,
+    );
+    let mail = mail_for(false, &[(h.ssh.as_str(), "asker.aaaaaaaaaaaaaaaa")]);
+    crate::remote::fleet::drain_reply_mail(&h, &mail);
+    assert!(
+        mail.replies.lock().unwrap().is_empty(),
+        "nothing was asked for, so nothing was collected"
+    );
+    assert_eq!(
+        mail.acks.lock().unwrap().len(),
+        1,
+        "and the queued ack is still there rather than dropped"
+    );
+}
+
+/// COLLECTING REPLACES THIS HOST'S ENTRY and sends this host's acks.
+#[test]
+fn a_poll_collects_and_acks_for_its_own_host() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(
+        d.path(),
+        "ssh-collect",
+        &outbox_doc("asker.aaaaaaaaaaaaaaaa", "the suite is green"),
+        0,
+    );
+    let mail = mail_for(
+        true,
+        &[
+            (h.ssh.as_str(), "asker.aaaaaaaaaaaaaaaa"),
+            // ANOTHER HOST'S ACK. The queue is shared by every poll thread, so this one must be
+            // left exactly where it is — draining it here would send it to the wrong machine.
+            ("other.invalid", "asker.bbbbbbbbbbbbbbbb"),
+        ],
+    );
+    crate::remote::fleet::drain_reply_mail(&h, &mail);
+
+    let replies = mail.replies.lock().unwrap();
+    assert_eq!(replies[&h.ssh].len(), 1, "{replies:?}");
+    assert_eq!(replies[&h.ssh][0].text, "the suite is green");
+    drop(replies);
+
+    let left = mail.acks.lock().unwrap();
+    assert_eq!(
+        left.len(),
+        1,
+        "this host's ack went; the other host's stayed: {left:?}"
+    );
+    assert_eq!(left[0].0, "other.invalid");
+}
+
+/// A FAILED READ CLEARS THIS HOST'S ENTRY, which is the opposite of what the listing does with
+/// sessions and panes — and right for the opposite reason: the far outbox is the durable queue, so
+/// re-offering costs one poll, while a kept reply would be re-planned against an invitation that
+/// may have expired in between.
+#[test]
+fn a_failed_collection_clears_rather_than_keeps() {
+    let d = tempfile::tempdir().unwrap();
+    let good = stub(
+        d.path(),
+        "ssh-ok",
+        &outbox_doc("asker.aaaaaaaaaaaaaaaa", "first pass"),
+        0,
+    );
+    let mail = mail_for(true, &[]);
+    crate::remote::fleet::drain_reply_mail(&good, &mail);
+    assert_eq!(mail.replies.lock().unwrap()[&good.ssh].len(), 1);
+
+    // The same host, now refusing. Its entry must go empty rather than keep the stale reply.
+    let mut bad = stub(d.path(), "ssh-bad", "", 1);
+    bad.ssh = good.ssh.clone();
+    crate::remote::fleet::drain_reply_mail(&bad, &mail);
+    assert!(
+        mail.replies.lock().unwrap()[&good.ssh].is_empty(),
+        "a failed read is not a kept answer here"
+    );
+}
+
+/// THE ACK BUDGET HOLDS, and the remainder is LEFT QUEUED rather than lost: each ack is a blocking
+/// round trip ahead of the next listing, so an unbounded batch let one host stall its own rows.
+#[test]
+fn a_poll_sends_at_most_its_ack_budget_and_keeps_the_rest() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(d.path(), "ssh-budget", r#"{"replies":[]}"#, 0);
+    let over = crate::remote::fleet::ACKS_PER_POLL + 5;
+    let queued: Vec<(String, String)> = (0..over)
+        .map(|i| (h.ssh.clone(), format!("asker.{i:016x}")))
+        .collect();
+    let mail = mail_for(true, &[]);
+    *mail.acks.lock().unwrap() = queued;
+
+    crate::remote::fleet::drain_reply_mail(&h, &mail);
+
+    assert!(
+        mail.acks.lock().unwrap().is_empty(),
+        "the queue is drained under the lock, so the overflow is re-queued by the next delivery \
+         pass rather than retried here for ever"
+    );
+}

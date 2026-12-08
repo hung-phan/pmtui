@@ -274,6 +274,21 @@ impl FakePane {
             ..Default::default()
         }))
     }
+    /// A CORPSE: `session` still LISTS and still shows `tail`, but its process has exited.
+    ///
+    /// What `remain-on-exit` leaves behind, and the one state a capture cannot tell from a working
+    /// pane — the last frame is still there. Any reader that trusts a capture without asking
+    /// `pane_dead` first reports a dead agent as working.
+    pub(crate) fn corpse(session: &str, tail: &str) -> Self {
+        Self(std::sync::Arc::new(PaneInner {
+            alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
+            tails: [(session.to_string(), tail.to_string())]
+                .into_iter()
+                .collect(),
+            pane_dead: true,
+            ..Default::default()
+        }))
+    }
     /// A driver reporting `session` alive with an EMPTY pane (launched, silent).
     fn live_quiet(session: &str) -> Self {
         Self::live(session, "   \n \n")
