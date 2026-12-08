@@ -2915,3 +2915,65 @@ fn a_listing_does_not_read_a_blank_pane_as_work() {
         "a capture with nothing in it says nothing about work"
     );
 }
+
+/// NOR DOES A DIALOG OR A PERSON'S UNSENT DRAFT. Both are `Busy` to the SEND GATE, correctly --
+/// typing into either destroys something -- and the listing used that verdict to mean work. So a
+/// row sitting on a permission question, or one whose human typed and walked away, reported a
+/// working agent and had its real `needs you` posture overwritten by the frozen-ledger correction.
+/// The predicate is `tmux::pane_is_executing`, which answers the listing's question instead.
+///
+/// WHAT THIS CANNOT SHOW: both now arm the 400 ms fingerprint recheck instead, and `FakePane`
+/// returns identical captures, so the recheck is a no-op here. On a real pane it is weaker than
+/// this test suggests — a dialog has no prompt row, so `idle_fingerprint` falls back to hashing the
+/// WHOLE capture including the footer, and a human typing a draft onto a second line shifts the
+/// bottom-anchored transcript. Either reports `working: true`. Both are strictly better than the
+/// unconditional `Some(true)` this replaced, which is why they are a caveat and not a defect.
+#[test]
+fn a_listing_reads_neither_a_dialog_nor_a_draft_as_work() {
+    let dialog = concat!(
+        " Do you want to create hello.txt?\n",
+        " \u{276f} 1. Yes\n",
+        "   2. No\n",
+        "\n",
+        " Esc to cancel \u{b7} Tab to amend\n",
+    );
+    // A person's draft in claude's box. The box BORDERS are what locate it, so the draft needs
+    // that shape; an unstyled capture then reads as a draft rather than as the dim hint, which is
+    // the safe direction for the send gate and the one under test here.
+    let draft = concat!(
+        "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n",
+        "\u{276f} half typed\n",
+        "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n",
+        "  \u{23f5}\u{23f5} auto mode on\n",
+    );
+    for (what, tail) in [("a dialog", dialog), ("an unsent draft", draft)] {
+        let fx = Fx::new(&[("me", "w/me")]);
+        let session = agent_manager::tmux::session_name("me", &fx.dir.path().join("w/me"));
+        let pane = FakePane::live(&session, tail);
+        let listing = MessageCli {
+            list: true,
+            outbox: false,
+            ack: None,
+            reply: None,
+            to: None,
+            message: None,
+            registry: Some(fx.registry.clone()),
+            json: false,
+        };
+        let env = |key: &str| match key {
+            "PMTUI_SESSION" => Some("me".to_string()),
+            _ => None,
+        };
+        let driver = |_: &str| Some(Box::new(pane.clone()) as Box<dyn tmux::Driver>);
+        let deps = MessageDeps {
+            env: &env,
+            clock: &At(NOW),
+            driver: &driver,
+            default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+        };
+        let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+        let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+        assert!(me.summary.live, "{what}: the pane is there");
+        assert_eq!(me.summary.working, None, "{what} is not the agent working");
+    }
+}

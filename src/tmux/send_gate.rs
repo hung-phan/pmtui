@@ -108,6 +108,39 @@ pub fn classify_pane_styled(styled: &str) -> PaneActivity {
     }
 }
 
+/// Whether the pane shows the agent EXECUTING.
+///
+/// NOT [`classify_pane_styled`], though it is assembled from the same parts, and the difference is
+/// the QUESTION rather than the evidence. That one answers "may I type here?", where a dialog and a
+/// human's unsent draft are both `Busy` because typing into either destroys something. This one
+/// answers "is the agent working?", where a dialog is a question WAITING for a human — NOT work,
+/// and reporting it as work is worse than saying nothing: the row that needs a human looks busy,
+/// and the listing's frozen-ledger correction overwrites its `needs you` with `working`.
+///
+/// A DRAFT IN THE BOX IS NOT TESTED HERE, and the first cut of this predicate got that wrong. The
+/// gate checks it because typing over a person's half-written message destroys it; but claude keeps
+/// its composer on screen and QUEUES typed input for the whole turn, so a draft sitting above a
+/// streaming transcript is the ordinary case — and excluding it called a plainly working agent
+/// idle, which is the very symptom this predicate was written to fix. It also bought nothing: a
+/// drafted box IS an `is_prompt_row`, so an idle drafted pane already answers `Idle` below. A
+/// review caught it by deleting the branch and watching every test stay green.
+///
+/// AN EMPTY CAPTURE IS NOT WORK EITHER. `capture_tail_styled` maps a nonzero tmux exit to `Ok("")`
+/// so the render path can degrade, and `classify_with` answers `Busy` for a capture with no content
+/// so an unreadable pane is never called idle — each right for its own reader, and together a false
+/// green on a pane that has gone.
+/// → `docs/decisions.md`, "a blank capture is no evidence of work".
+pub fn pane_is_executing(styled: &str) -> bool {
+    if styled.trim().is_empty() {
+        return false;
+    }
+    let plain = unstyled(styled);
+    if super::dialog::classify_dialog(&plain).is_some() {
+        return false;
+    }
+    classify_with(&plain, is_prompt_row) == PaneActivity::Busy
+}
+
 /// [`classify_pane_styled`] on a fresh styled capture of `session`, for a caller that reads the
 /// pane's PLAIN capture for everything else. The two are separate captures on purpose: the plain
 /// readers (dialog recognition, fingerprints) compare their text with later plain captures, and
