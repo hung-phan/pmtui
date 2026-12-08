@@ -604,6 +604,58 @@ source. Where an entry has no date, the evidence predates this record; version m
   claimed the collector "matches tokens against its own invitations" and described code that does
   not exist.
 
+### The cross-host reply channel is stdio over the held-open ssh (2026-12-07)
+
+- **Decision** — `pmtui serve --stdio` on the far host, spawned by the dashboard over the ssh
+  master every other form already shares (`RemoteHost::serve_argv`, the 9th builder). One JSON
+  object per line each way: `ServeLine::{Ready,Reply}` out, `ClientLine::Ack` back.
+  `SERVE_PROTOCOL` is carried in the `Ready` frame.
+- **Evidence** — a listening server was offered and is IMPOSSIBLE for this fleet, not merely
+  awkward. Measured: the laptop is `192.168.4.98` (private LAN behind NAT), the devbox is
+  `10.189.195.171` (corp), and a `/dev/tcp` probe from the devbox to the laptop fails on port 22
+  AND on an arbitrary high port. A dashboard that listens is unreachable, and a listening socket
+  does not fix unreachability — it only moves the socket. So the connection must be OPENED by the
+  reachable side and then held open, which is what makes one pipe carry both directions.
+- **IT TAILS THE OUTBOX, IT DOES NOT REPLACE IT**, and that is what keeps the protocol small
+  enough to trust: the outbox stays the durable queue, so a reply written while no dashboard runs
+  is still collected later by `--outbox`. Losing the channel costs LATENCY, never a reply.
+- **Rejected: a TCP server on the devbox** that the laptop dials. It works directionally, but it
+  adds a listening socket on a corp host, its own authentication (ssh no longer does it for us),
+  and a lifecycle — and it is still dead whenever the laptop is not connected, so it buys nothing
+  over stdio. It would also trigger the exposure rule and `builder-security`.
+- **Rejected: polling `--outbox` only.** Kept as the fallback, not the primary: it costs a round
+  trip per host per interval and delivers no sooner than the next one.
+- **The cost, stated** — a cross-host reply still arrives only while a dashboard runs. That is the
+  NAT, not the transport, and no design on this pair removes it.
+- **THE FAR SIDE KEEPS NO MEMORY OF WHAT IT ANNOUNCED**, and that is the design. The first cut
+  cached announced tokens so an undeliverable reply was not re-sent. Review showed the cache could
+  not do its job and did cause a loss: the outbox file is named for the TOKEN, so a second reply
+  under one token OVERWRITES the first, and a token-keyed cache then never announced the new
+  contents — the polling fallback delivered what the fast channel ate, so HAVING the channel cost a
+  reply. It could not prevent duplicates either: it dies with the process, so a restart
+  re-announces everything still queued, and a scan that read an empty registry (a MISSING file is
+  `Ok(empty)`) cleared it and re-announced. The dashboard holds the delivered-set by construction,
+  because an ack arrives only once the text is in a pane. `SCAN_INTERVAL` is 1s rather than 250ms
+  to pay for the chatter that buys.
+- **Verified as a real process**, scratch registry, no ssh: `ready` first; a reply that appeared
+  WHILE the channel was open pushed immediately; a multi-line body escaped into ONE frame; an ack
+  on stdin deleting exactly that file; and exit 0 when stdin closes.
+- **"A DEAD DASHBOARD LEAVES NO ORPHAN" NEEDED QUALIFYING, and review falsified it as first
+  written.** `write_all` on a FULL pipe blocks, and 16 queued replies at 8 KiB each — one session,
+  inside `OUTBOX_MAX_ENTRIES` — exceed a 64 KiB pipe, so a dashboard that stopped READING left the
+  far process alive and blocked in `write` even after stdin closed. Every write error was also
+  discarded, so a channel whose reader had died span at the scan interval for ever. A write failure
+  now ENDS the channel. A reader that is alive but not draining still blocks, which is ordinary
+  backpressure and correct — but it is not "stdin closing is the only exit", and the source no
+  longer says so.
+- **Consequence** — `drop_token` is SHARED by `--ack` and the channel, so the channel cannot become
+  a second way in with weaker path checks than the CLI. A test proves it refuses
+  `/tmp/x.<16 hex>` too. And `serve` DELIVERS NOTHING: typing into a pane happens on the sender's
+  machine through the same gate `s` uses, because that is where the pane and its `input.lock` are.
+- **STILL OPEN** — nothing reads `reply-invites/`, so no nonce is checked by anybody. The dashboard
+  collector and that check are ONE change: the collector is the first thing that types a reply into
+  a human's pane, so it must not exist without it.
+
 ---
 
 ## Remote fleet

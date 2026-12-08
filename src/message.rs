@@ -241,6 +241,67 @@ pub const OUTBOX_MAX_ENTRIES: usize = 16;
 /// because the file carries the token, sender and timestamp too.
 pub const OUTBOX_FILE_MAX: usize = OUTBOX_TEXT_MAX + 4 * 1024;
 
+/// THE DUPLEX CHANNEL's wire format: one JSON object per line, both ways.
+///
+/// WHY A CHANNEL AT ALL, when the outbox can be polled. Because the poll costs a round trip per
+/// host per interval and delivers a reply no sooner than the next one, while a connection that is
+/// already open costs nothing to listen to and delivers the moment the far agent answers. WHY IT
+/// IS STDIO AND NOT A SOCKET: the side that can open the connection does all the work. Measured on
+/// this pair — the devbox cannot route to the laptop on ANY port — so a dashboard that listens is
+/// unreachable, and a listening socket would not fix that, it would only move the socket. ssh is
+/// already authenticated, already multiplexed, and already crosses the NAT.
+///
+/// IT DOES NOT REPLACE THE OUTBOX, IT TAILS IT. The outbox stays the durable queue, so a reply
+/// written while no dashboard runs is still there later; the channel is the fast path. That also
+/// bounds what this protocol has to promise: losing the channel loses latency, never a reply.
+///
+/// `protocol` IS THE SKEW DISCRIMINATOR, for the reason `pmtui session` carries `"command"`: an
+/// older far binary answers an unknown argument with its own usage error, and a new build's usage
+/// error looks the same, so the two can never be told apart by wording.
+pub const SERVE_PROTOCOL: u32 = 1;
+
+/// One line from a far host's `serve --stdio` to the dashboard that spawned it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ServeLine {
+    /// The channel is up, and what it speaks. FIRST line always, so a client can tell "connected"
+    /// from "still connecting" without a timeout, and can refuse a protocol it does not know
+    /// rather than misreading its frames.
+    Ready { protocol: u32 },
+    /// A reply is waiting. It carries the WHOLE record, so the client needs no second round trip —
+    /// which is the entire point of holding the connection open.
+    Reply { reply: OutboxReply },
+}
+
+/// One line from the dashboard to a far `serve --stdio`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ClientLine {
+    /// Delivered — drop it. Sent ONLY after the text is in the human's pane: acking first turns a
+    /// failed delivery into a lost reply, which is the one failure this design must not have.
+    Ack { token: String },
+}
+
+impl ServeLine {
+    /// One line, newline included, ready to write. Serialization cannot fail for these types.
+    pub fn to_line(&self) -> String {
+        format!("{}\n", serde_json::to_string(self).unwrap_or_default())
+    }
+}
+
+impl ClientLine {
+    pub fn to_line(&self) -> String {
+        format!("{}\n", serde_json::to_string(self).unwrap_or_default())
+    }
+
+    /// Parse one line from the dashboard. `None` for anything unreadable — a far `serve` must not
+    /// die on a frame it cannot parse, because the dashboard would then lose the channel for every
+    /// session on that host.
+    pub fn parse(line: &str) -> Option<Self> {
+        serde_json::from_str(line.trim()).ok()
+    }
+}
+
 impl OutboxReply {
     /// Why this reply cannot be written, or `None` when it may be.
     pub fn refusal(&self) -> Option<String> {

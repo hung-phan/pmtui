@@ -245,3 +245,90 @@ fn a_reply_invitation_closes_after_its_window() {
     // A clock that went backwards must not reopen a closed invitation forever.
     assert!(invite.is_open(NOW - 10));
 }
+
+// ---- the duplex channel's wire format ---------------------------------------------------
+
+/// ONE JSON OBJECT PER LINE, BOTH WAYS, and the frames round-trip. A tagged enum, so an unknown
+/// `kind` from a newer far binary fails to parse rather than silently matching the wrong arm.
+#[test]
+fn serve_frames_round_trip_one_line_each() {
+    let ready = ServeLine::Ready {
+        protocol: SERVE_PROTOCOL,
+    };
+    let line = ready.to_line();
+    assert!(line.ends_with('\n'), "one line, newline included: {line:?}");
+    assert_eq!(line.matches('\n').count(), 1, "exactly one: {line:?}");
+    assert_eq!(
+        serde_json::from_str::<ServeLine>(line.trim()).unwrap(),
+        ready
+    );
+
+    let reply = OutboxReply {
+        token: ReplyToken::mint("pmtui", "a".repeat(NONCE_HEX_LEN)).as_str(),
+        from: "helper".into(),
+        text: "the suite is green".into(),
+        at: 1_700_000_000,
+    };
+    let framed = ServeLine::Reply {
+        reply: reply.clone(),
+    };
+    let line = framed.to_line();
+    assert_eq!(
+        line.matches('\n').count(),
+        1,
+        "a reply is ONE line: {line:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ServeLine>(line.trim()).unwrap(),
+        framed,
+        "the WHOLE record crosses, so the client needs no second round trip"
+    );
+
+    let ack = ClientLine::Ack {
+        token: reply.token.clone(),
+    };
+    assert_eq!(ClientLine::parse(&ack.to_line()).unwrap(), ack);
+}
+
+/// A REPLY WITH A NEWLINE IN IT IS STILL ONE LINE. Prose is what this carries, so a multi-line
+/// answer is the normal case — and if it broke the framing the next frame would be unreadable.
+#[test]
+fn a_multi_line_reply_stays_one_frame() {
+    let framed = ServeLine::Reply {
+        reply: OutboxReply {
+            token: ReplyToken::mint("pmtui", "b".repeat(NONCE_HEX_LEN)).as_str(),
+            from: "helper".into(),
+            text: "first line\nsecond line\n\nand a blank one above".into(),
+            at: 1,
+        },
+    };
+    let line = framed.to_line();
+    assert_eq!(
+        line.matches('\n').count(),
+        1,
+        "the body's newlines must be escaped, not framed: {line:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ServeLine>(line.trim()).unwrap(),
+        framed
+    );
+}
+
+/// AN UNREADABLE CLIENT FRAME IS `None`, NEVER A PANIC AND NEVER A KILL. A far `serve` that died
+/// on a frame it could not parse would cost the dashboard its channel for every session on that
+/// host — so the loop must be able to skip one line and carry on.
+#[test]
+fn an_unreadable_client_frame_is_refused_not_fatal() {
+    for bad in [
+        "",
+        "   ",
+        "not json",
+        "{}",
+        r#"{"kind":"nack","token":"x"}"#,
+        r#"{"kind":"ack"}"#,
+        "null",
+        "[]",
+    ] {
+        assert!(ClientLine::parse(bad).is_none(), "{bad:?} must not parse");
+    }
+}

@@ -17,9 +17,9 @@ use agent_manager::message::{HOP_MAX, HOP_WINDOW_S, Hops};
 use super::FakePane;
 use crate::message_cli::*;
 
-const NOW: Epoch = 1_700_000_000;
+pub(crate) const NOW: Epoch = 1_700_000_000;
 
-struct At(Epoch);
+pub(crate) struct At(pub(crate) Epoch);
 impl Clock for At {
     fn now(&self) -> Epoch {
         self.0
@@ -132,15 +132,15 @@ fn the_socket_comes_from_the_tmux_variable_every_pane_already_has() {
 // --- the refusals that never reach a pane -------------------------------
 
 /// Everything `run_message` reads, with a driver that records whether it was used at all.
-struct Fx {
-    dir: tempfile::TempDir,
-    registry: PathBuf,
+pub(crate) struct Fx {
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) registry: PathBuf,
     state: PathBuf,
     driver_asked: RefCell<bool>,
 }
 
 impl Fx {
-    fn new(rows: &[(&str, &str)]) -> Fx {
+    pub(crate) fn new(rows: &[(&str, &str)]) -> Fx {
         Fx::named(
             &rows
                 .iter()

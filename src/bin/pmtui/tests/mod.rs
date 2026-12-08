@@ -134,7 +134,7 @@ mod keys;
 mod launch_env;
 mod lifecycle;
 mod log;
-mod message_cli;
+pub(crate) mod message_cli;
 mod needy_notify;
 mod overlays;
 mod pane_dialog_answering;

@@ -84,6 +84,7 @@ mod path_complete;
 mod render;
 mod seed;
 mod send;
+mod serve_cli;
 mod session;
 mod session_cli;
 mod session_ops;
@@ -167,6 +168,8 @@ enum Action {
     Dashboard(Args),
     Spawn(spawn_cli::SpawnCli),
     Message(message_cli::MessageCli),
+    Serve(serve_cli::ServeCli),
+    ServeHelp,
     Session(session_cli::Args),
     SessionUsage(session_cli::Output, bool),
     Help,
@@ -185,6 +188,10 @@ fn parse_action(argv: &[String]) -> std::result::Result<Action, spawn_cli::Usage
     if argv.first().is_some_and(|arg| arg == "message") {
         return message_cli::parse(&argv[1..])
             .map(|parsed| parsed.map_or(Action::MessageHelp, Action::Message));
+    }
+    if argv.first().is_some_and(|arg| arg == "serve") {
+        return serve_cli::parse(&argv[1..])
+            .map(|parsed| parsed.map_or(Action::ServeHelp, Action::Serve));
     }
     if argv.first().is_some_and(|arg| arg == "session") {
         // Its OWN usage document, not the spawn-shaped one: the `command: "session"` field is the
@@ -365,6 +372,13 @@ fn dispatch(
                     Ok(1)
                 }
             }
+        }
+        // THE LONG-LIVED FORM: it returns only when the dashboard's ssh closes stdin, so it has
+        // no document and no exit family of its own.
+        Ok(Action::Serve(cli)) => Ok(serve_cli::run(&cli, message)),
+        Ok(Action::ServeHelp) => {
+            emit(err, serve_cli::HELP);
+            Ok(0)
         }
         Ok(Action::SessionUsage(doc, json)) => {
             let code = session_cli::exit_code(&doc);

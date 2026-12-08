@@ -549,15 +549,38 @@ fn read_outbox_dir(dir: &Path) -> Vec<(PathBuf, agent_manager::message::OutboxRe
 /// and dropping only the first left the other to be redelivered for ever.
 pub(crate) fn run_ack(cli: &MessageCli, deps: &MessageDeps<'_>) -> Result<String, String> {
     let token = cli.ack.as_deref().unwrap_or_default();
+    // THE TOKEN IS CHECKED BEFORE THE REGISTRY IS READ, deliberately: `--ack <garbage>` against an
+    // unreadable registry must say the token is wrong, which the caller can fix, rather than name a
+    // registry problem that is beside the point. Extracting `drop_token` reordered these two and
+    // review caught it.
     if agent_manager::message::ReplyToken::parse(token).is_none() {
         return Err(format!(
             "{token:?} is not a reply token — use the one the reply carried"
         ));
     }
     let (_, registry) = load_registry(cli, deps)?;
+    let dropped = drop_token(&registry, token)?;
+    Ok(match dropped {
+        0 => format!("{token}: nothing waiting"),
+        1 => format!("{token}: dropped"),
+        n => format!("{token}: dropped {n} copies"),
+    })
+}
+
+/// Delete every outbox entry carrying `token`, returning how many went.
+///
+/// SHARED with `pmtui serve --stdio`, which acks over the duplex channel instead of a command line
+/// — two copies of this would mean two places to get the path handling right, and the path
+/// handling here is the security of the whole surface (see [`run_ack`]).
+pub(crate) fn drop_token(registry: &Registry, token: &str) -> std::result::Result<usize, String> {
+    if agent_manager::message::ReplyToken::parse(token).is_none() {
+        return Err(format!(
+            "{token:?} is not a reply token — use the one the reply carried"
+        ));
+    }
     let mut dropped = 0usize;
     let mut failed: Vec<String> = Vec::new();
-    for dir in outbox_dirs(&registry) {
+    for dir in outbox_dirs(registry) {
         for (file, reply) in read_outbox_dir(&dir) {
             if reply.token != token {
                 continue;
@@ -578,18 +601,17 @@ pub(crate) fn run_ack(cli: &MessageCli, deps: &MessageDeps<'_>) -> Result<String
             failed.join("; ")
         ));
     }
-    Ok(match dropped {
-        0 => format!("{token}: nothing waiting"),
-        1 => format!("{token}: dropped"),
-        n => format!("{token}: dropped {n} copies"),
-    })
+    Ok(dropped)
 }
 
 /// Resolve the registry path, then load it.
 ///
 /// THREE ANSWERS, IN THIS ORDER: `--registry`, then `PMTUI_REGISTRY` (which pmtui and pmd put in
 /// every managed terminal), then the default path — reached only outside a managed session.
-fn load_registry(cli: &MessageCli, deps: &MessageDeps<'_>) -> Result<(PathBuf, Registry), String> {
+pub(crate) fn load_registry(
+    cli: &MessageCli,
+    deps: &MessageDeps<'_>,
+) -> Result<(PathBuf, Registry), String> {
     let path = cli
         .registry
         .clone()
