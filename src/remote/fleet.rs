@@ -273,26 +273,23 @@ impl RemoteFleet {
                 // host: `channel` is the guard, and it is cleared when the thread ends, so a far
                 // side that drops the connection is reconnected on the next poll rather than
                 // hammered. The poll keeps running underneath — the channel only makes it sooner.
-                if mail.collect.load(std::sync::atomic::Ordering::Relaxed) {
-                    if !channel.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                        let host = host.clone();
-                        let mail = ReplyMail {
-                            replies: Arc::clone(&mail.replies),
-                            collect: Arc::clone(&mail.collect),
-                            acks: Arc::clone(&mail.acks),
-                        };
-                        let channel = Arc::clone(&channel);
-                        let running = Arc::clone(&running);
-                        std::thread::spawn(move || {
-                            serve_channel(&host, &mail, &running);
-                            channel.store(false, std::sync::atomic::Ordering::SeqCst);
-                        });
-                    }
-                } else {
-                    // NOT COLLECTING: end it from HERE. The channel thread is blocked in
-                    // `read_line` on a far side with nothing to say, so it cannot notice this
-                    // itself — killing the ssh child closes the pipe and lets it return.
-                    end_serve_channel(&running);
+                if tend_serve_channel(
+                    mail.collect.load(std::sync::atomic::Ordering::Relaxed),
+                    &channel,
+                    &running,
+                ) {
+                    let host = host.clone();
+                    let mail = ReplyMail {
+                        replies: Arc::clone(&mail.replies),
+                        collect: Arc::clone(&mail.collect),
+                        acks: Arc::clone(&mail.acks),
+                    };
+                    let channel = Arc::clone(&channel);
+                    let running = Arc::clone(&running);
+                    std::thread::spawn(move || {
+                        serve_channel(&host, &mail, &running);
+                        channel.store(false, std::sync::atomic::Ordering::SeqCst);
+                    });
                 }
                 std::thread::sleep(POLL_INTERVAL);
             }
@@ -668,7 +665,7 @@ pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
 /// THE POLL REMAINS THE FALLBACK. This returns on any failure — an ssh that will not start, a
 /// protocol it does not know, a closed pipe — and the caller simply tries again later. Nothing
 /// here is required for a reply to arrive; it only arrives sooner.
-fn serve_channel(
+pub(crate) fn serve_channel(
     host: &RemoteHost,
     mail: &ReplyMail,
     running: &Mutex<Option<std::process::Child>>,
@@ -714,12 +711,34 @@ fn serve_channel(
     }
 }
 
+/// Whether this interval should START a channel, ending any running one when it should not.
+///
+/// SPLIT OUT OF THE POLL THREAD for the same reason `drain_reply_mail` is: the decision is the
+/// part worth testing, and a thread that sleeps between iterations is not a unit test's shape.
+///
+/// NOT COLLECTING ENDS IT FROM HERE, because the channel cannot end itself: it blocks in
+/// `read_line` on a far side that says nothing while no reply waits.
+pub(crate) fn tend_serve_channel(
+    collecting: bool,
+    channel: &std::sync::atomic::AtomicBool,
+    running: &Mutex<Option<std::process::Child>>,
+) -> bool {
+    if !collecting {
+        end_serve_channel(running);
+        channel.store(false, std::sync::atomic::Ordering::SeqCst);
+        return false;
+    }
+    // ONE AT A TIME per host: the guard is cleared by the channel thread when it ends, so a far
+    // side that drops the connection is reconnected on the next poll rather than hammered.
+    !channel.swap(true, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Kill a host's push channel, if one is up.
 ///
 /// CALLED BY THE POLL THREAD when the dashboard stops collecting. The channel thread is blocked in
 /// `read_line` on a far side that has nothing to say, so it cannot end itself; killing the ssh
 /// child closes the pipe and lets it return.
-fn end_serve_channel(running: &Mutex<Option<std::process::Child>>) {
+pub(crate) fn end_serve_channel(running: &Mutex<Option<std::process::Child>>) {
     if let Ok(mut slot) = running.lock()
         && let Some(mut child) = slot.take()
     {

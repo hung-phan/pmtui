@@ -385,8 +385,12 @@ impl SpawnRig {
     /// Wait for the `spawn <tag>` that stub `sid` ran to finish, and read what it printed.
     fn wait_spawn(&self, sid: &str, tag: &str, bound: Duration) -> SpawnRun {
         let code = self.logs.join(format!("{sid}.{tag}.code"));
+        // THE CONTENT, NOT THE FILE: a redirect creates it empty, so `exists()` is true before the
+        // exit code is in it — and the JSON read below would then see a half-written stdout. Same
+        // shape as the `peers.json` race the activity recheck exposed.
         assert!(
-            wait_until(bound, || code.exists()),
+            wait_until(bound, || std::fs::read_to_string(&code)
+                .is_ok_and(|body| !body.trim().is_empty())),
             "{sid}'s `spawn {tag}` never finished\n{}",
             self.diagnose()
         );
@@ -1677,8 +1681,15 @@ fn a_parent_asks_for_a_session_and_gets_a_reachable_teammate_nothing_retires() {
     .unwrap();
     assert!(type_line(&rig.fx, &child_session, "peers"));
     let listing = rig.logs.join(format!("{child}.peers.json"));
+    // WAIT FOR THE CONTENT, NOT THE FILE. A shell redirect creates the file EMPTY and fills it
+    // afterwards, so `exists()` is true the instant the child starts writing — and the parse below
+    // then reads "". Latent until `--list` grew its activity recheck, which widened the window
+    // enough to lose the race on CI; the product was never involved.
     assert!(
-        wait_until(Duration::from_secs(30), || listing.exists()),
+        wait_until(Duration::from_secs(30), || std::fs::read_to_string(
+            &listing
+        )
+        .is_ok_and(|body| body.contains("\"sessions\""))),
         "the child's `message --list` never finished\n{}",
         rig.diagnose()
     );

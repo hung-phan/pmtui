@@ -1218,3 +1218,133 @@ fn a_truncated_final_frame_is_not_accepted() {
     );
     assert!(mail.replies.lock().unwrap().is_empty());
 }
+
+/// THE SPAWN MUST HAND THE FAR SIDE AN OPEN STDIN, and this is the property whose absence shipped
+/// an INERT channel. `consume_serve_lines` passing proves the rules and cannot see the spawn: with
+/// `Stdio::null()` ssh forwards EOF at once, the far `serve` takes its `hung_up` path, greets,
+/// scans ONCE and exits — a duplicate of the poll's own fetch. A stub cannot tell the two apart
+/// (it would print either way), so what is asserted is the CONFIGURATION: the child is alive with
+/// its stdin still attached, which is false both for `Stdio::null()` and for a `.take()`n handle.
+#[test]
+fn a_channel_keeps_the_far_sides_stdin_open() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = d.path().join("ssh-blocks");
+    // Greets, then blocks on stdin for ever — what a far `serve` with nothing to say does.
+    let greeting = crate::message::ServeLine::Ready {
+        protocol: crate::message::SERVE_PROTOCOL,
+    }
+    .to_line();
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\nprintf '%s' '{greeting}'\ncat >/dev/null\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub.display().to_string(),
+    };
+    let mail = mail_for(true, &[]);
+    let running = std::sync::Arc::new(std::sync::Mutex::new(None));
+
+    // The channel blocks, as it should, so it runs on a thread while this one inspects the child.
+    let (h2, m2, r2) = (
+        host.clone(),
+        mail_for(true, &[]),
+        std::sync::Arc::clone(&running),
+    );
+    let _ = &m2;
+    let channel = std::thread::spawn(move || {
+        crate::remote::fleet::serve_channel(&h2, &m2, &r2);
+    });
+    // WAIT FOR THE SLOT rather than for a duration: the assertion is about the child, not timing.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if running.lock().is_ok_and(|slot| slot.is_some()) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the channel never recorded its child"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    {
+        let slot = running.lock().unwrap();
+        let child = slot.as_ref().expect("a child");
+        assert!(
+            child.stdin.is_some(),
+            "the far side's stdin must still be attached, or ssh forwards EOF and `serve` exits \
+             after one scan"
+        );
+    }
+    // And the poll thread's ender really does end it, which is the only way out of that block.
+    crate::remote::fleet::end_serve_channel(&running);
+    channel.join().unwrap();
+    assert!(
+        running.lock().unwrap().is_none(),
+        "nothing is left running afterwards"
+    );
+    let _ = mail;
+}
+
+/// AN ssh THAT WILL NOT START IS NOT A CHANNEL, and must leave no child behind for the poll thread
+/// to find.
+#[test]
+fn a_channel_that_cannot_start_leaves_nothing_running() {
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "/nonexistent/ssh-for-tests".into(),
+    };
+    let mail = mail_for(true, &[]);
+    let running = std::sync::Mutex::new(None);
+    crate::remote::fleet::serve_channel(&host, &mail, &running);
+    assert!(mail.replies.lock().unwrap().is_empty());
+    assert!(running.lock().unwrap().is_none());
+}
+
+/// ENDING A CHANNEL THAT IS NOT UP IS A NO-OP, which the poll thread relies on: it calls this on
+/// every interval while not collecting.
+#[test]
+fn ending_an_absent_channel_is_harmless() {
+    let running = std::sync::Mutex::new(None);
+    crate::remote::fleet::end_serve_channel(&running);
+    assert!(running.lock().unwrap().is_none());
+}
+
+/// THE POLL'S CHANNEL DECISION. One at a time while collecting; ended from the poll thread when
+/// not, because the channel blocks on a far side that says nothing and cannot end itself.
+#[test]
+fn the_poll_starts_one_channel_and_ends_it_when_collecting_stops() {
+    let channel = std::sync::atomic::AtomicBool::new(false);
+    let running = std::sync::Mutex::new(None);
+
+    assert!(
+        crate::remote::fleet::tend_serve_channel(true, &channel, &running),
+        "the first interval starts one"
+    );
+    assert!(
+        !crate::remote::fleet::tend_serve_channel(true, &channel, &running),
+        "and the next does not start a second"
+    );
+
+    assert!(
+        !crate::remote::fleet::tend_serve_channel(false, &channel, &running),
+        "not collecting starts nothing"
+    );
+    // The guard is cleared too, so the next invitation reconnects rather than finding it stuck.
+    assert!(
+        crate::remote::fleet::tend_serve_channel(true, &channel, &running),
+        "a later invitation starts a channel again"
+    );
+}

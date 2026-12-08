@@ -78,6 +78,18 @@ invitation ended the far process while the dashboard kept running. The far regis
 through a wrapper on `bin` — `serve_argv` carries no `--registry` — which is the one part not
 exercised exactly as shipped.
 
+**The recheck also exposed a latent race in two acceptance waits**, and the product was never
+involved: `spawn.rs` waited for a redirect's output file to EXIST, which is true the instant the
+child starts writing, and then parsed it. The 400ms made the window wide enough to read `""` on CI.
+Both waits require CONTENT now.
+
+**And the test that should have caught the inert channel took two attempts.** My first was flaky
+1-in-3 AND useless: a stub prints its reply whether stdin is open or not, so it could never have
+seen the defect. The discriminator is structural, so it asserts the spawned child keeps a PIPED
+STDIN attached — false for `Stdio::null()` and for a `.take()`n handle alike. `tend_serve_channel`
+is split out of the poll thread for the same reason `drain_reply_mail` was: the decision is the
+testable part.
+
 **What is still NOT fixed, and 400ms cannot fix it.** Claude can sit silent above the prompt
 through a long tool call, and then `working` is `null` and the row shows the idle glyph. That is the
 reported complaint's shape for a quiet `Bash` call, and closing it needs the dashboard to keep a
