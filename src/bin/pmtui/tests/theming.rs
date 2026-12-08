@@ -46,6 +46,7 @@ fn every_view() -> Vec<ViewCase> {
             what: Confirmable::Remove,
         }),
         ("goal", || UiMode::EditingGoal {
+            host: None,
             id: "auth-rewrite".into(),
             brief: PathBuf::from("/nonexistent/brief.md"),
             current: "ship it".into(),

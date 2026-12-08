@@ -66,6 +66,7 @@ fn key_and_paste_events_reach_the_input_dispatchers() {
     );
 
     app.mode = UiMode::EditingGoal {
+        host: None,
         id: "bot".into(),
         brief: PathBuf::from("/tmp/brief.md"),
         current: String::new(),

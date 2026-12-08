@@ -333,19 +333,16 @@ impl App {
     /// therefore no brief path to write — matching `cycle_tier`'s style. `what`
     /// describes the pressed key's job, so each key's refusal names itself.
     pub(crate) fn selected_brief(&mut self, what: &str) -> Option<(String, PathBuf, String)> {
-        // A REMOTE ROW IS NOT IN THIS REGISTRY, so the lookup below cannot find it and must not
-        // try: it matches on the id ALONE, while `refresh` keys the selection on `(host, id)`
-        // precisely because two hosts can hold one id. A collision therefore edited the LOCAL
-        // session's `brief.md`/`directive.md` from the remote row's selection — a wrong-machine
-        // WRITE, not merely the "gone from the list" the human saw. Refused here, in the ACTION,
-        // because `g` and `i` are reachable by key, pointer and keybar chip.
-        // A NOUN, not `what`: `what` is a sentence fragment for the "(nothing is selected)" and
-        // "gone from the list" messages ("g edits a session's goal"), and `refusal` puts its
-        // argument straight in front of "belongs to <host>" — which read "g edits a session's
-        // goal belongs to devbox" on the real fleet.
-        if self.refuse_if_remote("the goal") {
-            return None;
-        }
+        // PRECONDITION: THE SELECTED ROW IS LOCAL. The lookup below matches on the id ALONE,
+        // while `refresh` keys the selection on `(host, id)` precisely because two hosts can hold
+        // one id — so on a collision this resolves the LOCAL session's `brief.md` from a remote
+        // row's selection, which is a wrong-machine WRITE and not merely the "gone from the list"
+        // a human would see. This used to refuse here, and that refusal is GONE because both
+        // callers now return above it: `begin_goal_edit` and `begin_autopilot_goal` send a remote
+        // row to `open_remote_goal` instead, so the guard was unreachable — a dead branch the
+        // coverage gate counts and a future reader would trust. A THIRD CALLER MUST GATE ON
+        // `host` ITSELF before calling this.
+        // → `docs/decisions.md`, "the goal is delegated like the dial".
         let Some(id) = self.selected_view().map(|v| v.id.clone()) else {
             self.status = format!("{what} (nothing is selected)");
             return None;
@@ -388,16 +385,104 @@ impl App {
             self.status = format!("{id}: the goal steers autopilot — press m to turn it on");
             return;
         }
+        // A REMOTE ROW IS EDITED HERE AND WRITTEN THERE, which is the same split every other
+        // delegated verb uses. It cannot go through `selected_brief`: that resolves `brief.md` out
+        // of THIS machine's registry, so for a far row it either found nothing or — on an id
+        // collision — the local namesake's file. It used to refuse outright, which left a far
+        // autopilot session with no way to be given a direction from the dashboard.
+        if let Some((id, host)) = self.remote_goal_target() {
+            self.open_remote_goal(id, host, false);
+            return;
+        }
         let Some((id, brief, current)) = self.selected_brief("g edits a session's goal") else {
             return;
         };
         let input = Composer::seeded(current.trim().to_string(), composer::GOAL);
         self.mode = UiMode::EditingGoal {
             id,
+            host: None,
             brief,
             current,
             input,
             then_autopilot: false,
+        };
+    }
+
+    /// Save a goal that belongs to another machine: delegate `--goal`, then the dial if `m` asked.
+    ///
+    /// AN EMPTY SAVE CHANGES NOTHING, exactly as it does locally — and here it CANNOT be sent,
+    /// because `--goal` refuses empty text on purpose (over ssh an empty argument is far more
+    /// likely a shell that expanded to nothing than a human meaning "leave it alone"). On the
+    /// autopilot path an empty save is the one case that still needs the dial, so the flip is sent
+    /// on its own.
+    ///
+    /// A FAILED GOAL MUST NOT FLIP THE DIAL. Same rule as the local path, same reason: autopilot
+    /// armed over an unwritten goal nudges the OLD direction, under a status that said otherwise.
+    /// `Delegation::Sent` REQUIRES exit 0, so a contended far lease (exit 3) is not a write.
+    pub(crate) fn submit_remote_goal(
+        &mut self,
+        id: &str,
+        host: &str,
+        typed: &str,
+        then_autopilot: bool,
+    ) {
+        self.mode = if self.return_to_board_after_action {
+            UiMode::Board
+        } else {
+            UiMode::Normal
+        };
+        // CLEARED LIKE EVERY OTHER TERMINAL PATH. Leaving it set made the NEXT overlay — on a
+        // local row, opened from the session list — draw the Task Board behind it and dump the
+        // human into a view they had not asked for. `Esc` and the local submit both clear it;
+        // this one did not, which a review caught.
+        self.return_to_board_after_action = false;
+        let key = (Some(host.to_string()), id.to_string());
+        let goal_sent = if typed.is_empty() {
+            // Nothing to write; the old goal stands, whatever it is.
+            true
+        } else {
+            self.delegate_for_id(&key, &["--goal", typed]) == Delegation::Sent
+        };
+        if !goal_sent {
+            // `delegate_for_id` has already put the reason on the status line; do not overwrite a
+            // specific refusal with a vaguer one, and above all do not arm the dial.
+            return;
+        }
+        if !then_autopilot {
+            self.status = if typed.is_empty() {
+                format!("{id} goal kept on {host} (empty save changes nothing)")
+            } else {
+                format!("{id}: goal saved on {host}")
+            };
+            return;
+        }
+        if self.delegate_for_id(&key, &["--tier", "autopilot"]) == Delegation::Sent {
+            let goal_half = if typed.is_empty() { "kept" } else { "saved" };
+            self.status = format!("{id}: autopilot on, goal {goal_half} ({host})");
+        }
+    }
+
+    /// The selected row's `(id, host)` when it belongs to ANOTHER machine, else `None`.
+    pub(crate) fn remote_goal_target(&mut self) -> Option<(String, String)> {
+        self.selected_view()
+            .and_then(|v| v.host.clone().map(|h| (v.id.clone(), h)))
+    }
+
+    /// Open the goal composer for a row on `host`, EMPTY.
+    ///
+    /// THE FAR GOAL IS NOT READ, and that is the one honest limitation of this path: `brief.md` is
+    /// on the other machine and the listing does not carry it, so there is nothing to seed with.
+    /// An empty save still KEEPS whatever is there — the composer simply cannot show it — so the
+    /// risk is replacing a goal you cannot see, not blanking one. The band says so.
+    pub(crate) fn open_remote_goal(&mut self, id: String, host: String, then_autopilot: bool) {
+        self.mode = UiMode::EditingGoal {
+            id,
+            host: Some(host),
+            // Never read or written on this path; the far host resolves its own.
+            brief: PathBuf::new(),
+            current: String::new(),
+            input: Composer::seeded(String::new(), composer::GOAL),
+            then_autopilot,
         };
     }
 
@@ -414,6 +499,7 @@ impl App {
     pub(crate) fn submit_goal_edit(&mut self) {
         let UiMode::EditingGoal {
             id,
+            host,
             brief,
             input,
             current,
@@ -422,13 +508,22 @@ impl App {
         else {
             return;
         };
-        let (id, brief, typed, then_autopilot) = (
+        let (id, host, brief, typed, then_autopilot) = (
             id.clone(),
+            host.clone(),
             brief.clone(),
             input.text().trim().to_string(),
             *then_autopilot,
         );
         let had_goal = !current.trim().is_empty();
+        // THE FAR HOST WRITES ITS OWN FILES, so this leg delegates and returns before every local
+        // path below — `brief` names nothing on this machine. Goal FIRST, then the dial, for the
+        // same reason the local path orders them that way: a pmd sweep between the two must never
+        // nudge with the mandate the human was replacing.
+        if let Some(host) = host {
+            self.submit_remote_goal(&id, &host, &typed, then_autopilot);
+            return;
+        }
         // AUTOPILOT WITH NO DIRECTION IS REFUSED, and the field STAYS OPEN — the one case where
         // this does not close. Closing on a refusal would drop the human back to a dashboard that
         // looks unchanged, having silently swallowed the only thing they were asked for.
@@ -502,6 +597,7 @@ impl App {
     pub(crate) fn escalate_goal_edit(&mut self) {
         let UiMode::EditingGoal {
             id,
+            host,
             brief,
             input,
             then_autopilot,
@@ -510,6 +606,17 @@ impl App {
         else {
             return;
         };
+        // NOT FOR A FAR ROW. The editor path ends in `BriefEdit`, which writes `brief` on THIS
+        // machine, and for a remote row that path names nothing — it would create a stray file
+        // here and report a goal saved over there. Refused rather than silently made to work,
+        // because handing a far mandate to `$EDITOR` would need the far file fetched first, and
+        // the listing does not carry it. The inline field still saves, which is the thing the
+        // human came for; the composer stays open.
+        if let Some(host) = host {
+            self.status =
+                format!("{id}: $EDITOR cannot reach {host} — type the goal here, Enter saves");
+            return;
+        }
         // The BUFFER is the seed, whatever is in it: it opened on what is on disk, so handing the
         // editor anything else would discard edits made on the way to pressing the chord. (It used to
         // fall back to `current`, because a multi-line brief opened the field empty and escalating an

@@ -170,20 +170,31 @@ pub(crate) fn render_goal_field(
     // same overlay then does something the ordinary one does not: `enter` turns the drive on. An
     // unlabelled prompt would have a human press Enter to save a goal and silently hand pmd the
     // wheel — and `esc` has to name what it is declining, not just that it closes something.
-    let (title, keys) = if then_autopilot {
-        (
+    // `^X^E` IS OMITTED FOR A FAR ROW, because the editor path ends in a write to THIS machine's
+    // `brief.md` and refuses there — offering it would be the same lie as the keybar chip.
+    let (title, keys) = match (then_autopilot, host.is_some()) {
+        (true, false) => (
             format!("Autopilot \u{b7} goal for {}", overlay_title(id, host, 20)),
             // SHORT ENOUGH TO SURVIVE. `draw_overlay_frame` drops a hint it cannot draw whole, and
             // the first version of this line (with "empty keeps this goal") was 83 columns against a
             // 72-column frame — so it silently vanished, which a test caught only because it
             // asserted on the rendered screen.
-            "enter = autopilot ON \u{b7} ^X^E $EDITOR \u{b7} ^X^D clear \u{b7} esc = Standard",
-        )
-    } else {
-        (
+            "enter = autopilot ON \u{b7} ^X^E $EDITOR \u{b7} ^X^D clear \u{b7} esc = Standard"
+                .to_string(),
+        ),
+        (true, true) => (
+            format!("Autopilot \u{b7} goal for {}", overlay_title(id, host, 20)),
+            "enter = autopilot ON \u{b7} ^X^D clear \u{b7} esc = Standard".to_string(),
+        ),
+        (false, false) => (
             format!("Goal \u{b7} {}", overlay_title(id, host, 24)),
-            "enter save \u{b7} ^J newline \u{b7} ^X^E $EDITOR \u{b7} ^X^D clear \u{b7} esc cancel",
-        )
+            "enter save \u{b7} ^J newline \u{b7} ^X^E $EDITOR \u{b7} ^X^D clear \u{b7} esc cancel"
+                .to_string(),
+        ),
+        (false, true) => (
+            format!("Goal \u{b7} {}", overlay_title(id, host, 24)),
+            "enter save \u{b7} ^J newline \u{b7} ^X^D clear \u{b7} esc cancel".to_string(),
+        ),
     };
     let inner = draw_overlay_frame(
         f,
@@ -192,18 +203,28 @@ pub(crate) fn render_goal_field(
         overlay_h(want_rows),
         &title,
         agent_manager::theme::accent(),
-        keys,
+        &keys,
     );
     // WHAT the save does and WHEN it lands — the two questions this field always raised and never
     // answered. `JobScheduler::nudge` re-reads the brief every heartbeat, so nothing happens at the
     // instant of the write. The consequence, not the mechanism: the autopilot variant says this press
     // starts an autonomous drive, which the human should read first.
-    let note = if then_autopilot {
-        "writes brief.md, turns autopilot on \u{b7} pmd starts driving at the next check-in"
-    } else {
+    // A FAR GOAL IS NOT SHOWN, so the note has to say so: the field opens EMPTY on a remote row
+    // because `brief.md` is on the other machine and the listing does not carry it. An empty save
+    // still keeps whatever is there, so the hazard is replacing a goal you cannot read, not
+    // blanking one — and a human who is told that can decide. Kept inside 68 columns, measured on
+    // an 80-column pane, because `draw_overlay_frame` drops what it cannot draw whole.
+    let note = match (then_autopilot, host.is_some()) {
+        (true, false) => {
+            "writes brief.md, turns autopilot on \u{b7} pmd starts driving at the next check-in"
+        }
+        (true, true) => {
+            "sends the goal, then autopilot \u{b7} the goal over there is not shown here"
+        }
         // SHORT ENOUGH FOR 68 COLUMNS, measured on a real 80-column pane: the first version said "the
         // agent sees it at its next check-in" and lost the tail to an ellipsis.
-        "writes brief.md \u{b7} empty keeps it \u{b7} read at the next check-in"
+        (false, false) => "writes brief.md \u{b7} empty keeps it \u{b7} read at the next check-in",
+        (false, true) => "sends the goal to that host \u{b7} its current goal is not shown here",
     };
     draw_buffer_and_note(f, inner, input, note);
 }

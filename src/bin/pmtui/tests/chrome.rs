@@ -431,6 +431,7 @@ fn renders_normal_and_overlay_without_panicking() {
             what: Confirmable::Remove,
         },
         UiMode::EditingGoal {
+            host: None,
             id: "auth-rewrite".into(),
             brief: PathBuf::from("/nonexistent/brief.md"),
             current: "ship it".into(),

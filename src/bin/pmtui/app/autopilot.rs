@@ -18,6 +18,18 @@ impl App {
         // and Autopilot are both reachable: the verb is derived from what the row says NOW.
         if let Some(v) = self.selected_view().filter(|v| v.host.is_some()) {
             let want = agent_manager::view::next_tier(v.tier.unwrap_or(Tier::Standard));
+            // INTO AUTOPILOT ASKS FOR THE GOAL FIRST, remote exactly as local. This arm used to
+            // delegate the dial and return, so a far session was armed with no direction and `g`
+            // then refused — reported by a human: "it only turns on the mode but doesn't allow me
+            // to enter and set the goal". `submit_remote_goal` sends the goal and then the dial,
+            // so `Esc` here leaves the row on Standard with nothing written.
+            //
+            // NO MODE CONJUNCT, unlike the local arm below: `Mode` has one variant now, so
+            // testing it would be a branch for a mode that no longer exists.
+            if want == Tier::Autopilot {
+                self.begin_autopilot_goal();
+                return;
+            }
             let word = match want {
                 Tier::Autopilot => "autopilot",
                 Tier::Standard => "standard",
@@ -446,6 +458,14 @@ impl App {
     /// empty brief — a stale mandate is the failure that actually happens. Nothing is written here;
     /// `submit_goal_edit` does the goal and the tier, so `Esc` leaves the session as it was.
     pub(crate) fn begin_autopilot_goal(&mut self) {
+        // A REMOTE ROW ASKS THE SAME QUESTION, and this is the whole point of the change: `m` used
+        // to delegate `--tier autopilot` and RETURN, so a far session was switched into autopilot
+        // and never asked for a direction — the directionless nudge the local path refuses
+        // outright. The save delegates both writes, goal first.
+        if let Some((id, host)) = self.remote_goal_target() {
+            self.open_remote_goal(id, host, true);
+            return;
+        }
         let Some((id, brief, current)) = self.selected_brief("m turns autopilot on") else {
             return;
         };
@@ -455,6 +475,7 @@ impl App {
         let input = Composer::seeded(current.trim().to_string(), composer::GOAL);
         self.mode = UiMode::EditingGoal {
             id,
+            host: None,
             brief,
             current,
             input,

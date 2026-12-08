@@ -26,6 +26,83 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-08 — a whole-repo review, and the one finding that was in the open PR
+
+**What changed** — `session_ops::set_tier` now takes the registry path and, on the Autopilot
+direction only, clears `registry.enabled`. `docs/decisions.md` carries the rule and what was
+rejected.
+
+**Why** — a review of all ~60k lines of production Rust (eight subsystem reviewers against the
+rust-skills ruleset and this file's invariants, then a skeptic that re-read every claim) confirmed
+24 findings and rejected 5. One was inside the still-open PR: `m` on a PAUSED remote row reported
+"autopilot on" while the far row stayed `enabled: false`, which `Daemon`'s sweep skips before it
+reads the tier.
+
+**Evidence** — `cargo fmt`, `cargo clippy -D warnings`, the full suite (1300 + 38 + 1472 + 16,
+rc=0), and the coverage gate on the devbox oracle. An existing test had to be reordered because its
+setup paused the row and THEN set the dial.
+
+**The other four confirmed bugs, not yet fixed** — an outbox entry whose token is unparseable is
+announced by the poll, dropped by the collector, refused by the far `--ack` and re-offered for
+ever, costing a blocking ssh ack every poll per host; `write_receipt` is unbounded while
+`read_receipt` caps at 64 KiB and `touched` is the uncapped field, so a job that commits enough
+files is re-dispatched indefinitely; four hand-rolled `load → mutate → save` registry paths bypass
+the write lease; and `message`/`spawn` lack the missing-value flag guard `session_cli` has, so a
+swallowed flag becomes the payload.
+
+**Four themes, each with at least three instances** — one surface knows a rule its sibling does
+not; a writer and a reader disagree about one bound; an unreadable capture is read as an answer
+(all rooted in `capture_tail*` mapping a nonzero exit to `Ok("")`, the same root as two bugs fixed
+earlier today); characters counted where columns are meant.
+
+**What the review did NOT do**, in its own words: it ran no tests, used no real tmux and no
+coverage run, so every confirmation is static; `app/` yielded 2 findings over 24 files, which may
+mean a shallow pass rather than clean code; and test code was not reviewed at all.
+
+## 2026-12-08 — the goal is delegated, so remote autopilot can be steered
+
+**What changed** — `pmtui session --goal <text>` (`session_ops::set_goal`), and on a remote row the
+dashboard's `g` and `m`-into-autopilot now open the ordinary goal composer and delegate the save.
+`UiMode::EditingGoal` carries `host`; the overlay title names the machine and the band says the far
+goal is not shown; `^X^E` refuses on a far goal; `g`'s keybar chip is no longer local-only. Seven
+tests.
+
+**Why** — reported by a human: turning autopilot on for a remote row armed the dial and then gave
+no way to enter the goal. `cycle_tier` delegated `--tier autopilot` and returned, skipping the goal
+prompt the local path runs first, and `g` refused because `brief.md` was resolved out of THIS
+machine's registry. Each half was defensible; together they armed a far session with no direction
+and no route to give it one.
+
+**Evidence** — the four `remote_gates` tests that pinned the old behaviour all failed first, which
+is how I knew the change was real; each was rewritten to pin the new rule, and the collision test
+was STRENGTHENED rather than relaxed — it now drives a real save through the overlay and asserts
+the local namesake's `brief.md` is byte-identical afterwards, which is the property the old refusal
+bought. Plus `cargo fmt`, `cargo clippy -D warnings`, and the full suite.
+
+**What I did NOT do** — `v` (audit) still refuses on a remote row, which the same human also
+reported. It is not the same size of problem: the audit view reads `decider_runs`,
+`autopilot_events` and `advice_queue`, which `remote_view` leaves EMPTY because `ProjectView` is
+never serialized. Making it work needs a new published projection on the wire, not a gate change,
+so it is written up rather than half-built.
+
+**Then a review found the fix was HALF a fix**, and the missing half was the reported bug itself:
+nothing checked the far `brief.md` before arming the dial, so `m` + Enter on a remote Standard row
+(whose brief is normally empty) still turned autopilot on with no direction — while `AGENTS.md` and
+this entry both read as though it could not. `--tier autopilot` now refuses on the owning host,
+which is the only machine that can read the file. Four more defects from the same review: the
+delegating submit leaked `return_to_board_after_action`, so the NEXT overlay drew the Task Board
+behind it; `^X^E` was advertised on a far goal where it can only refuse (chip and key line both);
+a dead `refuse_if_remote` was left inside `selected_brief`, which no caller can now reach; and
+three of the new tests asserted nothing falsifiable — one passed with `--goal ""` crossing the
+wire. The stub now RECORDS every argv to a file, because the delegating submit composes its own
+status and overwrote the evidence those tests were reading.
+
+**Follow-ups** — `i`, `e` and `w` still refuse for the same reason `g` used to; none has a
+delegated verb yet. A `Mode` conjunct was dropped from the new remote arm because `Mode` has one
+variant left. NOT addressed: against a host too old to know `--goal`, `m` into autopilot now fails
+where it used to flip the dial — the status shows the far host's own usage error, but nothing reads
+exit 2 as "that host needs an update".
+
 ## 2026-12-08 — two flaky fleet tests, found by a release going red
 
 **What changed** — `src/remote/tests/fleet.rs` only: the poll liveness test waits 30s instead of

@@ -69,6 +69,7 @@ fn m_prompts_for_the_cadence_when_the_session_has_none() {
         matches!(
             app.mode,
             UiMode::EditingGoal {
+                host: None,
                 then_autopilot: true,
                 ..
             }
@@ -165,6 +166,7 @@ fn an_existing_goal_can_be_kept_when_turning_autopilot_on() {
     let _held = hold_current_daemon(&reg_path, "pm-test");
     let mut app = loop_app(&reg_path);
     app.mode = UiMode::EditingGoal {
+        host: None,
         id: "bot".into(),
         brief: sp.brief(),
         current: "goal".into(),

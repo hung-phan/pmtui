@@ -24,6 +24,10 @@ pub(crate) enum Verb {
     Pause,
     Resume,
     Rename(String),
+    /// Replace the session's GOAL -- the `brief.md` the nudge injects each wake. Here and not on
+    /// `spawn`, for the same reason the dial is: one pmtui owns a registry, so the owning host
+    /// writes its own session's files. `m` on a remote row delegates this and `--tier` together.
+    SetGoal(String),
     SetTier(Tier),
     SetCadence(u64),
     /// Close the session for good. DESTRUCTIVE, so it needs `--yes`.
@@ -51,6 +55,7 @@ impl Verb {
             Self::Pause => "pause",
             Self::Resume => "resume",
             Self::Rename(_) => "rename",
+            Self::SetGoal(_) => "goal",
             Self::SetTier(_) => "tier",
             Self::SetCadence(_) => "cadence",
             Self::Remove => "remove",
@@ -68,6 +73,9 @@ impl Verb {
             Self::Resume => "resumed".into(),
             Self::Rename(n) if n.is_empty() => "unnamed".into(),
             Self::Rename(n) => format!("named {n:?}"),
+            // The TEXT is not echoed: a goal is prose, often several lines, and a status line that
+            // quoted it would be unreadable where every other verb's is one phrase.
+            Self::SetGoal(_) => "given a goal".into(),
             Self::SetTier(t) => format!("on {}", tier_word(*t)),
             Self::SetCadence(s) => format!("on a {s}s cadence"),
             Self::Remove => "removed".into(),
@@ -170,6 +178,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--pause",
     "--resume",
     "--rename",
+    "--goal",
     "--tier",
     "--cadence",
     "--message",
@@ -179,6 +188,19 @@ const KNOWN_FLAGS: &[&str] = &[
     "--restart",
     "--fork",
 ];
+
+/// Is this session's `brief.md` missing or blank? The one question `--tier autopilot` has to ask
+/// before it arms a drive, and only the owning host can answer it.
+///
+/// A MISSING FILE COUNTS AS EMPTY: a session that has never had a goal written is precisely the
+/// case this guards, not an error to report differently. An UNREADABLE one counts as empty too —
+/// refusing to arm autopilot is the safe direction when the mandate cannot be read.
+fn goal_is_empty(root: &std::path::Path, id: &str) -> bool {
+    let brief = agent_manager::state::ProjectPaths::for_session(root, id).brief();
+    std::fs::read_to_string(&brief)
+        .map(|t| t.trim().is_empty())
+        .unwrap_or(true)
+}
 
 /// Hand-rolled like the other two surfaces. A repeated or conflicting verb is a usage error,
 /// never last-one-wins.
@@ -202,10 +224,10 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 // A value that is one of THIS SURFACE'S OWN FLAGS is a MISSING value:
                 // `--rename --json` once stored the literal name `"--json"`.
                 //
-                // Tested against the flag LIST, not against a leading dash. Three of these
+                // Tested against the flag LIST, not against a leading dash. FOUR of these
                 // arguments carry human prose delegated from the dashboard (`--message`,
-                // `--rename`, `--answer`), and a dash test rejected anything a human began with
-                // one: typing `--force a rebuild` into the composer on a remote row answered
+                // `--rename`, `--answer`, `--goal`), and a dash test rejected anything a human
+                // began with one: typing `--force a rebuild` into the composer on a remote row answered
                 // `usage_error` while the identical text on a local row was delivered.
                 Some(v) if KNOWN_FLAGS.contains(&v.as_str()) => Err(usage(
                     "session",
@@ -261,6 +283,19 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             "--rename" => {
                 let n = value("a name")?;
                 set(Verb::Rename(n), &mut verb)?;
+                i += 2;
+            }
+            "--goal" => {
+                let g = value("the goal text")?;
+                // THE DASHBOARD'S EMPTY-SAVE RULE DOES NOT REACH HERE. There, an empty buffer
+                // means "keep what is on disk", because a human can see the field they just
+                // cleared; over ssh an empty `--goal` is far more likely a shell that expanded to
+                // nothing, and silently reporting success for a write that did not happen is how a
+                // far session keeps a stale mandate while its caller believes it was replaced.
+                if g.trim().is_empty() {
+                    return bad("--goal needs text; it cannot clear a goal".to_string());
+                }
+                set(Verb::SetGoal(g), &mut verb)?;
                 i += 2;
             }
             "--tier" => {
@@ -480,7 +515,23 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             "{} is gone from the list",
             args.id
         ))),
-        (Verb::SetTier(t), Some(root)) => session_ops::set_tier(root, &args.id, *t),
+        // AUTOPILOT NEEDS A DIRECTION, and THIS is the machine that can see whether there is one.
+        // `set_tier`'s doc says the goal check belongs to its callers, and this caller had none —
+        // so a dashboard on another machine could arm autopilot over an empty `brief.md`, which is
+        // exactly the directionless nudge the dashboard's own `m` refuses outright. It is reachable
+        // the ordinary way: a Standard session normally HAS an empty brief (its intent went into
+        // the launch Message), the delegating composer cannot show the far goal, and an empty save
+        // deliberately sends no `--goal`. Terminal, not retryable: another attempt changes nothing
+        // until a goal is written. Found by review AFTER the first cut of the delegated goal
+        // claimed to close this. → `docs/decisions.md`, "the goal is delegated like the dial".
+        (Verb::SetTier(Tier::Autopilot), Some(root)) if goal_is_empty(root, &args.id) => {
+            Err(session_ops::Refusal::Terminal(format!(
+                "{}: autopilot needs a goal to steer by — send --goal first",
+                args.id
+            )))
+        }
+        (Verb::SetTier(t), Some(root)) => session_ops::set_tier(root, &reg_path, &args.id, *t),
+        (Verb::SetGoal(g), Some(root)) => session_ops::set_goal(root, &args.id, g),
         (Verb::SetCadence(s), Some(root)) => {
             session_ops::set_cadence(root, &reg_path, &args.id, *s)
         }
@@ -635,6 +686,7 @@ Verbs (exactly one):
   --pause                 stop driving it (the registry switch pmd reads)
   --resume                start driving it again
   --rename <name>         set the row's label; an empty name clears it
+  --goal <text>           replace the goal autopilot steers by (brief.md)
   --tier standard|autopilot   the autonomy dial, in the session's own config.json
   --cadence <secs|30m>    the human heartbeat, in the session's own control.json
   --restart               restart its agent in place, keeping the tier, the conversation and the

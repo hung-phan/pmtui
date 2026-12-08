@@ -248,6 +248,13 @@ fn rename_and_tier_and_cadence_run() {
             .as_deref(),
         Some("Build")
     );
+    // A GOAL FIRST, because `--tier autopilot` now refuses without one — see
+    // `autopilot_refuses_until_a_goal_exists_and_then_allows_it` for why that guard exists. This
+    // assertion is about the dial verb running, not about the gate.
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--goal", "a direction"]).state,
+        "done"
+    );
     assert_eq!(
         run_verb(&reg, &["--id", "alpha", "--tier", "autopilot"]).state,
         "done"
@@ -255,6 +262,130 @@ fn rename_and_tier_and_cadence_run() {
     assert_eq!(
         run_verb(&reg, &["--id", "alpha", "--cadence", "20m"]).state,
         "done"
+    );
+}
+
+/// `--goal` WRITES `brief.md` ON THIS HOST, which is what makes the dashboard's `g` work on a
+/// remote row: the prompt is local and the write is delegated here.
+///
+/// Reported by a human: turning autopilot on for a remote row armed the dial and then gave no way
+/// to enter the goal, because `m` delegated `--tier` and `g` refused. See `docs/decisions.md`.
+#[test]
+fn goal_writes_the_brief_and_reports_already_there_the_second_time() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let brief = agent_manager::state::ProjectPaths::for_session(&root, "alpha").brief();
+
+    let first = run_verb(&reg, &["--id", "alpha", "--goal", "ship the thing"]);
+    assert_eq!((first.state, first.changed), ("done", true));
+    assert_eq!(
+        std::fs::read_to_string(&brief).unwrap().trim(),
+        "ship the thing"
+    );
+    // IDEMPOTENT LIKE EVERY OTHER VERB HERE: already-in-that-state is exit 0, so a retry after a
+    // dropped connection is not an error. `changed` is what tells the two apart — asserting only
+    // `state` passed with `AlreadyThere` collapsed into `Changed`, which a review caught.
+    let again = run_verb(&reg, &["--id", "alpha", "--goal", "ship the thing"]);
+    assert_eq!((again.state, again.changed), ("done", false));
+}
+
+/// `--tier autopilot` REFUSES WITH NO GOAL ON DISK, and this host is the only one that can see
+/// whether there is one.
+///
+/// The dashboard's own `m` has always refused that flip locally. The CLI did not, so a dashboard
+/// on ANOTHER machine could arm autopilot over an empty `brief.md` — and that is the ordinary
+/// case, not an edge one: a Standard session's intent goes into its launch Message, so its brief
+/// is normally empty, the delegating composer cannot show the far goal, and an empty save
+/// deliberately sends no `--goal`. TERMINAL, because retrying changes nothing until a goal exists.
+/// Found by review after the first cut of the delegated goal claimed to have closed this.
+#[test]
+fn autopilot_refuses_until_a_goal_exists_and_then_allows_it() {
+    let (_d, reg) = fixture();
+    let refused = run_verb(&reg, &["--id", "alpha", "--tier", "autopilot"]);
+    assert_eq!(refused.state, "failed", "no goal, no drive: {refused:?}");
+    assert!(
+        refused.detail.contains("needs a goal"),
+        "and it says what to do: {:?}",
+        refused.detail
+    );
+    // Standard is never gated — turning autopilot OFF needs no goal.
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--tier", "standard"]).state,
+        "done"
+    );
+    // With a goal, the flip goes through, which is the order `submit_remote_goal` sends them in.
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--goal", "a direction"]).state,
+        "done"
+    );
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--tier", "autopilot"]).state,
+        "done"
+    );
+}
+
+/// AN EMPTY `--goal` IS A USAGE ERROR, not a silent keep. The dashboard's empty-save rule means
+/// "leave it alone" because a human can see the field they cleared; over ssh an empty argument is
+/// far more likely a shell that expanded to nothing, and reporting success for a write that did
+/// not happen leaves a far session on a stale mandate.
+#[test]
+fn an_empty_goal_is_refused_rather_than_kept() {
+    let out = parse(&[
+        "--id".to_string(),
+        "a".to_string(),
+        "--goal".to_string(),
+        "   ".to_string(),
+    ]);
+    match out {
+        Err(o) => {
+            assert_eq!(o.state, "usage_error");
+            assert_eq!(
+                o.command, "session",
+                "the skew discriminator is always there"
+            );
+        }
+        Ok(_) => panic!("an empty goal must not parse"),
+    }
+}
+
+/// ARMING AUTOPILOT CLEARS THE PAUSE, the mirror of `pause` disarming autopilot.
+///
+/// `pause` writes BOTH switches, so after `p` a row is `enabled: false` AND Standard. The
+/// dashboard's own `m` unpauses on its way into Autopilot; this surface did not, so a delegated
+/// `m` on a paused remote row reported "autopilot on" over a row `Daemon`'s sweep skips on
+/// `!p.enabled` before it ever reads the tier — nothing drove it and nothing said so. Found by a
+/// repo-wide review of the commit that introduced the delegated goal.
+#[test]
+fn arming_autopilot_unpauses_the_row_and_disarming_does_not() {
+    let (_d, reg) = fixture();
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--goal", "a direction"]).state,
+        "done"
+    );
+    assert_eq!(run_verb(&reg, &["--id", "alpha", "--pause"]).state, "done");
+    assert!(
+        !Registry::load(&reg).unwrap().projects[0].enabled,
+        "paused is the state under test"
+    );
+
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--tier", "autopilot"]).state,
+        "done"
+    );
+    assert!(
+        Registry::load(&reg).unwrap().projects[0].enabled,
+        "a row the daemon skips is not `autopilot on`"
+    );
+
+    // AND THE REVERSE MUST NOT RESUME ANYTHING. Turning autopilot off is not a resume.
+    assert_eq!(run_verb(&reg, &["--id", "alpha", "--pause"]).state, "done");
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--tier", "standard"]).state,
+        "done"
+    );
+    assert!(
+        !Registry::load(&reg).unwrap().projects[0].enabled,
+        "disarming autopilot must leave a paused row paused"
     );
 }
 

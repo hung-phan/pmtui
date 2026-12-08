@@ -105,6 +105,13 @@ fn binding_applies(app: &App, binding: &Binding) -> bool {
     match binding.applies {
         Applies::Always => true,
         Applies::AnyRow => !app.projects.is_empty(),
+        // THE MODE, not the selection: the overlay captured its host at open, and `refresh` can
+        // have clamped the selection onto another row since. Reading the selection here would
+        // show the chord against a far goal whenever a LOCAL row happened to be selected.
+        Applies::LocalOverlay => !matches!(
+            app.mode,
+            crate::mode::UiMode::EditingGoal { host: Some(_), .. }
+        ),
         Applies::NotNative => sel.is_some(),
         Applies::Driven => sel.is_some_and(|v| pmd_drives(v.mode)),
         Applies::AgentLoop => sel.is_some(),
@@ -168,7 +175,13 @@ pub(crate) fn scope_chips(
     BINDINGS
         .iter()
         .filter(|b| b.scope == scope && !b.label.is_empty())
-        .filter(|b| scope != Scope::Board || binding_applies(app, b))
+        // THE `applies` GATE IS CONSULTED FOR BOARD AND GOAL ONLY, and that is deliberate rather
+        // than tidy: every other overlay scope declares `Applies::Always` for every chip, so
+        // calling it there would be a no-op, and widening it would silently re-gate chips nobody
+        // examined. `Goal` joined the list when `^X^E` became local-only — the editor path writes
+        // THIS machine's `brief.md`, so on a far goal the chord can only refuse, and a chip for a
+        // key that can only refuse is a lie AND IS CLICKABLE.
+        .filter(|b| !matches!(scope, Scope::Board | Scope::Goal) || binding_applies(app, b))
         .map(|b| Chip {
             key: b.key,
             label: match (b.key, confirming) {

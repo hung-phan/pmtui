@@ -36,16 +36,30 @@ fn stub_ssh(dir: &std::path::Path) -> String {
     // only that something did — the same stub answered every verb identically, so passing
     // `--pause` where `--restart` was meant would have passed.
     let done = r#"{"command":"session","verb":"v","id":"alpha","state":"done","changed":true,"detail":"alpha: done over there"#;
+    // AND IT RECORDS EVERY ARGV to `sent.log` beside it, APPENDING, because the echo above only
+    // reaches the status line — and a caller that composes its own status (`submit_remote_goal`
+    // reports what BOTH its halves did) overwrites it, which is how a test that meant to assert
+    // "no `--goal` crossed the wire" came to assert nothing at all. A file is the only record
+    // that survives the status being replaced, and it is also the only way to see the SECOND of
+    // two sends.
+    let log = dir.join("sent.log");
     std::fs::write(
         &path,
         format!(
-            "#!/bin/sh\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*)\nprintf '%s [%s]\"}}\\n' '{done}' \"$*\"\n;;\nesac\n"
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*)\nprintf '%s [%s]\"}}\\n' '{done}' \"$*\"\n;;\nesac\n",
+            log.display()
         ),
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path.display().to_string()
+}
+
+/// Every argv `stub_ssh` was invoked with, one per line, in order. The record a composed status
+/// line cannot destroy.
+fn sent_argv(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("sent.log")).unwrap_or_default()
 }
 
 /// A dashboard whose one selected row is `alpha` on `devbox`, and whose `devbox` answers.
@@ -129,13 +143,35 @@ fn removing_is_delegated() {
 
 /// `m` — the dial lives in the far host's own `config.json`. BOTH directions are reachable: the
 /// verb is derived from what the row says now, not from a default.
+///
+/// INTO AUTOPILOT ASKS FOR THE GOAL FIRST, remote exactly as local, and that arm does NOT delegate
+/// yet: `submit_goal_edit` sends the goal and then the dial, so `Esc` leaves the row on Standard
+/// with nothing written. This used to delegate the dial and return, which armed a far session with
+/// no direction — reported by a human, and the reason `--goal` exists.
 #[test]
 fn the_autonomy_dial_is_delegated_in_both_directions() {
     let (mut app, _d) = remote_app();
     app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
+    app.projects[0].mode = Mode::AgentLoop;
     app.cycle_tier();
-    assert!(app.status.starts_with(DELEGATED));
+    match &app.mode {
+        UiMode::EditingGoal {
+            host,
+            then_autopilot,
+            ..
+        } => {
+            assert_eq!(host.as_deref(), Some("devbox"));
+            assert!(*then_autopilot, "this overlay is the way into autopilot");
+        }
+        other => panic!("into autopilot must ask for the goal first: {other:?}"),
+    }
+    assert!(
+        !app.status.starts_with(DELEGATED),
+        "nothing is sent until the goal is typed: {}",
+        app.status
+    );
 
+    // Out of autopilot needs no goal, so it delegates at once, as it always did.
     let (mut app, _d) = remote_app();
     app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
     app.cycle_tier();
@@ -259,31 +295,35 @@ fn forking_a_busy_remote_row_is_refused_without_a_round_trip() {
     assert!(app.pending_fork.is_none());
 }
 
-/// THE FOUR PROMPTS THAT READ THIS MACHINE'S REGISTRY refuse a remote row, and the refusal NAMES
-/// the host. Each looked the session up by id ALONE, while `refresh` keys the selection on
-/// `(host, id)` because two hosts can hold one id — so these are the four sites where a collision
+/// THE PROMPTS THAT READ THIS MACHINE'S REGISTRY refuse a remote row, and the refusal NAMES the
+/// host. Each looked the session up by id ALONE, while `refresh` keys the selection on
+/// `(host, id)` because two hosts can hold one id — so these are the sites where a collision
 /// wrote to the WRONG MACHINE's session. `AGENTS.md` asked for this gate for `e`/`w` by name.
 /// See `docs/decisions.md`.
+///
+/// `g` IS NO LONGER ONE OF THEM. It delegates `--goal` to the owning host now, because refusing it
+/// left a far session that `m` had just armed with no way to be given a direction — see
+/// `a_remote_goal_is_edited_here_and_written_there` below. The other three still refuse: `i`
+/// writes `directive.md` and `e`/`w` write `config.json`, and none of those has a delegated verb.
 #[test]
 fn the_local_prompts_refuse_a_remote_row_and_name_the_host() {
-    for (key, press) in [("g", 0usize), ("i", 1), ("e", 2), ("w", 3)] {
+    for (key, press) in [("i", 1usize), ("e", 2), ("w", 3)] {
         let (mut app, _d) = remote_app();
-        // AUTOPILOT, because `g` and `i` refuse an UNDRIVEN row first and would never reach the
-        // registry lookup this gate protects — the refusal has to be the HOST's, not the dial's.
+        // AUTOPILOT, because `i` refuses an UNDRIVEN row first and would never reach the registry
+        // lookup this gate protects — the refusal has to be the HOST's, not the dial's.
         app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
         app.projects[0].mode = agent_manager::registry::Mode::AgentLoop;
         match press {
-            0 => app.begin_goal_edit(),
             1 => app.begin_directive_edit(),
             2 => app.begin_model_pick(PickTarget::Decider),
             _ => app.begin_model_pick(PickTarget::Worker),
         }
         // A NOUN PHRASE then "belongs to <host>". Asserting only that the host is named let
         // `g` and `i` ship "g edits a session's goal belongs to devbox" — `refusal` puts its
-        // argument straight in front, and these two were handed the fragment the OTHER messages
-        // use. Seen on the real fleet, not here.
+        // argument straight in front, and those two were handed the fragment the OTHER messages
+        // use. Seen on the real fleet, not here. (`g` has since become delegated and left this
+        // loop; `i` keeps the lesson.)
         let expect = match press {
-            0 => "the goal belongs to devbox",
             1 => "the directive belongs to devbox",
             2 => "the decider engine + model belongs to devbox",
             _ => "the worker model belongs to devbox",
@@ -620,9 +660,11 @@ fn seed_local_namesake(
 }
 
 /// A CHIP FOR A KEY THAT CAN ONLY REFUSE IS A LIE, and chips are clickable into the same handler.
-/// `g`, `i`, `e` and `v` refuse a remote row, and `w` does too at EVERY tier — while `c` and `r`
-/// share their old `Applies` variants and ARE delegated, which is why this needed two new
-/// local-only variants rather than a conjunct on the shared ones. See `docs/decisions.md`.
+/// `i`, `e` and `v` refuse a remote row, and `w` does too at EVERY tier — while `c` and `r` share
+/// their old `Applies` variants and ARE delegated, which is why this needed two new local-only
+/// variants rather than a conjunct on the shared ones. See `docs/decisions.md`.
+///
+/// `Goal` IS OFFERED, and the same rule is why: `g` delegates now, so HIDING it would be the lie.
 #[test]
 fn the_keybar_hides_the_local_only_chips_on_a_remote_row() {
     let (mut app, _d) = remote_app();
@@ -630,9 +672,13 @@ fn the_keybar_hides_the_local_only_chips_on_a_remote_row() {
     app.projects[0].mode = Mode::AgentLoop;
 
     let bar = crate::tests::line_text(&crate::tests::keybar_line(&app, 200));
-    for gone in ["Goal", "Directive", "Decider", "Worker", "Audit"] {
+    for gone in ["Directive", "Decider", "Worker", "Audit"] {
         assert!(!bar.contains(gone), "{gone} is offered but refuses: {bar}");
     }
+    assert!(
+        bar.contains("Goal"),
+        "`g` delegates, so hiding its chip would hide a working key: {bar}"
+    );
     // The delegated neighbours on the SAME old variants stay — this must not be a blanket gate.
     for kept in ["Cadence", "Restart"] {
         assert!(
@@ -688,25 +734,254 @@ fn the_preview_of_a_remote_row_ignores_a_local_namesake() {
 }
 
 /// THE COLLISION THAT MADE IT A WRITE AND NOT A MESSAGE: a LOCAL session sharing the remote row's
-/// id. Before the gate, `g` found that local entry by id and opened ITS brief, so a save wrote the
-/// wrong machine's `brief.md`. The gate must refuse on `host`, never on "was it found".
+/// id. Before any gate, `g` found that local entry by id and opened ITS brief, so a save wrote the
+/// wrong machine's `brief.md`.
+///
+/// THE GATE IS NO LONGER A REFUSAL — it is the HOST the overlay carries, which is what keeps the
+/// local registry out of the path entirely. So this test no longer checks that nothing opens; it
+/// drives a real save through the overlay and checks the local namesake's file is untouched, which
+/// is the property the old refusal bought and the only one that matters.
 #[test]
 fn a_local_session_sharing_the_remote_rows_id_is_not_edited_instead() {
     let (mut app, dir) = remote_app();
     app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
     app.projects[0].mode = agent_manager::registry::Mode::AgentLoop;
-    seed_local_namesake(&mut app, &dir, "alpha");
+    let local_root = seed_local_namesake(&mut app, &dir, "alpha");
+    let local_brief = agent_manager::state::ProjectPaths::for_session(&local_root, "alpha").brief();
+    std::fs::create_dir_all(local_brief.parent().unwrap()).unwrap();
+    std::fs::write(&local_brief, "THE LOCAL NAMESAKE'S OWN GOAL\n").unwrap();
 
     app.begin_goal_edit();
+    // THE OVERLAY OPENS NOW, and what makes that safe is the HOST it carries: the write is
+    // delegated, so the lookup that found the local namesake never happens. Before, `g` refused
+    // here — which was safe and left a far session unsteerable.
+    let host = match &app.mode {
+        UiMode::EditingGoal { host, .. } => host.clone(),
+        other => panic!("the goal overlay must open for a remote row: {other:?}"),
+    };
+    assert_eq!(
+        host.as_deref(),
+        Some("devbox"),
+        "the overlay must carry the REMOTE host, or the save writes this machine's file"
+    );
+
+    // AND A REAL SAVE LEAVES THE LOCAL FILE ALONE. `remote_app`'s stub ssh exits 0, so the send
+    // SUCCEEDS here — the earlier comment claimed it fails, which was simply wrong — and the point
+    // stands either way: whatever the far side does, this machine's namesake keeps its own goal.
+    if let UiMode::EditingGoal { input, .. } = &mut app.mode {
+        input.insert_str("a goal for the REMOTE alpha");
+    }
+    app.submit_goal_edit();
+    assert_eq!(
+        std::fs::read_to_string(&local_brief).unwrap(),
+        "THE LOCAL NAMESAKE'S OWN GOAL\n",
+        "the local namesake's brief.md was written from the remote row's overlay"
+    );
+}
+
+/// A REMOTE GOAL IS EDITED HERE AND WRITTEN THERE — the prompt is local, the write is delegated,
+/// like every other verb that touches a far session's files.
+///
+/// REPORTED BY A HUMAN: "when i try to turn on automode for remote devbox, it only turns on the
+/// mode but doesn't allow me to enter and set the goal". Both halves were true and each was
+/// defensible alone: `m` delegated `--tier autopilot` and returned, and `g` refused because
+/// `brief.md` was resolved out of THIS machine's registry. Together they armed a far session with
+/// no direction and no way to give it one — the directionless nudge the local path refuses
+/// outright. → `docs/decisions.md`, "the goal is delegated like the dial".
+#[test]
+fn a_remote_goal_is_edited_here_and_written_there() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+
+    app.begin_goal_edit();
+    match &app.mode {
+        UiMode::EditingGoal {
+            host,
+            then_autopilot,
+            ..
+        } => {
+            assert_eq!(
+                host.as_deref(),
+                Some("devbox"),
+                "the overlay names the host"
+            );
+            assert!(
+                !*then_autopilot,
+                "`g` edits the goal; it does not arm the dial"
+            );
+        }
+        other => panic!("`g` must open the composer on a remote row: {other:?}"),
+    }
+    // THE TITLE NAMES THE MACHINE, like every overlay that acts on a session.
+    let screen = draw(&app);
     assert!(
-        app.status.contains("devbox"),
-        "the remote row's host, not the local namesake: {:?}",
+        screen.contains("devbox"),
+        "the overlay title must name the host: {screen}"
+    );
+    // AND THE FAR GOAL IS NOT PRETENDED TO BE KNOWN.
+    assert!(
+        screen.contains("not shown here"),
+        "the band must say the far goal is not read from here: {screen}"
+    );
+
+    if let UiMode::EditingGoal { input, .. } = &mut app.mode {
+        input.insert_str("ship the thing");
+    }
+    app.submit_goal_edit();
+    assert!(
+        app.status.starts_with(DELEGATED) || app.status.contains("devbox"),
+        "the save must go to the owning host: {:?}",
+        app.status
+    );
+}
+
+/// AN EMPTY SAVE SENDS NO `--goal`, remote as local: there is no `--goal ""` to send, because the
+/// far side refuses empty text on purpose. The DIAL still goes, because that is what `m` was
+/// pressed for — and the far side is what refuses to arm it over an empty brief, since only that
+/// machine can read the file.
+///
+/// ASSERTED ON THE ARGV, not on the wording. The first version of this test only checked that the
+/// status did not say "goal saved", which `submit_remote_goal` cannot produce on this path at all
+/// — so it passed with the `typed.is_empty()` shortcut reverted and `--goal ""` crossing the wire.
+/// `remote_app`'s stub echoes its argv into `detail`, which is what makes the real assertion
+/// possible. Caught by review.
+#[test]
+fn an_empty_remote_goal_save_sends_the_dial_and_no_goal() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.cycle_tier();
+    assert!(matches!(app.mode, UiMode::EditingGoal { .. }));
+    app.submit_goal_edit();
+    let sent = sent_argv(dir.path());
+    assert!(
+        sent.contains("'--tier' 'autopilot'"),
+        "the dial is what `m` was pressed for; sent: {sent:?}"
+    );
+    assert!(
+        !sent.contains("'--goal'"),
+        "an empty buffer must not send `--goal`; sent: {sent:?}"
+    );
+}
+
+/// AND A TYPED SAVE SENDS BOTH, GOAL FIRST. The order is the rule: a pmd sweep between the two
+/// must never nudge with the mandate the human was replacing.
+#[test]
+fn a_typed_remote_goal_sends_the_goal_before_the_dial() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.cycle_tier();
+    if let UiMode::EditingGoal { input, .. } = &mut app.mode {
+        input.insert_str("ship the thing");
+    }
+    app.submit_goal_edit();
+    let sent = sent_argv(dir.path());
+    let goal_at = sent
+        .find("'--goal'")
+        .unwrap_or_else(|| panic!("no --goal sent: {sent:?}"));
+    let tier_at = sent
+        .find("'--tier' 'autopilot'")
+        .unwrap_or_else(|| panic!("no dial sent: {sent:?}"));
+    assert!(goal_at < tier_at, "the goal must go FIRST; sent: {sent:?}");
+    assert!(
+        sent.contains("ship the thing"),
+        "the typed text is what crossed: {sent:?}"
+    );
+}
+
+/// AND A FAILED GOAL MUST NOT FLIP THE DIAL. The one safety-critical branch in the delegating
+/// submit, and it had no test: autopilot armed over an unwritten goal nudges the OLD direction
+/// under a status that said the goal was saved. A contended far lease (exit 3) is the realistic
+/// way to reach it, and `Delegation::Sent` requires exit 0.
+#[test]
+fn a_refused_goal_does_not_arm_far_autopilot() {
+    let (mut app, dir) = remote_app();
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh_refusing(dir.path()),
+    };
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
+    app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.cycle_tier();
+    if let UiMode::EditingGoal { input, .. } = &mut app.mode {
+        input.insert_str("a direction the far side will not accept");
+    }
+    app.submit_goal_edit();
+    assert!(
+        !app.status.contains("autopilot on"),
+        "the dial must not be reported on when the goal did not land: {:?}",
         app.status
     );
     assert!(
-        matches!(app.mode, UiMode::Normal),
-        "no goal overlay opened on the local namesake: {:?}",
+        !app.status.contains("--tier"),
+        "and it must not have been SENT either: {:?}",
+        app.status
+    );
+}
+
+/// `^X^E` IS NOT OFFERED ON A FAR GOAL, and refuses if reached anyway. The editor path ends in a
+/// write to THIS machine's `brief.md`, which for a far row names nothing — so the chord would
+/// create a stray local file and report a goal saved over there. `AGENTS.md`: a chip for a key
+/// that can only refuse is a lie AND IS CLICKABLE.
+#[test]
+fn the_editor_chord_is_hidden_and_refused_on_a_far_goal() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.begin_goal_edit();
+
+    let bar = crate::tests::line_text(&crate::tests::keybar_line(&app, 200));
+    assert!(
+        !bar.contains("Editor"),
+        "`^X^E` cannot work here, so its chip must not be offered: {bar}"
+    );
+    let screen = draw(&app);
+    assert!(
+        !screen.contains("^X^E"),
+        "nor may the overlay's own key line offer it: {screen}"
+    );
+
+    // AND THE ACTION REFUSES, because the chord is still typable whatever the bar says.
+    app.escalate_goal_edit();
+    assert!(
+        app.status.contains("devbox"),
+        "the refusal names the machine: {:?}",
+        app.status
+    );
+    assert!(
+        matches!(app.mode, UiMode::EditingGoal { .. }),
+        "and the composer stays open, since the inline save still works: {:?}",
         app.mode
+    );
+}
+
+/// THE CHORD IS STILL THERE FOR A LOCAL GOAL — the gate reads the MODE's host, not the selection,
+/// so it cannot hide a working key.
+#[test]
+fn the_editor_chord_is_still_offered_on_a_local_goal() {
+    // THE MODE IS THE INPUT, so it is built directly: what is under test is the chip gate reading
+    // `host`, not the registry lookup that decides whether the overlay opens at all.
+    let (mut app, _d) = remote_app();
+    app.mode = UiMode::EditingGoal {
+        id: "alpha".into(),
+        host: None,
+        brief: std::path::PathBuf::from("/tmp/nonexistent-for-this-test/brief.md"),
+        current: String::new(),
+        input: crate::composer::Composer::seeded(String::new(), crate::composer::GOAL),
+        then_autopilot: false,
+    };
+    let bar = crate::tests::line_text(&crate::tests::keybar_line(&app, 200));
+    assert!(
+        bar.contains("Editor"),
+        "`^X^E` works on a LOCAL goal, so hiding it would hide a working key: {bar}"
     );
 }
 

@@ -59,6 +59,7 @@ fn an_overlay_is_a_bordered_card_with_a_title_chip() {
     let app = app_with(
         vec![agent_loop_view("bot")],
         UiMode::EditingGoal {
+            host: None,
             id: "bot".into(),
             brief: PathBuf::from("/nonexistent/brief.md"),
             current: "ship it".into(),
@@ -170,6 +171,7 @@ fn every_overlay_is_framed_the_same_way() {
         (
             "goal",
             UiMode::EditingGoal {
+                host: None,
                 id: "bot".into(),
                 brief: PathBuf::from("/nonexistent/brief.md"),
                 current: "ship it".into(),
