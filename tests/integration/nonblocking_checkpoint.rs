@@ -56,7 +56,11 @@ while IFS= read -r line; do
           fi
         ) &
         pid=$!
-        start=$(awk '{{print $22}}' "/proc/$pid/stat")
+        if [ -r "/proc/$pid/stat" ]; then
+          start=$(awk '{{print $22}}' "/proc/$pid/stat")
+        else
+          start=$(date -j -f '%a %b %d %T %Y' "$(ps -p $pid -o lstart=)" +%s 2>/dev/null)
+        fi
         printf '{{"version":1,"seq":1,"in_progress":["bounded work"],"activities":[{{"id":"bounded-work","status":"running","handle":"pid:%s@start:%s","output_ref":"{output}","started_unix_s":%s,"deadline_unix_s":%s}}],"next":["reconcile bounded work"]}}' "$pid" "$start" "$started" "$deadline" > '{checkpoint}.tmp'
         mv '{checkpoint}.tmp' '{checkpoint}'
         printf '{{"seq":101,"state":"monitoring","status":"bounded work detached","next_step":"reconcile bounded work","next_check_s":60}}' > '{marker}.tmp'
@@ -223,6 +227,13 @@ fn run_finite_wake_case(engine: Engine) {
 fn finite_wakes_reconcile_bounded_work_for_claude_and_codex() {
     if !tmux_available() {
         eprintln!("skipping finite-wake test: tmux not available");
+        return;
+    }
+    // NOT A CODEX PROBLEM, though it reads as one: BOTH arms failed, because the stub detaches
+    // work under a hard deadline and needs `timeout` to report 124. The handle's start time is
+    // portable (see the stub), so `timeout` is the only thing this test cannot do without.
+    if !crate::probe::deadline_timeout_available() {
+        eprintln!("skipping finite-wake test: no `timeout` that reports 124 on expiry");
         return;
     }
     for engine in [Engine::Claude, Engine::Codex] {

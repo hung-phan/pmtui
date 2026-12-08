@@ -23,3 +23,6 @@
 # It was re-added once by a `git add -A` after being excluded from a commit.
 docs/superpowers/research/
 docs/superpowers/plans/
+
+# stray `script` typescripts: they capture a shell prompt, i.e. a username and host
+typescript

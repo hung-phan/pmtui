@@ -343,7 +343,7 @@ fleets. **Settings → Remote hosts** opens the list:
 
 ```
 ┌ Remote hosts ────────────────────────────────────────────────┐
-│  ▸ devbox      me@dev-dsk-phahng-2b-b45dcce8.u…  3 sessions  │
+│  ▸ devbox      me@dev-dsk-me-1a-0b1c2d3e.u…  3 sessions  │
 │    laptop      192.168.1.40                      connecting  │
 └──────── a add · e target · r label · d remove · esc back ────┘
 ```

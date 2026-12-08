@@ -135,6 +135,14 @@ fn a_launch_at_the_command_budget_starts_and_one_byte_more_is_refused() {
         eprintln!("skipping launch budget test: tmux not available");
         return;
     }
+    // A 3 KiB WORKING DIRECTORY NEEDS A 4 KiB `PATH_MAX`. Linux has one; macOS caps a path at
+    // 1024 bytes (`getconf PATH_MAX /`), so `create_dir_all` fails with ENAMETOOLONG long before
+    // the depth this test is about. Shrinking the path would leave the test's own name untrue, so
+    // it says it cannot run here instead.
+    if !crate::probe::deep_paths_available() {
+        eprintln!("skipping launch budget test: a 3 KiB path needs PATH_MAX above 1024");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let deep = (0..12).fold(dir.path().to_path_buf(), |path, i| {
         path.join(format!("{i:02}{}", "d".repeat(248)))

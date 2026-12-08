@@ -556,6 +556,227 @@ source. Where an entry has no date, the evidence predates this record; version m
 - **Consequence** — a refused job send costs no hop budget. Ask about a job with
   `spawn --status`.
 
+### A reply token's id is one path component (2026-12-07)
+
+- **Decision** — `ReplyToken::parse` requires the id half to be a single path component: non-empty,
+  not `.` or `..`, no `/`, `\`, NUL or control byte, at most `ID_MAX` (128) bytes. And `--ack`
+  COMPARES rather than joins: it reads each outbox file and matches the token INSIDE it, so the
+  argument never becomes a path at all.
+- **Evidence** — the first cut checked only the NONCE, so the id was entirely unconstrained. Found
+  by review, then proved: `/tmp/escaped.<16 hex>` and `../../../../etc/passwd.<16 hex>` both parse.
+  `Path::join` with an ABSOLUTE path DISCARDS the directory it is joined to, so this was an
+  arbitrary file delete through `--ack` (`remove_file` on the joined path, reported as "dropped",
+  exit 0) and an arbitrary directory create plus file write through `--reply`, because
+  `state::write_atomic` does `create_dir_all`. It is a CONFUSED DEPUTY: the far agent chooses the
+  token, and the collector's own ack performs the delete.
+- **THE TEST TAUGHT THE AUTHOR THE GUARD WAS SOUND, which is the part worth remembering.** Its
+  inputs were `../../../../etc/passwd`, `pmtui/../../secrets`, `pmtui`, `pmtui.notevenhex` and `""`
+  — every one refused by the NONCE check, none by anything resembling a component check. It passed
+  against the vulnerable code AND against a build with the id check removed. A guard's test must
+  carry an input that ONLY that guard can refuse: the inputs now all end `.<16 hex>`.
+- **Rejected: validating in `run_ack` alone.** `--reply`'s write path joins a token too, and that
+  is the half an attacker reaches first. One validation site in `parse` covers both.
+- **Rejected: keeping the filename join with the id hardened.** Comparing is LESS code than the
+  join plus its guard, and it fixes a second bug for free: a file whose name disagreed with its
+  body was listed under its inner token and was then undeletable, so the sender acked, got exit 0,
+  and had the reply typed into a human's pane again on every poll for ever.
+- **Consequence** — `--ack` now drops EVERY copy of a token and reports failures after the scan
+  instead of ending it; two sessions holding one token used to leave the second redelivered for
+  ever, and one unremovable file hid every later session's copy.
+
+### An outbox is attacker-writable, so write-time bounds are not a control (2026-12-07)
+
+- **Decision** — the collector bounds what it READS: `read_outbox_dir` skips anything that is not a
+  regular file and anything over `OUTBOX_FILE_MAX`, and `render_outbox_plain` replaces every
+  control byte in the token, the sender and the body.
+- **Evidence** — `OutboxReply::refusal` bounds text at 8 KiB at WRITE time, which bounds nothing: an
+  outbox directory is ordinary agent-writable state, so a local agent plants a file with `echo` and
+  never touches the CLI. `read_json` is `read_to_string`, so a 500 MB plant is held whole in memory
+  and shipped over ssh, and a FIFO — or a symlink to one — named `x.<16 hex>.json` BLOCKS THE
+  READER FOREVER, hanging the poll that called it. Found by review.
+- **STILL OPEN, and stated rather than implied** — nothing reads `reply-invites/` yet, so the nonce
+  that makes a forgery useless is not checked by anybody. `ReplyInvite::is_open` has no production
+  caller. Until the collector lands, EVERY parseable file in every non-job session's outbox is
+  listed to the caller, forgeries included, with no TTL check. `OutboxReply::from` is also
+  self-declared by the writer, so the collector must name the replier from the invite's `peer`, not
+  from the file. The invite directory has no prune either, while the outbox has a 16-entry cap.
+- **Consequence** — the doc comment on `run_outbox` says this in source, because an earlier version
+  claimed the collector "matches tokens against its own invitations" and described code that does
+  not exist.
+
+### The cross-host reply channel is stdio over the held-open ssh (2026-12-07)
+
+- **Decision** — `pmtui serve --stdio` on the far host, spawned by the dashboard over the ssh
+  master every other form already shares (`RemoteHost::serve_argv`, the 9th builder). One JSON
+  object per line each way: `ServeLine::{Ready,Reply}` out, `ClientLine::Ack` back.
+  `SERVE_PROTOCOL` is carried in the `Ready` frame.
+- **Evidence** — a listening server was offered and is IMPOSSIBLE for this fleet, not merely
+  awkward. Measured: the laptop is `192.168.4.98` (private LAN behind NAT), the devbox is
+  `10.189.195.171` (corp), and a `/dev/tcp` probe from the devbox to the laptop fails on port 22
+  AND on an arbitrary high port. A dashboard that listens is unreachable, and a listening socket
+  does not fix unreachability — it only moves the socket. So the connection must be OPENED by the
+  reachable side and then held open, which is what makes one pipe carry both directions.
+- **IT TAILS THE OUTBOX, IT DOES NOT REPLACE IT**, and that is what keeps the protocol small
+  enough to trust: the outbox stays the durable queue, so a reply written while no dashboard runs
+  is still collected later by `--outbox`. Losing the channel costs LATENCY, never a reply.
+- **Rejected: a TCP server on the devbox** that the laptop dials. It works directionally, but it
+  adds a listening socket on a corp host, its own authentication (ssh no longer does it for us),
+  and a lifecycle — and it is still dead whenever the laptop is not connected, so it buys nothing
+  over stdio. It would also trigger the exposure rule and `builder-security`.
+- **Rejected: polling `--outbox` only.** Kept as the fallback rather than the primary: it costs a
+  round trip per host per interval and delivers no sooner than the next one. BUT AS SHIPPED IT IS
+  THE ONLY LEG — `serve_argv` has no caller, so the dashboard collects by polling and a reply's
+  latency is `POLL_INTERVAL`, not the channel's. The channel is written and tested; wiring its
+  client is the remaining step, and until then do not read this entry as describing push latency
+  the product has.
+- **The cost, stated** — a cross-host reply still arrives only while a dashboard runs. That is the
+  NAT, not the transport, and no design on this pair removes it.
+- **THE FAR SIDE KEEPS NO MEMORY OF WHAT IT ANNOUNCED**, and that is the design. The first cut
+  cached announced tokens so an undeliverable reply was not re-sent. Review showed the cache could
+  not do its job and did cause a loss: the outbox file is named for the TOKEN, so a second reply
+  under one token OVERWRITES the first, and a token-keyed cache then never announced the new
+  contents — the polling fallback delivered what the fast channel ate, so HAVING the channel cost a
+  reply. It could not prevent duplicates either: it dies with the process, so a restart
+  re-announces everything still queued, and a scan that read an empty registry (a MISSING file is
+  `Ok(empty)`) cleared it and re-announced. The dashboard holds the delivered-set by construction,
+  because an ack arrives only once the text is in a pane. `SCAN_INTERVAL` is 1s rather than 250ms
+  to pay for the chatter that buys.
+- **Verified as a real process**, scratch registry, no ssh: `ready` first; a reply that appeared
+  WHILE the channel was open pushed immediately; a multi-line body escaped into ONE frame; an ack
+  on stdin deleting exactly that file; and exit 0 when stdin closes.
+- **"A DEAD DASHBOARD LEAVES NO ORPHAN" NEEDED QUALIFYING, and review falsified it as first
+  written.** `write_all` on a FULL pipe blocks, and 16 queued replies at 8 KiB each — one session,
+  inside `OUTBOX_MAX_ENTRIES` — exceed a 64 KiB pipe, so a dashboard that stopped READING left the
+  far process alive and blocked in `write` even after stdin closed. Every write error was also
+  discarded, so a channel whose reader had died span at the scan interval for ever. A write failure
+  now ENDS the channel. A reader that is alive but not draining still blocks, which is ordinary
+  backpressure and correct — but it is not "stdin closing is the only exit", and the source no
+  longer says so.
+- **Consequence** — `drop_token` is SHARED by `--ack` and the channel, so the channel cannot become
+  a second way in with weaker path checks than the CLI. A test proves it refuses
+  `/tmp/x.<16 hex>` too. And `serve` DELIVERS NOTHING: typing into a pane happens on the sender's
+  machine through the same gate `s` uses, because that is where the pane and its `input.lock` are.
+- **CLOSED BY THE NEXT ENTRY** — this shipped with nothing reading `reply-invites/`, so for a
+  while no nonce was checked by anybody. The collector and that check landed as ONE change,
+  because the collector is the first thing that types a reply into a human's pane.
+
+### A collected reply is authenticated by its invitation, not by the file (2026-12-07)
+
+- **Decision** — `src/bin/pmtui/collect.rs` decides, `src/bin/pmtui/app/replies.rs` delivers. A
+  reply a far host offers is typed into a pane ONLY when this dashboard holds an OPEN `ReplyInvite`
+  for its token, written when the message went out and carrying a 64-bit nonce. Anything else —
+  uninvited, expired, from a host the invitation does not name, or already delivered — is ACKED
+  WITHOUT DELIVERY, so the far side stops offering it.
+- **Evidence** — an outbox is ordinary agent-writable state on a machine this dashboard does not
+  own, so any agent there can plant a file naming any token with `echo` and never touch the CLI.
+  Until this landed every parseable outbox file would have been typed into a human's session.
+  `OutboxReply::from` is declared by the writer too, so the replier is named from the INVITATION's
+  `peer` and the file's own `from` decides nothing.
+- **THE ACK COMES AFTER THE PANE, NEVER BEFORE.** The far side re-offers until acked, so a refused
+  delivery is simply offered again — while acking first would lose the reply outright. A refused
+  gate is therefore not a failure: `send_decision` legitimately refuses for as long as a human is
+  attached, a dialog is up or a draft is unsent, which is the common case rather than the rare one.
+  A FAILED SEND is handled the same way for the same reason, though it is reported.
+- **THE DELIVERED-SET IS KEYED ON `(host, token, at, body)`**, never the token alone. The far
+  outbox names its file after the token, so a peer replying twice under one token OVERWRITES the
+  first — a token-keyed set would read the second as already-delivered and lose human-written
+  prose. That is the same defect the far side's own cache had, one layer up. It lives on the
+  DASHBOARD by construction: an ack only goes out once the text is in a pane, and only this process
+  knows that.
+- **NO ssh ON THE RENDER PATH.** The poll thread collects (`message --outbox --json`) and sends the
+  acks the dashboard queues; `refresh` only plans and types. Both extra legs are switched off
+  entirely while no invitation is open, which the dashboard answers from local files for free — a
+  fleet with no cross-host conversation in flight pays nothing for this existing.
+- **Rejected: pruning invitations before planning.** It deleted an expired invitation before `plan`
+  could see it, so its reply was never recognised and never acked, and sat on the far host until
+  that outbox's own 16-entry cap aged it out. The prune runs AFTER the pass.
+- **THE HOST KEY IS THE ssh TARGET ON BOTH SIDES, and getting this wrong DESTROYED a reply.**
+  `message --to <peer>@<host>` resolves a host by label OR by ssh target, deliberately — an
+  envelope carries the ssh target because the sender cannot know what the recipient calls a
+  machine. The invitation recorded WHAT THE AGENT TYPED, and the collector compared it against
+  `RemoteHost::display()`, so a message addressed by ssh target against a host with a label was
+  answered, collected, read as "came from the wrong host", ACKED (which deletes the far file) and
+  reported as delivered to both agents. The ssh target is also the only UNIQUE one: two configured
+  entries may share a label, which would let host B answer an invitation issued to host A — the
+  `(host, id)` collision again, one layer out. Found by review; two tests pin the direction.
+- **A REPLY THE PANE GATE CANNOT EVER TAKE IS DROPPED, not retried for ever.** The retry
+  discipline above assumes every refusal becomes satisfiable, which is true of an attached human
+  and false of `send_precheck`'s length refusal. `OUTBOX_TEXT_MAX` was `SEND_MAX_BYTES`, so a reply
+  of 8087..=8192 bytes was accepted by `--reply`, framed with its ~110-byte envelope, refused at
+  2 Hz for an hour, and then acked away by the expiry arm: silent loss, both agents told
+  "delivered". Fixed at the WRITE side — the cap is now the gate minus `ENVELOPE_RESERVE`, so the
+  far agent is refused where it can still split the reply — and the collector drops anything over
+  that cap, since only a planted file or a skewed build can produce one. A compile-time assertion
+  holds the arithmetic across the two crates.
+- **MOST DROPS ARE SILENT; the over-long one is not.** Every re-offer of a delivered reply is a
+  drop, and a far agent replanting one file per poll would otherwise hold this machine's status bar
+  at 2 Hz. The over-long arm is the only drop that loses prose a human wrote, so it is worth the
+  same exposure.
+- **THE COLLECTOR BOUNDS THE COUNT, not just the file.** `OUTBOX_MAX_ENTRIES` is enforced in
+  `write_outbox_reply`, which a planted file never goes through, so N files became N megabytes
+  parsed per poll AND N sequential blocking ssh acks on the poll thread — a far agent could stall
+  its own host's rows for minutes with `echo`. `OUTBOX_ANSWER_MAX`, `OUTBOX_COLLECT_MAX` (64) and
+  `ACKS_PER_POLL` (16) bound all three; the leftover acks are re-queued by the next pass.
+- **A RESTART RE-TYPES, it does not lose.** `delivered_replies` dies with the process, so a restart
+  inside the ack's two-second window delivers one reply twice. Deliberate: the durable record is
+  the far outbox, so the only two options are a duplicate turn and a lost one, and re-reading a
+  peer's answer costs a turn while losing it costs the conversation.
+- **PROVEN ON TWO REAL MACHINES (2026-12-08)** — send, reply, collect and ack, over the real ssh
+  with the real CLIs: the far `--reply` returned 0, `--outbox` over ssh returned the reply intact,
+  `--ack` reported `dropped` and the next `--outbox` returned `[]`. The invitation recorded the ssh
+  TARGET, which is what makes the collector match it, and the reply's own `from` (`helper`)
+  DIFFERED from the invitation's `peer` (`agent-manager`) — a live case of the rule that the file's
+  self-declared sender decides nothing. NOT proven there: `plan` and the typing into a pane, because
+  a dashboard-driven run needs a far session in the DEFAULT registry (`outbox_argv` carries no
+  `--registry`) and that means a row in a human's live fleet.
+- **Consequence** — `reply-invites/` is now read as well as written, and bounded. The remaining
+  limit is the one this cannot close: a reply arrives only while a dashboard is running, which is
+  the NAT rather than the design.
+
+### An acceptance test that cannot run here says so, and names what is missing (2026-12-07)
+
+- **Decision** — a tmux acceptance test whose PREMISE the platform cannot satisfy skips with the
+  reason, through a probe in `tests/integration/probe.rs`. It does not fail, and it does not
+  quietly weaken its own premise to go green. `codex_identity_available`, `linux_proc_available`
+  and `deep_paths_available` are the three; the last PROBES the filesystem rather than testing the
+  OS name, because the question is whether a path of a few kilobytes can be created.
+- **Evidence** — the ignored suite read 57 passed / 13 failed on macOS, identically on `main`, and
+  not one failure was a product defect. Nine were reported as a codex cluster and investigated as
+  "the submit proof may be broken"; the cause was `fs::copy("/bin/sh", ".../codex")`, which macOS
+  SIGKILLs because the copy still identifies as `com.apple.sh` outside a protected path. AGENTS.md
+  calls this suite mandatory, and a suite that is structurally 13 red cannot report a regression.
+- **THE COPY WAS NOT INCIDENTAL.** `send_keys` chooses its codex arm from `pane_current_command`,
+  the pane's real process name, so the stub must BE a binary called `codex`. A shebang script runs
+  and reports `sh`; a symlink runs and reports `bash`. Both make the tests fail DIFFERENTLY rather
+  than pass, which is why the first fix moved six failures to four rather than to none. The stub is
+  one line of C compiled to that name. (Both report `bash` on macOS, where `/bin/sh` IS bash —
+  measured under tmux; the earlier wording said `sh` for the script case.)
+- **AND IT MUST PUT THE TTY IN RAW MODE,** like the TUI it stands in for. A canonical-mode tty
+  delivers a line only under `MAX_CANON` — 1024 bytes on macOS — and the paste-buffer fixtures send
+  1000–2400 bytes precisely because the payload is too big to send as keys. Measured in a pane: 900
+  bytes read back as 900, 1200 bytes never read at all.
+- **Rejected: making the TWO codex-identity tests pass on macOS.** Codex identity is read from
+  `/proc/<pid>/fd` and the product says so in source. A macOS implementation is a FEATURE, not a
+  test fix, and writing one to turn a test green would be the tail wagging the dog.
+- **THE THIRD ONE WAS NOT A `/proc` CASE AT ALL,** and the first draft of this entry said it was.
+  `nonblocking_checkpoint` launches a plain `sh` stub, calls `codex_session_id` nowhere, and needs
+  `/proc` only inside its own FIXTURE, to read a process start time for a `pid:<pid>@start:<…>`
+  handle. The product asks that field for nothing but a nonzero integer
+  (`validate_activity_handle`), and macOS can supply the real value through
+  `ps -o lstart=` plus `date -j -f`. So the stub is portable now and the test RUNS here; the one
+  thing it cannot do without is a `timeout` that reports 124, which stock macOS lacks and the
+  probe therefore asks for by RUNNING it rather than looking for the name.
+- **Rejected: shrinking the launch-budget test's working directory** to fit a 1024-byte `PATH_MAX`.
+  The test measures the tmux command budget from a production-shaped deep path; a shallow one keeps
+  the name and loses the meaning.
+- **One of the three was mis-attributed by me**, and the lesson is worth keeping: a test named
+  `..._for_claude_and_codex` failed in its CLAUDE arm, on a `/proc`-derived activity handle, and I
+  filed it under the codex cluster because of its name. Read the arm, not the title.
+- **Consequence** — 73 of 73 pass or skip. The three `/proc` tests and the depth test run on CI,
+  which is Linux, and announce themselves on a laptop. `settings_update` needed no skip at all: it
+  was correct and merely truncated, because the status line shares a row with the keybar and
+  macOS's temp prefix is 48 characters where Linux's is 5.
+
 ---
 
 ## Remote fleet
@@ -900,6 +1121,37 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
 - **STILL OPEN** — `UiMode::Answering` carries no `(host, id)`, so the answer still follows the
   selection and this uuid is what makes that safe rather than a captured key. That is the
   "a prompt is local" family; see the `(host, id)` entry above.
+### A peer is addressed by `id@host`, and the envelope must say where the sender IS
+
+- **Decision** — `pmtui message --to <id>@<host>` delivers to a session on another machine,
+  through the SAME `pmtui session --message` delegation and the same `shq` quoting the dashboard's
+  `s` uses on a remote row. `host` is a label from the sender's own `pmtui.json`, resolved through
+  `settings_path(registry)` — which `message_cli` can already derive, so this needs no dashboard.
+  A bare `<id>` keeps meaning "in my own fleet", unchanged.
+- **THE ENVELOPE WAS THE REAL BUG, and it is the `(host, id)` family again.** `message::envelope`
+  prints `reply with: pmtui message --to {from}`, and `from` is a bare session id. Sent ACROSS
+  machines that instruction is not merely useless — it is the collision: the recipient runs
+  `--to pmtui`, which resolves in the RECIPIENT's registry, so if that machine happens to hold a
+  session of the sender's name the reply goes to the WRONG SESSION, on the right machine, with no
+  error. Exactly the shape that made `d` purge a local namesake. So a cross-host envelope names
+  the sender as `id@host` or it must not print a reply command at all.
+- **AND THE SENDER CANNOT KNOW ITS OWN LABEL ON THE RECIPIENT.** `hosts` is hand-edited per
+  machine: this laptop calls the devbox `devbox`, and the devbox has no entry for the laptop at
+  all. `RemoteHost::ssh` is the canonical identity and `display()` is only a local label, so the
+  envelope carries the SSH TARGET and the address parser accepts either form. When the sender
+  cannot name a route home, the envelope says so instead of printing a command that will fail.
+- **THE REPLY LEG NEEDS REVERSE SSH, which is a fact about the network and not a design choice.**
+  Two-way chat works between mutually reachable hosts. A laptop behind NAT can reach a devbox and
+  not the other way about, so that pair is send-only however the code is written. NOT ASSUMED EITHER
+  WAY HERE: this machine does listen on 22, and whether the devbox can route to it is the human's
+  to answer.
+- **Rejected for the reply leg: a mailbox the sender polls.** AGENTS is explicit — "a reply is just
+  a send back — no mailbox, no polling, no blocking". A pull would also make a reply arrive only
+  while a dashboard runs, and `message` deliberately works with none.
+- **Consequence** — the hop ledger is keyed by the FULL address, so six sends to `bot@devbox` do
+  not spend the budget for a local `bot`. One extra `--list` round trip per remote send learns the
+  far registry path (~0.10s over the held ssh master), rather than assuming the far default, which
+  AGENTS warns is wrong for a host on a non-default registry.
 
 ### An absent pane outranks the capture that was kept for a failed read (2026-12-07)
 
@@ -982,6 +1234,84 @@ which stands as written — this entry bounds WHEN the keeping applies.
   readers of one field can therefore disagree. Unreachable in practice today because `panes_argv`
   and `capture_argv` share one socket, so a wrong socket fails the capture too — but the honest
   form is one accessor applying the discard, used by both.
+
+### A far row's working comes from the far side's pane (2026-12-07)
+
+- **Decision** — `message --list` builds its tmux driver from `$TMUX` OR, failing that,
+  `DEFAULT_SOCKET`, and classifies each live session's own pane to fill `working`. Only `Busy` is
+  evidence of work; an idle-looking pane stays `null`; a pane that is gone is `false`.
+- **Evidence** — reported by a human: "when it was executing sth, i don't see green status".
+  Measured on their own devbox session mid-turn — the wire said `state=fresh`, `live=false`,
+  `working=null`, while the pane plainly showed `Bloviating... (28s)`. TWO independent reasons, and
+  both had to go: the session has no `.project-state` directory AT ALL (pmd never drove it, so the
+  engine hook's turn-end signal file does not exist and `working` can only ever be `null`), and the
+  listing had NO DRIVER over ssh because it read `$TMUX`, which `batch()`'s ssh never sets. So
+  neither source could answer, and `display::status_category`'s remote arm — correctly — refuses to
+  draw the loud glyph on "not known".
+- **IT COSTS NO EXTRA ssh.** The far host is where the pane is local, so the classification rides
+  the ONE listing call the poll already makes. Fixing it on the near side would have meant a
+  capture per row per poll over the wire, which is the thing `src/remote/` exists to avoid.
+- **ONLY `Busy` COUNTS, and the asymmetry is the rule.** A single capture cannot confirm idle —
+  claude leaves its bare prompt visible through a silent tool call, which is why the dashboard
+  needs two byte-stable captures — so reading one quiet frame as `false` would be the mirror of the
+  defect `status_category` already carries a warning about, where "not known" was read as running
+  and stamped the loud glyph on a pane dead for an hour. `merge_activity`'s
+  `IdleUnconfirmed => Some(true)` is therefore WRONG here and is not reused: it is sound only with
+  the dashboard's stability gate behind it.
+- **Rejected: adding `--socket` to `message --list`** — for a reason this entry first OVERSTATED,
+  and review corrected on both counts. An un-upgraded far pmtui answers exit 2, which makes
+  `fetch_document` return `Err`; the poll then sets `slot.error` and LEAVES `slot.sessions` in
+  place, so that host's rows FREEZE and go `stale` rather than vanishing — they only empty on a
+  cold start that never listed successfully. Nor is it silent: `HostSnapshot::trouble` puts the far
+  side's own usage error on the status line. So the consequence was real but smaller than written.
+- **AND THE SKEW-FREE FORM WAS NOT `--socket` AT ALL.** An `env PMTUI_SOCKET=<socket>` prefix on
+  `list_argv` has ZERO skew — an older build ignores an unknown variable — and `serve_argv` already
+  prefixes `env` inside `batch`, so the pattern exists. Until that lands, a host whose pmd owns a
+  non-default socket still reads `working: null` while the SAME dashboard's `capture_argv` reaches
+  the right server, which is an inconsistency worth naming rather than leaving as "exactly as well
+  off as before".
+- **A CORPSE IS NOT LIVE, and leaving that out reintroduced the exact false green this file warns
+  about.** The first cut computed `live` from `is_alive` alone. Under `remain-on-exit` a pane whose
+  process has exited still LISTS and still shows its last frame, so a capture reads Busy, and
+  nothing ages `working` out — the row would draw the loud glyph on a dead process indefinitely.
+  `Driver::pane_dead` says so in its own doc: consult it BEFORE trusting a capture. `live` now
+  takes both, mirroring `App::refresh`, and `FakePane::corpse` pins it.
+- **A FROZEN MARKER MUST NOT OUTRANK A WORKING PANE,** or the reported bug survives in another
+  shape: `status_category` tests `needs_attention()` BEFORE the Standard arm, so a far session
+  genuinely mid-turn but holding a stale `needs-you.json` renders `needs you`, never goes green,
+  and is counted on its header as needing a human it does not need. `run_list` applies the same
+  correction `refresh` does. Found by review; the measured session was `fresh`, which is why the
+  first fix looked complete.
+- **THE COST IS NOT ONLY "no extra ssh".** One capture is ~14ms, so a 10-session fleet adds ~0.14s
+  to a `--list` that already runs ~20 execs — an agent calling it once per wake will not notice.
+  But the POLL runs every 2s per host for ever, whether anyone is looking, so a 10-session host now
+  carries ~5 extra tmux execs a second per watching dashboard. New load on a host that runs pmd and
+  sessions but no dashboard of its own.
+- **AND `attached` NOW CROSSES ssh,** which was always false before. That makes `f`'s attach
+  refusal work for a remote row (an improvement) and makes its BUSY refusal reachable locally
+  rather than delegated — including when the far claude box holds a human's unsent draft, which
+  `claude_draft_in_box` reads as Busy. `fork_refusal`'s own comment says "BUSY MEANS THE HOST SAID
+  SO", and the host now does say so, so the behaviour is what that comment specifies; it had simply
+  been unreachable. `SessionSummary::attached`'s doc, which said a remote row never shows the
+  chip, is no longer true.
+- **AND A STALE GREEN COULD OUTLIVE AN OUTAGE — FIXED (2026-12-08).** `HostSnapshot` keeps a failed
+  poll's sessions by design, `refresh` rebuilds remote views from that kept listing every tick, and
+  `remote_view` copies `working` verbatim — so a host that became unreachable mid-turn kept its
+  loud glyph for the whole outage, qualified only by the `stale` chip, which is the first thing a
+  narrow terminal truncates. `refresh` now drops `agent_working` to `None` when
+  `HostSnapshot::is_stale`. `None` IS THE ANSWER, not `false`: not known is neither idle nor dead,
+  and `session_live` keeps its safe-side seed, so this does not call the row offline — the same
+  distinction the four "silence is not death" guards rest on. The boundary is `STALE_AFTER`, so a
+  kept answer is trusted exactly as long as the status line does not yet say `stale`. Within a
+  REACHABLE host the transition was always clean: the far `run_list` recomputes from scratch and
+  the row leaves the running bucket inside one `POLL_INTERVAL`.
+- **Verified over real ssh**, laptop to devbox, against real tmux: a busy pane reports
+  `live=true working=true` where the installed build could only say `working=null`; an idle pane
+  reports `working=null`; and the two halves of the fix are pinned by separate tests, each checked
+  by reverting its own half.
+- **Consequence** — `live` on the wire is now usually correct, which is NOT licence to read it:
+  `remote_view` still seeds `session_live: true` and ignores it, and that guard is what stops ssh
+  silence being read as death.
 
 ## Dashboard rendering
 
@@ -1679,11 +2009,11 @@ which stands as written — this entry bounds WHEN the keeping applies.
 - **Evidence** — the user reported "when we manage the UI, I don't see we have indication on which
   session that is". The chip existed but was admitted only if the WHOLE configured label fit:
   `if left >= w`. An unlabelled devbox target is
-  `phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com` — 54 columns against roughly 22 left on
+  `me@dev-dsk-me-1a-0b1c2d3e.us-west-2.example.com` — 54 columns against roughly 22 left on
   a 36-column sidebar — so the test was false and the chip was silently dropped for EVERY remote
   row in their fleet of ten. Rendered against the live host before and after on a scratch socket:
   before, the state line read `paused [S]` and named no machine; after,
-  `paused [S] @dev-dsk-phahng-2b-b45dcce8  9w`.
+  `paused [S] @dev-dsk-me-1a-0b1c2d3e  9w`.
 - **Three defects in my own first cut, all found by an independent review rather than by a test** —
   (1) the chip was given `left - ROW_AGE_COL_W` but the last rung was `truncate(.., w.max(1))`, so
   at a 24-column terminal (4 columns left) it drew a bare `…` and spent the reserve anyway; a floor
@@ -1963,7 +2293,7 @@ which stands as written — this entry bounds WHEN the keeping applies.
 - **Rejected** — a row of its own on the card. There are spare rows only while a card has no task
   title, and the cards that HAVE one are the ones a human reads first.
 - **THE BUDGET IS DYNAMIC, and the first version's fixed 18 columns was a second bug of the same
-  shape.** Review measured it against the real UNLABELLED devbox target: `@…hng-2b-b45dcce8` took
+  shape.** Review measured it against the real UNLABELLED devbox target: `@…me-1a-0b1c2d3e` took
   18 of a 26-column paused card and the ENGINE went out with the dial, so a codex session was
   indistinguishable from a claude one. Nothing on the card, the lane or the cue names the engine, so
   it is the worst thing on that line to lose. The chip's budget is now what is left after the

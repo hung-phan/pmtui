@@ -6,7 +6,9 @@ use crate::*;
 
 /// How many lines of the live pane to capture when classifying a managed row's activity —
 /// matches the daemon drive loop's capture depth (`src/job_engine/drive.rs`).
-const ACTIVITY_CAPTURE_LINES: usize = 40;
+/// How many rows a busy/idle classification reads. Shared with `message --list`, which asks the
+/// same question of a pane on its own machine, so the two cannot answer from different evidence.
+pub(crate) const ACTIVITY_CAPTURE_LINES: usize = 40;
 /// Consecutive byte-stable Idle observations required before a managed row flips to idle (`○`) —
 /// mirrors the daemon's `IDLE_CONFIRMATIONS_REQUIRED`. Two ~500ms ticks of a STABLE transcript.
 const ACTIVITY_IDLE_CONFIRMATIONS: u32 = 2;
@@ -307,9 +309,20 @@ impl App {
             });
             views.extend(snapshot.sessions.iter().zip(&names).map(|(s, name)| {
                 let mut v = agent_manager::remote::view::remote_view(host.display(), s);
-                // THE LISTING CANNOT ANSWER THIS: its `live` is computed from `$TMUX` on the far
-                // side and so is `false` for every row over ssh, which is why reading that flag
-                // once told a working session it was offline.
+                // THE LISTING IS NOT THE AUTHORITY ON LIVENESS. Its `live` needs the far side's
+                // socket, and `run_list` can only guess that (`$TMUX` is unset over ssh, so it
+                // falls back to `DEFAULT_SOCKET`) — reading the flag once told a working session
+                // it was offline, and a host whose pmd owns another socket still reports `false`.
+                //
+                // A STALE SNAPSHOT CANNOT CLAIM WORK EITHER. A failed poll KEEPS the previous
+                // sessions by design, and this arm rebuilds a view from them every tick, so a host
+                // that fell unreachable mid-turn kept its loud glyph for the whole outage —
+                // qualified only by the `stale` chip, which a narrow terminal truncates first.
+                // `None` is the honest answer: NOT KNOWN, not idle and not dead. `session_live`
+                // stays on the safe side below, so this does not call the row offline.
+                if snapshot.is_stale(std::time::Instant::now()) {
+                    v.agent_working = None;
+                }
                 //
                 // NOT KNOWN MEANS PRESENT (`unwrap_or(true)`): a host whose tmux could not be
                 // asked must not have its whole fleet declared dead. `session_live` is a bool, so
@@ -349,6 +362,11 @@ impl App {
         // LAST, on the rows the next frame will draw: tell the human about a session that
         // newly needs them. Edge-triggered, so a second `refresh` in the same tick is silent.
         self.notify_newly_needy();
+        // AND AFTER THAT, a cross-host reply that is waiting. It types into a pane, so it belongs
+        // on a tick rather than a frame — and it must come after the rows are current, because it
+        // asks the same pane gate `s` does and that gate reads this frame's view of the session.
+        // NO ssh HAPPENS HERE: the poll thread collected, and an ack is queued back to it.
+        self.deliver_remote_replies(agent_manager::clock::SystemClock.now());
     }
 
     /// Drain an armed auto-open ([`App::pending_first_chat`]): re-read the armed

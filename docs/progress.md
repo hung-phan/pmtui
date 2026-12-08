@@ -26,6 +26,406 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-08 — a stale host stops claiming its sessions are working
+
+**What changed** — `refresh` drops a remote row's `agent_working` to `None` when its
+`HostSnapshot::is_stale`.
+
+**Why** — the exposure review found in the green-status fix, and the reason it needed its own
+change. A failed poll KEEPS the previous sessions by design, and `refresh` rebuilds a remote view
+from them every tick, so a host that fell unreachable while a session was mid-turn kept its loud
+glyph for the entire outage — qualified only by the `stale` chip, which a narrow terminal truncates
+first. Before the green-status fix a remote Standard row could not be green at all, so this was new
+exposure that fix created.
+
+**`None`, not `false`.** Not known is neither idle nor dead, and `session_live` keeps its safe-side
+seed, so a stale host's rows are not called offline — the same distinction the four "silence is not
+death" guards rest on. The boundary is `STALE_AFTER`, so a kept answer is trusted for exactly as
+long as the status line has not yet said `stale`.
+
+**Evidence** — `a_stale_host_stops_claiming_its_rows_are_working` asserts the fresh answer FIRST, so
+it proves the staleness is what changes the verdict rather than the seed, and it checks the row is
+still live. Checked by reverting the guard alone. `mark_stale_for_test` exists because seeding
+cannot produce this state: `seed_for_test` stamps `now`, while an outage shows fresh-looking rows
+with an OLD `fetched`.
+
+**Also repaired** — a doc comment in the same arm that an earlier edit of mine had left garbled
+mid-sentence ("its `live` needs the far side's socket, which / side and so is `false`").
+
+## 2026-12-08 — the preview test stops racing the fetch it is seeding over
+
+**What changed** — `a_remote_rows_preview_shows_the_far_pane` now WAITS for the background preview
+capture to answer before it seeds, through a new `RemoteFleet::preview_answered_for_test`.
+
+**Why** — it failed 5 out of 5 runs on a Linux devbox and passed on macOS. The first draw STARTS a
+background capture against the stub ssh, and whichever of that and `seed_preview_for_test` writes
+last wins; seeding immediately passed only while the fetch was still in flight. On a fast machine
+it is not, so the stub's own JSON echo was drawn and the assertion read it instead of the seed.
+`app.preview_capture.borrow_mut().take()` drops the CACHE KEY, which forces a redraw but does not
+stop a value that has already landed.
+
+**This is the same race `remote_app` already removed the poll thread for** — its own comment says
+"seeded as well as polled was not a belt-and-braces measure but a RACE". The preview fetch is the
+second writer nobody had accounted for.
+
+**Evidence** — on the devbox, 0 of 5 runs passed before the change and 5 of 5 after. The fix is an
+ordering, not a sleep: once the slot has answered, the seed cannot be overwritten, because a fresh
+slot starts no second fetch inside `PREVIEW_TTL`.
+
+**Why it matters beyond one test** — it is what blocked `coverage_test.sh` on Linux: the suite
+aborts before the per-file report, so the gate could not be read on the one platform whose numbers
+match CI's. Found by the devbox session, which measured it independently.
+
+## 2026-12-08 — the cross-host reply leg, proven on two real machines
+
+**What was proven** — laptop to devbox, over the real ssh, with the real CLIs and no fixtures:
+
+1. **The send.** `message --to agent-manager@devbox` from this session delivered over ssh; the
+   envelope and its reply token arrived in the far pane's composer and the turn SUBMITTED. The
+   invitation it left behind records `me@dev-dsk-…amazon.com` — THE ssh TARGET, which is the
+   review fix proven on real data: the old writer recorded the label `devbox`, and the collector
+   compares ssh targets, so this exact reply would have been dropped and ACKED AWAY.
+2. **The reply.** The far side answered with `message --reply <token>` and exit 0.
+3. **The collection.** `message --outbox --json` over ssh returned that reply with its token,
+   text, `at` and `from` intact.
+4. **The ack.** `message --ack <token>` over ssh reported `dropped`, and the next `--outbox`
+   returned `[]` — the file is gone from the far host.
+
+**One real-data illustration of a rule.** The reply declared `from: helper` while the invitation
+names `peer: agent-manager`. The collector labels the envelope from the INVITATION, so this arrives
+as `agent-manager@<host>` — which is who was actually messaged. `OutboxReply::from` is
+writer-declared and decides nothing, and here is a live case where the two differ.
+
+**What this does NOT prove.** The collector's `plan` and the typing into a local pane were exercised
+with fixtures, not here: a dashboard-driven end-to-end needs a far session in the devbox's DEFAULT
+registry, because `outbox_argv` carries no `--registry`, and creating one in a human's live fleet is
+not mine to do. These runs used an explicit `--registry` on a scratch session, which stands in for
+exactly that one argument.
+
+**A path trap worth knowing.** `--reply` writes under `PMTUI_STATE_DIR` while `--outbox` derives the
+directory from the registry, and `ProjectPaths::for_session` appends an FNV hash to the segment
+(`helper-21d3cc2d`). A hand-set `PMTUI_STATE_DIR` without that hash writes a reply no collector will
+ever find — the first attempt here reported `delivered` and listed nothing.
+
+## 2026-12-07 — a working session on another machine finally goes green
+
+**What changed** — `message --list` falls back to `DEFAULT_SOCKET` when `$TMUX` is unset, and
+classifies each live session's own pane to fill `working`.
+
+**Why** — reported as "when it was executing sth, i don't see green status". Measured on the live
+devbox session mid-turn: the wire said `live=false`, `working=null` while the pane showed
+`Bloviating... (28s)`. Two independent causes and both had to go — that session has no
+`.project-state` directory at all, so the turn-end signal file the hook would write does not exist;
+and the listing had no driver over ssh at all, because it read `$TMUX`, which ssh never sets.
+`display::status_category` was right to refuse the loud glyph on "not known"; nothing could tell it
+otherwise.
+
+**What holds** — only `Busy` is evidence of work. One capture cannot confirm idle, so an
+idle-looking pane stays `null` rather than `false`; a pane that is gone is `false`. It costs no
+extra ssh, because the classification rides the one listing call the poll already makes. And
+`--list` did NOT grow a `--socket` flag: the dashboard polls every host with that exact argv, so an
+un-upgraded host would have failed the whole poll with exit 2 and lost all its rows.
+
+**Evidence** — proven over real ssh against real tmux: a busy pane reads `live=true working=true`
+where the installed build could only say `working=null`, and an idle one reads `null`. Five unit
+tests, each checked by reverting the guard it names.
+
+**Review found eleven things, and two were defects in this change.** I had computed `live` from
+`is_alive` ALONE, so a `remain-on-exit` corpse — which still lists, and still shows its last frame
+— read as Busy and would have reported a dead agent as working indefinitely. That is the precise
+false green `display::status_category` carries a warning about, and I had reintroduced it for
+remote rows while claiming to "match the local definition": the local path maps Busy to working
+too, but only behind an `is_alive && !pane_dead` guard I had dropped. And the fix was INCOMPLETE —
+a far Standard row mid-turn but holding a stale `needs-you.json` still crossed as `needs you`,
+because `status_category` tests `needs_attention()` before the Standard arm, so the reported bug
+survived in that shape. Both fixed, both pinned, and my first test for the second one PASSED with
+the correction reverted because its fixture had no `config.json` and so never reached `needs you`
+at all.
+
+Review also corrected two claims I had written down: rows do NOT vanish for an un-upgraded host
+(they freeze and go `stale`, and the far side's usage error is printed), and the skew-free way to
+pass the socket is an `env PMTUI_SOCKET=` prefix rather than a flag — so the alternative I
+"rejected" was the wrong one. Five source comments and an AGENTS.md bullet still asserted the old
+"always false over ssh" behaviour; all corrected, including one where my own edit had swallowed the
+previous bullet's closing rule.
+
+## 2026-12-07 — the reply legs get the tests CI asked for
+
+**What changed** — seven tests for `remote/fleet.rs`'s cross-host reply legs, through the `ssh_bin`
+stub seam `fetch_document` already uses: a parsed answer, a NONZERO exit (only a zero exit is an
+answer, the same rule the pane question follows), an unparseable or empty or key-less document, the
+answer-size cap, the count cap, an ack confirmed only by the far side's own exit, and a missing
+`ssh` binary.
+
+**Why** — CI's coverage gate failed on exactly one file, `remote/fleet.rs`, at 84.3% regions /
+91.9% functions / 85.8% lines. `fetch_outbox`, `ack_outbox` and the poll thread's two extra legs
+had arrived with no tests at all.
+
+**What this says about reading coverage locally** — my own run never flagged the file. AGENTS.md
+warns that the absolute numbers are CI's rather than a laptop's, and this is what that costs in
+practice: a ten-point gap is not the LLVM difference the note describes, so "my local run is clean"
+was worth nothing here. CI is the authority and the only check that matters for this fix.
+
+## 2026-12-07 — the mandatory tmux suite runs on a laptop again
+
+**What changed** — thirteen of the ignored acceptance tests failed on macOS, all of them on `main`
+as well as on this branch, and none for a product reason. Nine were reported as a codex cluster and
+asked about as "the submit proof may be broken". It is not. Every one was the fixture.
+
+**The stub codex could not start.** Six `send_keys` tests did `fs::copy("/bin/sh", ".../codex")`.
+macOS SIGKILLs that: the copy still identifies as `com.apple.sh` but no longer sits at a protected
+path, so AMFI refuses it (measured — `rc=137`, no output, for `/bin/sh`, `/bin/bash` and `/bin/zsh`
+alike). The copy exists because `send_keys` picks its codex arm from `pane_current_command`, the
+pane's real process name. A shebang script and a symlink both run but report `bash` on macOS, where
+`/bin/sh` IS bash (measured under tmux) — so the codex arm is silently skipped either way and the
+tests fail DIFFERENTLY rather than pass. The stub is now
+one line of C compiled to the name `codex`, which reports `codex`.
+
+**Then two still failed, on a tty limit.** The paste-buffer fixtures send 1000–2400 bytes, and a
+tty in canonical mode never delivers a line past `MAX_CANON` — 1024 on macOS. Measured directly in
+a pane: 900 bytes read back as 900, 1200 bytes never read at all. The stub sets `~ICANON` now,
+which is what the real codex TUI does anyway.
+
+**Two more need Linux `/proc`, and the product says so.** `codex_session_id` reads the pane
+process's open rollout through `/proc/<pid>/fd` and bails with "exact Codex session discovery
+requires Linux /proc", so a fork's promotion and a restart onto the same rollout cannot pass
+elsewhere. They skip with that reason.
+
+**The one I filed with them was not a codex case at all, and review caught that it did not need to
+skip.** `nonblocking_checkpoint` launches a plain `sh` stub and calls `codex_session_id` nowhere;
+its CLAUDE arm failed too. It needs `/proc` only inside its own FIXTURE, for the process start time
+in a `pid:<pid>@start:<…>` handle — and the product asks that field for nothing but a nonzero
+integer, while macOS can supply the real value via `ps -o lstart=` and `date -j -f`. The stub is
+portable now and the test RUNS here, both arms, in 11s. The only thing it truly cannot do without
+is a `timeout` that reports 124, which stock macOS lacks, so the probe RUNS one rather than looking
+for the name — `command -v` also finds a shell function and a BSD namesake.
+
+**And the last three were each a different platform assumption.**
+- `driver`'s launch-budget test wants a working directory about 3 KiB deep. `PATH_MAX` is 4096 on
+  Linux and 1024 on macOS, so `create_dir_all` fails with ENAMETOOLONG far short of it. Shrinking
+  the path would leave the test's own name untrue, so it PROBES the filesystem and says it cannot
+  run here. The probe asks the question rather than testing the OS name.
+- `needy_notify` invoked `script -q -f -c CMD FILE`, the util-linux form. BSD `script` is
+  `script -q FILE CMD...` with no `-c`, so nothing started and the failure blamed the dashboard for
+  never drawing. It picks the form by platform now. **And it needs BSD's `-F`**, which the first
+  version of this claimed it did not: measured, a child writing 4000 bytes left the typescript at
+  0 and 8000 left it at 4096, with `man script` giving a default flush interval of 30 seconds — so
+  the assertion that COUNTS OSC sequences could have had a second one hidden in up to 4095
+  withheld bytes, which is the edge-triggered regression the test exists to catch. With `-F` the
+  test also went from 17s to 1.2s.
+- `settings_update` was CORRECT and merely cut off. The status line shares one row with the keybar,
+  and macOS's temp prefix is 48 characters where Linux's is 5, so `no installer at …` was truncated
+  before the `agent-manager/install.sh` the assertion reads. The test uses a short data home now.
+
+**Evidence** — against 57 passed / 13 failed before, every one of the 13 now passes or skips with a
+reason: 73 pass, 0 fail. Two whole tests skip here — the codex restart and the launch-budget depth
+— plus the codex ARM of the two fork tests, each naming what is missing. Each fix was verified by running that test alone, and the
+codex six went 0 → 2 → 4 → 6 as the two distinct causes were found, which is what made the second
+one visible at all.
+
+**An independent review then found eleven things, four of them changes to make.** The `-F` flush
+above; `nonblocking_checkpoint` skipping when it could run; a `/proc` claim in `docs/decisions.md`
+that was true of two tests and not the third; `argv[2]` read without an `argc` guard (UB, though no
+call site reaches it); `cc` as a new hard FAILURE where every sibling gap skips; and the two
+`_submitted_once` fixtures having no readiness gate at all — which matters more after this change,
+because a compiled stub starts later than the copied shell, and "exactly one Enter" is satisfied by
+a stub that has not read yet. It also verified the two claims I most wanted falsified and could
+not: the stub really does make tmux report `codex` rather than `sh` or `cc`, and raw mode does NOT
+let any fixture's `read` return without the product's submitting Enter (`read -r` still terminates
+only on `\n`), so none of the six passes for the wrong reason.
+
+**Two tests remain flaky under full-suite load, and neither is from this work.**
+`job_scheduler::supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` failed once in
+three runs on `main` and passed three of three on this branch — I first read a single run of each
+as "my change broke it", which it is not. `autopilot_dial::autopilot_off_stops_the_nudges_without_
+killing_the_session` passes alone in 76s. A mandatory gate that is intermittently red is worth its
+own change; it is not this one.
+
+**What this says about the gate** — AGENTS.md calls the ignored suite mandatory and warns that its
+coverage numbers are CI's rather than a laptop's. Its PASS/FAIL was not portable either, and a
+suite that is 13 red for structural reasons cannot tell anyone that a change broke something. The
+skips are deliberate and each one names what is missing.
+
+## 2026-12-07 — a cross-host reply reaches the pane that asked for it
+
+**What changed** — the last leg. `src/bin/pmtui/collect.rs` decides what to do with what a far host
+offers; `src/bin/pmtui/app/replies.rs` types it into the local pane through the same gate `s` uses
+and acks afterwards. `RemoteHost` gains `outbox_argv` and `ack_argv`; `RemoteFleet` collects on its
+existing poll thread and drains the dashboard's queued acks there, so no ssh touches the render
+path. `refresh` runs one delivery pass per tick.
+
+**Why** — every piece before this wrote or carried a reply; nothing delivered one. And nothing read
+`reply-invites/` at all, so the 64-bit nonce was decoration: an outbox is ordinary agent-writable
+state on a machine this dashboard does not own, and any agent there could have planted a file
+naming any token and had it typed into a human's pane.
+
+**What holds** — nothing uninvited, expired, or from a host the invitation does not name is ever
+delivered; all of those are acked so the far side stops offering them. The replier is named from the
+invitation's `peer`, never from the reply's self-declared `from`. The ack goes out only after the
+text is in the pane, because the far side re-offers until acked and acking first would lose the
+reply. The delivered-set is keyed on `(host, token, at, body)` rather than the token alone — the far
+outbox names its file after the token, so a second reply under one token overwrites the first and a
+token-keyed set would silently lose it, which is exactly the defect the far side's own cache had.
+Both extra ssh legs are skipped while no invitation is open.
+
+**Evidence** — 10 tests in `src/bin/pmtui/tests/replies.rs` and 10 in `tests/collect.rs`, covering
+the forgery, wrong-host, expired, already-delivered, unresolvable-session and failed-send arms.
+`app/replies.rs` measures 100/100/100 locally and `collect.rs` 98.0/100/98.1. `cargo test` 2765
+passed, 0 failed; fmt, clippy `-D warnings`, `cargo audit` and the repo contract clean.
+
+**Two things measurement corrected** — pruning invitations BEFORE planning deleted an expired one
+before `plan` could see it, so its reply was never acked and lingered on the far host; the prune
+runs after the pass now. And my first test for the "session does not resolve" arm removed the
+session from the registry, which cannot reach it at all: invitations are located THROUGH the
+registry, so they simply stop being loaded. The arm is reachable by an invitation whose `from` names
+a session that does not resolve, which is what the test does now.
+
+**And five things an independent review corrected, two of them silent data loss.** A green suite
+saw none of them.
+
+1. The invitation recorded the host AS THE AGENT TYPED IT while the collector compared
+   `RemoteHost::display()`. `message --to <peer>@<host>` accepts either spelling, so a message
+   addressed by ssh target to a labelled host was answered, collected, read as "came from the wrong
+   host", ACKED — which deletes the far file — and reported delivered to both agents. Both sides are
+   the ssh target now, which is also the only unique one: labels can collide.
+2. `OUTBOX_TEXT_MAX` equalled the pane gate's `SEND_MAX_BYTES`, so a reply of 8087..=8192 bytes was
+   accepted by `--reply`, framed with its envelope, refused at 2 Hz for an hour, and then acked away
+   by the expiry arm. The cap is now the gate minus a 2 KiB `ENVELOPE_RESERVE`, held by a
+   compile-time assertion across the two crates, and the collector drops anything over it.
+3. The collector bounded each outbox FILE but not the COUNT, so planted files became megabytes
+   parsed per poll and one blocking ssh ack each on the poll thread. Three caps now
+   (`OUTBOX_ANSWER_MAX`, `OUTBOX_COLLECT_MAX`, `ACKS_PER_POLL`).
+4. The envelope said "no reply route: this machine is not in your hosts list", which is false — the
+   host is configured, which is how the conversation started. It now prints the runnable
+   `--to <peer>@<host>`.
+5. `a_reply_to_an_autopilot_session_reads_its_own_dial` pinned nothing: `driven` is read only in
+   `send_decision`'s dead-pane arm and only picks between refusal wordings, so the test passed with
+   the dial hardcoded either way. It asserts the wording on a dead pane now. Each of the five new
+   tests was checked by reverting its own guard and watching only that test fail.
+
+Also: a drop no longer writes a status line (an agent replanting one file per poll owned the status
+bar at 2 Hz) except the over-long one, which is the only drop that loses prose; `serve_argv` is
+noted as having NO caller, so collection is the poll and its latency is `POLL_INTERVAL`, not the
+channel's; and the in-memory `delivered_replies` is documented as re-typing rather than losing a
+reply across a restart.
+
+**Follow-ups** — a reply still arrives only while a dashboard is running, which is the NAT rather
+than the design. No over-ssh proof yet: that needs a build on the devbox against a scratch session.
+A malformed token still exits 1 where the table says 2. The duplex channel's client is unwritten.
+
+## 2026-12-07 — a duplex reply channel over the ssh we already hold open
+
+**What changed** — `pmtui serve --stdio` (`src/bin/pmtui/serve_cli.rs`), the far end of the
+cross-host reply channel. `src/message.rs` gains `SERVE_PROTOCOL`, `ServeLine` and `ClientLine` as
+pure JSONL frames; `src/remote/host.rs` gains `serve_argv`, the 9th ssh builder. `drop_token` is
+extracted from `run_ack` and shared, so an ack over the channel takes the same path checks as one
+on a command line.
+
+**Why** — the human asked for a server so the two machines could talk both ways. A listening server
+is impossible for this pair, which is a fact about the network rather than a design preference:
+measured, the devbox (10.189.195.171) cannot reach the laptop (192.168.4.98) on port 22 or on an
+arbitrary high port, so a dashboard that listens is unreachable and a listening socket would only
+move the socket. The connection has to be opened by the reachable side and held open — which ssh
+already does, already authenticates, and already multiplexes.
+
+**Evidence** — driven as a real process against a scratch registry, no ssh: `ready` frame first
+with `protocol: 1`; the queued reply announced ONCE, its multi-line body escaped into ONE frame; a
+second reply that appeared WHILE the channel was open pushed immediately without re-announcing the
+first; an ack on stdin deleting exactly that file and leaving the other; and exit 0 when stdin
+closed, so a dead dashboard leaves no orphan. `cargo test` 2709 passed, 0 failed; fmt, clippy
+`-D warnings`, `cargo audit` and `repo_contract_test.sh` all clean.
+
+**A pre-existing gap found on the way** — `every_ssh_form_shares_one_connection` omitted
+`panes_argv` and `has_session_argv`, which is the same omission its own comment warns about one
+layer down ("leaving it out let the claim pass its own test while being untrue"). `panes_argv` runs
+on every poll, so it was among the most frequent of all of them. All four forms are in the loop now
+and all pass, so the gap was in what the test checked rather than in the behaviour.
+
+**What review caught, and it rewrote the design** — six defects, all in the region no test
+executed, which is the same problem twice: `scan_once` and `pump` reached for `std::io::stdin`
+/`stdout`, so only a live process could find anything there. (1) THE CACHE LOST A REPLY. The outbox
+file is named for the token, so a second reply under one token overwrites the first, and a
+token-keyed cache never announced the new contents — so having the channel cost a reply, the
+inverse of what this entry first claimed. (2) It could not prevent duplicates anyway: a MISSING
+registry reads as `Ok(empty)`, which cleared the cache and re-announced everything. (3) "A dead
+dashboard leaves no orphan" was false — `write_all` on a full pipe blocks, and 16 replies at 8 KiB
+exceed a 64 KiB pipe, so the process stayed alive and blocked after stdin closed; every write error
+was discarded too. (4) A continuous ack stream starved the scan, measured at 20 acks/second. (5)
+One non-UTF-8 byte ended the channel with exit 0, indistinguishable from an orderly shutdown. (6)
+An entry whose token `drop_token` refuses was announced anyway, so it was UNDELETABLE and
+re-announced by every future channel.
+
+The fixes: the far-side cache is GONE (the dashboard holds the delivered-set by construction, since
+an ack arrives only once the text is in a pane), `SCAN_INTERVAL` is 1s to pay for the chatter, a
+write failure ends the channel, the drain has ONE deadline for the whole batch, the reader converts
+lossily so a bad byte is a skipped frame, unackable entries are not announced, and the registry is
+read once per ack batch with its failure reported. `pump` and `read_lines` take their streams, so
+all of that is unit-tested rather than experimented on. Review also found my refactor had reordered
+`run_ack` to read the registry before validating the token, and that `serve_argv` — the only
+long-lived ssh form — had no keepalive, which on a NAT leaves a half-open channel neither end can
+distinguish from a quiet host.
+
+**Found by my own new test, after the review** — on `Disconnected` the loop returned immediately,
+DISCARDING the acks already collected in that batch. A dashboard that acked and then closed (an
+ordinary shutdown) left the entry on disk to be delivered a second time.
+
+**Follow-ups** — NOTHING DELIVERS A REPLY INTO A PANE YET, and this must not be read as a working
+feature. The dashboard client and the invite check are one change, not two: the collector is the
+first thing that types a reply into a human's pane, and nothing reads `reply-invites/` today, so no
+nonce is checked by anybody and every parseable outbox file on a far host would be deliverable,
+forgeries included. Also still open from the previous entry: `OutboxReply::from` is writer-declared
+so the replier must be named from the invite's `peer`; the invite directory has no prune; a
+malformed token exits 1 where the table says 2. And there is no over-ssh proof — that needs this
+build on the devbox, against a scratch session only.
+
+## 2026-12-07 — the cross-host reply collector, and the path traversal it shipped with
+
+**What changed** — `pmtui message --outbox` lists every reply waiting on this host and
+`--ack <token>` drops one. `src/message.rs`: `ReplyToken::parse` now requires the id half to be ONE
+path component, and `OUTBOX_FILE_MAX` bounds what a collector reads. `src/bin/pmtui/message_cli.rs`:
+`run_ack` COMPARES the token inside each file instead of joining the argument onto a path, one
+shared `outbox_dirs`/`read_outbox_dir` replaces the scan written twice, the listing sorts by
+`(at, token)` so one-second ties are deterministic, and `render_outbox_plain` strips control bytes
+from agent-authored text. HELP covers all five forms and no longer tells a cross-host recipient to
+reply with `--to`.
+
+**Why** — a cross-host reply cannot be a send back: the far side usually cannot open a connection
+to the sender. Measured again on this pair — the devbox (10.189.195.171) cannot route to the laptop
+(192.168.4.98) on ANY port, 22 and 7777 both fail — so the reply is PULLED, and these two forms are
+what the collector reads and clears.
+
+**What review caught, and it was severe** — `ReplyToken::parse` constrained only the NONCE, leaving
+the id entirely unconstrained. `/tmp/escaped.<16 hex>` and `../../../../etc/passwd.<16 hex>` both
+parsed, and `Path::join` with an absolute path DISCARDS the directory it is joined to: an arbitrary
+file delete through `--ack`, and an arbitrary directory create plus file write through `--reply`
+(`write_atomic` does `create_dir_all`). A confused deputy — the far agent chooses the token and the
+collector's own ack performs the delete. Review also found that a filename/body mismatch made a
+planted file undeletable, so the sender acked, got exit 0, and had the reply typed into a pane again
+on every poll for ever; that an outbox is agent-writable state, so the 8 KiB write-time text bound
+is no control at all, with a FIFO able to block `read_to_string` forever and hang the poll; and that
+`cargo fmt --check` FAILED on the new code.
+
+**The lesson worth keeping** — my test for that guard passed against the vulnerable build. Every
+input it tried (`../../../../etc/passwd`, `pmtui/../../secrets`, `pmtui`, `pmtui.notevenhex`, `""`)
+was refused by the nonce check, none by anything resembling a component check, and its docstring
+concluded "no argument can name a file outside the outbox" — the exact false claim. A guard's test
+must carry an input that ONLY that guard can refuse.
+
+**Evidence** — the traversal was reproduced standalone (an absolute id joins to
+`/tmp/escaped.<hex>.json`, discarding the outbox prefix) before being fixed. The two escape tests
+FAIL against the unconstrained-id build, verified by reverting `id_is_one_component` and re-running.
+36 `message_cli` tests and 33 `message` unit tests pass; `cargo fmt --check`,
+`cargo clippy --all-targets -D warnings` and `cargo build --locked` clean.
+
+**Follow-ups** — NOT done, and none of it should be read as working: nothing reads `reply-invites/`
+yet, so no nonce is checked by anybody and every parseable outbox file is listed, forgeries
+included; `OutboxReply::from` is self-declared, so the collector must take the replier from the
+invite's `peer` instead; the invite directory has no prune; neither new dispatch arm in `main.rs`
+has a test, which is ~51 lines against a 95% per-file gate; a malformed token exits 1 where the
+table says 2; no arm can return 3 though a contended registry read should; `--ack`'s success
+document is hand-rolled in `main.rs` rather than a `render_*`; and `MessageCli` now carries four
+mutually-exclusive mode fields where one enum would make the illegal states unrepresentable. No
+live over-ssh round trip has been run — the devbox's installed 0.3.6 has no `--outbox`.
 ## 2026-12-07 — a paused remote row stops showing its dead pane's transcript
 
 **What changed** — `src/bin/pmtui/render/preview/mod.rs`: in the remote arm of `render_preview`
@@ -654,7 +1054,7 @@ needy chip — "that count is a call to action about what is live" — so the he
 the bar two rows above it. The retired `row_group` had enforced the same precedence explicitly, and
 the machine grouping dropped that arm with it.
 
-**Evidence** — before: `@…b45dcce8 (10) · 2 need you`, with the paused `pmtui-codex` (9w) sorted
+**Evidence** — before: `@…0b1c2d3e (10) · 2 need you`, with the paused `pmtui-codex` (9w) sorted
 above `gpubox` (1w). After: `· 1 need you`, and `gpubox` is second. The test was checked by dropping
 the `v.enabled` conjunct, which fails both halves.
 
@@ -685,7 +1085,7 @@ header's own needy count was being shed: the full host plus `(10)` is 33 columns
 header, so `· 1 need you` did not fit, silently removing the one thing that replaced the `NEEDS YOU`
 section. The tail is now sized first. A third came from the same loop: the preview head, handed the
 pane's full width, let the chip's top rung win and then clipped it to
-`@phahng@dev-dsk-phahng-2b-b45dcce8.us-wes`; every caller now passes its own budget.
+`@me@dev-dsk-me-1a-0b1c2d3e.us-wes`; every caller now passes its own budget.
 
 **And a review found a claim I had made worse.** `AGENTS.md` said "an attention row and the
 selection are never scrolled out of sight" and I had strengthened `docs/SPEC.md` to a MUST — while
@@ -739,7 +1139,7 @@ admitted only if the whole label fit, and an unlabelled devbox target is 54 colu
 22 left on a real sidebar — so it was dropped for every one of their ten remote rows.
 
 **Evidence** — rendered against the live host on a scratch socket. Before: `paused [S]`, no
-machine. After: `paused [S] @dev-dsk-phahng-2b-b45dcce8  9w`. The first cut let the chip take the
+machine. After: `paused [S] @dev-dsk-me-1a-0b1c2d3e  9w`. The first cut let the chip take the
 whole line and the AGE disappeared, which the same capture showed, so the age column is now
 reserved out of the chip's budget.
 
@@ -755,7 +1155,7 @@ being spent anyway — the ladder's last rung was `truncate(.., w.max(1))`, whic
 `…` even from a zero budget, measured at a 24-column terminal — so the chip is now empty below
 `HOST_CHIP_MIN`. And the decorated id had leaked into the rename overlay's `current:` line, which
 reports the display NAME. The last rung now keeps the TAIL: this fleet's boxes all begin
-`dev-dsk-phahng-` and differ in a trailing hash.
+`dev-dsk-me-` and differ in a trailing hash.
 
 **Follow-ups** — the bigger half of the request is still open: group rows by host, order by last
 active, and replace the four urgency sections with a compact status line plus colour. Three

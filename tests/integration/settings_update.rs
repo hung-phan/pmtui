@@ -393,7 +393,23 @@ fn a_build_with_no_installer_says_so_rather_than_failing_a_check() {
     seed_standard_loop_session(&registry, dir.path(), "alpha");
     // An EMPTY data home: a cargo build, a packaged binary, a checkout. The installer is absent, and
     // that is a different fact from a check that failed.
-    let data = dir.path().join("empty-data");
+    //
+    // SHORT, AND DELIBERATELY NOT UNDER THE DEFAULT TEMP DIR. The assertion below reads the path
+    // off the pane, and the status line shares one row with the keybar — so on macOS, whose temp
+    // prefix is `/var/folders/<2>/<28>/T/` against Linux's `/tmp/`, the message was correct and
+    // the tail naming the installer was simply truncated away.
+    // `/tmp` WHEN IT IS THERE, the default temp dir otherwise — never a hard failure, because a
+    // container may have no `/tmp` at all and this is a convenience, not the thing under test.
+    let short = std::path::Path::new("/tmp");
+    let mut builder = tempfile::Builder::new();
+    let builder = builder.prefix("amdata");
+    let data_root = if short.is_dir() {
+        builder.tempdir_in(short)
+    } else {
+        builder.tempdir()
+    }
+    .expect("a data home to point XDG_DATA_HOME at");
+    let data = data_root.path().join("d");
     std::fs::create_dir_all(&data).expect("create an empty data home");
 
     let driver = launch(&host, &inner, &registry, &data);

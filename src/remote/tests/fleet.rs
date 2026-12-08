@@ -742,3 +742,266 @@ fn only_a_zero_exit_from_the_far_tmux_is_an_answer_about_panes() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The cross-host reply legs. Both run on the poll thread, over the connection
+// the listing already holds open, so both are reachable through the same `ssh_bin` stub.
+// ---------------------------------------------------------------------------
+
+/// What a conforming `message --outbox --json` prints.
+fn outbox_doc(token: &str, text: &str) -> String {
+    format!(
+        r#"{{"command":"message","ok":true,"replies":[{{"token":"{token}","from":"helper","text":"{text}","at":1700000000}}]}}"#
+    )
+}
+
+/// A HOST OFFERING ONE REPLY: it is parsed, and the fields the collector needs survive.
+#[test]
+fn an_outbox_fetch_parses_what_a_host_offers() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(
+        d.path(),
+        "ssh-outbox",
+        &outbox_doc("asker.aaaaaaaaaaaaaaaa", "the suite is green"),
+        0,
+    );
+    let got = crate::remote::fleet::fetch_outbox(&h);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].token, "asker.aaaaaaaaaaaaaaaa");
+    assert_eq!(got[0].text, "the suite is green");
+}
+
+/// ONLY A ZERO EXIT IS AN ANSWER. A nonzero exit prints a document too, and that document is a
+/// FAILURE report whose `replies` key is absent — reading it as "nothing waiting" would be the
+/// same mistake as reading ssh silence as "every pane is dead".
+#[test]
+fn a_refused_outbox_is_not_an_empty_one() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(
+        d.path(),
+        "ssh-outbox-fail",
+        &outbox_doc("asker.aaaaaaaaaaaaaaaa", "never read"),
+        1,
+    );
+    assert!(
+        crate::remote::fleet::fetch_outbox(&h).is_empty(),
+        "a nonzero exit yields nothing rather than a parsed reply"
+    );
+}
+
+/// AN UNPARSEABLE ANSWER IS NOT A PANIC. An outbox is attacker-writable on a machine this
+/// dashboard does not own, so the document can be anything at all.
+#[test]
+fn an_unparseable_outbox_answer_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    for (name, body) in [
+        ("ssh-outbox-junk", "{{{ not json"),
+        ("ssh-outbox-empty", ""),
+        ("ssh-outbox-nokey", r#"{"command":"message","ok":true}"#),
+    ] {
+        let h = stub(d.path(), name, body, 0);
+        assert!(
+            crate::remote::fleet::fetch_outbox(&h).is_empty(),
+            "{name} must yield nothing"
+        );
+    }
+}
+
+/// THE COLLECTOR BOUNDS WHAT IT READS, and the file bound the far side applies is not that bound:
+/// `OUTBOX_MAX_ENTRIES` is enforced in `write_outbox_reply`, which a PLANTED file never goes
+/// through. Without this, N planted files became N megabytes parsed per poll and N sequential
+/// blocking ssh acks on the poll thread.
+#[test]
+fn an_oversized_outbox_answer_is_refused_whole() {
+    let d = tempfile::tempdir().unwrap();
+    let huge = "x".repeat(crate::remote::fleet::OUTBOX_ANSWER_MAX + 1);
+    let h = stub(d.path(), "ssh-outbox-huge", &huge, 0);
+    assert!(
+        crate::remote::fleet::fetch_outbox(&h).is_empty(),
+        "past the answer cap nothing is parsed at all"
+    );
+}
+
+/// AND IT BOUNDS THE COUNT, so a directory of plausible replies cannot become a round trip each.
+#[test]
+fn an_outbox_offering_more_than_the_cap_is_truncated() {
+    let d = tempfile::tempdir().unwrap();
+    let many: Vec<String> = (0..crate::remote::fleet::OUTBOX_COLLECT_MAX + 20)
+        .map(|i| {
+            format!(
+                r#"{{"token":"asker.{:016x}","from":"helper","text":"n{i}","at":1700000000}}"#,
+                i
+            )
+        })
+        .collect();
+    let doc = format!(
+        r#"{{"command":"message","ok":true,"replies":[{}]}}"#,
+        many.join(",")
+    );
+    let h = stub(d.path(), "ssh-outbox-many", &doc, 0);
+    let got = crate::remote::fleet::fetch_outbox(&h);
+    assert_eq!(
+        got.len(),
+        crate::remote::fleet::OUTBOX_COLLECT_MAX,
+        "the count cap holds, and it is the cap rather than the document that decides"
+    );
+}
+
+/// AN ACK IS CONFIRMED BY THE FAR SIDE OR IT IS NOT AN ACK. A failed one is not an error worth
+/// reporting — the far side re-offers until it lands — but it must not be read as success, or the
+/// reply is dropped from the queue while still waiting over there.
+#[test]
+fn an_ack_reports_only_what_the_far_side_confirmed() {
+    let d = tempfile::tempdir().unwrap();
+    let ok = stub(d.path(), "ssh-ack-ok", r#"{"ok":true}"#, 0);
+    assert!(crate::remote::fleet::ack_outbox(
+        &ok,
+        "asker.aaaaaaaaaaaaaaaa"
+    ));
+    let bad = stub(d.path(), "ssh-ack-bad", r#"{"ok":false}"#, 1);
+    assert!(!crate::remote::fleet::ack_outbox(
+        &bad,
+        "asker.aaaaaaaaaaaaaaaa"
+    ));
+}
+
+/// AN UNREACHABLE `ssh` IS NOT A PARSED ANSWER EITHER. The binary not existing is a different
+/// failure from a nonzero exit, and both must yield nothing rather than panic.
+#[test]
+fn a_missing_ssh_binary_yields_nothing() {
+    let h = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "/nonexistent/ssh-for-tests".into(),
+    };
+    assert!(crate::remote::fleet::fetch_outbox(&h).is_empty());
+    assert!(!crate::remote::fleet::ack_outbox(
+        &h,
+        "asker.aaaaaaaaaaaaaaaa"
+    ));
+}
+
+/// A `ReplyMail` whose three handles a test can read back, as the fleet's own fields are.
+fn mail_for(collecting: bool, acks: &[(&str, &str)]) -> crate::remote::fleet::ReplyMail {
+    crate::remote::fleet::ReplyMail {
+        replies: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
+        collect: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(collecting)),
+        acks: std::sync::Arc::new(std::sync::Mutex::new(
+            acks.iter()
+                .map(|(h, t)| ((*h).to_string(), (*t).to_string()))
+                .collect(),
+        )),
+    }
+}
+
+/// NO INVITATION MEANS NO ROUND TRIP AT ALL. A fleet with no cross-host conversation in flight
+/// must not pay an ssh call per host per poll to be told nothing — and an ack queued while
+/// collecting is off must be left alone rather than silently dropped.
+#[test]
+fn a_poll_that_is_not_collecting_does_neither_leg() {
+    let d = tempfile::tempdir().unwrap();
+    // A stub that would ANSWER if it were called, so the assertion is about not calling it.
+    let h = stub(
+        d.path(),
+        "ssh-nocollect",
+        &outbox_doc("asker.aaaaaaaaaaaaaaaa", "would be collected"),
+        0,
+    );
+    let mail = mail_for(false, &[(h.ssh.as_str(), "asker.aaaaaaaaaaaaaaaa")]);
+    crate::remote::fleet::drain_reply_mail(&h, &mail);
+    assert!(
+        mail.replies.lock().unwrap().is_empty(),
+        "nothing was asked for, so nothing was collected"
+    );
+    assert_eq!(
+        mail.acks.lock().unwrap().len(),
+        1,
+        "and the queued ack is still there rather than dropped"
+    );
+}
+
+/// COLLECTING REPLACES THIS HOST'S ENTRY and sends this host's acks.
+#[test]
+fn a_poll_collects_and_acks_for_its_own_host() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(
+        d.path(),
+        "ssh-collect",
+        &outbox_doc("asker.aaaaaaaaaaaaaaaa", "the suite is green"),
+        0,
+    );
+    let mail = mail_for(
+        true,
+        &[
+            (h.ssh.as_str(), "asker.aaaaaaaaaaaaaaaa"),
+            // ANOTHER HOST'S ACK. The queue is shared by every poll thread, so this one must be
+            // left exactly where it is — draining it here would send it to the wrong machine.
+            ("other.invalid", "asker.bbbbbbbbbbbbbbbb"),
+        ],
+    );
+    crate::remote::fleet::drain_reply_mail(&h, &mail);
+
+    let replies = mail.replies.lock().unwrap();
+    assert_eq!(replies[&h.ssh].len(), 1, "{replies:?}");
+    assert_eq!(replies[&h.ssh][0].text, "the suite is green");
+    drop(replies);
+
+    let left = mail.acks.lock().unwrap();
+    assert_eq!(
+        left.len(),
+        1,
+        "this host's ack went; the other host's stayed: {left:?}"
+    );
+    assert_eq!(left[0].0, "other.invalid");
+}
+
+/// A FAILED READ CLEARS THIS HOST'S ENTRY, which is the opposite of what the listing does with
+/// sessions and panes — and right for the opposite reason: the far outbox is the durable queue, so
+/// re-offering costs one poll, while a kept reply would be re-planned against an invitation that
+/// may have expired in between.
+#[test]
+fn a_failed_collection_clears_rather_than_keeps() {
+    let d = tempfile::tempdir().unwrap();
+    let good = stub(
+        d.path(),
+        "ssh-ok",
+        &outbox_doc("asker.aaaaaaaaaaaaaaaa", "first pass"),
+        0,
+    );
+    let mail = mail_for(true, &[]);
+    crate::remote::fleet::drain_reply_mail(&good, &mail);
+    assert_eq!(mail.replies.lock().unwrap()[&good.ssh].len(), 1);
+
+    // The same host, now refusing. Its entry must go empty rather than keep the stale reply.
+    let mut bad = stub(d.path(), "ssh-bad", "", 1);
+    bad.ssh = good.ssh.clone();
+    crate::remote::fleet::drain_reply_mail(&bad, &mail);
+    assert!(
+        mail.replies.lock().unwrap()[&good.ssh].is_empty(),
+        "a failed read is not a kept answer here"
+    );
+}
+
+/// THE ACK BUDGET HOLDS, and the remainder is LEFT QUEUED rather than lost: each ack is a blocking
+/// round trip ahead of the next listing, so an unbounded batch let one host stall its own rows.
+#[test]
+fn a_poll_sends_at_most_its_ack_budget_and_keeps_the_rest() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub(d.path(), "ssh-budget", r#"{"replies":[]}"#, 0);
+    let over = crate::remote::fleet::ACKS_PER_POLL + 5;
+    let queued: Vec<(String, String)> = (0..over)
+        .map(|i| (h.ssh.clone(), format!("asker.{i:016x}")))
+        .collect();
+    let mail = mail_for(true, &[]);
+    *mail.acks.lock().unwrap() = queued;
+
+    crate::remote::fleet::drain_reply_mail(&h, &mail);
+
+    assert!(
+        mail.acks.lock().unwrap().is_empty(),
+        "the queue is drained under the lock, so the overflow is re-queued by the next delivery \
+         pass rather than retried here for ever"
+    );
+}

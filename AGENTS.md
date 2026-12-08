@@ -181,9 +181,18 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   turns a request into a registry row.
 - An agent reaches ANOTHER agent only through the same pane gate a human's `s` uses. The message
   arrives as one ordinary user turn wearing an ENVELOPE naming the sender and the command that
-  replies; a peer carries no authority. A reply is just a send back — no mailbox, no polling, no
-  blocking. Six sends to one peer in ten minutes is the bound, enforced in the SENDER's own state
-  and never carried in the envelope.
+  replies; a peer carries no authority. Six sends to one peer in ten minutes is the bound, enforced
+  in the SENDER's own state and never carried in the envelope.
+- WITHIN ONE FLEET A REPLY IS JUST A SEND BACK — no mailbox, no polling, no blocking. ACROSS HOSTS
+  IT CANNOT BE, and that is a fact about networks rather than a design choice: the side that can
+  open the connection does all the work, and a laptop that reaches a devbox is often not reachable
+  FROM it (measured on this pair — inbound 22 blocked, a `/dev/tcp` probe from the devbox answers
+  nothing). So a cross-host reply is PULLED: the far side writes it to an outbox on its OWN host,
+  and the sender's dashboard collects it on the poll it already runs and types it through the same
+  pane gate. The costs are real and must stay stated — a cross-host reply arrives only while a
+  dashboard runs, and `message` otherwise needs none. A reply is never addressed by `--to` on the
+  far side (an unreachable `--to` must still FAIL LOUDLY, or a typo becomes an outbox entry nobody
+  collects); it uses the token the envelope handed it. See `docs/decisions.md`.
 - A spawned child is a JOB: one headless `claude -p` / `codex exec` run that does its task, reports
   a result and EXITS. Its end is the process being gone, never an inference about idleness, and its
   result is the harness's own final payload. A `done` job is retired automatically unless it left
@@ -230,7 +239,9 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   FRESH set predates every pane started since it was taken. So A PANE SET ALONE NEVER DECLARES
   ABSENCE: the reader supplies the caution, as `refresh` does with `is_none_or` and
   `pane_gone` does by taking whichever of its two sources is NEWER (not whichever KIND — see the
-  next rule). The listing's own `live` is always false over ssh, so never read it.
+  next rule). The listing's own `live` is no longer always false over ssh (`run_list` falls back to
+  `DEFAULT_SOCKET`), but it is still never read: `remote_view` seeds `session_live: true` and that
+  seed is the guard.
   → `docs/decisions.md`, "the poll asks the far tmux which panes exist, in a second plain
   invocation".
 - A PANE'S STATE HAS TWO CLOCKS AND THEY ARE NOT INTERCHANGEABLE. `PreviewSlot::at` is the RETRY
@@ -308,10 +319,24 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   window on `window-size manual`. Measured at 100x150 against a 160x45 client.
 - A REMOTE CAPTURE PASSES `-e`, like `capture_tail_styled`, or the transcript renders flat. Its
   EXIT CODE is also the only honest answer to "is that pane there" (`RemoteFleet::pane_gone`:
-  255/signal is an unreachable host, any other non-zero is the far tmux refusing). NEVER read the
-  listing's `live` for it — that is computed from `$TMUX`, which `batch()`'s ssh never has, so it
-  arrives `false` for every row and told running sessions they were stopped. And only a PAUSED
-  remote row may be told to press Enter: on an enabled one Enter attaches.
+  255/signal is an unreachable host, any other non-zero is the far tmux refusing). STILL NEVER read
+  the listing's `live` for it: `remote_view` seeds `session_live: true` and ignores the wire's
+  value, and that is the guard. (The wire's `live` was `false` for EVERY row until 2026-12-07,
+  because the driver came from `$TMUX`, which `batch()`'s ssh never has. `run_list` now falls back
+  to `DEFAULT_SOCKET`, so it is usually right — which is a reason to keep ignoring it rather than
+  to start trusting it.)
+- A FAR ROW'S `working` COMES FROM THE FAR SIDE'S OWN PANE, because nothing else can see it. A
+  Standard row has no turn-end signal file at all, so the file read answers `null` for ever, and a
+  dashboard on another machine has no pane to classify — a remote row could never go green while
+  its agent executed. `run_list` classifies its own panes, and ONLY `Busy` is evidence of work: one
+  capture cannot confirm idle (the dashboard needs two byte-stable ones), so an idle-looking pane
+  stays `null` rather than becoming `false`. A pane that is GONE is `false`, which one read does
+  settle. `--list` carries no `--socket`: an un-upgraded host would answer exit 2, which FREEZES
+  that host's rows as `stale` rather than losing them (`fetch_document` errors and the poll keeps
+  `slot.sessions`), and only EMPTIES them on a cold start that never listed successfully. The
+  skew-free way to pass it is an `env PMTUI_SOCKET=` prefix, which an older build ignores — until
+  then a host whose pmd owns a non-default socket still reads `working: null`. → `docs/decisions.md`, "a far row's working comes from the far side's pane".
+- AND ONLY A PAUSED REMOTE ROW MAY BE TOLD TO PRESS Enter: on an enabled one Enter attaches.
 - AN ABSENT PANE OUTRANKS THE KEPT CAPTURE. `render_preview`'s remote arm tests `gone` BEFORE the
   kept text, because the keeping is for a FAILED READ while an absent pane is an ANSWER — the other
   order drew a paused row's dead transcript under a `· live` title. It must stay an ARM
@@ -571,8 +596,39 @@ that has its own goal, its own human and its own turn in flight.
 
 ```bash
 pmtui message --to <session-id> --message <text> [--json] [--registry <path>]
+pmtui message --reply <token> --message <text> [--json]
 pmtui message --list [--json] [--registry <path>]
+pmtui message --outbox [--json] [--registry <path>]      # replies waiting on THIS host
+pmtui message --ack <token> [--json] [--registry <path>] # drop one collected reply
 ```
+
+The five forms are EXCLUSIVE and each refusal names the argument to drop, not all five forms.
+`--reply`, `--outbox` and `--ack` are the cross-host reply leg: see "Children and messaging" for
+why a cross-host reply is PULLED, and `docs/decisions.md` for the two defects that leg has already
+shipped.
+
+- A REPLY TOKEN'S ID IS ONE PATH COMPONENT (`ReplyToken::parse`), and `--ack` COMPARES the token
+  inside each file rather than joining the argument onto a path. Checking only the nonce left the
+  id unconstrained, so `/tmp/x.<16 hex>` parsed and `Path::join` DISCARDED the outbox prefix — an
+  arbitrary delete through `--ack` and, because `write_atomic` does `create_dir_all`, an arbitrary
+  write through `--reply`. A test for this guard MUST carry an input only the id check can refuse
+  (ending `.<16 hex>`); the first one was refused entirely by the nonce check and passed against
+  the vulnerable build.
+- AN OUTBOX IS ATTACKER-WRITABLE, so a write-time bound is not a control. The COLLECTOR bounds what
+  it reads (`OUTBOX_FILE_MAX`, regular files only — a FIFO hangs `read_to_string` forever) and
+  strips control bytes before any of it reaches a terminal. `OutboxReply::from` is self-declared.
+- `--outbox` LISTS EVERY PARSEABLE FILE, forgeries included — the nonce is checked by the
+  COLLECTOR, on the sender's machine (`src/bin/pmtui/collect.rs`), because that is where the
+  invitation is. A reply is typed into a pane only against an OPEN invitation naming that token AND
+  that host; anything else is ACKED WITHOUT DELIVERY so the far side stops offering it. The replier
+  is named from the invitation's `peer`, never from the reply's self-declared `from`.
+  → `docs/decisions.md`, "an outbox is attacker-writable".
+- THE ACK COMES AFTER THE PANE. The far side re-offers until acked, so a refused gate or a failed
+  send keeps the reply; acking first would lose it. The delivered-set is keyed on
+  `(host, token, at, body)`, NEVER the token alone: the far outbox names its file after the token,
+  so a second reply under one token overwrites the first and a token-keyed set would lose it.
+  `App::deliver_remote_replies` runs once per refresh and does NO ssh — the poll thread collects
+  and sends the queued acks, and both legs are switched off while no invitation is open.
 
 | Code | Meaning |
 |---|---|

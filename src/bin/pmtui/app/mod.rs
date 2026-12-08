@@ -16,6 +16,7 @@ mod prompts;
 pub(crate) mod refresh;
 pub(crate) mod remote_ops;
 mod rename;
+mod replies;
 pub(crate) mod scroll;
 mod sending;
 mod spawn_harvest;
@@ -179,6 +180,20 @@ pub(crate) struct App {
     /// machine was loaded into a send aimed at the other: `s` on the devbox row popped the local
     /// namesake's text. Measured; see `docs/decisions.md`.
     pub(crate) message_drafts: std::collections::HashMap<RowKey, Composer>,
+    /// Cross-host replies already typed into a pane, by `collect::delivery_key`.
+    ///
+    /// DASHBOARD-SIDE BY CONSTRUCTION: an ack only goes out once the text is in a pane, so only
+    /// this process can know. Keyed on `(host, token, at, body)` and never the token alone — the
+    /// far outbox names its file after the token, so a peer replying twice under one token
+    /// overwrites the first, and a token-keyed set would lose the second silently. That is the
+    /// defect the far side's own cache had; see `docs/decisions.md`.
+    ///
+    /// IT DIES WITH THE PROCESS, and a restart inside the ack's two-second window therefore types
+    /// one reply into the pane TWICE. Deliberate: the durable record is the far outbox, so the only
+    /// two options are a duplicate turn and a lost one, and an agent re-reading a peer's answer
+    /// costs a turn while losing it costs the conversation. Persisting it would need a file that
+    /// outlives the invitation it belongs to.
+    pub(crate) delivered_replies: std::collections::HashSet<String>,
     /// A request to drop into a real interactive `claude`/`codex` REPL on a parked
     /// agent-loop session's conversation (the on-demand chat), set by the Enter
     /// handler when the session has a `conversation_id` and no wake is in flight;
@@ -471,6 +486,7 @@ impl App {
             pending_send: None,
             initial_message_retries: std::collections::HashMap::new(),
             message_drafts: std::collections::HashMap::new(),
+            delivered_replies: std::collections::HashSet::new(),
             pending_chat: None,
             pending_create_chat: None,
             pending_attach_loop: None,

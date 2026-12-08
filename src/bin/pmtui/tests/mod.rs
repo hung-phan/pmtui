@@ -134,9 +134,11 @@ mod keys;
 mod launch_env;
 mod lifecycle;
 mod log;
-mod message_cli;
+pub(crate) mod message_cli;
 mod needy_notify;
 mod overlays;
+pub(crate) mod pending;
+pub(crate) use pending::*;
 mod pane_dialog_answering;
 mod path_complete;
 mod pmd;
@@ -272,6 +274,21 @@ impl FakePane {
             ..Default::default()
         }))
     }
+    /// A CORPSE: `session` still LISTS and still shows `tail`, but its process has exited.
+    ///
+    /// What `remain-on-exit` leaves behind, and the one state a capture cannot tell from a working
+    /// pane — the last frame is still there. Any reader that trusts a capture without asking
+    /// `pane_dead` first reports a dead agent as working.
+    pub(crate) fn corpse(session: &str, tail: &str) -> Self {
+        Self(std::sync::Arc::new(PaneInner {
+            alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
+            tails: [(session.to_string(), tail.to_string())]
+                .into_iter()
+                .collect(),
+            pane_dead: true,
+            ..Default::default()
+        }))
+    }
     /// A driver reporting `session` alive with an EMPTY pane (launched, silent).
     fn live_quiet(session: &str) -> Self {
         Self::live(session, "   \n \n")
@@ -289,7 +306,7 @@ impl FakePane {
     }
     /// A driver reporting `session` alive with `tail`, whose `send_keys` always fails — the
     /// failure a caller must report rather than claim a delivery for.
-    fn live_send_fails(session: &str, tail: &str) -> Self {
+    pub(crate) fn live_send_fails(session: &str, tail: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
             alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
             tails: [(session.to_string(), tail.to_string())]
@@ -341,7 +358,7 @@ impl FakePane {
         self.0.captures.lock().unwrap().clone()
     }
     /// Every `(session, text)` passed to `send_keys`, in call order.
-    fn sends(&self) -> Vec<(String, String)> {
+    pub(crate) fn sends(&self) -> Vec<(String, String)> {
         self.0.sends.lock().unwrap().clone()
     }
     pub(crate) fn launches(&self) -> Vec<(String, String, Vec<String>)> {
@@ -704,7 +721,11 @@ pub(crate) fn app_with(projects: Vec<ProjectView>, mode: UiMode) -> App {
 
 /// [`app_with`] with an explicit preview driver — the seam the live-pane tests
 /// inject a canned/failing capture through.
-fn app_with_driver(projects: Vec<ProjectView>, mode: UiMode, agent_tmux: Box<dyn Driver>) -> App {
+pub(crate) fn app_with_driver(
+    projects: Vec<ProjectView>,
+    mode: UiMode,
+    agent_tmux: Box<dyn Driver>,
+) -> App {
     App {
         pending_remote_attach: None,
         pending_remote_update: None,
@@ -779,6 +800,7 @@ fn app_with_driver(projects: Vec<ProjectView>, mode: UiMode, agent_tmux: Box<dyn
         pending_send: None,
         initial_message_retries: std::collections::HashMap::new(),
         message_drafts: std::collections::HashMap::new(),
+        delivered_replies: std::collections::HashSet::new(),
         pending_chat: None,
         pending_create_chat: None,
         pending_attach_loop: None,
@@ -1117,7 +1139,7 @@ fn confirm_done_view() -> ProjectView {
             "stop-test-0",
             "confirm_done",
             "Goal 'tell me animal joke' looks satisfied: joke told in chat, written to \
-             /workplace/phahng/test/jokes.md, and sent via Slack self-DM. Close the session?",
+             /workplace/me/test/jokes.md, and sent via Slack self-DM. Close the session?",
             &[
                 "Close the session - the joke was delivered",
                 "Keep going: more animal jokes (different animals / styles)",
@@ -1226,6 +1248,7 @@ fn creating_loop_app(
         pending_send: None,
         initial_message_retries: std::collections::HashMap::new(),
         message_drafts: std::collections::HashMap::new(),
+        delivered_replies: std::collections::HashSet::new(),
         pending_chat: None,
         pending_create_chat: None,
         pending_attach_loop: None,

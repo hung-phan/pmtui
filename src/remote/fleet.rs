@@ -113,6 +113,26 @@ pub struct RemoteFleet {
     hosts: Vec<RemoteHost>,
     snapshots: Arc<Mutex<BTreeMap<String, HostSnapshot>>>,
     previews: Arc<Mutex<BTreeMap<String, PreviewSlot>>>,
+    /// Replies each host is offering, from its last successful `--outbox`. UNAUTHENTICATED until
+    /// `collect::plan` matches them against this dashboard's own invitations.
+    replies: Arc<Mutex<BTreeMap<String, Vec<crate::message::OutboxReply>>>>,
+    /// Whether to ask for outboxes AT ALL.
+    ///
+    /// OFF UNTIL THIS DASHBOARD HOLDS AN INVITATION, which is almost always. A fleet with no
+    /// cross-host conversation in flight would otherwise pay a third ssh round trip per host per
+    /// poll, for ever, to be told nothing — and the dashboard can answer "do I hold one?" from
+    /// local files for free.
+    collect: Arc<std::sync::atomic::AtomicBool>,
+    /// `(ssh, token)` the dashboard has delivered and wants dropped on the far host. Drained by
+    /// the poll thread, because an ack is an ssh write and must not sit on the render path.
+    acks: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+/// The reply-channel state one poll thread needs, so `poll` keeps two arguments instead of five.
+pub(crate) struct ReplyMail {
+    pub(crate) replies: Arc<Mutex<BTreeMap<String, Vec<crate::message::OutboxReply>>>>,
+    pub(crate) collect: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) acks: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl RemoteFleet {
@@ -123,10 +143,21 @@ impl RemoteFleet {
             hosts: hosts.clone(),
             snapshots: Arc::new(Mutex::new(BTreeMap::new())),
             previews: Arc::new(Mutex::new(BTreeMap::new())),
+            replies: Arc::new(Mutex::new(BTreeMap::new())),
+            collect: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            acks: Arc::new(Mutex::new(Vec::new())),
         };
         Self::ensure_control_dir();
         for host in hosts {
-            Self::poll(Arc::clone(&fleet.snapshots), host);
+            Self::poll(
+                Arc::clone(&fleet.snapshots),
+                ReplyMail {
+                    replies: Arc::clone(&fleet.replies),
+                    collect: Arc::clone(&fleet.collect),
+                    acks: Arc::clone(&fleet.acks),
+                },
+                host,
+            );
         }
         fleet
     }
@@ -193,7 +224,11 @@ impl RemoteFleet {
     }
 
     /// Detached, so the dashboard can exit while a poll waits out an unreachable host.
-    fn poll(snapshots: Arc<Mutex<BTreeMap<String, HostSnapshot>>>, host: RemoteHost) {
+    fn poll(
+        snapshots: Arc<Mutex<BTreeMap<String, HostSnapshot>>>,
+        mail: ReplyMail,
+        host: RemoteHost,
+    ) {
         std::thread::spawn(move || {
             loop {
                 // AS OLD AS THE MOMENT WE ASKED, not the moment the answer landed. `pane_gone`
@@ -224,6 +259,8 @@ impl RemoteFleet {
                         Err(e) => slot.error = Some(e),
                     }
                 }
+                // THE REPLY LEGS, after the listing and on the SAME held-open connection.
+                drain_reply_mail(&host, &mail);
                 std::thread::sleep(POLL_INTERVAL);
             }
         });
@@ -233,7 +270,15 @@ impl RemoteFleet {
     /// thread; respawning the fleet would leak every existing one.
     pub fn add(&mut self, host: RemoteHost) {
         Self::ensure_control_dir();
-        Self::poll(Arc::clone(&self.snapshots), host.clone());
+        Self::poll(
+            Arc::clone(&self.snapshots),
+            ReplyMail {
+                replies: Arc::clone(&self.replies),
+                collect: Arc::clone(&self.collect),
+                acks: Arc::clone(&self.acks),
+            },
+            host.clone(),
+        );
         self.hosts.push(host);
     }
 
@@ -302,7 +347,8 @@ impl RemoteFleet {
     /// Has the far tmux told us this pane does not exist?
     ///
     /// Read ONLY to choose what an empty preview says, and deliberately not from the listing's own
-    /// `live` flag: that is computed from `$TMUX` on the far side (`message_cli::run_list`), which
+    /// `live` flag: that needs the far side's socket (`message_cli::run_list`, which falls back to
+    /// `DEFAULT_SOCKET` and so cannot answer for a host on another one), and
     /// an ssh command never has, so it arrives `false` for every row — including a running one.
     /// Measured against a real host: a session whose pane was visibly rendering its transcript was
     /// reported `live: false`. The capture this preview already runs is the only answer that
@@ -414,6 +460,86 @@ impl RemoteFleet {
         }
     }
 
+    /// Backdate a host's last successful fetch so its snapshot reads STALE.
+    ///
+    /// For the outage case, which is otherwise unreachable in a test: a failed poll KEEPS the
+    /// previous sessions, so what a reader sees during an outage is fresh-looking rows with an old
+    /// `fetched` stamp. Seeding alone cannot produce that, because `seed_for_test` stamps `now`.
+    #[cfg(any(test, debug_assertions))]
+    pub fn mark_stale_for_test(&self, ssh: &str) {
+        if let Ok(mut map) = self.snapshots.lock() {
+            let slot = map.entry(ssh.to_string()).or_default();
+            slot.probed = true;
+            // One second past the bound, so the test does not sit on the boundary.
+            slot.fetched = Instant::now().checked_sub(STALE_AFTER + Duration::from_secs(1));
+        }
+    }
+
+    /// Whether a preview fetch has ANSWERED for this pane yet.
+    ///
+    /// FOR ORDERING A TEST AGAINST THE FETCH THREAD, which is the only way to seed a preview
+    /// deterministically: the first draw STARTS a background capture, and whichever of it and
+    /// `seed_preview_for_test` writes last wins. A test that seeds first passes only while the
+    /// fetch is still in flight — on a fast machine it is not, and the stub's own answer is drawn
+    /// instead. Wait for this, THEN seed, and nothing can overwrite: the slot is fresh, so no
+    /// second fetch starts within `PREVIEW_TTL`.
+    #[cfg(any(test, debug_assertions))]
+    pub fn preview_answered_for_test(&self, ssh: &str, session: &str) -> bool {
+        self.previews.lock().is_ok_and(|map| {
+            map.get(&format!("{ssh}\0{session}"))
+                .is_some_and(|s| s.at.is_some())
+        })
+    }
+
+    /// Ask the poll threads to collect outboxes, or stop.
+    ///
+    /// CALLED EVERY REFRESH with "do I hold an open invitation?", so it must be cheap and
+    /// idempotent — the dashboard answers that from local files, and a fleet with no cross-host
+    /// conversation in flight never pays for the extra round trip.
+    pub fn set_collecting(&self, on: bool) {
+        self.collect.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What `host` was last offering. Replaced whole on every successful collection.
+    pub fn replies(&self, ssh: &str) -> Vec<crate::message::OutboxReply> {
+        self.replies
+            .lock()
+            .ok()
+            .and_then(|map| map.get(ssh).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Queue an ack for the poll thread. Called ONLY once the text is in a pane.
+    pub fn queue_ack(&self, ssh: &str, token: &str) {
+        if let Ok(mut q) = self.acks.lock() {
+            // One entry per token: a delivery pass that runs twice before the poll drains the
+            // queue would otherwise ack the same reply twice, which is harmless but noisy.
+            if !q.iter().any(|(h, t)| h == ssh && t == token) {
+                q.push((ssh.to_string(), token.to_string()));
+            }
+        }
+    }
+
+    /// Seed what a host is offering, as if one collection had landed.
+    #[cfg(any(test, debug_assertions))]
+    pub fn seed_replies_for_test(&self, ssh: &str, replies: Vec<crate::message::OutboxReply>) {
+        if let Ok(mut map) = self.replies.lock() {
+            map.insert(ssh.to_string(), replies);
+        }
+    }
+
+    /// The acks waiting to go out, for a test that must prove delivery acked exactly once.
+    #[cfg(any(test, debug_assertions))]
+    pub fn queued_acks_for_test(&self) -> Vec<(String, String)> {
+        self.acks.lock().map(|q| q.clone()).unwrap_or_default()
+    }
+
+    /// Whether the poll threads are collecting outboxes.
+    #[cfg(any(test, debug_assertions))]
+    pub fn is_collecting_for_test(&self) -> bool {
+        self.collect.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The latest snapshot for one host.
     pub fn snapshot(&self, ssh: &str) -> HostSnapshot {
         self.snapshots
@@ -433,6 +559,115 @@ pub fn fetch(host: &RemoteHost) -> Result<Vec<SessionSummary>, String> {
 }
 
 /// [`fetch`], keeping the registry path the far host reported and the panes its tmux listed.
+/// The replies waiting on `host`, as its own `message --outbox --json` prints them.
+///
+/// UNAUTHENTICATED, every one of them. An outbox is ordinary agent-writable state on a machine
+/// this dashboard does not own, so any agent there can plant a file naming any token. The caller
+/// MUST match each reply against its own `ReplyInvite` records before anything is typed into a
+/// pane — see `src/bin/pmtui/collect.rs`, which is the only thing that makes the nonce worth
+/// having.
+///
+/// An empty or unreadable answer is `Ok(none)` rather than an error: a host with nothing waiting
+/// and a host that cannot say are the same thing to a collector, and neither is worth a row's
+/// worth of noise.
+/// How many replies one host may offer in one poll. A host runs several sessions and each may have
+/// `OUTBOX_MAX_ENTRIES` waiting, so this is generous for honest traffic and still bounds a planted
+/// directory.
+pub const OUTBOX_COLLECT_MAX: usize = 64;
+
+/// The largest `--outbox` document this will parse at all, so a planted directory cannot be read
+/// into memory in full before the count cap applies. [`OUTBOX_COLLECT_MAX`] files at the far side's
+/// own per-file limit, with room for the document around them.
+pub const OUTBOX_ANSWER_MAX: usize = OUTBOX_COLLECT_MAX * (crate::message::OUTBOX_FILE_MAX + 1024);
+
+/// How many acks one poll sends. Each is a blocking ssh round trip on the poll thread.
+pub const ACKS_PER_POLL: usize = 16;
+
+pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        replies: Vec<crate::message::OutboxReply>,
+    }
+    let argv = host.outbox_argv();
+    let Ok(out) = Command::new(&argv[0]).args(&argv[1..]).output() else {
+        return Vec::new();
+    };
+    // ONLY A ZERO EXIT IS AN ANSWER, the same rule the pane query follows: a nonzero exit prints
+    // its document too, and that document is a FAILURE report whose `replies` key is absent.
+    if !out.status.success() {
+        return Vec::new();
+    }
+    // THE COLLECTOR BOUNDS WHAT IT READS, because a write-time bound is not a control: the far
+    // side caps a session's outbox at `OUTBOX_MAX_ENTRIES`, but a planted file never goes through
+    // the CLI. Without this, N planted files became N megabytes parsed per poll AND N sequential
+    // ssh acks on this thread. → `docs/decisions.md`, "an outbox is attacker-writable".
+    if out.stdout.len() > OUTBOX_ANSWER_MAX {
+        return Vec::new();
+    }
+    let mut replies = serde_json::from_str::<Doc>(String::from_utf8_lossy(&out.stdout).trim())
+        .map(|d| d.replies)
+        .unwrap_or_default();
+    replies.truncate(OUTBOX_COLLECT_MAX);
+    replies
+}
+
+/// One poll's worth of cross-host reply traffic for `host`: collect what it offers, then send the
+/// acks the dashboard queued.
+///
+/// SPLIT OUT OF THE POLL THREAD so it can be driven without one, the same reason `apply_capture`
+/// is — a thread that sleeps `POLL_INTERVAL` between iterations is not a unit test's shape, and
+/// the whole body went uncovered while CI held the file to 95%.
+///
+/// BOTH LEGS ARE SKIPPED while this dashboard holds no invitation, so a fleet with no cross-host
+/// conversation in flight pays nothing for them existing.
+pub(crate) fn drain_reply_mail(host: &RemoteHost, mail: &ReplyMail) {
+    if !mail.collect.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let found = fetch_outbox(host);
+    if let Ok(mut map) = mail.replies.lock() {
+        // REPLACED, not merged: the far outbox is the queue, so what it is not offering any more
+        // has been acked or pruned and must not linger here. A FAILED READ CLEARS IT TOO, which is
+        // the opposite of what this module does with sessions and panes — and right for the
+        // opposite reason: the durable copy is the far outbox, so re-offering costs one poll, while
+        // a kept reply would be re-planned against an invitation that may have gone.
+        map.insert(host.ssh.clone(), found);
+    }
+    // Acks the dashboard queued after the text reached a pane. Taken out under the lock so a
+    // failed one is simply re-queued by the next delivery pass rather than retried here for ever.
+    // ONLY THIS HOST'S: the queue is shared by every poll thread, so another host's ack must be
+    // left exactly where it is.
+    let mine: Vec<String> = mail
+        .acks
+        .lock()
+        .map(|mut q| {
+            let (mine, rest): (Vec<_>, Vec<_>) = q.drain(..).partition(|(ssh, _)| *ssh == host.ssh);
+            *q = rest;
+            mine.into_iter().map(|(_, token)| token).collect()
+        })
+        .unwrap_or_default();
+    // ONE BUDGET PER POLL. Each ack is a blocking round trip on this thread, ahead of the sleep and
+    // the next listing, and every dropped reply queues one — so an unbounded batch let a far host
+    // stall its own rows for minutes. What is left over is re-queued by the next delivery pass
+    // rather than lost, because the far side re-offers until the ack lands.
+    for token in mine.into_iter().take(ACKS_PER_POLL) {
+        ack_outbox(host, &token);
+    }
+}
+
+/// Drop one collected reply on `host`. `true` when the far side confirmed it.
+///
+/// A FAILED ACK IS NOT AN ERROR WORTH REPORTING, because the far side re-offers until it is
+/// acked: the next poll sees the reply again, and the caller's delivered-set turns it into another
+/// ack rather than a second delivery into a human's pane.
+pub fn ack_outbox(host: &RemoteHost, token: &str) -> bool {
+    let argv = host.ack_argv(token);
+    Command::new(&argv[0])
+        .args(&argv[1..])
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
 pub fn fetch_document(host: &RemoteHost) -> Result<HostAnswer, String> {
     let argv = host.list_argv();
     let out = Command::new(&argv[0])

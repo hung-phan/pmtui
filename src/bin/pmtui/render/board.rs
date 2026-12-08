@@ -230,7 +230,7 @@ fn render_board_card(f: &mut Frame, view: &ProjectView, selected: bool, area: Re
     // from the paused one — which is where a fleet keeps most of its rows.
     //
     // ITS BUDGET IS WHAT IS LEFT AFTER THE ENGINE, not a constant. A fixed 18 columns re-created the
-    // bug one level up: against the real UNLABELLED devbox target, `@…hng-2b-b45dcce8` took 18 of a
+    // bug one level up: against the real UNLABELLED devbox target, `@…me-1a-0b1c2d3e` took 18 of a
     // 24-column line and the engine went with the dial, so a codex session was indistinguishable
     // from a claude one. The ladder exists to shorten a long target (see AGENTS.md); handing it the
     // room that is actually free is what makes it do that instead. Below `HOST_CHIP_MIN` it returns

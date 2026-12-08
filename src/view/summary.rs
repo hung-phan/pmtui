@@ -87,7 +87,7 @@ pub struct SessionSummary {
 
     /// Its agent's pane is up, so a message could land.
     ///
-    /// ONLY MEANINGFUL FROM INSIDE TMUX. `message_cli::run_list` takes the socket from `$TMUX`, so
+    /// ONLY AS GOOD AS THE SOCKET. `message_cli::run_list` takes it from `$TMUX` or `DEFAULT_SOCKET`, so
     /// a reader with no pane of its own — every `ssh host -- pmtui message --list` — gets `false`
     /// for every row, including a running one. A remote dashboard asks its own `capture-pane`
     /// instead (`remote::fleet::pane_gone`). Measured: a session visibly rendering its transcript

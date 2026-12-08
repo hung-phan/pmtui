@@ -158,7 +158,7 @@ fn the_stops_block_spends_the_rows_it_has_and_degrades_down_a_ladder() {
         "stop-test-0-1786869300",
         "confirm_done",
         "Goal 'tell me animal joke' looks satisfied: joke told in chat, written to \
-         /workplace/phahng/test/jokes.md, and sent via Slack self-DM. Close the session, \
+         /workplace/me/test/jokes.md, and sent via Slack self-DM. Close the session, \
          or keep going?",
         &[
             "Close the session - the joke was delivered",

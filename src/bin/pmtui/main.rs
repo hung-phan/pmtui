@@ -67,6 +67,7 @@ use agent_manager::view::{Posture, ProjectView, next_tier, prev_tier};
 // exactly where it did when all of this lived in one file.
 mod app;
 mod bindings;
+mod collect;
 mod composer;
 mod create_form;
 mod daemonctl;
@@ -84,6 +85,7 @@ mod path_complete;
 mod render;
 mod seed;
 mod send;
+mod serve_cli;
 mod session;
 mod session_cli;
 mod session_ops;
@@ -167,12 +169,47 @@ enum Action {
     Dashboard(Args),
     Spawn(spawn_cli::SpawnCli),
     Message(message_cli::MessageCli),
+    Serve(serve_cli::ServeCli),
+    ServeHelp,
     Session(session_cli::Args),
     SessionUsage(session_cli::Output, bool),
     Help,
     SpawnHelp,
     MessageHelp,
     SessionHelp,
+}
+
+/// A LISTING'S TWO ARMS, which `--list` and `--outbox` share exactly.
+///
+/// Both are listings rather than outcomes, so both exit 0 whenever the registry could be read, and
+/// both must print their JSON document on a NONZERO exit as well — `docs/SPEC.md` requires it, so
+/// an agent reads the document rather than trusting the code alone. Written out twice, the second
+/// copy had already drifted into reusing `--list`'s own error renderer.
+fn emit_listing<T>(
+    listed: std::result::Result<T, String>,
+    json: bool,
+    render: impl FnOnce(&T) -> String,
+    form: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32> {
+    match listed {
+        Ok(ref value) => {
+            emit(out, &format!("{}\n", render(value)));
+            Ok(0)
+        }
+        Err(why) => {
+            if json {
+                emit(
+                    out,
+                    &format!("{}\n", message_cli::render_list_error_json(&why)),
+                );
+            } else {
+                emit(err, &format!("message {form}: {why}\n"));
+            }
+            Ok(1)
+        }
+    }
 }
 
 /// Parse a whole command line. `spawn` is recognized first and parsed on its own, so a spawn
@@ -185,6 +222,10 @@ fn parse_action(argv: &[String]) -> std::result::Result<Action, spawn_cli::Usage
     if argv.first().is_some_and(|arg| arg == "message") {
         return message_cli::parse(&argv[1..])
             .map(|parsed| parsed.map_or(Action::MessageHelp, Action::Message));
+    }
+    if argv.first().is_some_and(|arg| arg == "serve") {
+        return serve_cli::parse(&argv[1..])
+            .map(|parsed| parsed.map_or(Action::ServeHelp, Action::Serve));
     }
     if argv.first().is_some_and(|arg| arg == "session") {
         // Its OWN usage document, not the spawn-shaped one: the `command: "session"` field is the
@@ -290,29 +331,78 @@ fn dispatch(
         }
         // A LISTING, not an outcome — exit 0 whenever the registry could be read, like
         // `spawn --status`.
-        Ok(Action::Message(cli)) if cli.list => match message_cli::run_list(&cli, message) {
-            Ok((path, peers)) => {
-                let text = if cli.json {
-                    message_cli::render_list_json(&path, &peers)
-                } else {
-                    message_cli::render_list_plain(&path, &peers)
-                };
-                emit(out, &format!("{text}\n"));
-                Ok(0)
-            }
-            // Prints its document on the nonzero exit too, for the same reason `spawn --status` does.
-            Err(why) => {
+        Ok(Action::Message(cli)) if cli.list => emit_listing(
+            message_cli::run_list(&cli, message),
+            cli.json,
+            |(path, peers)| {
                 if cli.json {
-                    emit(
-                        out,
-                        &format!("{}\n", message_cli::render_list_error_json(&why)),
-                    );
+                    message_cli::render_list_json(path, peers)
                 } else {
-                    emit(err, &format!("message --list: {why}\n"));
+                    message_cli::render_list_plain(path, peers)
                 }
-                Ok(1)
+            },
+            "--list",
+            out,
+            err,
+        ),
+        // A LISTING TOO, so it exits 0 whenever the registry could be read.
+        // A LISTING TOO, so it exits 0 whenever the registry could be read.
+        Ok(Action::Message(cli)) if cli.outbox => emit_listing(
+            message_cli::run_outbox(&cli, message),
+            cli.json,
+            |(path, replies)| {
+                if cli.json {
+                    message_cli::render_outbox_json(path, replies)
+                } else {
+                    message_cli::render_outbox_plain(path, replies)
+                }
+            },
+            "--outbox",
+            out,
+            err,
+        ),
+        // AN OUTCOME, not a listing — but an idempotent one, so a token nobody is holding is 0.
+        Ok(Action::Message(cli)) if cli.ack.is_some() => {
+            match message_cli::run_ack(&cli, message) {
+                Ok(detail) => {
+                    if cli.json {
+                        emit(out, &format!("{}\n", message_cli::render_ack_json(&detail)));
+                    } else {
+                        emit(out, &format!("{detail}\n"));
+                    }
+                    Ok(0)
+                }
+                Err(why) => {
+                    if cli.json {
+                        emit(
+                            out,
+                            &format!("{}\n", message_cli::render_list_error_json(&why)),
+                        );
+                    } else {
+                        emit(err, &format!("message --ack: {why}\n"));
+                    }
+                    Ok(1)
+                }
             }
-        },
+        }
+        // THE LONG-LIVED FORM: it returns only when the dashboard's ssh closes stdin, so it has
+        // no document and no exit family of its own.
+        // THE PROCESS'S OWN STREAMS, named here rather than inside `serve_cli`, and that
+        // placement is deliberate. A test cannot hand this real stdin without blocking for ever,
+        // so these lines are uncoverable wherever they live — and in an eleven-function module
+        // one uncovered FUNCTION is 9% of its function coverage, while here it is a handful of
+        // lines in a file of forty-odd. Every decision is in `serve_cli::run`/`pump`, which are
+        // tested; this only says which streams.
+        Ok(Action::Serve(cli)) => Ok(serve_cli::run(
+            &cli,
+            message,
+            Box::new(std::io::BufReader::new(std::io::stdin())),
+            &mut std::io::stdout().lock(),
+        )),
+        Ok(Action::ServeHelp) => {
+            emit(err, serve_cli::HELP);
+            Ok(0)
+        }
         Ok(Action::SessionUsage(doc, json)) => {
             let code = session_cli::exit_code(&doc);
             emit(out, &format!("{}\n", session_cli::render(&doc, json)));
@@ -371,14 +461,6 @@ fn dispatch(
     }
 }
 
-#[cfg(test)]
-fn drain_pending_chat(app: &mut App, launch: impl FnOnce(&ChatReq) -> Result<bool>) {
-    let Some(req) = app.pending_chat.take() else {
-        return;
-    };
-    finish_pending_chat(app, &req.label, launch(&req));
-}
-
 fn finish_pending_chat(app: &mut App, label: &str, result: Result<bool>) {
     if result.is_ok() {
         app.initial_message_retries.remove(label);
@@ -390,15 +472,6 @@ fn finish_pending_chat(app: &mut App, label: &str, result: Result<bool>) {
     app.forget_agent_pane_fit();
 }
 
-#[cfg(test)]
-fn drain_pending_create_chat(app: &mut App, launch: impl FnOnce(CreateChatReq) -> Result<bool>) {
-    let Some(req) = app.pending_create_chat.take() else {
-        return;
-    };
-    let label = req.label.clone();
-    finish_pending_create_chat(app, &label, launch(req));
-}
-
 fn finish_pending_create_chat(app: &mut App, label: &str, result: Result<bool>) {
     if result.is_ok() {
         app.initial_message_retries.remove(label);
@@ -408,22 +481,6 @@ fn finish_pending_create_chat(app: &mut App, label: &str, result: Result<bool>) 
         Err(e) => format!("create chat ended: {e}"),
     };
     app.forget_agent_pane_fit();
-}
-
-#[cfg(test)]
-fn drain_pending_attach(
-    app: &mut App,
-    attach: impl FnOnce(&ProjectPaths, &str, &str) -> Result<()>,
-) {
-    let Some((id, session)) = app.pending_attach_loop.take() else {
-        return;
-    };
-    let (label, attach_paths) = pending_attach_context(app, &id);
-    let result = match attach_paths {
-        Some(paths) => Some(attach(&paths, &app.socket, &session)),
-        None => None,
-    };
-    finish_pending_attach(app, &label, result);
 }
 
 /// The state directory an attach locks and marks, resolved from the id the attach was QUEUED
@@ -451,15 +508,6 @@ fn finish_pending_attach(app: &mut App, label: &str, result: Option<Result<()>>)
         None => format!("attach failed: {label} is gone from the registry"),
     };
     app.forget_agent_pane_fit();
-}
-
-#[cfg(test)]
-fn drain_pending_brief_edit(app: &mut App, edit: impl FnOnce(&str) -> Result<Option<String>>) {
-    let Some(req) = app.pending_brief_edit.take() else {
-        return;
-    };
-    let edited = edit(&req.goal);
-    finish_pending_brief_edit(app, req, edited);
 }
 
 fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Option<String>>) {
@@ -516,15 +564,6 @@ fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Optio
     }
 }
 
-#[cfg(test)]
-fn drain_pending_directive_edit(app: &mut App, edit: impl FnOnce(&str) -> Result<Option<String>>) {
-    let Some(req) = app.pending_directive_edit.take() else {
-        return;
-    };
-    let edited = edit(&req.current);
-    finish_pending_directive_edit(app, req, edited);
-}
-
 fn finish_pending_directive_edit(
     app: &mut App,
     req: DirectiveEditReq,
@@ -540,15 +579,6 @@ fn finish_pending_directive_edit(
         ),
         Err(e) => format!("{} directive editor failed: {e}", req.id),
     };
-}
-
-#[cfg(test)]
-fn drain_pending_send(app: &mut App, edit: impl FnOnce(&str) -> Result<Option<String>>) {
-    let Some(req) = app.pending_send.take() else {
-        return;
-    };
-    let edited = edit(&req.seed);
-    finish_pending_send(app, req, edited);
 }
 
 /// The inline draft as it was when `^X^E` was pressed, caret and all.

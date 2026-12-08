@@ -319,6 +319,15 @@ fn every_ssh_form_shares_one_connection() {
         // leaving it out let the claim "every ssh form shares one connection" pass its own test
         // while being untrue.
         h.update_argv("https://example.invalid/install.sh"),
+        // AND SO DO THESE THREE, which the loop was missing — the same omission its own comment
+        // warns about, one layer down. `panes_argv` runs on EVERY poll, so it is among the most
+        // frequent of all of them, and `serve_argv` holds the connection open for as long as the
+        // host is configured.
+        h.panes_argv(),
+        h.has_session_argv("pm-a-1"),
+        h.serve_argv(),
+        h.outbox_argv(),
+        h.ack_argv("sender.aaaaaaaaaaaaaaaa"),
     ] {
         let joined = argv.join(" ");
         assert!(joined.contains("ControlMaster=auto"), "{joined}");

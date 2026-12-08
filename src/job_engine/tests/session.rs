@@ -430,16 +430,16 @@ fn confirmed_ledger_cid_always_resumes_never_re_creates() {
 fn claude_project_slug_matches_claudes_transcript_dir_encoding() {
     // Verified against a live ~/.claude/projects store: every non-alphanumeric char → '-'.
     assert_eq!(
-        claude_project_slug(Path::new("/workplace/phahng/agent-manager")),
-        "-workplace-phahng-agent-manager"
+        claude_project_slug(Path::new("/workplace/me/agent-manager")),
+        "-workplace-me-agent-manager"
     );
     assert_eq!(
         claude_project_slug(Path::new("/tmp/pmd-repro.q7TK9j")),
         "-tmp-pmd-repro-q7TK9j"
     );
     assert_eq!(
-        claude_project_slug(Path::new("/local/home/phahng/.claude/skills")),
-        "-local-home-phahng--claude-skills"
+        claude_project_slug(Path::new("/local/home/me/.claude/skills")),
+        "-local-home-me--claude-skills"
     );
 }
 
