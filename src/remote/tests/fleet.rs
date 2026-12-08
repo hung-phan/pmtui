@@ -1348,3 +1348,73 @@ fn the_poll_starts_one_channel_and_ends_it_when_collecting_stops() {
         "a later invitation starts a channel again"
     );
 }
+
+/// A SUCCESSFUL LISTING REPLACES EVERYTHING, pane set included — the rule a review had to correct
+/// once already. Keeping the last pane set looks cautious and is the only thing in this design
+/// that can call a LIVE pane gone: rows are replaced every poll, so a kept set gets paired with
+/// newer sessions and one that appeared since is absent from it.
+#[test]
+fn a_listing_replaces_the_snapshot_and_stamps_it() {
+    let mut slot = crate::remote::HostSnapshot::default();
+    let asked = std::time::Instant::now();
+    crate::remote::fleet::apply_listing(
+        &mut slot,
+        Ok(crate::remote::fleet::HostAnswer {
+            sessions: vec![],
+            registry: Some("/r/registry.json".into()),
+            panes: Some(["pm-a-1".to_string()].into_iter().collect()),
+        }),
+        asked,
+    );
+    assert!(slot.probed);
+    assert_eq!(slot.registry.as_deref(), Some("/r/registry.json"));
+    assert!(slot.panes.is_some());
+    assert!(slot.error.is_none());
+    assert_eq!(slot.fetched, Some(asked));
+    assert!(!slot.is_stale(asked), "a fresh answer is not stale");
+}
+
+/// A FAILED LISTING KEEPS THE ROWS AND ONLY RECORDS THE TROUBLE, so an unreachable host does not
+/// empty the screen — and `is_stale` keeps answering from the OLD stamp, which is what makes the
+/// dashboard stop claiming those rows are working.
+#[test]
+fn a_failed_listing_keeps_what_it_had() {
+    let mut slot = crate::remote::HostSnapshot::default();
+    let first = std::time::Instant::now();
+    crate::remote::fleet::apply_listing(
+        &mut slot,
+        Ok(crate::remote::fleet::HostAnswer {
+            sessions: vec![],
+            registry: Some("/r/registry.json".into()),
+            panes: Some(["pm-a-1".to_string()].into_iter().collect()),
+        }),
+        first,
+    );
+    crate::remote::fleet::apply_listing(
+        &mut slot,
+        Err("could not resolve hostname".into()),
+        std::time::Instant::now(),
+    );
+    assert_eq!(
+        slot.registry.as_deref(),
+        Some("/r/registry.json"),
+        "the rows and their registry are left alone"
+    );
+    assert!(slot.panes.is_some(), "and so is the pane set");
+    assert_eq!(
+        slot.fetched,
+        Some(first),
+        "the stamp is NOT advanced by a failure"
+    );
+    assert_eq!(slot.trouble(first), Some("could not resolve hostname"));
+}
+
+/// AN UNPROBED HOST IS "connecting", not stale: the status line must not call a host trouble
+/// before anything has been asked of it.
+#[test]
+fn an_unprobed_host_reports_connecting() {
+    let slot = crate::remote::HostSnapshot::default();
+    let now = std::time::Instant::now();
+    assert_eq!(slot.trouble(now), Some("connecting"));
+    assert!(!slot.is_stale(now), "nothing asked yet is not staleness");
+}

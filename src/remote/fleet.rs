@@ -244,26 +244,7 @@ impl RemoteFleet {
                 let asked = Instant::now();
                 let outcome = fetch_document(&host);
                 if let Ok(mut map) = snapshots.lock() {
-                    let slot = map.entry(host.ssh.clone()).or_default();
-                    slot.probed = true;
-                    match outcome {
-                        Ok(answer) => {
-                            slot.sessions = answer.sessions;
-                            slot.registry = answer.registry;
-                            // ASSIGNED UNCONDITIONALLY, which is the opposite of what the first
-                            // cut did. Keeping the last set LOOKS like the cautious choice and is
-                            // the only thing in this design that can say "gone" about a live pane:
-                            // the rows are replaced every poll, so a kept set gets paired with
-                            // NEWER sessions, and one that appeared since is absent from it.
-                            // `unwrap_or(true)` in `App::refresh` already turns a hiccup into
-                            // "present" — that is where the caution belongs. Found by review.
-                            slot.panes = answer.panes;
-                            slot.error = None;
-                            slot.fetched = Some(asked);
-                        }
-                        // The previous sessions are LEFT IN PLACE. See the module doc.
-                        Err(e) => slot.error = Some(e),
-                    }
+                    apply_listing(map.entry(host.ssh.clone()).or_default(), outcome, asked);
                 }
                 // THE REPLY LEGS, after the listing and on the SAME held-open connection.
                 drain_reply_mail(&host, &mail);
@@ -646,6 +627,37 @@ pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
         .unwrap_or_default();
     replies.truncate(OUTBOX_COLLECT_MAX);
     replies
+}
+
+/// Fold one listing outcome into its host's snapshot.
+///
+/// SPLIT OUT OF THE POLL THREAD, like `apply_capture` and `drain_reply_mail`: a thread that sleeps
+/// between iterations is not a unit test's shape, and this is the part with rules.
+///
+/// `panes` IS ASSIGNED UNCONDITIONALLY on success, which is the opposite of what the first cut did.
+/// Keeping the last set LOOKS like the cautious choice and is the only thing in this design that
+/// can say "gone" about a LIVE pane: the rows are replaced every poll, so a kept set gets paired
+/// with NEWER sessions, and one that appeared since is absent from it. `unwrap_or(true)` in
+/// `App::refresh` already turns a hiccup into "present" — that is where the caution belongs.
+///
+/// ON FAILURE THE PREVIOUS SESSIONS ARE LEFT IN PLACE and only `error` is set, so an unreachable
+/// host keeps its rows (see the module doc) and `is_stale` starts answering from the OLD `fetched`.
+pub(crate) fn apply_listing(
+    slot: &mut HostSnapshot,
+    outcome: Result<HostAnswer, String>,
+    asked: Instant,
+) {
+    slot.probed = true;
+    match outcome {
+        Ok(answer) => {
+            slot.sessions = answer.sessions;
+            slot.registry = answer.registry;
+            slot.panes = answer.panes;
+            slot.error = None;
+            slot.fetched = Some(asked);
+        }
+        Err(e) => slot.error = Some(e),
+    }
 }
 
 /// Hold `serve --stdio` open on `host` and merge in every reply it pushes.
