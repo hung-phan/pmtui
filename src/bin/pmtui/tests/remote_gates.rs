@@ -1874,7 +1874,7 @@ fn a_queued_attach_locks_the_session_it_queued_not_the_one_now_selected() {
     );
 
     let seen = std::cell::RefCell::new(None);
-    crate::drain_pending_attach(&mut app, |paths, _socket, session| {
+    crate::tests::drain_pending_attach(&mut app, |paths, _socket, session| {
         *seen.borrow_mut() = Some((paths.clone(), session.to_string()));
         Ok(())
     });

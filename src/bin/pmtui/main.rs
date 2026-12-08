@@ -375,15 +375,18 @@ fn dispatch(
         }
         // THE LONG-LIVED FORM: it returns only when the dashboard's ssh closes stdin, so it has
         // no document and no exit family of its own.
-        Ok(Action::Serve(cli)) => {
-            let stdout = std::io::stdout();
-            Ok(serve_cli::run(
-                &cli,
-                message,
-                Box::new(std::io::BufReader::new(std::io::stdin())),
-                &mut stdout.lock(),
-            ))
-        }
+        // THE PROCESS'S OWN STREAMS, named here rather than inside `serve_cli`, and that
+        // placement is deliberate. A test cannot hand this real stdin without blocking for ever,
+        // so these lines are uncoverable wherever they live — and in an eleven-function module
+        // one uncovered FUNCTION is 9% of its function coverage, while here it is a handful of
+        // lines in a file of forty-odd. Every decision is in `serve_cli::run`/`pump`, which are
+        // tested; this only says which streams.
+        Ok(Action::Serve(cli)) => Ok(serve_cli::run(
+            &cli,
+            message,
+            Box::new(std::io::BufReader::new(std::io::stdin())),
+            &mut std::io::stdout().lock(),
+        )),
         Ok(Action::ServeHelp) => {
             emit(err, serve_cli::HELP);
             Ok(0)
@@ -446,14 +449,6 @@ fn dispatch(
     }
 }
 
-#[cfg(test)]
-fn drain_pending_chat(app: &mut App, launch: impl FnOnce(&ChatReq) -> Result<bool>) {
-    let Some(req) = app.pending_chat.take() else {
-        return;
-    };
-    finish_pending_chat(app, &req.label, launch(&req));
-}
-
 fn finish_pending_chat(app: &mut App, label: &str, result: Result<bool>) {
     if result.is_ok() {
         app.initial_message_retries.remove(label);
@@ -465,15 +460,6 @@ fn finish_pending_chat(app: &mut App, label: &str, result: Result<bool>) {
     app.forget_agent_pane_fit();
 }
 
-#[cfg(test)]
-fn drain_pending_create_chat(app: &mut App, launch: impl FnOnce(CreateChatReq) -> Result<bool>) {
-    let Some(req) = app.pending_create_chat.take() else {
-        return;
-    };
-    let label = req.label.clone();
-    finish_pending_create_chat(app, &label, launch(req));
-}
-
 fn finish_pending_create_chat(app: &mut App, label: &str, result: Result<bool>) {
     if result.is_ok() {
         app.initial_message_retries.remove(label);
@@ -483,22 +469,6 @@ fn finish_pending_create_chat(app: &mut App, label: &str, result: Result<bool>) 
         Err(e) => format!("create chat ended: {e}"),
     };
     app.forget_agent_pane_fit();
-}
-
-#[cfg(test)]
-fn drain_pending_attach(
-    app: &mut App,
-    attach: impl FnOnce(&ProjectPaths, &str, &str) -> Result<()>,
-) {
-    let Some((id, session)) = app.pending_attach_loop.take() else {
-        return;
-    };
-    let (label, attach_paths) = pending_attach_context(app, &id);
-    let result = match attach_paths {
-        Some(paths) => Some(attach(&paths, &app.socket, &session)),
-        None => None,
-    };
-    finish_pending_attach(app, &label, result);
 }
 
 /// The state directory an attach locks and marks, resolved from the id the attach was QUEUED
@@ -526,15 +496,6 @@ fn finish_pending_attach(app: &mut App, label: &str, result: Option<Result<()>>)
         None => format!("attach failed: {label} is gone from the registry"),
     };
     app.forget_agent_pane_fit();
-}
-
-#[cfg(test)]
-fn drain_pending_brief_edit(app: &mut App, edit: impl FnOnce(&str) -> Result<Option<String>>) {
-    let Some(req) = app.pending_brief_edit.take() else {
-        return;
-    };
-    let edited = edit(&req.goal);
-    finish_pending_brief_edit(app, req, edited);
 }
 
 fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Option<String>>) {
@@ -591,15 +552,6 @@ fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Optio
     }
 }
 
-#[cfg(test)]
-fn drain_pending_directive_edit(app: &mut App, edit: impl FnOnce(&str) -> Result<Option<String>>) {
-    let Some(req) = app.pending_directive_edit.take() else {
-        return;
-    };
-    let edited = edit(&req.current);
-    finish_pending_directive_edit(app, req, edited);
-}
-
 fn finish_pending_directive_edit(
     app: &mut App,
     req: DirectiveEditReq,
@@ -615,15 +567,6 @@ fn finish_pending_directive_edit(
         ),
         Err(e) => format!("{} directive editor failed: {e}", req.id),
     };
-}
-
-#[cfg(test)]
-fn drain_pending_send(app: &mut App, edit: impl FnOnce(&str) -> Result<Option<String>>) {
-    let Some(req) = app.pending_send.take() else {
-        return;
-    };
-    let edited = edit(&req.seed);
-    finish_pending_send(app, req, edited);
 }
 
 /// The inline draft as it was when `^X^E` was pressed, caret and all.

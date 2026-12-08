@@ -137,6 +137,8 @@ mod log;
 pub(crate) mod message_cli;
 mod needy_notify;
 mod overlays;
+pub(crate) mod pending;
+pub(crate) use pending::*;
 mod pane_dialog_answering;
 mod path_complete;
 mod pmd;
