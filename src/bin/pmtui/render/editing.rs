@@ -198,12 +198,22 @@ pub(crate) fn render_goal_field(
     // answered. `JobScheduler::nudge` re-reads the brief every heartbeat, so nothing happens at the
     // instant of the write. The consequence, not the mechanism: the autopilot variant says this press
     // starts an autonomous drive, which the human should read first.
-    let note = if then_autopilot {
-        "writes brief.md, turns autopilot on \u{b7} pmd starts driving at the next check-in"
-    } else {
+    // A FAR GOAL IS NOT SHOWN, so the note has to say so: the field opens EMPTY on a remote row
+    // because `brief.md` is on the other machine and the listing does not carry it. An empty save
+    // still keeps whatever is there, so the hazard is replacing a goal you cannot read, not
+    // blanking one — and a human who is told that can decide. Kept inside 68 columns, measured on
+    // an 80-column pane, because `draw_overlay_frame` drops what it cannot draw whole.
+    let note = match (then_autopilot, host.is_some()) {
+        (true, false) => {
+            "writes brief.md, turns autopilot on \u{b7} pmd starts driving at the next check-in"
+        }
+        (true, true) => {
+            "sends the goal, then autopilot \u{b7} the goal over there is not shown here"
+        }
         // SHORT ENOUGH FOR 68 COLUMNS, measured on a real 80-column pane: the first version said "the
         // agent sees it at its next check-in" and lost the tail to an ellipsis.
-        "writes brief.md \u{b7} empty keeps it \u{b7} read at the next check-in"
+        (false, false) => "writes brief.md \u{b7} empty keeps it \u{b7} read at the next check-in",
+        (false, true) => "sends the goal to that host \u{b7} its current goal is not shown here",
     };
     draw_buffer_and_note(f, inner, input, note);
 }

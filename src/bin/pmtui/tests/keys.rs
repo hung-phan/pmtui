@@ -259,6 +259,7 @@ fn overlay_specific_unhandled_keys_are_safe_noops() {
     let mut goal = app_with(
         vec![agent_loop_view("bot")],
         UiMode::EditingGoal {
+            host: None,
             id: "bot".into(),
             brief: PathBuf::from("/tmp/brief.md"),
             current: String::new(),
@@ -492,6 +493,7 @@ fn a_paste_keeps_its_lines_only_where_a_buffer_can_hold_them() {
         (
             "goal",
             UiMode::EditingGoal {
+                host: None,
                 id: "bot".into(),
                 brief: PathBuf::from("/tmp/brief.md"),
                 current: String::new(),

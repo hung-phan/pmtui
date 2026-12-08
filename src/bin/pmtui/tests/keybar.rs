@@ -104,6 +104,7 @@ fn keybar_never_overflows_any_width() {
                 what: Confirmable::Remove,
             },
             UiMode::EditingGoal {
+                host: None,
                 id: "auth-rewrite".into(),
                 brief: PathBuf::from("/nonexistent/brief.md"),
                 current: "ship it".into(),

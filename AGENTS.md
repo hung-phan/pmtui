@@ -292,11 +292,13 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   and write its attach-intent marker while handing the terminal to the queued pane — so the pane
   the human was typing in was left unlocked for pmd.
 - A REMOTE ROW'S WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c`, `s` (message AND answer),
-  `r` and `f` are DELEGATED to that host's own `pmtui session`, and `Enter` on a paused remote row
-  resumes it. `r`'s confirmation is LOCAL, and `f`'s view-level refusal runs locally first for
-  either machine. FIVE verbs refuse instead and the refusal names the host: `v` (a local ledger),
-  `g`, `i`, `e`, `w` — each resolves out of the LOCAL registry, so a namesake got ITS files
-  written. Their chips are `Applies::LocalAutopilot`/`LocalAgentLoop`, because a chip for a key
+  `r`, `f` and `g` are DELEGATED to that host's own `pmtui session`, and `Enter` on a paused remote
+  row resumes it. `r`'s confirmation is LOCAL, and `f`'s view-level refusal runs locally first for
+  either machine. `g` sends `--goal` and `m` INTO autopilot sends the goal and then the dial, in
+  that order, from one prompt — delegating the dial alone armed a far session with no direction and
+  left no way to give it one. The far goal is NOT read, so that composer opens EMPTY and says so.
+  FOUR verbs refuse instead and the refusal names the host: `v` (a local ledger), `i`, `e`, `w` —
+  each resolves out of the LOCAL registry, so a namesake got ITS files written. Their chips are `Applies::LocalAutopilot`/`LocalAgentLoop`, because a chip for a key
   that can only refuse is a lie AND IS CLICKABLE. A decision only the PANE can take refuses too,
   on `Stop::needs_attach`. THE PREVIEW IS GATED (`v.host.is_none()` in `render_preview`): it needs
   no keypress, so no gate in an action can catch it. The gate is `ProjectView::host`, read in the
@@ -305,7 +307,8 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   site has a test in `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.
   → `docs/decisions.md`, "the four local prompts refuse a remote row, and name the host".
 - A PROMPT IS LOCAL, the write is delegated. `begin_send`, `begin_cadence_edit`, `begin_rename`,
-  `begin_answer`
+  `begin_answer`, `begin_goal_edit`/`begin_autopilot_goal` (which skip `selected_brief` entirely
+  for a remote row — it resolves `brief.md` out of THIS registry),
   and both CONFIRMATIONS (`begin_delete`, `begin_restart`, through `App::confirm_target`)
   must build their state WITHOUT the local registry or ledger for a remote row — neither is on
   this machine, so the shared path answers "gone from the list" and the delegating submit below
@@ -668,7 +671,7 @@ own pmtui does the write under its own lease.
 ```bash
 pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socket <name>]
 #   --pause | --resume | --rename <name> | --tier standard|autopilot | --cadence <secs|30m>
-#   --message <text> | --answer <text> --stop <id> | --remove --yes
+#   --goal <text> | --message <text> | --answer <text> --stop <id> | --remove --yes
 ```
 
 | Code | Meaning |

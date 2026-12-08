@@ -604,6 +604,32 @@ pub(crate) fn set_tier(root: &Path, id: &str, tier: Tier) -> Result<Done, Refusa
     Ok(Done::Changed)
 }
 
+/// Write a session's GOAL -- the `brief.md` the nudge injects on every wake.
+///
+/// THIS EXISTS BECAUSE THE DIAL WAS DELEGATED AND THE GOAL WAS NOT. `m` on a remote row sent
+/// `--tier autopilot` to the owning host and returned, skipping the goal prompt the LOCAL path
+/// runs first -- and `g` refused on a remote row, because `brief.md` was resolved out of this
+/// machine's registry. So a far session could be switched to autopilot and then never given a
+/// direction from the dashboard, which is the directionless nudge the local path refuses outright.
+/// Reported by a human: "it only turns on the mode but doesn't allow me to enter and set the goal".
+///
+/// Delegates to `edit::apply_goal_edit`, the ONE `brief.md` write path, so the atomic write that
+/// keeps a concurrent nudge from reading half a mandate is not duplicated here. An EMPTY text is a
+/// usage error at the CLI boundary rather than a silent keep: over ssh there is nobody to mean
+/// "leave it alone", and the dashboard's own empty-save rule never reaches this far.
+/// -> `docs/decisions.md`, "the goal is delegated like the dial".
+pub(crate) fn set_goal(root: &Path, id: &str, text: &str) -> Result<Done, Refusal> {
+    let brief = ProjectPaths::for_session(root, id).brief();
+    match crate::edit::apply_goal_edit(&brief, text) {
+        Ok(crate::edit::GoalEdit::Unchanged) => Ok(Done::AlreadyThere),
+        Ok(crate::edit::GoalEdit::Written { .. }) => Ok(Done::Changed),
+        Err(e) => Err(Refusal::Terminal(format!(
+            "could not write {}: {e:#}",
+            brief.display()
+        ))),
+    }
+}
+
 /// Delegates to `edit::apply_cadence_edit`, which owns the clamp. A second clamp here is how a
 /// human and an agent come to disagree about a legal cadence.
 pub(crate) fn set_cadence(

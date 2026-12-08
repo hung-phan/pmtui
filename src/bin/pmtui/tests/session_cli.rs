@@ -258,6 +258,57 @@ fn rename_and_tier_and_cadence_run() {
     );
 }
 
+/// `--goal` WRITES `brief.md` ON THIS HOST, which is what makes the dashboard's `g` work on a
+/// remote row: the prompt is local and the write is delegated here.
+///
+/// Reported by a human: turning autopilot on for a remote row armed the dial and then gave no way
+/// to enter the goal, because `m` delegated `--tier` and `g` refused. See `docs/decisions.md`.
+#[test]
+fn goal_writes_the_brief_and_reports_already_there_the_second_time() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let brief = agent_manager::state::ProjectPaths::for_session(&root, "alpha").brief();
+
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--goal", "ship the thing"]).state,
+        "done"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&brief).unwrap().trim(),
+        "ship the thing"
+    );
+    // IDEMPOTENT LIKE EVERY OTHER VERB HERE: already-in-that-state is exit 0, so a retry after a
+    // dropped connection is not an error.
+    assert_eq!(
+        run_verb(&reg, &["--id", "alpha", "--goal", "ship the thing"]).state,
+        "done"
+    );
+}
+
+/// AN EMPTY `--goal` IS A USAGE ERROR, not a silent keep. The dashboard's empty-save rule means
+/// "leave it alone" because a human can see the field they cleared; over ssh an empty argument is
+/// far more likely a shell that expanded to nothing, and reporting success for a write that did
+/// not happen leaves a far session on a stale mandate.
+#[test]
+fn an_empty_goal_is_refused_rather_than_kept() {
+    let out = parse(&[
+        "--id".to_string(),
+        "a".to_string(),
+        "--goal".to_string(),
+        "   ".to_string(),
+    ]);
+    match out {
+        Err(o) => {
+            assert_eq!(o.state, "usage_error");
+            assert_eq!(
+                o.command, "session",
+                "the skew discriminator is always there"
+            );
+        }
+        Ok(_) => panic!("an empty goal must not parse"),
+    }
+}
+
 /// An unknown id is the TERMINAL family — polling will not make the row appear.
 #[test]
 fn an_unknown_id_exits_one() {

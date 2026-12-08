@@ -171,12 +171,13 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
         let drew_board = match &app.mode {
             UiMode::EditingGoal {
                 id,
+                host,
                 input,
                 then_autopilot,
                 ..
             } => {
                 render_board(f, app, area);
-                render_goal_field(f, area, id, None, input, *then_autopilot);
+                render_goal_field(f, area, id, host.as_deref(), input, *then_autopilot);
                 true
             }
             UiMode::EditingCadence {
@@ -290,14 +291,16 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
             input,
             *then_autopilot,
         ),
-        // ALWAYS LOCAL: `g` and `i` are two of the five verbs that refuse a remote row, so neither
-        // overlay can be open on one. The param stays for the day a gate changes.
+        // THE GOAL IS NO LONGER LOCAL-ONLY, which is what the host param was kept for: `g` and
+        // `m` both open this overlay on a remote row now and delegate the write. `i` still
+        // refuses, so the directive below keeps its `None`.
         UiMode::EditingGoal {
             id,
+            host,
             input,
             then_autopilot,
             ..
-        } => render_goal_field(f, area, id, None, input, *then_autopilot),
+        } => render_goal_field(f, area, id, host.as_deref(), input, *then_autopilot),
         UiMode::EditingDirective { id, input, .. } => {
             render_directive_field(f, area, id, None, input)
         }

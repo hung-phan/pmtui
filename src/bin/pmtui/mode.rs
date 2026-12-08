@@ -188,6 +188,14 @@ pub(crate) enum UiMode {
     /// save keeps the previous goal, like the editor path's empty buffer.
     EditingGoal {
         id: String,
+        /// WHICH MACHINE'S SESSION, captured at open like every other prompt's host.
+        ///
+        /// `None` is this one. For a remote row `brief` below is meaningless — that file is on the
+        /// far host — and the save DELEGATES `--goal` instead of writing. The host is carried in
+        /// the MODE rather than re-read at submit for the reason every prompt carries it: `refresh`
+        /// runs on every idle tick and clamps the selection onto a neighbour, and the local
+        /// namesake sorts immediately before the remote row.
+        host: Option<String>,
         /// The `brief.md` this edit lands on — resolved ONCE at open (via
         /// [`App::selected_brief`], the same resolution `g` uses), so a selection change
         /// or a registry rewrite while the overlay is up cannot re-target the write.

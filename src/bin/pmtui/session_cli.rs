@@ -24,6 +24,10 @@ pub(crate) enum Verb {
     Pause,
     Resume,
     Rename(String),
+    /// Replace the session's GOAL -- the `brief.md` the nudge injects each wake. Here and not on
+    /// `spawn`, for the same reason the dial is: one pmtui owns a registry, so the owning host
+    /// writes its own session's files. `m` on a remote row delegates this and `--tier` together.
+    SetGoal(String),
     SetTier(Tier),
     SetCadence(u64),
     /// Close the session for good. DESTRUCTIVE, so it needs `--yes`.
@@ -51,6 +55,7 @@ impl Verb {
             Self::Pause => "pause",
             Self::Resume => "resume",
             Self::Rename(_) => "rename",
+            Self::SetGoal(_) => "goal",
             Self::SetTier(_) => "tier",
             Self::SetCadence(_) => "cadence",
             Self::Remove => "remove",
@@ -68,6 +73,9 @@ impl Verb {
             Self::Resume => "resumed".into(),
             Self::Rename(n) if n.is_empty() => "unnamed".into(),
             Self::Rename(n) => format!("named {n:?}"),
+            // The TEXT is not echoed: a goal is prose, often several lines, and a status line that
+            // quoted it would be unreadable where every other verb's is one phrase.
+            Self::SetGoal(_) => "given a goal".into(),
             Self::SetTier(t) => format!("on {}", tier_word(*t)),
             Self::SetCadence(s) => format!("on a {s}s cadence"),
             Self::Remove => "removed".into(),
@@ -170,6 +178,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--pause",
     "--resume",
     "--rename",
+    "--goal",
     "--tier",
     "--cadence",
     "--message",
@@ -261,6 +270,19 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             "--rename" => {
                 let n = value("a name")?;
                 set(Verb::Rename(n), &mut verb)?;
+                i += 2;
+            }
+            "--goal" => {
+                let g = value("the goal text")?;
+                // THE DASHBOARD'S EMPTY-SAVE RULE DOES NOT REACH HERE. There, an empty buffer
+                // means "keep what is on disk", because a human can see the field they just
+                // cleared; over ssh an empty `--goal` is far more likely a shell that expanded to
+                // nothing, and silently reporting success for a write that did not happen is how a
+                // far session keeps a stale mandate while its caller believes it was replaced.
+                if g.trim().is_empty() {
+                    return bad("--goal needs text; it cannot clear a goal".to_string());
+                }
+                set(Verb::SetGoal(g), &mut verb)?;
                 i += 2;
             }
             "--tier" => {
@@ -481,6 +503,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             args.id
         ))),
         (Verb::SetTier(t), Some(root)) => session_ops::set_tier(root, &args.id, *t),
+        (Verb::SetGoal(g), Some(root)) => session_ops::set_goal(root, &args.id, g),
         (Verb::SetCadence(s), Some(root)) => {
             session_ops::set_cadence(root, &reg_path, &args.id, *s)
         }
@@ -635,6 +658,7 @@ Verbs (exactly one):
   --pause                 stop driving it (the registry switch pmd reads)
   --resume                start driving it again
   --rename <name>         set the row's label; an empty name clears it
+  --goal <text>           replace the goal autopilot steers by (brief.md)
   --tier standard|autopilot   the autonomy dial, in the session's own config.json
   --cadence <secs|30m>    the human heartbeat, in the session's own control.json
   --restart               restart its agent in place, keeping the tier, the conversation and the

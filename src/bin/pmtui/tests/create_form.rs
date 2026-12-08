@@ -264,6 +264,7 @@ fn the_autopilot_prompts_show_their_key_lines() {
     let goal = app_with(
         vec![agent_loop_view("bot")],
         UiMode::EditingGoal {
+            host: None,
             id: "bot".into(),
             brief: PathBuf::from("/nonexistent/brief.md"),
             current: "ship it".into(),

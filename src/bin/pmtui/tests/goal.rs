@@ -306,6 +306,7 @@ fn inline_goal_field_renders_at_every_size_without_panicking() {
         let app = app_with(
             vec![v.clone()],
             UiMode::EditingGoal {
+                host: None,
                 id: v.id.clone(),
                 brief: PathBuf::from("/nonexistent/brief.md"),
                 current: "on disk".into(),
@@ -339,6 +340,7 @@ fn inline_goal_field_shows_the_goal_it_is_editing_and_its_keys() {
     let app = app_with(
         vec![agent_loop_view("bot")],
         UiMode::EditingGoal {
+            host: None,
             id: "bot".into(),
             brief: PathBuf::from("/nonexistent/brief.md"),
             current: "ship vector search".into(),
@@ -366,6 +368,7 @@ fn inline_goal_field_shows_the_goal_it_is_editing_and_its_keys() {
     let app = app_with(
         vec![agent_loop_view("bot")],
         UiMode::EditingGoal {
+            host: None,
             id: "bot".into(),
             brief: PathBuf::from("/nonexistent/brief.md"),
             current: "a\nb\nc".into(),
@@ -392,6 +395,7 @@ fn inline_goal_field_shows_the_goal_it_is_editing_and_its_keys() {
     let app = app_with(
         vec![agent_loop_view("bot")],
         UiMode::EditingGoal {
+            host: None,
             id: "bot".into(),
             brief: PathBuf::from("/nonexistent/brief.md"),
             current: long.clone(),
@@ -420,6 +424,7 @@ fn inline_goal_field_keeps_the_caret_visible_on_a_short_terminal() {
     let app = app_with(
         vec![agent_loop_view("bot")],
         UiMode::EditingGoal {
+            host: None,
             id: "bot".into(),
             brief: PathBuf::from("/nonexistent/brief.md"),
             current: "line one\nline two\nline three\nline four\nline five".into(),

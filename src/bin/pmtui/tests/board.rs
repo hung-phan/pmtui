@@ -1200,6 +1200,7 @@ fn task_origin_confirm_edit_and_audit_actions_return_to_tasks() {
 
     let mut goal = board_app();
     goal.mode = UiMode::EditingGoal {
+        host: None,
         id: "needs".into(),
         brief: PathBuf::from("/tmp/brief"),
         current: "goal".into(),
@@ -1334,6 +1335,7 @@ fn task_origin_overlays_render_over_the_task_view() {
 
     let mut goal = board_app();
     goal.mode = UiMode::EditingGoal {
+        host: None,
         id: "needs".into(),
         brief: PathBuf::from("/tmp/brief"),
         current: "goal".into(),

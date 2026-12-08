@@ -292,7 +292,10 @@ pub(crate) const BINDINGS: &[Binding] = &[
         // `brief.md` is read by exactly one thing, the nudge prompt pmd injects each heartbeat, and
         // that does not run on a row pmd does not drive. On Standard the human IS the steering, so
         // offering this key there advertises an edit nothing would consult.
-        applies: Applies::LocalAutopilot,
+        //
+        // NO LONGER LOCAL-ONLY. `g` DELEGATES `--goal` to the owning host now, so the chip would be
+        // hiding a key that works; it was `LocalAutopilot` while the verb refused a remote row.
+        applies: Applies::Autopilot,
         rank: 6,
     },
     // The RESTRICTIVE counterpart to `g`: `g` says what the session is FOR, `i` sets the one rule its
