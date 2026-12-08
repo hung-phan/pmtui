@@ -259,18 +259,7 @@ impl RemoteFleet {
                     &channel,
                     &running,
                 ) {
-                    let host = host.clone();
-                    let mail = ReplyMail {
-                        replies: Arc::clone(&mail.replies),
-                        collect: Arc::clone(&mail.collect),
-                        acks: Arc::clone(&mail.acks),
-                    };
-                    let channel = Arc::clone(&channel);
-                    let running = Arc::clone(&running);
-                    std::thread::spawn(move || {
-                        serve_channel(&host, &mail, &running);
-                        channel.store(false, std::sync::atomic::Ordering::SeqCst);
-                    });
+                    start_serve_channel(&host, &mail, &channel, &running);
                 }
                 std::thread::sleep(POLL_INTERVAL);
             }
@@ -721,6 +710,34 @@ pub(crate) fn serve_channel(
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+/// Put a host's push channel on its own thread.
+///
+/// SPLIT OUT OF THE POLL THREAD, like every other decision in here, and for a reason beyond
+/// testability: the handles have to be cloned for the thread to own them, and doing that inline
+/// put two dozen untested regions inside a thread body no test enters.
+///
+/// THE GUARD IS CLEARED BY THE THREAD ITSELF when `serve_channel` returns, so a far side that
+/// drops the connection is reconnected on the next poll rather than hammered.
+pub(crate) fn start_serve_channel(
+    host: &RemoteHost,
+    mail: &ReplyMail,
+    channel: &Arc<std::sync::atomic::AtomicBool>,
+    running: &Arc<Mutex<Option<std::process::Child>>>,
+) {
+    let host = host.clone();
+    let mail = ReplyMail {
+        replies: Arc::clone(&mail.replies),
+        collect: Arc::clone(&mail.collect),
+        acks: Arc::clone(&mail.acks),
+    };
+    let channel = Arc::clone(channel);
+    let running = Arc::clone(running);
+    std::thread::spawn(move || {
+        serve_channel(&host, &mail, &running);
+        channel.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
 }
 
 /// Whether this interval should START a channel, ending any running one when it should not.

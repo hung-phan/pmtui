@@ -1418,3 +1418,63 @@ fn an_unprobed_host_reports_connecting() {
     assert_eq!(slot.trouble(now), Some("connecting"));
     assert!(!slot.is_stale(now), "nothing asked yet is not staleness");
 }
+
+/// A CHANNEL THAT ENDS ON ITS OWN IS REAPED BY `serve_channel` ITSELF, not by the poll thread: the
+/// far side closing the pipe is the ordinary exit, and the child must be killed and waited there
+/// or a dashboard that runs for days collects one zombie per dropped connection.
+#[test]
+fn a_channel_whose_far_side_exits_reaps_its_own_child() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = d.path().join("ssh-greets-and-goes");
+    let greeting = crate::message::ServeLine::Ready {
+        protocol: crate::message::SERVE_PROTOCOL,
+    }
+    .to_line();
+    std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s' '{greeting}'\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub.display().to_string(),
+    };
+    let mail = mail_for(true, &[]);
+    let running = std::sync::Mutex::new(None);
+    crate::remote::fleet::serve_channel(&host, &mail, &running);
+    assert!(
+        running.lock().unwrap().is_none(),
+        "the slot is emptied by the channel's own tail"
+    );
+}
+
+/// STARTING A CHANNEL PUTS IT ON A THREAD AND CLEARS THE GUARD WHEN IT ENDS, which is what lets
+/// the next poll reconnect a far side that dropped the connection.
+#[test]
+fn starting_a_channel_clears_its_guard_when_the_thread_ends() {
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        // Cannot start, so the thread ends at once and the guard must come back.
+        ssh_bin: "/nonexistent/ssh-for-tests".into(),
+    };
+    let mail = mail_for(true, &[]);
+    let channel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let running = std::sync::Arc::new(std::sync::Mutex::new(None));
+    crate::remote::fleet::start_serve_channel(&host, &mail, &channel, &running);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while channel.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the guard was never cleared, so no later poll could reconnect"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(running.lock().unwrap().is_none());
+}
