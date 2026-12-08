@@ -67,6 +67,7 @@ use agent_manager::view::{Posture, ProjectView, next_tier, prev_tier};
 // exactly where it did when all of this lived in one file.
 mod app;
 mod bindings;
+mod collect;
 mod composer;
 mod create_form;
 mod daemonctl;

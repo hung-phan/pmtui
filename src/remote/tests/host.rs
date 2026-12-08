@@ -326,6 +326,8 @@ fn every_ssh_form_shares_one_connection() {
         h.panes_argv(),
         h.has_session_argv("pm-a-1"),
         h.serve_argv(),
+        h.outbox_argv(),
+        h.ack_argv("sender.aaaaaaaaaaaaaaaa"),
     ] {
         let joined = argv.join(" ");
         assert!(joined.contains("ControlMaster=auto"), "{joined}");

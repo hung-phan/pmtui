@@ -601,9 +601,18 @@ shipped.
 - AN OUTBOX IS ATTACKER-WRITABLE, so a write-time bound is not a control. The COLLECTOR bounds what
   it reads (`OUTBOX_FILE_MAX`, regular files only — a FIFO hangs `read_to_string` forever) and
   strips control bytes before any of it reaches a terminal. `OutboxReply::from` is self-declared.
-- NOTHING READS `reply-invites/` YET, so no nonce is checked by anybody: every parseable outbox file
-  is listed, forgeries included. Do not describe the invite check as existing until it does.
+- `--outbox` LISTS EVERY PARSEABLE FILE, forgeries included — the nonce is checked by the
+  COLLECTOR, on the sender's machine (`src/bin/pmtui/collect.rs`), because that is where the
+  invitation is. A reply is typed into a pane only against an OPEN invitation naming that token AND
+  that host; anything else is ACKED WITHOUT DELIVERY so the far side stops offering it. The replier
+  is named from the invitation's `peer`, never from the reply's self-declared `from`.
   → `docs/decisions.md`, "an outbox is attacker-writable".
+- THE ACK COMES AFTER THE PANE. The far side re-offers until acked, so a refused gate or a failed
+  send keeps the reply; acking first would lose it. The delivered-set is keyed on
+  `(host, token, at, body)`, NEVER the token alone: the far outbox names its file after the token,
+  so a second reply under one token overwrites the first and a token-keyed set would lose it.
+  `App::deliver_remote_replies` runs once per refresh and does NO ssh — the poll thread collects
+  and sends the queued acks, and both legs are switched off while no invitation is open.
 
 | Code | Meaning |
 |---|---|

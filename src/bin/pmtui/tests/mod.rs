@@ -291,7 +291,7 @@ impl FakePane {
     }
     /// A driver reporting `session` alive with `tail`, whose `send_keys` always fails — the
     /// failure a caller must report rather than claim a delivery for.
-    fn live_send_fails(session: &str, tail: &str) -> Self {
+    pub(crate) fn live_send_fails(session: &str, tail: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
             alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
             tails: [(session.to_string(), tail.to_string())]
@@ -343,7 +343,7 @@ impl FakePane {
         self.0.captures.lock().unwrap().clone()
     }
     /// Every `(session, text)` passed to `send_keys`, in call order.
-    fn sends(&self) -> Vec<(String, String)> {
+    pub(crate) fn sends(&self) -> Vec<(String, String)> {
         self.0.sends.lock().unwrap().clone()
     }
     pub(crate) fn launches(&self) -> Vec<(String, String, Vec<String>)> {
@@ -706,7 +706,11 @@ pub(crate) fn app_with(projects: Vec<ProjectView>, mode: UiMode) -> App {
 
 /// [`app_with`] with an explicit preview driver — the seam the live-pane tests
 /// inject a canned/failing capture through.
-fn app_with_driver(projects: Vec<ProjectView>, mode: UiMode, agent_tmux: Box<dyn Driver>) -> App {
+pub(crate) fn app_with_driver(
+    projects: Vec<ProjectView>,
+    mode: UiMode,
+    agent_tmux: Box<dyn Driver>,
+) -> App {
     App {
         pending_remote_attach: None,
         pending_remote_update: None,
@@ -781,6 +785,7 @@ fn app_with_driver(projects: Vec<ProjectView>, mode: UiMode, agent_tmux: Box<dyn
         pending_send: None,
         initial_message_retries: std::collections::HashMap::new(),
         message_drafts: std::collections::HashMap::new(),
+        delivered_replies: std::collections::HashSet::new(),
         pending_chat: None,
         pending_create_chat: None,
         pending_attach_loop: None,
@@ -1228,6 +1233,7 @@ fn creating_loop_app(
         pending_send: None,
         initial_message_retries: std::collections::HashMap::new(),
         message_drafts: std::collections::HashMap::new(),
+        delivered_replies: std::collections::HashSet::new(),
         pending_chat: None,
         pending_create_chat: None,
         pending_attach_loop: None,

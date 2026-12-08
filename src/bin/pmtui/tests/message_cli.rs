@@ -1865,7 +1865,14 @@ fn a_cross_host_send_records_an_invitation_naming_the_peer_and_host() {
     assert_eq!(invites.len(), 1, "exactly one invitation per send");
     let invite: agent_manager::message::ReplyInvite =
         serde_json::from_str(&std::fs::read_to_string(invites[0].path()).unwrap()).unwrap();
-    assert_eq!(invite.host, "devbox", "the host a reply will be waiting on");
+    // THE ssh TARGET, THOUGH THE AGENT TYPED THE LABEL (`helper@devbox`, host `far.invalid`).
+    // A host resolves on either spelling, and the collector only knows this machine's config — so
+    // recording what was typed left it comparing a label against an ssh target, dropping and
+    // ACKING AWAY a genuine reply. An ssh target is also the unique one: labels can collide.
+    assert_eq!(
+        invite.host, "far.invalid",
+        "the host a reply will be waiting on, as the collector names it"
+    );
     assert_eq!(invite.peer, "helper", "who was messaged");
     assert_eq!(invite.from, "me", "the LOCAL pane a reply is typed into");
     assert_eq!(invite.at, NOW);

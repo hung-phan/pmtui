@@ -1122,7 +1122,11 @@ fn send_across_hosts(
         );
     }
     let invite = agent_manager::message::ReplyInvite {
-        host: label.clone(),
+        // THE ssh TARGET, never what the agent typed after `@`. The host resolves on EITHER
+        // spelling above, so recording the typed one left the collector — which only knows this
+        // machine's config — comparing a label against an ssh target, dropping and ACKING AWAY a
+        // genuine reply. The ssh target is also the unique one: two entries may share a label.
+        host: host.ssh.clone(),
         peer: addr.id.clone(),
         from: from.to_string(),
         at: now,

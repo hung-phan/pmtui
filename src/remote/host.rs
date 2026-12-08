@@ -173,6 +173,26 @@ impl RemoteHost {
         self.batch(&[&self.bin, "message", "--list", "--json"])
     }
 
+    /// The replies waiting on this host for a dashboard to collect.
+    ///
+    /// THE ONLY LEG WITH A CLIENT. `serve_argv` is written and tested, but nothing in the
+    /// dashboard spawns it yet, so collection is this poll and its latency is `POLL_INTERVAL` —
+    /// not the push the channel was built for. It is also what collects a reply written while no
+    /// dashboard was running at all, which is why the outbox stays the durable queue rather than
+    /// becoming the channel's buffer.
+    pub fn outbox_argv(&self) -> Vec<String> {
+        self.batch(&[&self.bin, "message", "--outbox", "--json"])
+    }
+
+    /// Drop one collected reply on this host, once its text is in a local pane.
+    ///
+    /// SENT ONLY AFTER DELIVERY. Acking first turns a failed delivery into a LOST reply, which is
+    /// the one failure this design must not have — the far side re-offers until it is acked, so a
+    /// delivery that could not happen is simply offered again.
+    pub fn ack_argv(&self, token: &str) -> Vec<String> {
+        self.batch(&[&self.bin, "message", "--ack", token, "--json"])
+    }
+
     /// Hold a DUPLEX channel open to this host: the far `serve` writes a line per waiting reply and
     /// reads an ack line back, over the one ssh connection every other form shares.
     ///

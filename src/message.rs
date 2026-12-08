@@ -188,7 +188,13 @@ pub const NONCE_HEX_LEN: usize = 16;
 /// pane. With it, only a reply to a message this session actually sent is delivered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplyInvite {
-    /// The host label the message went to — where its reply will be waiting.
+    /// The ssh TARGET the message went to — where its reply will be waiting.
+    ///
+    /// NEVER THE LABEL, though `--to <peer>@<host>` accepts either spelling. The collector knows
+    /// only its own machine's config, so recording what the agent typed left it comparing a label
+    /// against an ssh target and ACKING AWAY a genuine reply. An ssh target is also the unique
+    /// one: two configured entries may share a label. → `docs/decisions.md`, "a collected reply is
+    /// authenticated by its invitation".
     pub host: String,
     /// The peer's session id on that host, so a collected reply can name who answered.
     pub peer: String,
@@ -229,7 +235,24 @@ pub struct OutboxReply {
 /// The longest reply that may wait in an outbox. A reply is one turn of prose; past this it is a
 /// file being used as a transport, and it is REFUSED at write time so the far agent is told rather
 /// than discovering later that nothing arrived.
-pub const OUTBOX_TEXT_MAX: usize = 8 * 1024;
+///
+/// IT MUST LEAVE ROOM FOR THE ENVELOPE INSIDE THE PANE GATE. A collected reply is typed into a
+/// pane as `envelope(..) + text`, and that gate refuses anything over `send::SEND_MAX_BYTES`
+/// (8 KiB) — a refusal that, unlike an attached human or an open dialog, NEVER becomes satisfiable.
+/// At 8 KiB this cap admitted a reply whose framed form could not be typed: the far agent was told
+/// "delivered", the dashboard re-refused it twice a second for an hour, and then the invitation
+/// expired and acked it away. So the cap is the gate MINUS [`ENVELOPE_RESERVE`], and the far agent
+/// is refused at write time where it can still split the reply. A test in the dashboard holds the
+/// arithmetic against `SEND_MAX_BYTES`, which this crate cannot see.
+pub const OUTBOX_TEXT_MAX: usize = 6 * 1024;
+
+/// Room kept for the envelope [`envelope`] wraps a collected reply in, inside the pane gate.
+///
+/// The envelope is about 110 fixed bytes plus the peer address twice (once in the `from` field,
+/// once in the runnable reply line). An id is at most [`ID_MAX`] and an ssh target is a hostname,
+/// so 2 KiB is several times the worst case — and over-reserving costs a long reply nothing it
+/// could otherwise have used, while under-reserving loses the whole reply.
+pub const ENVELOPE_RESERVE: usize = 2 * 1024;
 
 /// How many replies one session may have waiting. Past this the oldest is dropped: an outbox that
 /// grows without bound is a disk leak on somebody else's machine.

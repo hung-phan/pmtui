@@ -349,6 +349,11 @@ impl App {
         // LAST, on the rows the next frame will draw: tell the human about a session that
         // newly needs them. Edge-triggered, so a second `refresh` in the same tick is silent.
         self.notify_newly_needy();
+        // AND AFTER THAT, a cross-host reply that is waiting. It types into a pane, so it belongs
+        // on a tick rather than a frame — and it must come after the rows are current, because it
+        // asks the same pane gate `s` does and that gate reads this frame's view of the session.
+        // NO ssh HAPPENS HERE: the poll thread collected, and an ack is queued back to it.
+        self.deliver_remote_replies(agent_manager::clock::SystemClock.now());
     }
 
     /// Drain an armed auto-open ([`App::pending_first_chat`]): re-read the armed

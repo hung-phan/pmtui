@@ -119,7 +119,7 @@ impl App {
     /// is up (pmd owns it), else a live chat pane, which survives Ctrl+q by design. Mirrors
     /// `preview_log_source`. A human ATTACHED to whichever pane we land on is still refused by
     /// `send_decision`.
-    fn resolve_send_pane(&self, t: &mut SendTarget) {
+    pub(crate) fn resolve_send_pane(&self, t: &mut SendTarget) {
         if !t.agent_loop {
             return;
         }
