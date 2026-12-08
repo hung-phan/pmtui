@@ -77,9 +77,9 @@ fn an_address_splits_on_the_first_at_and_keys_the_hop_ledger_by_the_whole_thing(
     assert_eq!(remote.as_key(), "bot@devbox");
 
     // An ssh target as the host part: everything after the first `@` is the machine.
-    let ssh = Address::parse("bot@phahng@dev-dsk.example.com");
+    let ssh = Address::parse("bot@me@dev-dsk.example.com");
     assert_eq!(ssh.id, "bot");
-    assert_eq!(ssh.host.as_deref(), Some("phahng@dev-dsk.example.com"));
+    assert_eq!(ssh.host.as_deref(), Some("me@dev-dsk.example.com"));
 
     // A SEPARATE BUDGET PER MACHINE: six sends to `bot@devbox` must not spend `bot`'s.
     assert_ne!(

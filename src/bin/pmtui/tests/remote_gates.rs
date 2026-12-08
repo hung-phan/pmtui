@@ -1976,3 +1976,48 @@ fn a_far_side_failure_keeps_the_draft_it_did_not_deliver() {
         app.status
     );
 }
+
+/// A STALE SNAPSHOT CANNOT CLAIM WORK. A failed poll KEEPS the previous sessions by design, and
+/// `refresh` rebuilds a remote view from them every tick — so a host that fell unreachable while a
+/// session was mid-turn kept its loud glyph for the WHOLE outage, qualified only by the `stale`
+/// chip, which is the first thing a narrow terminal truncates. `None` is the honest answer: not
+/// known, which is neither idle nor dead.
+#[test]
+fn a_stale_host_stops_claiming_its_rows_are_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = summary();
+    s.working = Some(true);
+    let mut v = remote_view("devbox", &s);
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(dir.path()),
+    };
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
+
+    // FRESH FIRST, so the test proves the staleness is what changes the answer and not the seed.
+    app.refresh();
+    assert_eq!(
+        app.projects.first().and_then(|v| v.agent_working),
+        Some(true),
+        "a fresh snapshot carries the host's own answer"
+    );
+
+    app.remote.mark_stale_for_test(&host.ssh);
+    app.refresh();
+    assert_eq!(
+        app.projects.first().and_then(|v| v.agent_working),
+        None,
+        "and a stale one claims nothing"
+    );
+    assert!(
+        app.projects.first().is_some_and(|v| v.session_live),
+        "but it is still not called dead: silence is not death"
+    );
+}

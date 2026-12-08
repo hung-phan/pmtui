@@ -324,7 +324,7 @@ fn a_narrow_card_sheds_the_folder_before_the_host() {
 #[test]
 fn a_long_unlabelled_host_never_costs_the_engine() {
     let mut remote = view("remote", Posture::Monitoring, vec![]);
-    remote.host = Some("phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.example.com".into());
+    remote.host = Some("me@dev-dsk-me-1a-0b1c2d3e.us-west-2.example.com".into());
     remote.engine = Some(Engine::Codex);
     remote.project_name = Some("api".into());
     remote.session_live = true;

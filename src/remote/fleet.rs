@@ -460,6 +460,21 @@ impl RemoteFleet {
         }
     }
 
+    /// Backdate a host's last successful fetch so its snapshot reads STALE.
+    ///
+    /// For the outage case, which is otherwise unreachable in a test: a failed poll KEEPS the
+    /// previous sessions, so what a reader sees during an outage is fresh-looking rows with an old
+    /// `fetched` stamp. Seeding alone cannot produce that, because `seed_for_test` stamps `now`.
+    #[cfg(any(test, debug_assertions))]
+    pub fn mark_stale_for_test(&self, ssh: &str) {
+        if let Ok(mut map) = self.snapshots.lock() {
+            let slot = map.entry(ssh.to_string()).or_default();
+            slot.probed = true;
+            // One second past the bound, so the test does not sit on the boundary.
+            slot.fetched = Instant::now().checked_sub(STALE_AFTER + Duration::from_secs(1));
+        }
+    }
+
     /// Whether a preview fetch has ANSWERED for this pane yet.
     ///
     /// FOR ORDERING A TEST AGAINST THE FETCH THREAD, which is the only way to seed a preview

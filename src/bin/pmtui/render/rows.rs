@@ -383,12 +383,12 @@ const HOST_CHIP_MIN: usize = 8;
 /// and a TAIL-KEEPING truncation as the last rung. Empty when `w` cannot hold a name at all.
 ///
 /// A LADDER rather than a drop, and that is the whole point. An unlabelled devbox target
-/// (`phahng@dev-dsk-….us-west-2.amazon.com`) is over fifty columns, so the old `if left >= w` was
+/// (`me@dev-dsk-….us-west-2.amazon.com`) is over fifty columns, so the old `if left >= w` was
 /// false in every sidebar and the chip vanished for EVERY remote row. A configured label is left
 /// ALONE whenever it fits, so shortening never mangles a name a human chose.
 ///
 /// The last rung keeps the TAIL ([`truncate_left`]): every box in a fleet shares its prefix
-/// (`dev-dsk-phahng-…`) and differs in the final segment, so cutting the end names the one thing
+/// (`dev-dsk-me-…`) and differs in the final segment, so cutting the end names the one thing
 /// they have in common. See `docs/decisions.md`.
 pub(crate) fn host_chip(host: &str, w: usize) -> String {
     let without_user = host_without_user(host);

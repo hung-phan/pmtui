@@ -347,7 +347,7 @@ pub fn claude_conversation_exists(
 
 /// claude derives a conversation's transcript directory from its cwd by replacing every
 /// non-alphanumeric character with `-` (e.g. `/tmp/p.q` → `-tmp-p-q`,
-/// `/workplace/phahng/agent-manager` → `-workplace-phahng-agent-manager`). Verified against
+/// `/workplace/me/agent-manager` → `-workplace-me-agent-manager`). Verified against
 /// a live `~/.claude/projects` store. `pub(crate)` so the probe unit test can assert the
 /// exact encoding without a live claude.
 pub(crate) fn claude_project_slug(work_dir: &Path) -> String {

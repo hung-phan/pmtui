@@ -1672,7 +1672,7 @@ fn a_lineage_that_points_in_a_circle_still_places_every_row_once() {
 #[test]
 fn a_remote_rows_machine_is_named_by_its_section_and_preview_not_by_the_row() {
     let mut v = view("prototypes", Posture::Working, vec![]);
-    v.host = Some("phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com".into());
+    v.host = Some("me@dev-dsk-me-1a-0b1c2d3e.us-west-2.example.com".into());
     v.engine = Some(Engine::Claude);
     v.last_activity = Some(1_000_000);
     let now = 1_000_000 + 2 * 3_600;
@@ -1694,18 +1694,18 @@ fn a_remote_rows_machine_is_named_by_its_section_and_preview_not_by_the_row() {
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let screen = screen_text(&terminal);
     assert!(
-        screen.contains("@dev-dsk-phahng-2b-b45dcce8 (1)"),
+        screen.contains("@dev-dsk-me-1a-0b1c2d3e (1)"),
         "the section header does not name the machine: {screen}"
     );
     // THE PREVIEW HEAD, which is what answers "which machine is this row" once a long section has
     // been scrolled past its own header.
     assert_eq!(
-        screen.matches("@dev-dsk-phahng-2b-b45dcce8").count(),
+        screen.matches("@dev-dsk-me-1a-0b1c2d3e").count(),
         2,
         "the preview head does not name the machine beside the header: {screen}"
     );
     // And neither spells the login or the domain.
-    assert!(!screen.contains("phahng@dev"), "{screen}");
+    assert!(!screen.contains("me@dev"), "{screen}");
     assert!(!screen.contains("amazon.com"), "{screen}");
 }
 
@@ -1717,7 +1717,7 @@ fn a_configured_host_label_is_not_shortened_when_it_fits() {
     assert_eq!(host_chip("devbox", 40), " @devbox");
     // Only when it cannot fit does the ladder descend, and the last rung truncates rather than
     // leaving the row silent about its machine.
-    assert_eq!(host_chip("phahng@box.invalid", 12), " @box");
+    assert_eq!(host_chip("me@box.invalid", 12), " @box");
 }
 
 /// WHAT THE CHIP REFUSES TO SAY. Each of these came out of the review: a chip that claims a
@@ -1727,8 +1727,8 @@ fn the_host_chip_says_nothing_rather_than_something_wrong() {
     // TOO NARROW TO NAME ANYTHING: empty, so the row's budget is untouched and the age survives.
     // The first cut returned `truncate(.., w.max(1))` here — a bare `…` that spent the age's
     // reserved column to claim a host it could not name.
-    assert_eq!(host_chip("phahng@box.invalid", 4), "");
-    assert_eq!(host_chip("phahng@box.invalid", 0), "");
+    assert_eq!(host_chip("me@box.invalid", 4), "");
+    assert_eq!(host_chip("me@box.invalid", 0), "");
 
     // AN IPv4 LITERAL IS NOT DOT-SEPARATED NAMING: `10.0.0.5` shortened to `10` would name a
     // different machine. It keeps the whole address, or says nothing.
@@ -1747,13 +1747,13 @@ fn the_host_chip_says_nothing_rather_than_something_wrong() {
     // A LABEL THAT NAMES NOTHING gets no chip at all, rather than a bare `@`. `hosts` in
     // `pmtui.json` is hand-edited, so `{"ssh": ""}` is reachable.
     assert_eq!(host_chip("", 40), "");
-    assert_eq!(host_chip("phahng@", 40), "");
+    assert_eq!(host_chip("me@", 40), "");
 
     // THE LAST RUNG KEEPS THE TAIL: a fleet shares its prefix and differs in the final segment,
     // so cutting the end would name the one thing every box has in common.
-    let narrow = host_chip("phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com", 12);
+    let narrow = host_chip("me@dev-dsk-me-1a-0b1c2d3e.us-west-2.example.com", 12);
     assert!(
-        narrow.ends_with("b45dcce8"),
+        narrow.ends_with("0b1c2d3e"),
         "the distinguishing tail was cut: {narrow}"
     );
 }
@@ -1766,7 +1766,7 @@ fn the_host_chip_says_nothing_rather_than_something_wrong() {
 #[test]
 fn a_chip_that_cannot_name_a_machine_does_not_spend_the_ages_column() {
     let mut v = view("alpha", Posture::Working, vec![]);
-    v.host = Some("phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com".into());
+    v.host = Some("me@dev-dsk-me-1a-0b1c2d3e.us-west-2.example.com".into());
     v.session_live = true;
     v.last_activity = Some(1_000_000);
     let now = 1_000_000 + 2 * 3_600;
@@ -1805,7 +1805,7 @@ const HEADER_FITS_BOTH: usize = 24;
 
 #[test]
 fn a_section_header_fits_its_width_and_never_sheds_the_needy_count() {
-    let host = "phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com";
+    let host = "me@dev-dsk-me-1a-0b1c2d3e.us-west-2.example.com";
     for w in 6u16..=60 {
         for n in [1usize, 9, 10, 100] {
             for needy in [0usize, 1, 10] {

@@ -309,9 +309,20 @@ impl App {
             });
             views.extend(snapshot.sessions.iter().zip(&names).map(|(s, name)| {
                 let mut v = agent_manager::remote::view::remote_view(host.display(), s);
-                // THE LISTING IS NOT THE AUTHORITY HERE: its `live` needs the far side's socket, which
-                // side and so is `false` for every row over ssh, which is why reading that flag
-                // once told a working session it was offline.
+                // THE LISTING IS NOT THE AUTHORITY ON LIVENESS. Its `live` needs the far side's
+                // socket, and `run_list` can only guess that (`$TMUX` is unset over ssh, so it
+                // falls back to `DEFAULT_SOCKET`) — reading the flag once told a working session
+                // it was offline, and a host whose pmd owns another socket still reports `false`.
+                //
+                // A STALE SNAPSHOT CANNOT CLAIM WORK EITHER. A failed poll KEEPS the previous
+                // sessions by design, and this arm rebuilds a view from them every tick, so a host
+                // that fell unreachable mid-turn kept its loud glyph for the whole outage —
+                // qualified only by the `stale` chip, which a narrow terminal truncates first.
+                // `None` is the honest answer: NOT KNOWN, not idle and not dead. `session_live`
+                // stays on the safe side below, so this does not call the row offline.
+                if snapshot.is_stale(std::time::Instant::now()) {
+                    v.agent_working = None;
+                }
                 //
                 // NOT KNOWN MEANS PRESENT (`unwrap_or(true)`): a host whose tmux could not be
                 // asked must not have its whole fleet declared dead. `session_live` is a bool, so

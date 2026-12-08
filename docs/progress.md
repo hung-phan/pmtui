@@ -26,6 +26,32 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-08 — a stale host stops claiming its sessions are working
+
+**What changed** — `refresh` drops a remote row's `agent_working` to `None` when its
+`HostSnapshot::is_stale`.
+
+**Why** — the exposure review found in the green-status fix, and the reason it needed its own
+change. A failed poll KEEPS the previous sessions by design, and `refresh` rebuilds a remote view
+from them every tick, so a host that fell unreachable while a session was mid-turn kept its loud
+glyph for the entire outage — qualified only by the `stale` chip, which a narrow terminal truncates
+first. Before the green-status fix a remote Standard row could not be green at all, so this was new
+exposure that fix created.
+
+**`None`, not `false`.** Not known is neither idle nor dead, and `session_live` keeps its safe-side
+seed, so a stale host's rows are not called offline — the same distinction the four "silence is not
+death" guards rest on. The boundary is `STALE_AFTER`, so a kept answer is trusted for exactly as
+long as the status line has not yet said `stale`.
+
+**Evidence** — `a_stale_host_stops_claiming_its_rows_are_working` asserts the fresh answer FIRST, so
+it proves the staleness is what changes the verdict rather than the seed, and it checks the row is
+still live. Checked by reverting the guard alone. `mark_stale_for_test` exists because seeding
+cannot produce this state: `seed_for_test` stamps `now`, while an outage shows fresh-looking rows
+with an OLD `fetched`.
+
+**Also repaired** — a doc comment in the same arm that an earlier edit of mine had left garbled
+mid-sentence ("its `live` needs the far side's socket, which / side and so is `false`").
+
 ## 2026-12-08 — the preview test stops racing the fetch it is seeding over
 
 **What changed** — `a_remote_rows_preview_shows_the_far_pane` now WAITS for the background preview
@@ -56,7 +82,7 @@ match CI's. Found by the devbox session, which measured it independently.
 
 1. **The send.** `message --to agent-manager@devbox` from this session delivered over ssh; the
    envelope and its reply token arrived in the far pane's composer and the turn SUBMITTED. The
-   invitation it left behind records `phahng@dev-dsk-…amazon.com` — THE ssh TARGET, which is the
+   invitation it left behind records `me@dev-dsk-…amazon.com` — THE ssh TARGET, which is the
    review fix proven on real data: the old writer recorded the label `devbox`, and the collector
    compares ssh targets, so this exact reply would have been dropped and ACKED AWAY.
 2. **The reply.** The far side answered with `message --reply <token>` and exit 0.
@@ -1028,7 +1054,7 @@ needy chip — "that count is a call to action about what is live" — so the he
 the bar two rows above it. The retired `row_group` had enforced the same precedence explicitly, and
 the machine grouping dropped that arm with it.
 
-**Evidence** — before: `@…b45dcce8 (10) · 2 need you`, with the paused `pmtui-codex` (9w) sorted
+**Evidence** — before: `@…0b1c2d3e (10) · 2 need you`, with the paused `pmtui-codex` (9w) sorted
 above `gpubox` (1w). After: `· 1 need you`, and `gpubox` is second. The test was checked by dropping
 the `v.enabled` conjunct, which fails both halves.
 
@@ -1059,7 +1085,7 @@ header's own needy count was being shed: the full host plus `(10)` is 33 columns
 header, so `· 1 need you` did not fit, silently removing the one thing that replaced the `NEEDS YOU`
 section. The tail is now sized first. A third came from the same loop: the preview head, handed the
 pane's full width, let the chip's top rung win and then clipped it to
-`@phahng@dev-dsk-phahng-2b-b45dcce8.us-wes`; every caller now passes its own budget.
+`@me@dev-dsk-me-1a-0b1c2d3e.us-wes`; every caller now passes its own budget.
 
 **And a review found a claim I had made worse.** `AGENTS.md` said "an attention row and the
 selection are never scrolled out of sight" and I had strengthened `docs/SPEC.md` to a MUST — while
@@ -1113,7 +1139,7 @@ admitted only if the whole label fit, and an unlabelled devbox target is 54 colu
 22 left on a real sidebar — so it was dropped for every one of their ten remote rows.
 
 **Evidence** — rendered against the live host on a scratch socket. Before: `paused [S]`, no
-machine. After: `paused [S] @dev-dsk-phahng-2b-b45dcce8  9w`. The first cut let the chip take the
+machine. After: `paused [S] @dev-dsk-me-1a-0b1c2d3e  9w`. The first cut let the chip take the
 whole line and the AGE disappeared, which the same capture showed, so the age column is now
 reserved out of the chip's budget.
 
@@ -1129,7 +1155,7 @@ being spent anyway — the ladder's last rung was `truncate(.., w.max(1))`, whic
 `…` even from a zero budget, measured at a 24-column terminal — so the chip is now empty below
 `HOST_CHIP_MIN`. And the decorated id had leaked into the rename overlay's `current:` line, which
 reports the display NAME. The last rung now keeps the TAIL: this fleet's boxes all begin
-`dev-dsk-phahng-` and differ in a trailing hash.
+`dev-dsk-me-` and differ in a trailing hash.
 
 **Follow-ups** — the bigger half of the request is still open: group rows by host, order by last
 active, and replace the four urgency sections with a compact status line plus colour. Three

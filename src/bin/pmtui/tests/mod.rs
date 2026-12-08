@@ -1139,7 +1139,7 @@ fn confirm_done_view() -> ProjectView {
             "stop-test-0",
             "confirm_done",
             "Goal 'tell me animal joke' looks satisfied: joke told in chat, written to \
-             /workplace/phahng/test/jokes.md, and sent via Slack self-DM. Close the session?",
+             /workplace/me/test/jokes.md, and sent via Slack self-DM. Close the session?",
             &[
                 "Close the session - the joke was delivered",
                 "Keep going: more animal jokes (different animals / styles)",

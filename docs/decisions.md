@@ -1294,13 +1294,17 @@ which stands as written — this entry bounds WHEN the keeping applies.
   SO", and the host now does say so, so the behaviour is what that comment specifies; it had simply
   been unreachable. `SessionSummary::attached`'s doc, which said a remote row never shows the
   chip, is no longer true.
-- **AND A STALE GREEN CAN OUTLIVE AN OUTAGE.** `HostSnapshot` keeps a failed poll's sessions by
-  design, `refresh` rebuilds remote views from that kept listing every tick, and `remote_view`
-  copies `working` verbatim — so a host that becomes unreachable mid-turn keeps its loud glyph for
-  the whole outage, qualified only by the `stale` chip, which is the first thing a narrow terminal
-  truncates. Within a REACHABLE host the transition is clean: the far `run_list` recomputes from
-  scratch and the row leaves the running bucket inside one `POLL_INTERVAL`. Stated rather than
-  fixed, because the fix is to age `working` out on `is_stale` and that deserves its own change.
+- **AND A STALE GREEN COULD OUTLIVE AN OUTAGE — FIXED (2026-12-08).** `HostSnapshot` keeps a failed
+  poll's sessions by design, `refresh` rebuilds remote views from that kept listing every tick, and
+  `remote_view` copies `working` verbatim — so a host that became unreachable mid-turn kept its
+  loud glyph for the whole outage, qualified only by the `stale` chip, which is the first thing a
+  narrow terminal truncates. `refresh` now drops `agent_working` to `None` when
+  `HostSnapshot::is_stale`. `None` IS THE ANSWER, not `false`: not known is neither idle nor dead,
+  and `session_live` keeps its safe-side seed, so this does not call the row offline — the same
+  distinction the four "silence is not death" guards rest on. The boundary is `STALE_AFTER`, so a
+  kept answer is trusted exactly as long as the status line does not yet say `stale`. Within a
+  REACHABLE host the transition was always clean: the far `run_list` recomputes from scratch and
+  the row leaves the running bucket inside one `POLL_INTERVAL`.
 - **Verified over real ssh**, laptop to devbox, against real tmux: a busy pane reports
   `live=true working=true` where the installed build could only say `working=null`; an idle pane
   reports `working=null`; and the two halves of the fix are pinned by separate tests, each checked
@@ -2005,11 +2009,11 @@ which stands as written — this entry bounds WHEN the keeping applies.
 - **Evidence** — the user reported "when we manage the UI, I don't see we have indication on which
   session that is". The chip existed but was admitted only if the WHOLE configured label fit:
   `if left >= w`. An unlabelled devbox target is
-  `phahng@dev-dsk-phahng-2b-b45dcce8.us-west-2.amazon.com` — 54 columns against roughly 22 left on
+  `me@dev-dsk-me-1a-0b1c2d3e.us-west-2.example.com` — 54 columns against roughly 22 left on
   a 36-column sidebar — so the test was false and the chip was silently dropped for EVERY remote
   row in their fleet of ten. Rendered against the live host before and after on a scratch socket:
   before, the state line read `paused [S]` and named no machine; after,
-  `paused [S] @dev-dsk-phahng-2b-b45dcce8  9w`.
+  `paused [S] @dev-dsk-me-1a-0b1c2d3e  9w`.
 - **Three defects in my own first cut, all found by an independent review rather than by a test** —
   (1) the chip was given `left - ROW_AGE_COL_W` but the last rung was `truncate(.., w.max(1))`, so
   at a 24-column terminal (4 columns left) it drew a bare `…` and spent the reserve anyway; a floor
@@ -2289,7 +2293,7 @@ which stands as written — this entry bounds WHEN the keeping applies.
 - **Rejected** — a row of its own on the card. There are spare rows only while a card has no task
   title, and the cards that HAVE one are the ones a human reads first.
 - **THE BUDGET IS DYNAMIC, and the first version's fixed 18 columns was a second bug of the same
-  shape.** Review measured it against the real UNLABELLED devbox target: `@…hng-2b-b45dcce8` took
+  shape.** Review measured it against the real UNLABELLED devbox target: `@…me-1a-0b1c2d3e` took
   18 of a 26-column paused card and the ENGINE went out with the dial, so a codex session was
   indistinguishable from a claude one. Nothing on the card, the lane or the cue names the engine, so
   it is the worst thing on that line to lose. The chip's budget is now what is left after the

@@ -151,7 +151,7 @@ fn a_literal_codex_draft_wrapped_over_several_rows_is_still_pending() {
         "› AM_WRAP_PROBE please review the recent commits in this repository and summarize the\n",
         "  three riskiest changes, then propose a short plan for each of them END\n",
         "\n",
-        "  GPT-5.6-Sol xhigh · /workplace/phahng · Context 0% used\n",
+        "  GPT-5.6-Sol xhigh · /workplace/me · Context 0% used\n",
     );
     assert!(codex_draft_visible(wrapped, message, false));
     // A word wider than the composer is broken mid-word, with no space at the break.
