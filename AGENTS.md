@@ -727,6 +727,20 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
   is a terminal, so the DASHBOARD emits it (`src/bin/pmtui/app/needy_notify.rs`, end of `refresh`):
   edge-triggered, seeded silently in `App::new`, excluding `Stuck` and paused rows. Transports are
   opt-in by name (`pmd --notify log,cmux,osc`) and an unknown name is a usage error.
+- THE PUSH CHANNEL HAS A CLIENT (`fleet::serve_channel`, rules in `consume_serve_lines`): it holds
+  `serve --stdio` open per host WHILE AN INVITATION IS OPEN and MERGES pushed replies into the map
+  the poll REPLACES. That asymmetry cannot lose a reply, because the far outbox is durable until
+  acked. It ENDS the channel on an unreadable frame, an unknown protocol, an over-long or truncated
+  frame (`MAX_SERVE_LINE` — `read_line` is unbounded and the writer is another machine), or a
+  `Reply` before the greeting. The poll is the fallback, so ending one costs latency and never a
+  reply; acks travel on the poll, so the far side re-announces for up to one interval.
+- STDIN MUST BE PIPED AND HELD, or the channel is a duplicate poll. `Stdio::null()` makes ssh
+  forward EOF at once, so the far `serve` greets, scans ONCE and exits — which is what the first
+  cut shipped, and an over-ssh check that holds stdin open from a shell CANNOT see it.
+- AND THE POLL THREAD ENDS THE CHANNEL (`end_serve_channel`), because the client cannot:
+  `consume_serve_lines` tests `collect` only after a line arrives, and a far side with an empty
+  outbox writes nothing after its greeting. A `Cursor` test always has a line ready, so it proves
+  that guard EXISTS and never the silent case — prove that one on real machines.
 - `src/remote/`: ANOTHER dashboard's fleet, over ssh. `host.rs` owns every command line and the
   quoting; `fleet.rs` polls; `view.rs` turns a listing into a row. Reads only, plus one real `ssh -t`
   attach and a delegated send. One poll thread per host and a frame reads only the last answer —

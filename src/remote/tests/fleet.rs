@@ -1005,3 +1005,216 @@ fn a_poll_sends_at_most_its_ack_budget_and_keeps_the_rest() {
          pass rather than retried here for ever"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The PUSH channel's client. These rules decide whether a payload pushed by another machine is
+// put where the collector will type it, so each arm has a case here.
+// ---------------------------------------------------------------------------
+
+fn ready_line(protocol: u32) -> String {
+    crate::message::ServeLine::Ready { protocol }.to_line()
+}
+
+fn reply_line(token: &str, text: &str, at: i64) -> String {
+    crate::message::ServeLine::Reply {
+        reply: crate::message::OutboxReply {
+            token: token.to_string(),
+            from: "helper".into(),
+            text: text.into(),
+            at,
+        },
+    }
+    .to_line()
+}
+
+fn channel_host() -> RemoteHost {
+    RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "ssh".into(),
+    }
+}
+
+/// A GREETED CHANNEL'S REPLIES ARE MERGED, which is the whole point of holding it open: the reply
+/// is here the moment the far agent writes it rather than on the next poll.
+#[test]
+fn a_pushed_reply_is_merged_for_the_collector() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let feed = format!(
+        "{}{}",
+        ready_line(crate::message::SERVE_PROTOCOL),
+        reply_line("asker.aaaaaaaaaaaaaaaa", "pushed, not polled", 1700000000)
+    );
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    let got = mail.replies.lock().unwrap();
+    assert_eq!(got[&h.ssh].len(), 1, "{got:?}");
+    assert_eq!(got[&h.ssh][0].text, "pushed, not polled");
+}
+
+/// NOTHING BEFORE THE GREETING. The first line is always `Ready`, so a `Reply` ahead of it is not
+/// a far `serve` — and its payload would otherwise be typed into a human's pane on the strength of
+/// whatever opened that pipe.
+#[test]
+fn a_reply_before_the_greeting_is_refused() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let feed = reply_line("asker.aaaaaaaaaaaaaaaa", "unsolicited", 1700000000);
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    assert!(
+        mail.replies.lock().unwrap().is_empty(),
+        "a payload before the greeting is not a channel's"
+    );
+}
+
+/// A PROTOCOL THIS BUILD DOES NOT KNOW IS NOT A CHANNEL. Reading its frames anyway is how a skewed
+/// far side gets misunderstood rather than ignored; the poll still delivers.
+#[test]
+fn an_unknown_protocol_ends_the_channel() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let feed = format!(
+        "{}{}",
+        ready_line(crate::message::SERVE_PROTOCOL + 1),
+        reply_line("asker.aaaaaaaaaaaaaaaa", "from the future", 1700000000)
+    );
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    assert!(mail.replies.lock().unwrap().is_empty());
+}
+
+/// AN UNREADABLE FRAME ENDS THE CHANNEL, the opposite of what the far side does with ours: a frame
+/// we cannot parse means the far end is not speaking a protocol we know, and its NEXT frame could
+/// be a reply whose payload reaches a pane.
+#[test]
+fn an_unreadable_frame_ends_the_channel() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let feed = format!(
+        "{}{{ not json\n{}",
+        ready_line(crate::message::SERVE_PROTOCOL),
+        reply_line("asker.aaaaaaaaaaaaaaaa", "after the junk", 1700000000)
+    );
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    assert!(
+        mail.replies.lock().unwrap().is_empty(),
+        "nothing after an unparseable frame is trusted"
+    );
+}
+
+/// COLLECTING OFF ENDS THE CHANNEL once a frame arrives.
+///
+/// IT DOES NOT PROVE THE SILENT CASE, and must not be read as doing so: a `Cursor` always has a
+/// line ready, while a real far side with an empty outbox writes NOTHING after its greeting and
+/// leaves this blocked in `read_line`. That case is handled by the POLL THREAD killing the ssh
+/// child (`end_serve_channel`), not here — reviewed and found missing once already.
+#[test]
+fn a_channel_stops_when_the_dashboard_stops_collecting() {
+    let h = channel_host();
+    let mail = mail_for(false, &[]);
+    let feed = format!(
+        "{}{}",
+        ready_line(crate::message::SERVE_PROTOCOL),
+        reply_line("asker.aaaaaaaaaaaaaaaa", "nobody asked", 1700000000)
+    );
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    assert!(mail.replies.lock().unwrap().is_empty());
+}
+
+/// THE SAME REPLY TWICE IS ONE ENTRY, and the count is bounded exactly as a fetched answer is: the
+/// far side writing this is not necessarily the far side's CLI.
+#[test]
+fn a_pushed_reply_is_deduped_and_bounded() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let one = reply_line("asker.aaaaaaaaaaaaaaaa", "same words", 1700000000);
+    let mut feed = ready_line(crate::message::SERVE_PROTOCOL);
+    feed.push_str(&one);
+    feed.push_str(&one);
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.clone().into_bytes()),
+        &h,
+        &mail,
+    );
+    assert_eq!(mail.replies.lock().unwrap()[&h.ssh].len(), 1);
+
+    // Past the cap, a push adds nothing.
+    let flood = mail_for(true, &[]);
+    let mut many = ready_line(crate::message::SERVE_PROTOCOL);
+    for i in 0..crate::remote::fleet::OUTBOX_COLLECT_MAX + 10 {
+        many.push_str(&reply_line(
+            &format!("asker.{i:016x}"),
+            "n",
+            1700000000 + i as i64,
+        ));
+    }
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(many.into_bytes()),
+        &h,
+        &flood,
+    );
+    assert_eq!(
+        flood.replies.lock().unwrap()[&h.ssh].len(),
+        crate::remote::fleet::OUTBOX_COLLECT_MAX
+    );
+}
+
+/// AN OVER-LONG LINE ENDS THE CHANNEL rather than growing this process's heap. `read_line` is
+/// unbounded, and the thing writing here is on another machine: the poll leg refuses an over-long
+/// ANSWER for the same reason, because a write-time bound on the far side is not a control.
+#[test]
+fn an_over_long_frame_ends_the_channel() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    // A greeting, then a line that never ends, then a reply that must never be read.
+    let mut feed = ready_line(crate::message::SERVE_PROTOCOL).into_bytes();
+    feed.extend(std::iter::repeat_n(
+        b'x',
+        crate::remote::fleet::MAX_SERVE_LINE + 64,
+    ));
+    feed.extend(reply_line("asker.aaaaaaaaaaaaaaaa", "after the flood", 1700000000).bytes());
+    crate::remote::fleet::consume_serve_lines(&mut std::io::Cursor::new(feed), &h, &mail);
+    assert!(
+        mail.replies.lock().unwrap().is_empty(),
+        "nothing after an over-long frame is read"
+    );
+}
+
+/// A FRAME WITH NO NEWLINE IS NOT A FRAME. The wire is one JSON object per line, so a final
+/// partial line is a far side that stopped mid-frame — ending is the same answer as any other
+/// frame we cannot read.
+#[test]
+fn a_truncated_final_frame_is_not_accepted() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let mut feed = ready_line(crate::message::SERVE_PROTOCOL);
+    let partial = reply_line("asker.aaaaaaaaaaaaaaaa", "half a frame", 1700000000);
+    feed.push_str(partial.trim_end_matches('\n'));
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    assert!(mail.replies.lock().unwrap().is_empty());
+}

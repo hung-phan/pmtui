@@ -274,6 +274,23 @@ impl FakePane {
             ..Default::default()
         }))
     }
+    /// A pane whose successive captures are `frames`, the last repeating.
+    ///
+    /// For the two-capture question: a claude pane keeps its composer box on screen for the whole
+    /// turn, so a single capture cannot tell streaming from idle — what separates them is movement
+    /// ABOVE the prompt row, which needs one frame and then another.
+    pub(crate) fn live_frames(session: &str, frames: &[&str]) -> Self {
+        Self(std::sync::Arc::new(PaneInner {
+            alive: std::sync::Mutex::new([session.to_string()].into_iter().collect()),
+            tail_frames: [(
+                session.to_string(),
+                frames.iter().map(|f| (*f).to_string()).collect(),
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        }))
+    }
     /// A CORPSE: `session` still LISTS and still shows `tail`, but its process has exited.
     ///
     /// What `remain-on-exit` leaves behind, and the one state a capture cannot tell from a working

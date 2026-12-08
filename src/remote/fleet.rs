@@ -229,6 +229,12 @@ impl RemoteFleet {
         mail: ReplyMail,
         host: RemoteHost,
     ) {
+        // Whether a push channel is already running for this host. One at a time, cleared by the
+        // channel thread itself when it ends.
+        let channel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The channel's ssh child, so THIS thread can end it. The channel thread cannot: it blocks
+        // reading from a far side that says nothing while no reply is waiting.
+        let running: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
         std::thread::spawn(move || {
             loop {
                 // AS OLD AS THE MOMENT WE ASKED, not the moment the answer landed. `pane_gone`
@@ -261,6 +267,33 @@ impl RemoteFleet {
                 }
                 // THE REPLY LEGS, after the listing and on the SAME held-open connection.
                 drain_reply_mail(&host, &mail);
+                // AND THE PUSH CHANNEL, which is what makes a reply arrive in well under a poll.
+                // It BLOCKS for as long as the far side keeps it open, so it is started on its own
+                // thread and only while this dashboard holds an invitation. One at a time per
+                // host: `channel` is the guard, and it is cleared when the thread ends, so a far
+                // side that drops the connection is reconnected on the next poll rather than
+                // hammered. The poll keeps running underneath — the channel only makes it sooner.
+                if mail.collect.load(std::sync::atomic::Ordering::Relaxed) {
+                    if !channel.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        let host = host.clone();
+                        let mail = ReplyMail {
+                            replies: Arc::clone(&mail.replies),
+                            collect: Arc::clone(&mail.collect),
+                            acks: Arc::clone(&mail.acks),
+                        };
+                        let channel = Arc::clone(&channel);
+                        let running = Arc::clone(&running);
+                        std::thread::spawn(move || {
+                            serve_channel(&host, &mail, &running);
+                            channel.store(false, std::sync::atomic::Ordering::SeqCst);
+                        });
+                    }
+                } else {
+                    // NOT COLLECTING: end it from HERE. The channel thread is blocked in
+                    // `read_line` on a far side with nothing to say, so it cannot notice this
+                    // itself — killing the ssh child closes the pipe and lets it return.
+                    end_serve_channel(&running);
+                }
                 std::thread::sleep(POLL_INTERVAL);
             }
         });
@@ -583,6 +616,13 @@ pub const OUTBOX_ANSWER_MAX: usize = OUTBOX_COLLECT_MAX * (crate::message::OUTBO
 /// How many acks one poll sends. Each is a blocking ssh round trip on the poll thread.
 pub const ACKS_PER_POLL: usize = 16;
 
+/// The longest line the push channel will read.
+///
+/// One frame carries one `OutboxReply`, so the far side's own per-file bound plus room for the
+/// JSON around it is the honest size. Generous for anything legitimate and bounded against
+/// anything else: this is a pipe from another machine, read onto this process's heap.
+pub const MAX_SERVE_LINE: usize = crate::message::OUTBOX_FILE_MAX + 4 * 1024;
+
 pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
     #[derive(serde::Deserialize)]
     struct Doc {
@@ -609,6 +649,147 @@ pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
         .unwrap_or_default();
     replies.truncate(OUTBOX_COLLECT_MAX);
     replies
+}
+
+/// Hold `serve --stdio` open on `host` and merge in every reply it pushes.
+///
+/// WHY A CHANNEL WHEN THE OUTBOX CAN BE POLLED. The poll costs a round trip per host per interval
+/// and delivers a reply no sooner than the NEXT one, so a peer's answer waits up to
+/// `POLL_INTERVAL` to be seen. A connection that is already open costs nothing to listen to and
+/// carries the reply the moment the far agent writes it — and the wire carries the WHOLE record,
+/// so there is no second round trip to fetch it.
+///
+/// IT MERGES; THE POLL REPLACES, and that asymmetry is deliberate. The far outbox is the durable
+/// queue and only an ack removes anything from it, so a poll that replaces this host's vec while a
+/// pushed reply is in it cannot LOSE the reply — the next listing names it again. A duplicate is
+/// harmless for the same reason the far side re-offers: `collect::plan` keys the delivered-set on
+/// `(host, token, at, body)`, so the second copy is dropped rather than typed twice.
+///
+/// THE POLL REMAINS THE FALLBACK. This returns on any failure — an ssh that will not start, a
+/// protocol it does not know, a closed pipe — and the caller simply tries again later. Nothing
+/// here is required for a reply to arrive; it only arrives sooner.
+fn serve_channel(
+    host: &RemoteHost,
+    mail: &ReplyMail,
+    running: &Mutex<Option<std::process::Child>>,
+) {
+    let argv = host.serve_argv();
+    // STDIN IS PIPED AND HELD OPEN, and that one word is the difference between a channel and a
+    // duplicate poll. With `Stdio::null()` ssh sees EOF immediately and closes the remote
+    // command's stdin; the far `serve` then takes its `hung_up` path, writes `Ready`, runs ONE
+    // scan and exits. The first cut did exactly that — so the "push" was a second copy of the
+    // outbox fetch the poll had just run, costing an ssh exec per host per interval to buy
+    // nothing, and `serve_argv`'s own keepalive options were dead. The write end stays open
+    // because `child` keeps it: do NOT take `child.stdin`.
+    let Ok(mut child) = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let Some(out) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    };
+    // THE POLL THREAD MUST BE ABLE TO END THIS, because the client cannot: a far side with an
+    // empty outbox writes NOTHING after its greeting, so this thread blocks in `read_line` and
+    // would never notice `collect` going false — a thread, an ssh session and a remote `serve`
+    // leaked per host until the dashboard exits. Handing the child over is what makes
+    // "only while an invitation is open" true rather than aspirational.
+    if let Ok(mut slot) = running.lock() {
+        *slot = Some(child);
+    } else {
+        return;
+    }
+    consume_serve_lines(&mut std::io::BufReader::new(out), host, mail);
+    if let Ok(mut slot) = running.lock()
+        && let Some(mut child) = slot.take()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Kill a host's push channel, if one is up.
+///
+/// CALLED BY THE POLL THREAD when the dashboard stops collecting. The channel thread is blocked in
+/// `read_line` on a far side that has nothing to say, so it cannot end itself; killing the ssh
+/// child closes the pipe and lets it return.
+fn end_serve_channel(running: &Mutex<Option<std::process::Child>>) {
+    if let Ok(mut slot) = running.lock()
+        && let Some(mut child) = slot.take()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// The channel's RULES, split from the process so every arm is testable without ssh — the same
+/// reason `apply_capture` and `drain_reply_mail` are their own functions.
+pub(crate) fn consume_serve_lines(
+    lines: &mut dyn std::io::BufRead,
+    host: &RemoteHost,
+    mail: &ReplyMail,
+) {
+    let mut ready = false;
+    let mut buf = String::new();
+    loop {
+        buf.clear();
+        // BOUNDED PER LINE, because `read_line` is not: whatever can write on this pipe could
+        // send one enormous line, or never send a newline at all, and grow this buffer on the
+        // dashboard's own heap. The poll leg refuses an over-long ANSWER for the same reason — a
+        // write-time bound on the far side is not a control here. A line that fills the cap
+        // without a newline is a far side we do not understand, so it ends the channel like any
+        // other frame we cannot read.
+        let read = {
+            let mut capped = std::io::Read::take(&mut *lines, MAX_SERVE_LINE as u64 + 1);
+            std::io::BufRead::read_line(&mut capped, &mut buf)
+        };
+        match read {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if !buf.ends_with('\n') {
+            break;
+        }
+        let line = buf.as_str();
+        // STOP WHEN THE DASHBOARD STOPS COLLECTING, so a fleet with no conversation in flight does
+        // not hold a connection open for ever waiting on silence.
+        if !mail.collect.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        match crate::message::ServeLine::parse(line) {
+            // A PROTOCOL THIS BUILD DOES NOT KNOW IS NOT A CHANNEL. Reading its frames anyway is
+            // how a skewed far side gets misunderstood instead of ignored; the poll still works.
+            Some(crate::message::ServeLine::Ready { protocol }) => {
+                if protocol != crate::message::SERVE_PROTOCOL {
+                    break;
+                }
+                ready = true;
+            }
+            // NOTHING BEFORE `Ready`: the first line is always the greeting, so a `Reply` ahead of
+            // it is not a far `serve` and its payload is not to be trusted into a human's pane.
+            Some(crate::message::ServeLine::Reply { reply }) if ready => {
+                if let Ok(mut map) = mail.replies.lock() {
+                    let waiting = map.entry(host.ssh.clone()).or_default();
+                    // Bounded exactly as a fetched answer is, and for the same reason: the far
+                    // side writing this is not necessarily the far side's CLI.
+                    if waiting.len() < OUTBOX_COLLECT_MAX
+                        && !waiting.iter().any(|r| {
+                            r.token == reply.token && r.at == reply.at && r.text == reply.text
+                        })
+                    {
+                        waiting.push(reply);
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
 }
 
 /// One poll's worth of cross-host reply traffic for `host`: collect what it offers, then send the

@@ -656,6 +656,43 @@ source. Where an entry has no date, the evidence predates this record; version m
   a second way in with weaker path checks than the CLI. A test proves it refuses
   `/tmp/x.<16 hex>` too. And `serve` DELIVERS NOTHING: typing into a pane happens on the sender's
   machine through the same gate `s` uses, because that is where the pane and its `input.lock` are.
+- **THE CLIENT LANDED 2026-12-08, and the measurement above is what it buys.** `serve_channel`
+  holds `serve --stdio` open per host while an invitation is open and MERGES every pushed reply
+  into the same map the poll fills; `consume_serve_lines` is split out so every arm is testable
+  without ssh. It MERGES while the poll REPLACES, which cannot lose a reply — the far outbox is
+  durable until acked, so a replace that races a push is re-listed next poll, and a duplicate is
+  dropped by `plan`'s `(host, token, at, body)` key. The client ENDS the channel on an unreadable
+  frame, on a protocol it does not know, and on a `Reply` that arrives before the greeting: each of
+  those means the far end is not speaking what we think, and its next frame would otherwise reach a
+  human's pane. The poll keeps running underneath, so ending a channel costs latency and never a
+  reply. Proven over real ssh: `{"kind":"ready","protocol":1}`, then the reply pushed seconds after
+  the far agent wrote it, with no poll involved. Acks still travel on the poll, so the far side
+  re-announces for up to one interval — absorbed by the client's dedupe.
+- **THE FIRST CUT OF THE CLIENT WAS INERT, and the "proof" was of a configuration the code did not
+  use.** It spawned ssh with `Stdio::null()` for stdin, so ssh forwarded EOF at once, the far
+  `serve` took its `hung_up` path, wrote `Ready`, ran ONE scan and exited — a byte-for-byte
+  duplicate of the outbox fetch the poll had just run, costing an ssh exec and a remote process per
+  host per interval to buy nothing, with `serve_argv`'s keepalive options dead. My own over-ssh
+  check held stdin open from a shell pipeline, which is why it looked like a push. MEASURED BOTH
+  WAYS AFTERWARDS: with `< /dev/null` the far side exits inside a second; with stdin held it stays
+  up. Found by review.
+- **AND THE CLIENT CANNOT END ITSELF,** which is why `end_serve_channel` is called from the POLL
+  thread. `consume_serve_lines` checks `collect` only after a line arrives, and a far side with an
+  empty outbox writes NOTHING after its greeting — so once stdin was held open the thread blocked
+  in `read_line` for ever and leaked a thread, an ssh session and a remote `serve` per host. The
+  poll thread owns the child and kills it when collecting stops. The unit test for this feeds a
+  `Cursor` that always has a line ready, so it proves the guard exists and NOT the silent case;
+  the silent case is proven on real machines, below.
+- **PROVEN ON TWO REAL MACHINES, with the actual code path.** A far `serve` stayed up 36 seconds
+  while an invitation was open, where the first cut died in under one; a reply written on the far
+  host after the dashboard was already running reached the local pane wearing its envelope; and
+  removing the invitation ended the far process while the dashboard kept running. The far registry
+  was substituted through a wrapper on `bin`, because `serve_argv` carries no `--registry` — the
+  same substitution the outbox leg's proof used, and the only part not exercised as shipped.
+- **A PUSHED FRAME IS BOUNDED PER LINE (`MAX_SERVE_LINE`),** not only by count. `read_line` is
+  unbounded and the writer is on another machine: one enormous line, or a line with no newline at
+  all, would grow the dashboard's heap. An over-long or truncated frame ends the channel, like any
+  frame the client cannot read.
 - **CLOSED BY THE NEXT ENTRY** — this shipped with nothing reading `reply-invites/`, so for a
   while no nonce was checked by anybody. The collector and that check landed as ONE change,
   because the collector is the first thing that types a reply into a human's pane.
@@ -1251,7 +1288,18 @@ which stands as written — this entry bounds WHEN the keeping applies.
 - **IT COSTS NO EXTRA ssh.** The far host is where the pane is local, so the classification rides
   the ONE listing call the poll already makes. Fixing it on the near side would have meant a
   capture per row per poll over the wire, which is the thing `src/remote/` exists to avoid.
-- **ONLY `Busy` COUNTS, and the asymmetry is the rule.** A single capture cannot confirm idle —
+- **ONE CAPTURE WAS NOT ENOUGH, AND THAT SHIPPED BROKEN IN v0.3.7.** The human reported the glyph
+  still wrong after the fix, and they were right: CLAUDE KEEPS ITS COMPOSER BOX ON SCREEN FOR THE
+  WHOLE TURN, so `classify_pane_styled` reads a STREAMING claude pane as Idle. "Only Busy counts"
+  is therefore correct for codex, which paints an explicit banner, and useless for claude — the
+  engine the bug was reported against. What separates streaming from idle is MOVEMENT above the
+  prompt row, so the listing takes TWO captures `ACTIVITY_RECHECK` apart and reports `true` when
+  `idle_fingerprint` moved. That function hashes only above the last prompt row, so the composer
+  and the footer's own clock and context counter cannot fake work. ONE SLEEP FOR THE WHOLE FLEET,
+  not one per row. Verified on a real claude session: `true` while it worked, `null` when idle.
+  A fixture that cleared and redrew gave a FALSE POSITIVE, and it was the FIXTURE — every frame
+  entered scrollback, so the capture genuinely moved; a real TUI redraws in place.
+- **ONLY `Busy` COUNTS FOR A SINGLE CAPTURE, and the asymmetry is the rule.** A single capture cannot confirm idle —
   claude leaves its bare prompt visible through a silent tool call, which is why the dashboard
   needs two byte-stable captures — so reading one quiet frame as `false` would be the mirror of the
   defect `status_category` already carries a warning about, where "not known" was read as running

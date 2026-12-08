@@ -2764,3 +2764,108 @@ fn a_listing_does_not_let_a_frozen_marker_outrank_a_working_pane() {
         me.summary.state
     );
 }
+
+/// A CLAUDE PANE THAT IS STREAMING READS AS WORKING, and this is the case the first fix missed —
+/// the one the bug was reported against. Claude keeps its composer box on screen for the whole
+/// turn, so `classify_pane_styled` calls a streaming pane IDLE; "only Busy counts" therefore left
+/// a working session reporting `null` and its row on the idle glyph. What separates streaming from
+/// idle is MOVEMENT above the prompt row, which takes two captures.
+#[test]
+fn a_listing_reports_a_streaming_claude_pane_as_working() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let session = agent_manager::tmux::session_name("me", &fx.dir.path().join("w/me"));
+    // A BARE PROMPT, not a box: `is_box_rule` wants eight rule characters and these have four, so
+    // `is_prompt_row` matches on the prompt itself. Either shape arms the recheck — what matters
+    // here is that the pane classifies IDLE while its transcript grows, which is claude mid-turn.
+    let frame = |body: &str| {
+        format!(
+            "{body}\n\u{2500}\u{2500}\u{2500}\u{2500}\n\u{276f} \n\u{2500}\u{2500}\u{2500}\u{2500}\n  ctx 48%\n"
+        )
+    };
+    let pane = FakePane::live_frames(
+        &session,
+        &[
+            &frame("reading the file"),
+            &frame("reading the file\nnow editing it"),
+        ],
+    );
+    let listing = MessageCli {
+        list: true,
+        outbox: false,
+        ack: None,
+        reply: None,
+        to: None,
+        message: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    let env = |key: &str| match key {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        _ => None,
+    };
+    let driver = |_: &str| Some(Box::new(pane.clone()) as Box<dyn tmux::Driver>);
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &driver,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+    assert_eq!(
+        me.summary.working,
+        Some(true),
+        "a pane whose transcript moved between captures is working"
+    );
+}
+
+/// AND A PANE THAT DOES NOT MOVE STAYS NOT KNOWN. Only the footer's own clock changes here, which
+/// `idle_fingerprint` excludes by hashing above the prompt row only — so a ticking context counter
+/// cannot fake work. `None` and not `false`: one short window is weaker evidence than the
+/// dashboard's cross-tick gate, and claude can sit silent through a tool call.
+///
+/// IT GUARDS THE EXCLUSION, NOT THE FEATURE: with the recheck reverted an Idle pane yields `None`
+/// anyway, so this stays green. What it does catch is `idle_fingerprint` growing to hash the whole
+/// capture, which would turn the ticking footer into work. The streaming test above is the one
+/// that goes red on a revert.
+#[test]
+fn a_listing_does_not_read_a_ticking_footer_as_work() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let session = agent_manager::tmux::session_name("me", &fx.dir.path().join("w/me"));
+    let frame = |footer: &str| {
+        format!(
+            "did some work\n\u{2500}\u{2500}\u{2500}\u{2500}\n\u{276f} \n\u{2500}\u{2500}\u{2500}\u{2500}\n  {footer}\n"
+        )
+    };
+    let pane = FakePane::live_frames(
+        &session,
+        &[&frame("ctx 48% | 18h 26m"), &frame("ctx 49% | 18h 25m")],
+    );
+    let listing = MessageCli {
+        list: true,
+        outbox: false,
+        ack: None,
+        reply: None,
+        to: None,
+        message: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    let env = |key: &str| match key {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        _ => None,
+    };
+    let driver = |_: &str| Some(Box::new(pane.clone()) as Box<dyn tmux::Driver>);
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &driver,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+    assert_eq!(
+        me.summary.working, None,
+        "a moving footer is not work, and a still pane is NOT KNOWN rather than idle"
+    );
+}
