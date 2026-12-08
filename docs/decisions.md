@@ -721,6 +721,14 @@ source. Where an entry has no date, the evidence predates this record; version m
   inside the ack's two-second window delivers one reply twice. Deliberate: the durable record is
   the far outbox, so the only two options are a duplicate turn and a lost one, and re-reading a
   peer's answer costs a turn while losing it costs the conversation.
+- **PROVEN ON TWO REAL MACHINES (2026-12-08)** — send, reply, collect and ack, over the real ssh
+  with the real CLIs: the far `--reply` returned 0, `--outbox` over ssh returned the reply intact,
+  `--ack` reported `dropped` and the next `--outbox` returned `[]`. The invitation recorded the ssh
+  TARGET, which is what makes the collector match it, and the reply's own `from` (`helper`)
+  DIFFERED from the invitation's `peer` (`agent-manager`) — a live case of the rule that the file's
+  self-declared sender decides nothing. NOT proven there: `plan` and the typing into a pane, because
+  a dashboard-driven run needs a far session in the DEFAULT registry (`outbox_argv` carries no
+  `--registry`) and that means a row in a human's live fleet.
 - **Consequence** — `reply-invites/` is now read as well as written, and bounded. The remaining
   limit is the one this cannot close: a reply arrives only while a dashboard is running, which is
   the NAT rather than the design.
