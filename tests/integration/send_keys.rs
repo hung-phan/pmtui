@@ -325,6 +325,68 @@ fn send_keys_against_real_tmux_reaches_the_pane() {
 /// showing, and on a stub's unstyled capture a `›` line answers yes.
 const CODEX_STUB_READY: &str = "codex stub ready";
 
+/// A stand-in `codex` that runs the `-c` script the caller gives it.
+///
+/// IT MUST BE A BINARY NAMED `codex`, because `send_keys`'s codex arm is chosen by
+/// `pane_current_command` (`src/tmux/real.rs`) — the pane's own process name, which is the
+/// executable's, not a script's or a symlink's. So the stub is one line of C compiled to that
+/// name, running the caller's script through `system()`: the parent stays `codex` for tmux to
+/// report while the shell child reads the pane's tty.
+///
+/// IT USED TO BE `fs::copy("/bin/sh")`, which macOS SIGKILLs — the copy still identifies as
+/// `com.apple.sh` but no longer sits at a protected path, so AMFI refuses it and the pane dies
+/// before drawing. All six codex tests here then failed with "did the binary fail to start?" and
+/// said nothing about the pane input they exist to check. A shebang script and a symlink both run,
+/// but BOTH report `bash` on macOS, where `/bin/sh` is bash — measured under tmux — so the codex
+/// arm is never taken and the tests fail differently rather than pass. `cc` is probed for, because
+/// rustc links THROUGH `cc` on a `*-gnu` target but a `-musl` or distroless image need not have
+/// one.
+fn write_codex_stub(path: &std::path::Path) -> bool {
+    // NON-CANONICAL STDIN, like the TUI this stands in for. A tty in canonical mode delivers a
+    // line only once it is complete AND under `MAX_CANON` — 1024 bytes on macOS — so the
+    // paste-buffer fixtures, whose whole point is a payload too big to send as keys, had their
+    // line silently never arrive and the stub's `read` never returned. Measured on this machine:
+    // 900 bytes read back as 900, 1200 bytes never read at all.
+    let source = path.with_extension("c");
+    std::fs::write(
+        &source,
+        r#"#include <stdlib.h>
+#include <termios.h>
+int main(int argc, char **argv) {
+  struct termios t;
+  if (tcgetattr(0, &t) == 0) {
+    t.c_lflag &= ~ICANON;
+    t.c_cc[VMIN] = 1;
+    t.c_cc[VTIME] = 0;
+    tcsetattr(0, TCSANOW, &t);
+  }
+  return system(argc > 2 ? argv[2] : "true");
+}
+"#,
+    )
+    .expect("write codex stub source");
+    // IT SKIPS RATHER THAN FAILS when there is no compiler, like every other gap in this suite.
+    // rustc links THROUGH `cc` on a `*-gnu` target, so it is nearly always here — but a `-musl`
+    // or distroless image can link without one, and a hard failure there would say "cc" where
+    // every sibling says "this machine cannot run me".
+    if !crate::probe::c_compiler_available() {
+        eprintln!("skipping codex send_keys test: no C compiler to build the codex stub");
+        return false;
+    }
+    let built = Command::new("cc")
+        .arg("-o")
+        .arg(path)
+        .arg(&source)
+        .output()
+        .expect("run cc to build the codex stub");
+    assert!(
+        built.status.success(),
+        "cc could not build the codex stub: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    true
+}
+
 /// Codex collapses large pastes into a `[Pasted Content N chars]` composer item.
 /// Its first Enter expands/accepts that item; a second Enter submits it. Model that
 /// state machine in a real tmux pane so `send_keys` cannot report success after only
@@ -342,7 +404,9 @@ fn codex_style_collapsed_paste_is_submitted() {
     let driver = TmuxDriver::with_socket(socket.name());
     let received = dir.path().join("received.txt");
     let codex = dir.path().join("codex");
-    std::fs::copy("/bin/sh", &codex).expect("copy shell as codex fixture");
+    if !write_codex_stub(&codex) {
+        return;
+    }
     let command = format!(
         "echo '{CODEX_STUB_READY}'; \
          IFS= read -r first; \
@@ -415,7 +479,9 @@ fn codex_visible_draft_is_retried_until_submitted() {
     let driver = TmuxDriver::with_socket(socket.name());
     let received = dir.path().join("received.txt");
     let codex = dir.path().join("codex");
-    std::fs::copy("/bin/sh", &codex).expect("copy shell as codex fixture");
+    if !write_codex_stub(&codex) {
+        return;
+    }
     let command = format!(
         "echo '{CODEX_STUB_READY}'; \
          IFS= read -r first; \
@@ -479,7 +545,9 @@ fn codex_visible_literal_message_is_retried_until_submitted() {
     let driver = TmuxDriver::with_socket(socket.name());
     let received = dir.path().join("received.txt");
     let codex = dir.path().join("codex");
-    std::fs::copy("/bin/sh", &codex).expect("copy shell as codex fixture");
+    if !write_codex_stub(&codex) {
+        return;
+    }
     let command = format!(
         "echo '{CODEX_STUB_READY}'; IFS= read -r first; printf '\n› %s\n' \"$first\"; IFS= read -r ignored; printf '\n› Ask Codex to do anything\n'; printf '%s\n' \"$first\" > {}; sleep 5",
         received.display()
@@ -524,9 +592,11 @@ fn codex_literal_message_prefixing_the_placeholder_is_submitted_once() {
     let received = dir.path().join("received.txt");
     let extra = dir.path().join("extra.txt");
     let codex = dir.path().join("codex");
-    std::fs::copy("/bin/sh", &codex).expect("copy shell as codex fixture");
+    if !write_codex_stub(&codex) {
+        return;
+    }
     let command = format!(
-        "IFS= read -r first; printf '\n› Write tests for @filename\n'; printf '%s\n' \"$first\" > {}; IFS= read -r again; echo EXTRA > {}; sleep 5",
+        "echo '{CODEX_STUB_READY}'; IFS= read -r first; printf '\n› Write tests for @filename\n'; printf '%s\n' \"$first\" > {}; IFS= read -r again; echo EXTRA > {}; sleep 5",
         received.display(),
         extra.display()
     );
@@ -538,6 +608,14 @@ fn codex_literal_message_prefixing_the_placeholder_is_submitted_once() {
             &agent_manager::tmux::ManagedEnv::default(),
         )
         .expect("launch placeholder fixture");
+    // WAIT FOR THE STUB. "Exactly one Enter" is otherwise satisfied by a stub that had not read
+    // yet, so the assertion would hold without the placeholder-recognition logic running at all.
+    // The other four fixtures already gate on this; these two did not, and the compiled stub
+    // starts LATER than the copied shell it replaced.
+    assert!(
+        wait_for_pane_text(&driver, &session, CODEX_STUB_READY),
+        "the codex stub must draw before anything is sent"
+    );
     let sent = driver.send_keys(&session, "Write tests");
     let output = wait_for_file_contents(&received, "Write tests", Duration::from_secs(2));
     std::thread::sleep(Duration::from_millis(500));
@@ -570,7 +648,9 @@ fn codex_wrapped_literal_message_is_retried_until_submitted() {
     let driver = TmuxDriver::with_socket(socket.name());
     let received = dir.path().join("received.txt");
     let codex = dir.path().join("codex");
-    std::fs::copy("/bin/sh", &codex).expect("copy shell as codex fixture");
+    if !write_codex_stub(&codex) {
+        return;
+    }
     // Draw the swallowed draft as Codex does: 60 columns on the `›` row, the rest indented below,
     // then the blank row and footer. Only the second Enter submits.
     let command = format!(
@@ -625,9 +705,11 @@ fn codex_literal_message_equal_to_the_dim_placeholder_is_submitted_once() {
     let received = dir.path().join("received.txt");
     let extra = dir.path().join("extra.txt");
     let codex = dir.path().join("codex");
-    std::fs::copy("/bin/sh", &codex).expect("copy shell as codex fixture");
+    if !write_codex_stub(&codex) {
+        return;
+    }
     let command = format!(
-        "IFS= read -r first; \
+        "echo '{CODEX_STUB_READY}'; IFS= read -r first; \
          printf '\\n\\033[1m›\\033[0m \\033[2mSummarize recent commits\\033[0m\\n\\n  footer\\n'; \
          printf '%s\\n' \"$first\" > {}; IFS= read -r again; echo EXTRA > {}; sleep 5",
         received.display(),
@@ -641,6 +723,14 @@ fn codex_literal_message_equal_to_the_dim_placeholder_is_submitted_once() {
             &agent_manager::tmux::ManagedEnv::default(),
         )
         .expect("launch placeholder fixture");
+    // WAIT FOR THE STUB. "Exactly one Enter" is otherwise satisfied by a stub that had not read
+    // yet, so the assertion would hold without the placeholder-recognition logic running at all.
+    // The other four fixtures already gate on this; these two did not, and the compiled stub
+    // starts LATER than the copied shell it replaced.
+    assert!(
+        wait_for_pane_text(&driver, &session, CODEX_STUB_READY),
+        "the codex stub must draw before anything is sent"
+    );
     let sent = driver.send_keys(&session, "Summarize recent commits");
     let output = wait_for_file_contents(&received, "Summarize", Duration::from_secs(2));
     std::thread::sleep(Duration::from_millis(500));

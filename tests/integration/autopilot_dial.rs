@@ -44,6 +44,12 @@ fn r_restart_standard_codex_resumes_the_exact_live_user_rollout() {
         eprintln!("skipping Codex restart test: tmux not available");
         return;
     }
+    // The restart must land on the SAME rollout, which means reading the pane process's open
+    // rollout file — `/proc` only. See `probe::codex_identity_available`.
+    if !crate::probe::codex_identity_available() {
+        eprintln!("skipping Codex restart test: codex identity needs Linux /proc");
+        return;
+    }
     let fx = enter_fixture("cxr", PmdSibling::Missing);
     let (sock, host) = (fx.host_socket.clone(), fx.host_session.clone());
     let launches = fx.dir.path().join("codex-launches.log");

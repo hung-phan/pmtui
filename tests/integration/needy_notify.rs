@@ -43,22 +43,45 @@ fn a_session_that_newly_needs_you_writes_osc_777_to_the_dashboards_terminal() {
 
     // No tmux server on this socket: the dashboard draws its rows from the registry, and a
     // dead socket only costs it the preview capture.
-    let mut child = Command::new("script")
-        .arg("-q")
-        // Unbuffered, or the bytes under test sit in `script`'s buffer until it exits.
-        .arg("-f")
-        .arg("-c")
-        .arg(format!(
-            // `script` copies the window size from ITS OWN terminal, and the test harness has
-            // none — the pty then comes up 0x0 and the dashboard draws an empty frame forever.
-            // The pty slave is this shell's own tty, so it can size itself before `exec`.
-            "stty rows 40 cols 140; exec env -u PMTUI_SESSION -u PMTUI_STATE_DIR -u PMTUI_BIN '{}' \
-             --socket 'am-osc-none-{}' --registry '{}'",
-            env!("CARGO_BIN_EXE_pmtui"),
-            std::process::id(),
-            reg.display(),
-        ))
-        .arg(&out)
+    // `script` copies the window size from ITS OWN terminal, and the test harness has none — the
+    // pty then comes up 0x0 and the dashboard draws an empty frame forever. The pty slave is this
+    // shell's own tty, so it can size itself before `exec`.
+    let under_pty = format!(
+        "stty rows 40 cols 140; exec env -u PMTUI_SESSION -u PMTUI_STATE_DIR -u PMTUI_BIN '{}' \
+         --socket 'am-osc-none-{}' --registry '{}'",
+        env!("CARGO_BIN_EXE_pmtui"),
+        std::process::id(),
+        reg.display(),
+    );
+    // TWO `script`s, AND THEY DIFFER IN BOTH ARGUMENT ORDER AND FLUSH FLAG. util-linux is
+    // `script -q -f -c CMD FILE`; BSD (macOS) is `script -q -F FILE CMD...`, with no `-c`.
+    // Passing the util-linux form to BSD `script` started nothing, so the dashboard never drew and
+    // the failure blamed the dashboard.
+    //
+    // THE FLUSH FLAG IS LOAD-BEARING ON BOTH, for the same reason and with different names.
+    // Measured on BSD: a child writing 4000 bytes left the typescript at 0 for seconds, and 8000
+    // left it at 4096 — plain block buffering, with `man script` giving a DEFAULT FLUSH INTERVAL
+    // OF 30 SECONDS. Since the assertion below counts OSC sequences the moment the first becomes
+    // visible, up to 4095 withheld bytes could hide a SECOND one, which is exactly the
+    // edge-triggered regression this test exists to catch. `-F` on BSD, `-f` on util-linux.
+    let mut command = Command::new("script");
+    if cfg!(target_os = "macos") {
+        command
+            .arg("-q")
+            .arg("-F")
+            .arg(&out)
+            .arg("sh")
+            .arg("-c")
+            .arg(&under_pty);
+    } else {
+        command
+            .arg("-q")
+            .arg("-f")
+            .arg("-c")
+            .arg(&under_pty)
+            .arg(&out);
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

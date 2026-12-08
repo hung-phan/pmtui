@@ -209,6 +209,12 @@ fn native_conversation_fork_creates_a_standard_child_for_both_engines() {
         return;
     }
     for (tag, engine) in [("forkcl", Engine::Claude), ("forkcx", Engine::Codex)] {
+        // A fork is promoted only once the CHILD reports its own id, which on codex is read from
+        // `/proc`. See `probe::codex_identity_available`.
+        if engine == Engine::Codex && !crate::probe::codex_identity_available() {
+            eprintln!("skipping the Codex fork arm: codex identity needs Linux /proc");
+            continue;
+        }
         let rig = rig(tag, engine, true, false, SourceStub::Idle);
         let before = source_entry(&rig);
         rig.fork_and_wait_for_child();
@@ -236,6 +242,10 @@ fn native_fork_of_a_live_idle_source_leaves_it_running_for_both_engines() {
         ("forklcl", Engine::Claude, true),
         ("forklcx", Engine::Codex, false),
     ] {
+        if engine == Engine::Codex && !crate::probe::codex_identity_available() {
+            eprintln!("skipping the Codex fork arm: codex identity needs Linux /proc");
+            continue;
+        }
         let rig = rig(tag, engine, saved, true, SourceStub::Idle);
         rig.start_source("earlier answer");
         let before = source_entry(&rig);

@@ -10,6 +10,65 @@ use std::time::{Duration, Instant};
 
 use agent_manager::tmux::{Driver, TmuxDriver};
 
+/// Whether this machine can discover a Codex conversation id at all.
+///
+/// `TmuxDriver::codex_session_id` reads the pane process's open rollout file through
+/// `/proc/<pid>/fd` and says so in source: "exact Codex session discovery requires Linux /proc"
+/// (`src/tmux/real.rs`). So every acceptance test that waits for a codex identity — a fork's
+/// promotion, a restart onto the same rollout — is structurally unable to pass anywhere else, and
+/// FAILING there taught nothing while making the mandatory suite unreadable on a laptop. A test
+/// that cannot run says so; CI is Linux and still runs them.
+pub(crate) fn codex_identity_available() -> bool {
+    cfg!(target_os = "linux") && Path::new("/proc/self/stat").exists()
+}
+
+/// Whether a `timeout` that enforces a deadline is on `PATH`.
+///
+/// IT RUNS THE THING RATHER THAN LOOKING FOR IT, because `command -v timeout` also finds a shell
+/// function and a BSD namesake that takes different arguments. A stub that detaches work under a
+/// hard deadline needs exit 124 to mean "the deadline fired"; without it the fixture writes
+/// `unexpected-timeout-status:127` and the failure names the checkpoint rather than the missing
+/// tool. Stock macOS ships no `timeout`; Homebrew coreutils and most Linux images do, but a
+/// busybox or distroless image does not — so this is asked, not assumed from the OS.
+pub(crate) fn deadline_timeout_available() -> bool {
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg("timeout 1 sleep 5")
+        .output()
+        .is_ok_and(|out| out.status.code() == Some(124))
+}
+
+/// Whether a C compiler is here to build a fixture binary.
+///
+/// `send_keys`'s codex stub must BE a binary named `codex` (see `write_codex_stub`), and `cc` is
+/// how it is made. rustc links through `cc` on a `*-gnu` target, but a `-musl` or distroless image
+/// can link without one — so the six tests that need it SKIP rather than hard-fail, like every
+/// other gap in this suite.
+pub(crate) fn c_compiler_available() -> bool {
+    std::process::Command::new("cc")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+/// Whether this filesystem admits a path of a few kilobytes.
+///
+/// `PATH_MAX` is 4096 on Linux and 1024 on macOS, and the launch-budget acceptance test needs a
+/// working directory about 3 KiB deep — a production-shaped one, which is the whole point of
+/// measuring the tmux command budget from it. It builds the same shape that test does, so the two
+/// cannot disagree.
+pub(crate) fn deep_paths_available() -> bool {
+    // A TEMPDIR, not a fixed name: a guessable path in a shared directory would be
+    // `remove_dir_all`ed by this probe, and `Drop` removes this one on any exit.
+    let Ok(probe) = tempfile::tempdir() else {
+        return false;
+    };
+    let deep = (0..12).fold(probe.path().to_path_buf(), |path, i| {
+        path.join(format!("{i:02}{}", "d".repeat(248)))
+    });
+    std::fs::create_dir_all(&deep).is_ok()
+}
+
 pub(crate) fn tmux_available() -> bool {
     Command::new("tmux")
         .arg("-V")
