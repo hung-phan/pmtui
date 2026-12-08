@@ -336,6 +336,22 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
+/// The document a SUCCESSFUL `--ack` prints under `--json`.
+///
+/// HERE, not hand-rolled in `main`'s dispatch arm, which is where it was: every sibling document
+/// comes from a `render_*` in this module, and a `serde_json::json!` inline in the dispatch could
+/// drift from them without anything noticing. Same keys an agent already branches on for this
+/// command.
+pub(crate) fn render_ack_json(detail: &str) -> String {
+    serde_json::to_string_pretty(&serde_json::json!({
+        "status": "delivered",
+        "detail": detail,
+        "exit_code": 0,
+        "ok": true,
+    }))
+    .unwrap_or_default()
+}
+
 /// The document a FAILED `--list` prints under `--json`, on stdout, alongside its exit 1. Same keys
 /// a send's envelope carries (`status`, `detail`, `exit_code`, `ok`), because that is what an agent
 /// already branches on for this command — and `docs/SPEC.md` requires a JSON command to print JSON

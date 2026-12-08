@@ -178,6 +178,39 @@ enum Action {
     SessionHelp,
 }
 
+/// A LISTING'S TWO ARMS, which `--list` and `--outbox` share exactly.
+///
+/// Both are listings rather than outcomes, so both exit 0 whenever the registry could be read, and
+/// both must print their JSON document on a NONZERO exit as well — `docs/SPEC.md` requires it, so
+/// an agent reads the document rather than trusting the code alone. Written out twice, the second
+/// copy had already drifted into reusing `--list`'s own error renderer.
+fn emit_listing<T>(
+    listed: std::result::Result<T, String>,
+    json: bool,
+    render: impl FnOnce(&T) -> String,
+    form: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32> {
+    match listed {
+        Ok(ref value) => {
+            emit(out, &format!("{}\n", render(value)));
+            Ok(0)
+        }
+        Err(why) => {
+            if json {
+                emit(
+                    out,
+                    &format!("{}\n", message_cli::render_list_error_json(&why)),
+                );
+            } else {
+                emit(err, &format!("message {form}: {why}\n"));
+            }
+            Ok(1)
+        }
+    }
+}
+
 /// Parse a whole command line. `spawn` is recognized first and parsed on its own, so a spawn
 /// never resolves the dashboard's defaults (the registry path under `$HOME`).
 fn parse_action(argv: &[String]) -> std::result::Result<Action, spawn_cli::UsageError> {
@@ -297,64 +330,42 @@ fn dispatch(
         }
         // A LISTING, not an outcome — exit 0 whenever the registry could be read, like
         // `spawn --status`.
-        Ok(Action::Message(cli)) if cli.list => match message_cli::run_list(&cli, message) {
-            Ok((path, peers)) => {
-                let text = if cli.json {
-                    message_cli::render_list_json(&path, &peers)
-                } else {
-                    message_cli::render_list_plain(&path, &peers)
-                };
-                emit(out, &format!("{text}\n"));
-                Ok(0)
-            }
-            // Prints its document on the nonzero exit too, for the same reason `spawn --status` does.
-            Err(why) => {
+        Ok(Action::Message(cli)) if cli.list => emit_listing(
+            message_cli::run_list(&cli, message),
+            cli.json,
+            |(path, peers)| {
                 if cli.json {
-                    emit(
-                        out,
-                        &format!("{}\n", message_cli::render_list_error_json(&why)),
-                    );
+                    message_cli::render_list_json(path, peers)
                 } else {
-                    emit(err, &format!("message --list: {why}\n"));
+                    message_cli::render_list_plain(path, peers)
                 }
-                Ok(1)
-            }
-        },
+            },
+            "--list",
+            out,
+            err,
+        ),
         // A LISTING TOO, so it exits 0 whenever the registry could be read.
-        Ok(Action::Message(cli)) if cli.outbox => match message_cli::run_outbox(&cli, message) {
-            Ok((path, replies)) => {
-                let text = if cli.json {
-                    message_cli::render_outbox_json(&path, &replies)
-                } else {
-                    message_cli::render_outbox_plain(&path, &replies)
-                };
-                emit(out, &format!("{text}\n"));
-                Ok(0)
-            }
-            Err(why) => {
+        // A LISTING TOO, so it exits 0 whenever the registry could be read.
+        Ok(Action::Message(cli)) if cli.outbox => emit_listing(
+            message_cli::run_outbox(&cli, message),
+            cli.json,
+            |(path, replies)| {
                 if cli.json {
-                    emit(
-                        out,
-                        &format!("{}\n", message_cli::render_list_error_json(&why)),
-                    );
+                    message_cli::render_outbox_json(path, replies)
                 } else {
-                    emit(err, &format!("message --outbox: {why}\n"));
+                    message_cli::render_outbox_plain(path, replies)
                 }
-                Ok(1)
-            }
-        },
+            },
+            "--outbox",
+            out,
+            err,
+        ),
         // AN OUTCOME, not a listing — but an idempotent one, so a token nobody is holding is 0.
         Ok(Action::Message(cli)) if cli.ack.is_some() => {
             match message_cli::run_ack(&cli, message) {
                 Ok(detail) => {
                     if cli.json {
-                        emit(
-                            out,
-                            &format!(
-                                "{}\n",
-                                serde_json::json!({ "status": "delivered", "detail": detail, "exit_code": 0, "ok": true })
-                            ),
-                        );
+                        emit(out, &format!("{}\n", message_cli::render_ack_json(&detail)));
                     } else {
                         emit(out, &format!("{detail}\n"));
                     }
