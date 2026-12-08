@@ -674,6 +674,17 @@ fn target_of(entry: &agent_manager::registry::ProjectEntry) -> SendTarget {
     }
 }
 
+/// How long the listing waits between a pane's two captures.
+///
+/// ONE HOST'S LISTING PAYS IT ONCE, not once per row — and each host's poll thread runs its own
+/// listing in parallel, so the fleet's wall-clock cost is one interval rather than one per host.
+/// Long enough that a streaming agent writes
+/// something in the window, short enough that an agent calling `--list` to find a peer does not
+/// notice: measured against a real claude pane, a turn in flight moves the transcript well inside
+/// this. A pane that does not move is reported NOT KNOWN rather than idle, so erring short costs
+/// information and never correctness.
+const ACTIVITY_RECHECK: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// `--list`: every session in the registry, with whether a message could land there.
 pub(crate) fn run_list(
     cli: &MessageCli,
@@ -694,7 +705,24 @@ pub(crate) fn run_list(
         .and_then(socket_from_tmux_env)
         .or_else(|| Some(agent_manager::remote::host::DEFAULT_SOCKET.to_string()))
         .and_then(|socket| (deps.driver)(&socket));
-    let peers = registry
+    // TWO PASSES, because ONE CAPTURE CANNOT TELL A WORKING CLAUDE FROM AN IDLE ONE. Claude keeps
+    // its composer box on screen for the whole turn, so `classify_pane_styled` reads a pane that is
+    // streaming as Idle — which is why "only Busy counts" left the reported bug unfixed for the
+    // engine it was reported against. What separates them is MOVEMENT above the prompt row, and
+    // that needs two captures: the dashboard gets them from successive frames, and this gets them
+    // from one sleep. `idle_fingerprint` hashes only what is above the last prompt row, so the
+    // composer and the footer's own clock and context counter are excluded and cannot fake work.
+    //
+    // Views first and summaries after, so `SessionSummary` keeps its ONE constructor rather than
+    // being patched up afterwards.
+    struct Row {
+        entry: agent_manager::registry::ProjectEntry,
+        view: ProjectView,
+        /// The live pane to re-read, and what its transcript hashed to the first time. `None` when
+        /// there is nothing to settle: no pane, or already positively Busy.
+        recheck: Option<(String, u64)>,
+    }
+    let mut rows: Vec<Row> = registry
         .projects
         .iter()
         // A JOB IS NOT A PEER, so it is not in the address book. A job is a headless `claude -p` /
@@ -707,8 +735,6 @@ pub(crate) fn run_list(
         .filter(|entry| !entry.is_job())
         .map(|entry| {
             let session = tmux::session_name(&entry.id, &entry.root);
-            // No driver (not inside tmux) is reported as "not live" rather than failing the
-            // listing: a listing is not an outcome, and the ids are still what the caller needs.
             // A CORPSE IS NOT LIVE, and `has-session` cannot tell: under `remain-on-exit` a pane
             // whose process has exited still LISTS and still shows its last frame, so a capture
             // of it reads as Busy and would report a dead agent as working — for ever, since
@@ -728,24 +754,27 @@ pub(crate) fn run_list(
                     .as_ref()
                     .and_then(|d| d.has_clients(&session).ok())
                     .unwrap_or(false);
-            // WORKING, FROM THE PANE THIS MACHINE CAN SEE. A Standard row has no turn-end signal
-            // file at all — pmd never drove it — so the file read above leaves `working` null for
-            // ever, and a dashboard on another host has no pane of its own to look at. Here the
-            // pane IS local, so one capture answers it and the ONE ssh call the poll already makes
-            // carries the answer.
-            //
-            // ONLY `Busy` IS EVIDENCE OF WORK, and that asymmetry is the whole rule. A single
-            // capture cannot confirm idle — the dashboard needs two byte-stable ones, because
-            // claude leaves its bare prompt visible through a silent tool call — so an idle-looking
-            // pane stays NOT KNOWN rather than becoming `false`. Reading one quiet frame as idle
-            // would be the mirror of the bug that stamped a green glyph on a pane dead an hour.
+            let mut recheck = None;
             if let Some(d) = driver.as_ref() {
                 if live {
                     if let Ok(styled) =
                         d.capture_tail_styled(&session, crate::app::refresh::ACTIVITY_CAPTURE_LINES)
-                        && tmux::classify_pane_styled(&styled) == tmux::PaneActivity::Busy
+                        // AN EMPTY FIRST CAPTURE IS NO ANSWER EITHER, and this is the same guard
+                        // the recheck below carries. `capture_tail_styled` maps a nonzero tmux
+                        // exit to `Ok("")`, and `classify_with` answers `Busy` for a capture with
+                        // no content at all — so without this, a pane that went away between
+                        // `has-session` and the capture, or one that has not drawn its first
+                        // frame, reports a blank or dead agent as WORKING and the frozen-ledger
+                        // correction below then overwrites its real `needs you` posture.
+                        && !styled.trim().is_empty()
                     {
-                        view.agent_working = Some(true);
+                        let plain = tmux::unstyled(&styled);
+                        if tmux::classify_pane_styled(&styled) == tmux::PaneActivity::Busy {
+                            // An explicit busy banner or a dialog needs no second look.
+                            view.agent_working = Some(true);
+                        } else {
+                            recheck = Some((session.clone(), tmux::idle_fingerprint(&plain)));
+                        }
                     }
                 } else {
                     // NOT LIVE IS KNOWABLE FROM ONE READ, unlike idle: a terminal that is gone —
@@ -755,24 +784,65 @@ pub(crate) fn run_list(
                     view.agent_working = Some(false);
                 }
             }
+            Row {
+                entry: entry.clone(),
+                view,
+                recheck,
+            }
+        })
+        .collect();
+
+    // ONE SLEEP FOR THE WHOLE FLEET, not one per row: every pane is re-read after the same pause,
+    // so a ten-session host pays `ACTIVITY_RECHECK` once rather than ten times.
+    if let Some(d) = driver.as_ref()
+        && rows.iter().any(|r| r.recheck.is_some())
+    {
+        std::thread::sleep(ACTIVITY_RECHECK);
+        for row in rows.iter_mut() {
+            let Some((session, before)) = row.recheck.as_ref() else {
+                continue;
+            };
+            if let Ok(styled) =
+                d.capture_tail_styled(session, crate::app::refresh::ACTIVITY_CAPTURE_LINES)
+                // AN EMPTY SECOND CAPTURE IS NO ANSWER, not movement. A nonzero tmux exit reads as
+                // `Ok("")`, so a pane killed, removed or restarted inside the window would hash to
+                // the empty constant, differ from any real transcript, and report a DEAD agent as
+                // working — the false green this path exists to avoid, with the race widened from
+                // microseconds to the whole recheck. Changing no answer is what
+                // `Capture::Unreachable` does for the preview, for the same reason.
+                && !styled.trim().is_empty()
+            {
+                // MOVED means working. STILL means NOT KNOWN, never `false`: one short window is
+                // weaker evidence than the dashboard's cross-tick gate, and claude can sit silent
+                // through a tool call — so claiming idle here would be the mirror of the false
+                // green this whole path exists to avoid.
+                if tmux::idle_fingerprint(&tmux::unstyled(&styled)) != *before {
+                    row.view.agent_working = Some(true);
+                }
+            }
+        }
+    }
+
+    let peers = rows
+        .into_iter()
+        .map(|mut row| {
             // A FROZEN LEDGER DOES NOT OUTRANK A WORKING AGENT, the same correction `App::refresh`
             // applies. Without it a far Standard row that is genuinely mid-turn but still holds a
             // stale `needs-you.json` crosses as `needs you` — `status_category` tests
             // `needs_attention()` BEFORE the Standard arm — so it never goes green and is counted
-            // on its header as needing a human it does not need. The reported bug, in the shape
-            // the first fix missed.
-            if !agent_manager::daemon::pmd_drives_row(entry.mode, view.tier)
-                && view.posture.needs_attention()
-                && view.agent_working == Some(true)
+            // on its header as needing a human it does not need.
+            if !agent_manager::daemon::pmd_drives_row(row.entry.mode, row.view.tier)
+                && row.view.posture.needs_attention()
+                && row.view.agent_working == Some(true)
             {
-                view.posture = Posture::Working;
-                view.next_action = "working".to_string();
+                row.view.posture = Posture::Working;
+                row.view.next_action = "working".to_string();
             }
             Peer {
-                // NOT CONFIRMED: this command has no cross-tick state, so `working` is the hook's
-                // own turn-end file without the dashboard's pane confirmation over it.
-                summary: SessionSummary::of(entry, &view, now, false),
-                is_self: entry.id == me,
+                // NOT CONFIRMED: this command has no cross-tick state, so `working` carries one
+                // short recheck rather than the dashboard's pane confirmation.
+                summary: SessionSummary::of(&row.entry, &row.view, now, false),
+                is_self: row.entry.id == me,
             }
         })
         .collect();

@@ -310,6 +310,17 @@ impl ServeLine {
     pub fn to_line(&self) -> String {
         format!("{}\n", serde_json::to_string(self).unwrap_or_default())
     }
+
+    /// Parse one line from a far `serve`. `None` for anything unreadable.
+    ///
+    /// THE CLIENT ENDS THE CHANNEL ON `None`, which is the opposite of what the far side does with
+    /// an unreadable frame from us. The asymmetry is deliberate: a frame this side cannot parse
+    /// means the far end is not speaking a protocol we know, and its next frame could be a REPLY
+    /// whose payload would be typed into a human's pane. The poll remains, so ending the channel
+    /// costs latency and never a reply.
+    pub fn parse(line: &str) -> Option<Self> {
+        serde_json::from_str(line.trim()).ok()
+    }
 }
 
 impl ClientLine {

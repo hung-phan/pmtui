@@ -1005,3 +1005,611 @@ fn a_poll_sends_at_most_its_ack_budget_and_keeps_the_rest() {
          pass rather than retried here for ever"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The PUSH channel's client. These rules decide whether a payload pushed by another machine is
+// put where the collector will type it, so each arm has a case here.
+// ---------------------------------------------------------------------------
+
+fn ready_line(protocol: u32) -> String {
+    crate::message::ServeLine::Ready { protocol }.to_line()
+}
+
+fn reply_line(token: &str, text: &str, at: i64) -> String {
+    crate::message::ServeLine::Reply {
+        reply: crate::message::OutboxReply {
+            token: token.to_string(),
+            from: "helper".into(),
+            text: text.into(),
+            at,
+        },
+    }
+    .to_line()
+}
+
+fn channel_host() -> RemoteHost {
+    RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "ssh".into(),
+    }
+}
+
+/// A GREETED CHANNEL'S REPLIES ARE MERGED, which is the whole point of holding it open: the reply
+/// is here the moment the far agent writes it rather than on the next poll.
+#[test]
+fn a_pushed_reply_is_merged_for_the_collector() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let feed = format!(
+        "{}{}",
+        ready_line(crate::message::SERVE_PROTOCOL),
+        reply_line("asker.aaaaaaaaaaaaaaaa", "pushed, not polled", 1700000000)
+    );
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    let got = mail.replies.lock().unwrap();
+    assert_eq!(got[&h.ssh].len(), 1, "{got:?}");
+    assert_eq!(got[&h.ssh][0].text, "pushed, not polled");
+}
+
+/// NOTHING BEFORE THE GREETING. The first line is always `Ready`, so a `Reply` ahead of it is not
+/// a far `serve` — and its payload would otherwise be typed into a human's pane on the strength of
+/// whatever opened that pipe.
+#[test]
+fn a_reply_before_the_greeting_is_refused() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let feed = reply_line("asker.aaaaaaaaaaaaaaaa", "unsolicited", 1700000000);
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    assert!(
+        mail.replies.lock().unwrap().is_empty(),
+        "a payload before the greeting is not a channel's"
+    );
+}
+
+/// A PROTOCOL THIS BUILD DOES NOT KNOW IS NOT A CHANNEL. Reading its frames anyway is how a skewed
+/// far side gets misunderstood rather than ignored; the poll still delivers.
+#[test]
+fn an_unknown_protocol_ends_the_channel() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let feed = format!(
+        "{}{}",
+        ready_line(crate::message::SERVE_PROTOCOL + 1),
+        reply_line("asker.aaaaaaaaaaaaaaaa", "from the future", 1700000000)
+    );
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    assert!(mail.replies.lock().unwrap().is_empty());
+}
+
+/// AN UNREADABLE FRAME ENDS THE CHANNEL, the opposite of what the far side does with ours: a frame
+/// we cannot parse means the far end is not speaking a protocol we know, and its NEXT frame could
+/// be a reply whose payload reaches a pane.
+#[test]
+fn an_unreadable_frame_ends_the_channel() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let feed = format!(
+        "{}{{ not json\n{}",
+        ready_line(crate::message::SERVE_PROTOCOL),
+        reply_line("asker.aaaaaaaaaaaaaaaa", "after the junk", 1700000000)
+    );
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    assert!(
+        mail.replies.lock().unwrap().is_empty(),
+        "nothing after an unparseable frame is trusted"
+    );
+}
+
+/// COLLECTING OFF ENDS THE CHANNEL once a frame arrives.
+///
+/// IT DOES NOT PROVE THE SILENT CASE, and must not be read as doing so: a `Cursor` always has a
+/// line ready, while a real far side with an empty outbox writes NOTHING after its greeting and
+/// leaves this blocked in `read_line`. That case is handled by the POLL THREAD killing the ssh
+/// child (`end_serve_channel`), not here — reviewed and found missing once already.
+#[test]
+fn a_channel_stops_when_the_dashboard_stops_collecting() {
+    let h = channel_host();
+    let mail = mail_for(false, &[]);
+    let feed = format!(
+        "{}{}",
+        ready_line(crate::message::SERVE_PROTOCOL),
+        reply_line("asker.aaaaaaaaaaaaaaaa", "nobody asked", 1700000000)
+    );
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    assert!(mail.replies.lock().unwrap().is_empty());
+}
+
+/// THE SAME REPLY TWICE IS ONE ENTRY, and the count is bounded exactly as a fetched answer is: the
+/// far side writing this is not necessarily the far side's CLI.
+#[test]
+fn a_pushed_reply_is_deduped_and_bounded() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let one = reply_line("asker.aaaaaaaaaaaaaaaa", "same words", 1700000000);
+    let mut feed = ready_line(crate::message::SERVE_PROTOCOL);
+    feed.push_str(&one);
+    feed.push_str(&one);
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.clone().into_bytes()),
+        &h,
+        &mail,
+    );
+    assert_eq!(mail.replies.lock().unwrap()[&h.ssh].len(), 1);
+
+    // Past the cap, a push adds nothing.
+    let flood = mail_for(true, &[]);
+    let mut many = ready_line(crate::message::SERVE_PROTOCOL);
+    for i in 0..crate::remote::fleet::OUTBOX_COLLECT_MAX + 10 {
+        many.push_str(&reply_line(
+            &format!("asker.{i:016x}"),
+            "n",
+            1700000000 + i as i64,
+        ));
+    }
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(many.into_bytes()),
+        &h,
+        &flood,
+    );
+    assert_eq!(
+        flood.replies.lock().unwrap()[&h.ssh].len(),
+        crate::remote::fleet::OUTBOX_COLLECT_MAX
+    );
+}
+
+/// AN OVER-LONG LINE ENDS THE CHANNEL rather than growing this process's heap. `read_line` is
+/// unbounded, and the thing writing here is on another machine: the poll leg refuses an over-long
+/// ANSWER for the same reason, because a write-time bound on the far side is not a control.
+#[test]
+fn an_over_long_frame_ends_the_channel() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    // A greeting, then a line that never ends, then a reply that must never be read.
+    let mut feed = ready_line(crate::message::SERVE_PROTOCOL).into_bytes();
+    feed.extend(std::iter::repeat_n(
+        b'x',
+        crate::remote::fleet::MAX_SERVE_LINE + 64,
+    ));
+    feed.extend(reply_line("asker.aaaaaaaaaaaaaaaa", "after the flood", 1700000000).bytes());
+    crate::remote::fleet::consume_serve_lines(&mut std::io::Cursor::new(feed), &h, &mail);
+    assert!(
+        mail.replies.lock().unwrap().is_empty(),
+        "nothing after an over-long frame is read"
+    );
+}
+
+/// A FRAME WITH NO NEWLINE IS NOT A FRAME. The wire is one JSON object per line, so a final
+/// partial line is a far side that stopped mid-frame — ending is the same answer as any other
+/// frame we cannot read.
+#[test]
+fn a_truncated_final_frame_is_not_accepted() {
+    let h = channel_host();
+    let mail = mail_for(true, &[]);
+    let mut feed = ready_line(crate::message::SERVE_PROTOCOL);
+    let partial = reply_line("asker.aaaaaaaaaaaaaaaa", "half a frame", 1700000000);
+    feed.push_str(partial.trim_end_matches('\n'));
+    crate::remote::fleet::consume_serve_lines(
+        &mut std::io::Cursor::new(feed.into_bytes()),
+        &h,
+        &mail,
+    );
+    assert!(mail.replies.lock().unwrap().is_empty());
+}
+
+/// THE SPAWN MUST HAND THE FAR SIDE AN OPEN STDIN, and this is the property whose absence shipped
+/// an INERT channel. `consume_serve_lines` passing proves the rules and cannot see the spawn: with
+/// `Stdio::null()` ssh forwards EOF at once, the far `serve` takes its `hung_up` path, greets,
+/// scans ONCE and exits — a duplicate of the poll's own fetch. A stub cannot tell the two apart
+/// (it would print either way), so what is asserted is the CONFIGURATION: the child is alive with
+/// its stdin still attached, which is false both for `Stdio::null()` and for a `.take()`n handle.
+#[test]
+fn a_channel_keeps_the_far_sides_stdin_open() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = d.path().join("ssh-blocks");
+    // Greets, then blocks on stdin for ever — what a far `serve` with nothing to say does.
+    let greeting = crate::message::ServeLine::Ready {
+        protocol: crate::message::SERVE_PROTOCOL,
+    }
+    .to_line();
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\nprintf '%s' '{greeting}'\ncat >/dev/null\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub.display().to_string(),
+    };
+    let running = std::sync::Arc::new(std::sync::Mutex::new(None));
+
+    // The channel blocks, as it should, so it runs on a thread while this one inspects the child.
+    let (h2, m2, r2) = (
+        host.clone(),
+        mail_for(true, &[]),
+        std::sync::Arc::clone(&running),
+    );
+    let channel = std::thread::spawn(move || crate::remote::fleet::serve_channel(&h2, &m2, &r2));
+    // WAIT FOR THE SLOT rather than for a duration: the assertion is about the child, not timing.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if running.lock().is_ok_and(|slot| slot.is_some()) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the channel never recorded its child"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    {
+        let slot = running.lock().unwrap();
+        let child = slot.as_ref().expect("a child");
+        assert!(
+            child.stdin.is_some(),
+            "the far side's stdin must still be attached, or ssh forwards EOF and `serve` exits \
+             after one scan"
+        );
+    }
+    // And the poll thread's ender really does end it, which is the only way out of that block.
+    crate::remote::fleet::end_serve_channel(&running);
+    assert!(
+        channel.join().unwrap(),
+        "a far side that greeted is worth asking again"
+    );
+    assert!(
+        running.lock().unwrap().is_none(),
+        "nothing is left running afterwards"
+    );
+}
+
+/// AN ssh THAT WILL NOT START IS NOT A CHANNEL, and must leave no child behind for the poll thread
+/// to find.
+#[test]
+fn a_channel_that_cannot_start_leaves_nothing_running() {
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "/nonexistent/ssh-for-tests".into(),
+    };
+    let mail = mail_for(true, &[]);
+    let running = std::sync::Mutex::new(None);
+    assert!(
+        crate::remote::fleet::serve_channel(&host, &mail, &running),
+        "a LOCAL failure says nothing about the far side, so it must not latch the host off"
+    );
+    assert!(mail.replies.lock().unwrap().is_empty());
+    assert!(running.lock().unwrap().is_none());
+}
+
+/// ENDING A CHANNEL THAT IS NOT UP IS A NO-OP, which the poll thread relies on: it calls this on
+/// every interval while not collecting.
+#[test]
+fn ending_an_absent_channel_is_harmless() {
+    let running = std::sync::Mutex::new(None);
+    crate::remote::fleet::end_serve_channel(&running);
+    assert!(running.lock().unwrap().is_none());
+}
+
+/// THE POLL'S CHANNEL DECISION. One at a time while collecting; ended from the poll thread when
+/// not, because the channel blocks on a far side that says nothing and cannot end itself.
+#[test]
+fn the_poll_starts_one_channel_and_ends_it_when_collecting_stops() {
+    let channel = std::sync::atomic::AtomicBool::new(false);
+    let running = std::sync::Mutex::new(None);
+
+    assert!(
+        crate::remote::fleet::tend_serve_channel(true, &channel, &running),
+        "the first interval starts one"
+    );
+    assert!(
+        !crate::remote::fleet::tend_serve_channel(true, &channel, &running),
+        "and the next does not start a second"
+    );
+
+    assert!(
+        !crate::remote::fleet::tend_serve_channel(false, &channel, &running),
+        "not collecting starts nothing"
+    );
+    // The guard is cleared too, so the next invitation reconnects rather than finding it stuck.
+    assert!(
+        crate::remote::fleet::tend_serve_channel(true, &channel, &running),
+        "a later invitation starts a channel again"
+    );
+}
+
+/// A SUCCESSFUL LISTING REPLACES EVERYTHING, pane set included — the rule a review had to correct
+/// once already. Keeping the last pane set looks cautious and is the only thing in this design
+/// that can call a LIVE pane gone: rows are replaced every poll, so a kept set gets paired with
+/// newer sessions and one that appeared since is absent from it.
+#[test]
+fn a_listing_replaces_the_snapshot_and_stamps_it() {
+    let mut slot = crate::remote::HostSnapshot::default();
+    let asked = std::time::Instant::now();
+    crate::remote::fleet::apply_listing(
+        &mut slot,
+        Ok(crate::remote::fleet::HostAnswer {
+            sessions: vec![],
+            registry: Some("/r/registry.json".into()),
+            panes: Some(["pm-a-1".to_string()].into_iter().collect()),
+        }),
+        asked,
+    );
+    assert!(slot.probed);
+    assert_eq!(slot.registry.as_deref(), Some("/r/registry.json"));
+    assert!(slot.panes.is_some());
+    assert!(slot.error.is_none());
+    assert_eq!(slot.fetched, Some(asked));
+    assert!(!slot.is_stale(asked), "a fresh answer is not stale");
+}
+
+/// A FAILED LISTING KEEPS THE ROWS AND ONLY RECORDS THE TROUBLE, so an unreachable host does not
+/// empty the screen — and `is_stale` keeps answering from the OLD stamp, which is what makes the
+/// dashboard stop claiming those rows are working.
+#[test]
+fn a_failed_listing_keeps_what_it_had() {
+    let mut slot = crate::remote::HostSnapshot::default();
+    let first = std::time::Instant::now();
+    crate::remote::fleet::apply_listing(
+        &mut slot,
+        Ok(crate::remote::fleet::HostAnswer {
+            sessions: vec![],
+            registry: Some("/r/registry.json".into()),
+            panes: Some(["pm-a-1".to_string()].into_iter().collect()),
+        }),
+        first,
+    );
+    crate::remote::fleet::apply_listing(
+        &mut slot,
+        Err("could not resolve hostname".into()),
+        std::time::Instant::now(),
+    );
+    assert_eq!(
+        slot.registry.as_deref(),
+        Some("/r/registry.json"),
+        "the rows and their registry are left alone"
+    );
+    assert!(slot.panes.is_some(), "and so is the pane set");
+    assert_eq!(
+        slot.fetched,
+        Some(first),
+        "the stamp is NOT advanced by a failure"
+    );
+    assert_eq!(slot.trouble(first), Some("could not resolve hostname"));
+}
+
+/// AN UNPROBED HOST IS "connecting", not stale: the status line must not call a host trouble
+/// before anything has been asked of it.
+#[test]
+fn an_unprobed_host_reports_connecting() {
+    let slot = crate::remote::HostSnapshot::default();
+    let now = std::time::Instant::now();
+    assert_eq!(slot.trouble(now), Some("connecting"));
+    assert!(!slot.is_stale(now), "nothing asked yet is not staleness");
+}
+
+/// A CHANNEL THAT ENDS ON ITS OWN EMPTIES THE SLOT ITSELF, not from the poll thread: the far side
+/// closing the pipe is the ordinary exit, and the poll only ever ends a channel it believes is
+/// still up.
+///
+/// WHAT THIS DOES NOT PIN, because a test cannot see it: that the tail KILLS and WAITS. A bare
+/// `slot.take()` would pass here and still leave a zombie per dropped connection — dropping a
+/// `Child` does neither. Said plainly because an earlier version of this comment claimed the
+/// reaping was covered.
+#[test]
+fn a_channel_whose_far_side_exits_empties_its_own_slot() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = d.path().join("ssh-greets-and-goes");
+    let greeting = crate::message::ServeLine::Ready {
+        protocol: crate::message::SERVE_PROTOCOL,
+    }
+    .to_line();
+    std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s' '{greeting}'\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub.display().to_string(),
+    };
+    let mail = mail_for(true, &[]);
+    let running = std::sync::Mutex::new(None);
+    assert!(
+        crate::remote::fleet::serve_channel(&host, &mail, &running),
+        "it greeted, so the host is worth asking again"
+    );
+    assert!(
+        running.lock().unwrap().is_none(),
+        "the slot is emptied by the channel's own tail"
+    );
+}
+
+/// A FAR SIDE THAT REFUSES IS NOT ASKED AGAIN THIS INVITATION. A pmtui that predates `serve`
+/// answers its usage error in milliseconds, so clearing the guard would buy an ssh exec every
+/// `POLL_INTERVAL` for the invitation's hour. 2 is "the far side refused"; 255 is ssh never
+/// getting there, which says nothing and must stay retryable.
+#[test]
+fn a_far_side_that_refuses_latches_off_but_an_unreachable_one_does_not() {
+    let d = tempfile::tempdir().unwrap();
+    for (code, again) in [(2, false), (127, false), (255, true)] {
+        let stub = d.path().join(format!("ssh-exit-{code}"));
+        std::fs::write(&stub, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let host = RemoteHost {
+            ssh: "h.invalid".into(),
+            label: Some("h".into()),
+            socket: "pmd".into(),
+            bin: "pmtui".into(),
+            ssh_bin: stub.display().to_string(),
+        };
+        let mail = mail_for(true, &[]);
+        let running = std::sync::Mutex::new(None);
+        assert_eq!(
+            crate::remote::fleet::serve_channel(&host, &mail, &running),
+            again,
+            "exit {code} with no greeting"
+        );
+        assert!(running.lock().unwrap().is_none());
+    }
+}
+
+/// A CHANNEL NEVER OVERWRITES A HANDLE ALREADY IN THE SLOT. `end_serve_channel` does not WAIT for
+/// the channel thread, so an orphan can still be between its last line and its tail when the next
+/// poll starts one; storing over a live handle would drop a `Child` nobody killed or reaped.
+#[test]
+fn a_second_channel_refuses_to_overwrite_the_slot() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = d.path().join("ssh-greets-and-goes");
+    let greeting = crate::message::ServeLine::Ready {
+        protocol: crate::message::SERVE_PROTOCOL,
+    }
+    .to_line();
+    std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s' '{greeting}'\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub.display().to_string(),
+    };
+    // An occupant standing in for the orphan's child, with a pid this channel cannot claim.
+    let occupant = std::process::Command::new(stub.display().to_string())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let occupant_pid = occupant.id();
+    let mail = mail_for(true, &[]);
+    let running = std::sync::Mutex::new(Some(occupant));
+    assert!(
+        crate::remote::fleet::serve_channel(&host, &mail, &running),
+        "refusing the slot is not the far side refusing, so the host stays retryable"
+    );
+    let mut slot = running.lock().unwrap();
+    assert_eq!(
+        slot.as_ref().map(std::process::Child::id),
+        Some(occupant_pid),
+        "the occupant is still there, so nothing was dropped unreaped"
+    );
+    let mut left = slot.take().unwrap();
+    let _ = left.kill();
+    let _ = left.wait();
+}
+
+/// STARTING A CHANNEL PUTS IT ON A THREAD AND CLEARS THE GUARD WHEN IT ENDS, which is what lets
+/// the next poll reconnect a far side that dropped the connection.
+///
+/// WHAT THIS DOES NOT PIN: that the work is on a THREAD. A synchronous call followed by the same
+/// store would pass identically, and the thread is what keeps the poll loop from blocking for the
+/// channel's whole lifetime. `a_channel_keeps_the_far_sides_stdin_open` is where a blocking
+/// channel is actually exercised.
+#[test]
+fn starting_a_channel_clears_its_guard_when_the_thread_ends() {
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        // Cannot start, so the thread ends at once and the guard must come back.
+        ssh_bin: "/nonexistent/ssh-for-tests".into(),
+    };
+    let mail = mail_for(true, &[]);
+    let channel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let running = std::sync::Arc::new(std::sync::Mutex::new(None));
+    crate::remote::fleet::start_serve_channel(&host, &mail, &channel, &running);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while channel.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the guard was never cleared, so no later poll could reconnect"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(running.lock().unwrap().is_none());
+}
+
+/// AND LEAVES IT SET FOR A HOST THAT REFUSED, which is the whole latch: no per-host state, one
+/// probe per collection window, and `tend_serve_channel`'s not-collecting arm is what frees it.
+#[test]
+fn starting_a_channel_keeps_the_guard_for_a_host_that_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let stub = d.path().join("ssh-refuses");
+    std::fs::write(&stub, "#!/bin/sh\nexit 2\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub.display().to_string(),
+    };
+    let mail = mail_for(true, &[]);
+    let channel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let running = std::sync::Arc::new(std::sync::Mutex::new(None));
+    crate::remote::fleet::start_serve_channel(&host, &mail, &channel, &running);
+    // ASSERTING A THING DOES NOT HAPPEN needs a bounded wait, so give the thread far longer than
+    // the few milliseconds a `sh` that only exits takes. The sibling test above proves the guard
+    // IS cleared on this timescale, so a silent "never ran" cannot make this one pass.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        assert!(
+            channel.load(std::sync::atomic::Ordering::SeqCst),
+            "a refusing host must stay latched off for the rest of the invitation"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        !crate::remote::fleet::tend_serve_channel(false, &channel, &running),
+        "and the not-collecting arm is what frees it"
+    );
+    assert!(!channel.load(std::sync::atomic::Ordering::SeqCst));
+}

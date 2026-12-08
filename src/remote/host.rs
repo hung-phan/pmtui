@@ -175,11 +175,11 @@ impl RemoteHost {
 
     /// The replies waiting on this host for a dashboard to collect.
     ///
-    /// THE ONLY LEG WITH A CLIENT. `serve_argv` is written and tested, but nothing in the
-    /// dashboard spawns it yet, so collection is this poll and its latency is `POLL_INTERVAL` —
-    /// not the push the channel was built for. It is also what collects a reply written while no
-    /// dashboard was running at all, which is why the outbox stays the durable queue rather than
-    /// becoming the channel's buffer.
+    /// THE FALLBACK, and the only leg that works with no channel up: one round trip per poll,
+    /// against a push that arrives the moment a far agent answers (`fleet::serve_channel`). It is
+    /// also what collects a reply written while no dashboard was running at all, which is why the
+    /// outbox stays the durable queue rather than becoming the channel's buffer — and what keeps
+    /// delivering when a channel ends, which it does on any frame the client cannot trust.
     pub fn outbox_argv(&self) -> Vec<String> {
         self.batch(&[&self.bin, "message", "--outbox", "--json"])
     }
