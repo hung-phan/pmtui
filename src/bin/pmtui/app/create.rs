@@ -303,6 +303,7 @@ impl App {
         // `engine` comes from — so the launch model always matches what was seeded (the create
         // form's Worker Model field now sets it; `None` = the engine default).
         let worker_model = entry.worker_model.clone();
+        let name = entry.display_name.clone().unwrap_or_else(|| id.clone());
         // Append through `Registry::update`, which re-reads corrupt-safe and refuses to write on an
         // unreadable file — so the push can never turn a registry that went bad between the read
         // above and now into an empty list. (Single-threaded pmtui: the re-read matches the read
@@ -316,11 +317,11 @@ impl App {
         // heartbeat that neither exists nor is recorded.
         let created = match cadence {
             Some(secs) => format!(
-                "created {id} ({}, every {})",
+                "created {name} ({}, every {})",
                 tier_name(tier),
                 job_engine::human_cadence(secs)
             ),
-            None => format!("created {id} ({})", tier_name(tier)),
+            None => format!("created {name} ({})", tier_name(tier)),
         };
         // Only Autopilot starts a daemon, and the daemon clause leads: `keybar_line` truncates
         // the status tail. See docs/decisions.md, "A create landing on Autopilot ensures a daemon".

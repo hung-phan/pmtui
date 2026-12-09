@@ -5,13 +5,7 @@
 
 use crate::*;
 
-/// `naming::lead_with_name`, except a row that is GONE keeps its id: nothing on screen to name.
-fn lead_with_name(text: &str, id: &str, name: &str) -> String {
-    if text.ends_with("is gone from the list") {
-        return text.to_string();
-    }
-    crate::app::naming::lead_with_name(text, id, name)
-}
+use crate::app::naming::lead_with_name;
 
 impl App {
     /// `p` — PAUSE: clear `registry.enabled` (what actually stops pmd) and kill the agent.

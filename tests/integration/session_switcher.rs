@@ -106,7 +106,7 @@ fn quick_switch_and_rename_preserve_project_terminals_and_stable_identity() {
     let composer_pinned = composing
         && send_mouse_wheel(socket.name(), &host, 10, 4, true)
         && send_key(socket.name(), &host, "Escape")
-        && wait_for_pane_text(&driver, &host, "draft saved for alpha")
+        && wait_for_pane_text(&driver, &host, "draft saved for Alpha release")
         && wait_for_pane_text(&driver, &host, "draft \u{b7} hold for alpha");
     let sessions_after = driver.list_sessions();
     let projects_alive = driver.is_alive(&alpha_session).unwrap_or(false)

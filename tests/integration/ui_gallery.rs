@@ -197,7 +197,7 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         g.key("1");
         g.await_text("the Session view", "SESSIONS");
 
-        g.select_session("needs-review");
+        g.select_session("needs-review", "Release Gate");
         g.literal("s");
         // The overlay title: the Session keybar already offers `s Answer`.
         g.await_text("answer", "Answer \u{b7} Release Gate");
@@ -230,7 +230,7 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         g.key("Escape");
         g.await_gone("the Session view after closing help", "NAVIGATION");
 
-        g.select_session("hands-on");
+        g.select_session("hands-on", "hands-on");
         g.literal("s");
         // The ACTIVE composer's keybar: the dormant shelf already shows `Message · hands-on`.
         // The composer's OWN KEY, not a label: `KEYBAR_LABELS_W` is 100, so at 80 columns every bar
@@ -263,7 +263,7 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         // is the whole claim of this change and the one a unit test cannot make: the chord has to reach
         // the library through a real terminal's encoding of it. `Ctrl+J` arrives as `Char('j')+CONTROL`,
         // which is why it is the newline this asserts rather than `Shift+Enter`.
-        g.select_session("monitoring");
+        g.select_session("monitoring", "monitoring");
         g.literal("g");
         g.await_text("the Goal field", "Goal \u{b7} monitoring");
         g.literal(" then cite the source");
@@ -358,14 +358,15 @@ impl Gallery<'_> {
         self.await_pane(state, |pane| !pane.contains(needle));
     }
 
-    /// Select `id` through the quick switcher and wait for the switch to land.
-    fn select_session(&self, id: &str) {
+    /// Select `id` through the quick switcher and wait for the switch to land. The status line names
+    /// the row by `shown`, the name the screen draws for it, which is its label when it has one.
+    fn select_session(&self, id: &str, shown: &str) {
         self.literal("/");
         self.await_text("the switcher", "Switch session");
         self.literal(id);
         self.key("Enter");
         self.await_gone("the Session view after switching", "Switch session");
-        self.await_text("the switched selection", &format!("selected {id}"));
+        self.await_text("the switched selection", &format!("selected {shown}"));
     }
 
     fn frame(&self, state: &str) {

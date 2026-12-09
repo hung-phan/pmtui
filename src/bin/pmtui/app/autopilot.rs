@@ -504,7 +504,7 @@ impl App {
         // Rechecked here because the goal and cadence prompts and the `^E` drain all end in this
         // flip, and the row may have changed while a prompt was open.
         if let Some(refusal) = super::forking::start_refusal(entry) {
-            return refusal;
+            return crate::app::naming::lead_with_name(&refusal, id, &name);
         }
         let paused = !entry.enabled;
         let paths = entry_state_paths(entry);

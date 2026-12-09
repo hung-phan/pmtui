@@ -35,8 +35,8 @@ use crate::probe::{probe_pane_pid, tmux_available, wait_for_pane_text_within, wa
 use crate::seed::seed_standard_loop_session;
 
 const PARENT: &str = "bot";
-/// The parent's display name. `from <label>` then differs from the raw id the status line uses
-/// (`dashboard spawned <child> from bot`), so a lineage assertion cannot be met by the log.
+/// The parent's display name. The status line names it too (`dashboard spawned <child> from Lead`),
+/// so every lineage assertion reads a region that EXCLUDES the bottom status row.
 const PARENT_LABEL: &str = "Lead";
 const TITLE: &str = "Fix flaky fork test";
 const MESSAGE: &str = "Make the fork acceptance test deterministic";
@@ -543,7 +543,9 @@ fn preview_column(pane: &str) -> String {
 /// Whether a captured Task board shows a card whose title line is `title` with `lineage` on its
 /// context line, a few rows below (title, metadata, state, next, then context).
 fn card_shows(pane: &str, title: &str, lineage: &str) -> bool {
-    let lines: Vec<&str> = pane.lines().collect();
+    // Without the bottom row: the status line there also says `from <parent label>`.
+    let mut lines: Vec<&str> = pane.lines().collect();
+    lines.pop();
     lines.iter().enumerate().any(|(at, line)| {
         line.contains(title)
             && lines
@@ -674,7 +676,7 @@ fn spawn_from_a_live_session_runs_one_job_the_dashboard_shows_then_retires() {
         wait_for_pane_text_within(
             &rig.fx.host,
             &rig.fx.host_session,
-            &format!("dashboard spawned {child} from {PARENT}"),
+            &format!("dashboard spawned {child} from {PARENT_LABEL}"),
             Duration::from_secs(10)
         ),
         "no status line reported the child\n{}",

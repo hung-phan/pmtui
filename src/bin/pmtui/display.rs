@@ -20,13 +20,13 @@ pub(crate) fn intent_title(text: &str) -> Option<String> {
 /// The dashboard status shown when Enter finds no live wake to watch: explain
 /// that the loop wakes on its cadence and point at the actions that apply.
 /// Includes the cadence seconds when the registry entry records one.
-pub(crate) fn no_wake_status(id: &str, cadence_s: Option<u64>) -> String {
+pub(crate) fn no_wake_status(name: &str, cadence_s: Option<u64>) -> String {
     match cadence_s {
         Some(s) => format!(
-            "{id}: no wake running right now — it runs every {s}s; Enter to watch when one is live · s answer · d close"
+            "{name}: no wake running right now — it runs every {s}s; Enter to watch when one is live · s answer · d close"
         ),
         None => format!(
-            "{id}: no wake running right now — Enter to watch when one is live · s answer · d close"
+            "{name}: no wake running right now — Enter to watch when one is live · s answer · d close"
         ),
     }
 }

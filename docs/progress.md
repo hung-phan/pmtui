@@ -43,6 +43,16 @@ site. `cargo test --locked` 0 failed (1543 bin tests), clippy and fmt clean. Rea
 tmux on a renamed row: the switcher said `selected Release Gate`, `p` said `Release Gate paused`,
 `p` again `Release Gate is already paused`.
 
+A devbox review then found what the split could not see: the ignored suite RED on three
+acceptance tests waiting for old wording (`spawn.rs`, `session_switcher.rs`, `ui_gallery.rs`'s
+`select_session`); refusal strings from `start_refusal` and `fork_refusal` bypassing the rename;
+the `v` overlay (`decisions.rs`) and `created {id}` (`create.rs`) never converted; three helpers
+taking a name through a parameter still called `id`; and `lifecycle.rs` deciding "gone" by a
+string tail match. All fixed: the tail match is deleted, because `shown_name` already falls back to
+the id once a row is off the screen. `spawn.rs`'s `card_shows` now skips the bottom row, since the
+status line says `from <parent label>` too and could otherwise meet the lineage assertion. Four
+more tests, each red-on-revert on its own file; 1547 bin tests, 0 failed.
+
 **Follow-ups** — `restart_agent`'s lines and `fetch_remote_audit`'s detail are converted but have
 no test of their own.
 
