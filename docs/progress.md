@@ -26,6 +26,51 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-09 — a capture bound I raised, measured properly, and reverted
+
+**What changed** — nothing in the product. `capture` keeps `SSH_ANSWER_MAX`. A derived
+`CAPTURE_ANSWER_MAX` of 8.8 MiB was written, tested, reviewed and REVERTED; what landed is the
+measurement, four backlog rows and a `docs/decisions.md` entry recording why not.
+
+**Why I built it** — a row said a legitimate wide pane could exceed the 4 MiB bound and then read
+as permanently `Unreachable`. My own measurement seemed to confirm it: ~45 bytes a cell, so 466
+columns reaches the bound.
+
+**Why it was wrong** — I measured a pathological fill and called it realistic, which is the exact
+thing I had asked the reviewer to attack. Real panes: htop 1.08, nvim with syntax 0.82, pmtui
+itself 1.55, `git log -p` 0.28, `ls --color` 0.31 bytes a cell. A realistic 1024-column, 50-row
+pane is ~397 KB — **under 10% of the bound it was supposed to exceed**. Full-screen TUIs use the
+alternate screen, so only `pane_height` lines come back at all.
+
+Three more things, each of which alone would have sunk it:
+
+- **My 45 was misattributed.** It came from a fill that also flipped bold/italic/underline/reverse/
+  strikethrough per cell. Plain fg+bg truecolor — what my comment claimed — is 36.46. Nor was 45 a
+  worst case: with underline colour and dim/blink/overline it is 68.12, so 8.8 MiB would still have
+  refused a 541-column pane. The change moved a threshold; its entry claimed it removed the class.
+- **The derivation was arithmetically wrong.** `capture_argv` passes `-S -{lines}` with no `-E`, so
+  tmux returns `PREVIEW_LINES + pane_height` lines. A 1024x50 pane measured 9,324,250 bytes and
+  would still have been refused by the 9,216,000 bound — `CAPTURE_MAX_COLS = 1024` did not deliver
+  1024 columns, and my compile-time asserts could not catch it because they encoded the same
+  missing term.
+- **The cost is not transient, which my entry assumed.** The `previews` map has NO eviction, so
+  every capture is held for process life (ten visited remote rows: ~42 MB, would have been ~92 MB),
+  and `pane_window` re-parses the WHOLE capture every frame on the UI thread — 26.5 ms and ~10 MB
+  of spans for a 9.3 MB capture, against 31 µs for a realistic one.
+
+**What the session gained instead** — four rows that are real: `Unreachable` cannot say "too large
+to read" (the second clause of the original row, never done, and the row had been deleted anyway);
+the preview map never evicts; the render path re-parses per frame; and the UI gallery cannot run
+below ~80 columns, which is every size its own skill names for boundary review. Measured
+thresholds, not guesses, in each.
+
+**Evidence** — the per-cell figures are from real panes on a private tmux server. The reverted
+tree is `main` plus docs only; the full suite was green both with and without the change.
+
+**Follow-ups** — 9 rows.
+
+---
+
 ## 2026-12-09 — two clocks tightened: one in the product, one in a test
 
 **What changed** — `batch()` carries `ServerAliveInterval`/`ServerAliveCountMax`, so every ssh form
@@ -71,6 +116,16 @@ new test pins the tuned number against the duration its own doc names.
 silent: sshd answers it. Only a real deadline closes that half, and it needs its own design answer
 — a watchdog that kills by pid cannot tell a reaped child from a reused pid, which the worker
 protocol forbids outright. The row stays open saying so.
+
+**And the hard floor stopped being broken by characters nobody can see.** `segments` drops the
+soft hyphen, the zero-width spaces and joiners, the bidi marks and overrides, the word joiner and
+the BOM before splitting. None is alphanumeric, so each one used to SPLIT a token: a zero-width
+space inside `password` gave `pass` + `word` and a floor that matches a segment exactly saw
+neither. That is the one gap in its ASCII-only matching that ASCII text can reach. Red on revert.
+Stripping GLUES, so a zero-width space inside `dropdown` still does not manufacture `drop`. NFKC
+folding — which would also catch homoglyph and full-width spellings — is REJECTED for now and the
+reason is recorded: a marker in another script can never match an ASCII list whatever the splitter
+does.
 
 **And the hard floor stopped being broken by characters nobody can see.** `segments` drops the
 soft hyphen, the zero-width spaces and joiners, the bidi marks and overrides, the word joiner and
