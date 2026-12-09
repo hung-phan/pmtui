@@ -195,58 +195,95 @@ pub(crate) fn preview_head(
         ));
     }
 
-    // Waiting age and count stay beside the health/ownership group. Only a driven row with open
-    // stops has an answer queue; an undriven row must not advertise a queue nothing serves.
-    if let Some(since) = v
-        .oldest_stop_since
-        .filter(|_| !v.stops.is_empty() && driven)
-    {
-        let n = v.stops.len();
-        let plural = if n == 1 { "decision" } else { "decisions" };
-        sep(&mut line1);
-        line1.push(Span::styled(
-            format!(
-                "{} waiting {} · {n} {plural}",
-                attention::WAITING,
-                age_label(Some(since), SystemClock.now())
-            ),
-            match lvl.hue() {
-                Some(c) => Style::default().fg(c).add_modifier(Modifier::BOLD),
-                None => dim,
-            },
-        ));
-    }
-
-    if let Some(engine) = v.engine {
-        sep(&mut line1);
-        line1.push(Span::styled(engine.label(), dim));
-    }
-
-    sep(&mut line1);
+    // FROM HERE EVERYTHING IS ADMITTED against the room left — the discipline the SESSIONS row's
+    // own second line already uses (`project_row_detail`). This line is drawn WITHOUT wrapping, so
+    // whatever overflows is clipped by ratatui AT THE BORDER, mid-word and with no ellipsis to say
+    // anything was lost: measured through `scripts/pmtui-dogfood.sh` as `… · claude · autopil` at
+    // 120 columns and `… · 1 decisio` at 100. The badge, the machine and the control owner above
+    // never shed.
+    //
+    // ADMISSION ORDER IS PRIORITY ORDER, AND IT IS NOT THE DRAW ORDER BELOW. Admission is greedy
+    // and first-come, so whatever is offered first wins the columns: offering a cheap low-priority
+    // fact early lets it in and then leaves no room for a dearer one that outranks it. Measured at
+    // 110 columns with the age and the count offered first: both the mode (12 columns) and the
+    // engine (9) were refused to keep `2 decisions` (14), and 8 columns went unused — so the preview
+    // still could not say whether pmd was allowed to answer for the row, which is the whole reason
+    // this budget exists. THE MODE IS OFFERED FIRST for that reason; then the waiting age, the
+    // decision count, the engine, and the cadence last.
+    let mut left = usize::from(inner_w).saturating_sub(line_cols(&line1));
     let mode = match v.tier {
         Some(Tier::Autopilot) => "autopilot",
         Some(Tier::Standard) => "standard",
         None => "mode ?",
     };
-    line1.push(Span::styled(
-        mode,
-        if autopilot_on { on_style } else { dim },
-    ));
-    if loop_entry.is_some() {
-        // THE CADENCE, something two parties can change (`c`, and the agent's own
-        // `WakeReport::cadence_s`). From the LEDGER first — the value `job_engine` consults —
-        // else `DEFAULT_CADENCE_S`. ONLY when something drives the row.
-        if driven {
-            let cadence = ledger
-                .and_then(|l| l.cadence_s)
-                .unwrap_or(job_engine::DEFAULT_CADENCE_S);
-            sep(&mut line1);
-            line1.push(Span::styled("every ", dim));
-            line1.push(Span::raw(job_engine::human_cadence(cadence)));
-        }
+    let mode_fits = admits(&mut left, mode);
+    // Waiting age and count stay beside the health/ownership group. Only a driven row with open
+    // stops has an answer queue; an undriven row must not advertise a queue nothing serves.
+    let waiting = v
+        .oldest_stop_since
+        .filter(|_| !v.stops.is_empty() && driven)
+        .map(|since| {
+            format!(
+                "{} waiting {}",
+                attention::WAITING,
+                age_label(Some(since), SystemClock.now())
+            )
+        })
+        .filter(|fact| admits(&mut left, fact));
+    // The count rides WITH the age or not at all: it is the lower-priority half of one fact, and a
+    // bare `1 decision` beside no age reads as a different claim than the pair does. So a narrow
+    // head can show the age alone — the glyph and the stops block below still say what waits.
+    let count = waiting
+        .as_ref()
+        .map(|_| {
+            let n = v.stops.len();
+            format!("{n} {}", if n == 1 { "decision" } else { "decisions" })
+        })
+        .filter(|fact| admits(&mut left, fact));
+    let engine = v
+        .engine
+        .map(Engine::label)
+        .filter(|fact| admits(&mut left, fact));
+    // THE CADENCE, something two parties can change (`c`, and the agent's own
+    // `WakeReport::cadence_s`). From the LEDGER first — the value `job_engine` consults —
+    // else `DEFAULT_CADENCE_S`. ONLY when something drives the row.
+    let cadence = loop_entry
+        .filter(|_| driven)
+        .map(|_| {
+            job_engine::human_cadence(
+                ledger
+                    .and_then(|l| l.cadence_s)
+                    .unwrap_or(job_engine::DEFAULT_CADENCE_S),
+            )
+        })
+        .filter(|value| admits(&mut left, &format!("every {value}")));
+
+    let waiting_style = match lvl.hue() {
+        Some(c) => Style::default().fg(c).add_modifier(Modifier::BOLD),
+        None => dim,
+    };
+    for fact in [waiting, count].into_iter().flatten() {
+        sep(&mut line1);
+        line1.push(Span::styled(fact, waiting_style));
+    }
+    if let Some(engine) = engine {
+        sep(&mut line1);
+        line1.push(Span::styled(engine, dim));
+    }
+    if mode_fits {
+        sep(&mut line1);
+        line1.push(Span::styled(
+            mode,
+            if autopilot_on { on_style } else { dim },
+        ));
+    }
+    if let Some(value) = cadence {
+        sep(&mut line1);
+        line1.push(Span::styled("every ", dim));
+        line1.push(Span::raw(value));
     }
 
-    let mut head: Vec<Line> = vec![Line::from(line1)];
+    let mut head: Vec<Line> = vec![Line::from(clip_to_width(line1, usize::from(inner_w)))];
 
     // One lineage fact. Fork lineage wins when a row carries both links (a fork of a spawned
     // child copies its source's `spawned_by`); spawn lineage names the parent by its label.
@@ -275,6 +312,52 @@ pub(crate) fn preview_head(
         head.extend(preview_checkpoint_lines(checkpoint, inner_w, inner_h));
     }
     head
+}
+
+/// Columns one ` · ` separator costs. Must match the `sep` closure in [`preview_head`], which is
+/// what actually draws it; the admission arithmetic cannot measure a span it has not built yet.
+const SEP_COLS: usize = 3;
+
+/// Does one more ` · <fact>` fit in the columns left? Spends them when it does.
+///
+/// The SESSIONS row's admit-or-shed rule (`project_row_detail`), so the two panes drop the same
+/// facts first rather than each inventing a priority.
+fn admits(left: &mut usize, fact: &str) -> bool {
+    let cost = SEP_COLS + text_cols(fact);
+    if cost > *left {
+        return false;
+    }
+    *left -= cost;
+    true
+}
+
+/// The columns a half-built line already spends.
+fn line_cols(spans: &[Span<'static>]) -> usize {
+    spans.iter().map(|s| text_cols(&s.content)).sum()
+}
+
+/// Every span cut to `w` columns, so an overflow ends in `…` instead of mid-word at the border.
+///
+/// The BACKSTOP, not the budget: the shedding above is what keeps the optional facts whole, and
+/// this catches the case shedding cannot — a pane too narrow for even the badge, the machine chip
+/// and the control owner, none of which may be dropped.
+pub(crate) fn clip_to_width(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
+    let mut used = 0;
+    let mut out = Vec::with_capacity(spans.len());
+    for span in spans {
+        let cols = text_cols(&span.content);
+        if used + cols <= w {
+            used += cols;
+            out.push(span);
+            continue;
+        }
+        let room = w - used;
+        if room > 0 {
+            out.push(Span::styled(truncate(&span.content, room), span.style));
+        }
+        break;
+    }
+    out
 }
 
 const PREVIEW_FACT_COL: usize = 9;

@@ -1258,6 +1258,163 @@ fn the_agents_own_status_wraps_instead_of_losing_its_second_half() {
 }
 
 #[test]
+fn the_preview_head_sheds_a_fact_instead_of_clipping_the_mode_mid_word() {
+    // MEASURED through `scripts/pmtui-dogfood.sh`: `line1` went straight into `Line::from` with no
+    // width budget, so ratatui clipped it at the pane border — `… · claude · autopil` at 120
+    // columns and `… · 1 decisio` at 100. THE MODE LIVES IN THAT TAIL, so the preview could not
+    // say whether pmd was allowed to answer for the row the human was looking at, while the
+    // SESSIONS row one pane left still showed `[A]`.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _sp) = app_with_wake_fixture(
+        dir.path(),
+        Some(r#"{ "state": "blocked", "seq": 1, "status": "ship it?" }"#),
+    );
+    app.projects[0].posture = Posture::NeedsYou;
+    app.projects[0].tier = Some(Tier::Autopilot);
+    app.projects[0].engine = Some(Engine::Claude);
+    // A FIXED AGE, not epoch 0: the waiting fact's width is part of the arithmetic under test, and
+    // "3m" must not drift into "29y" as the wall clock moves.
+    app.projects[0].oldest_stop_since = Some(SystemClock.now().saturating_sub(180));
+    app.projects[0].stops = vec![stop("s1", "ambiguity", RiskClass::Medium)];
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render");
+    let screen = screen_text(&terminal);
+    // ONE ROW, not the whole screen: the SESSIONS row beside it carries its own `every 5m`, which
+    // would satisfy a screen-wide search for the cadence and make the shed assertion vacuous.
+    let rows = screen_rows_styled(&terminal);
+    let (head, _) = rows
+        .iter()
+        .find(|(row, _)| row.contains("control pmd"))
+        .unwrap_or_else(|| panic!("the head row is missing: {screen}"));
+    assert!(
+        head.contains("autopilot"),
+        "the mode must reach a narrow preview WHOLE, not as `autopil`: {head}"
+    );
+    // The decision COUNT is what pays for it here. Not the cadence: at this width the old code
+    // never reached the cadence either, so asserting its absence would have guarded nothing.
+    assert!(
+        !head.contains("decision"),
+        "the count is the fact that pays for the mode at this width: {head}"
+    );
+}
+
+#[test]
+fn the_preview_head_offers_the_mode_before_the_facts_that_outrank_nothing() {
+    // ADMISSION IS GREEDY, so offering order IS priority order. Offering the age and the count
+    // first let the cheap count in and then left no room for the dearer mode: measured at 110
+    // columns, BOTH the mode (12 columns) and the engine (9) were refused to keep `2 decisions`
+    // (14), and 8 columns went unused. The budget existed to keep the mode, and lost it anyway.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _sp) = app_with_wake_fixture(
+        dir.path(),
+        Some(r#"{ "state": "blocked", "seq": 1, "status": "ship it?" }"#),
+    );
+    app.projects[0].posture = Posture::NeedsYou;
+    app.projects[0].tier = Some(Tier::Autopilot);
+    app.projects[0].engine = Some(Engine::Claude);
+    app.projects[0].oldest_stop_since = Some(SystemClock.now().saturating_sub(180));
+    app.projects[0].stops = vec![
+        stop("s1", "ambiguity", RiskClass::Medium),
+        stop("s2", "ambiguity", RiskClass::Medium),
+    ];
+
+    let mut terminal = Terminal::new(TestBackend::new(110, 32)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render");
+    let screen = screen_text(&terminal);
+    let rows = screen_rows_styled(&terminal);
+    let (head, _) = rows
+        .iter()
+        .find(|(row, _)| row.contains("control pmd"))
+        .unwrap_or_else(|| panic!("the head row is missing: {screen}"));
+    assert!(
+        head.contains("autopilot"),
+        "the mode must win the columns it is offered first: {head}"
+    );
+    assert!(
+        head.contains("claude"),
+        "and shedding the one count buys the engine as well: {head}"
+    );
+    assert!(
+        !head.contains("decisions"),
+        "the count is what pays for both of them: {head}"
+    );
+}
+
+#[test]
+fn the_preview_head_clips_a_pane_too_narrow_for_its_mandatory_facts() {
+    // THE BACKSTOP AT ITS CALL SITE, not just as a helper. The badge, the machine chip and the
+    // control owner are never shed, so a pane too narrow for those three has to lose something —
+    // and it must SAY so. A unit test of `clip_to_width` alone passes with the call site deleted.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _sp) = app_with_wake_fixture(
+        dir.path(),
+        Some(r#"{ "state": "blocked", "seq": 1, "status": "ship it?" }"#),
+    );
+    app.projects[0].posture = Posture::NeedsYou;
+    app.projects[0].tier = Some(Tier::Autopilot);
+    // Short enough that `host_chip` does not truncate it to its own 30 columns — so the only `…`
+    // on this row is the one the head's own backstop put there.
+    app.projects[0].host = Some("me@dev-dsk-me-1a-0b1c2d3e".into());
+
+    let mut terminal = Terminal::new(TestBackend::new(50, 32)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render");
+    let screen = screen_text(&terminal);
+    let rows = screen_rows_styled(&terminal);
+    // BOTH anchors are needed. The group header names the same machine, and the SESSIONS row's
+    // own second line says `needs you` — only the preview head carries the two together, because
+    // a row never shows its machine (its section header does).
+    let (head, _) = rows
+        .iter()
+        .find(|(row, _)| row.contains("needs you") && row.contains("dev-dsk"))
+        .unwrap_or_else(|| panic!("the head row is missing: {screen}"));
+    assert!(
+        head.contains('\u{2026}'),
+        "a cut this narrow must end in an ellipsis, not mid-word: {head}"
+    );
+    assert!(
+        !head.contains("control you") && !head.contains("control pmd"),
+        "…and the thing it cut is the control owner, which is what ran out of room: {head}"
+    );
+}
+
+#[test]
+fn the_preview_heads_backstop_cut_admits_it_cut_something() {
+    // The badge, the machine chip and the control owner are never shed, so a pane too narrow for
+    // even those has to lose something. It is lost VISIBLY: ratatui's own clip said nothing at all,
+    // and a word chopped with no `…` does not tell a reader that anything is missing.
+    let spans = || {
+        vec![
+            Span::raw("\u{25d0} needs you "),
+            Span::raw(" \u{b7} "),
+            Span::raw("control pmd"),
+        ]
+    };
+    let text = |spans: Vec<Span<'static>>| -> String {
+        spans.iter().map(|s| s.content.to_string()).collect()
+    };
+    assert_eq!(
+        text(clip_to_width(spans(), 17)),
+        "\u{25d0} needs you  \u{b7} c\u{2026}",
+        "a span that straddles the edge is cut with an ellipsis"
+    );
+    // A boundary landing EXACTLY at a span start leaves the separator dangling with no `…`. Pinned
+    // as the known edge, not endorsed: `truncate(s, 0)` is deliberately empty rather than a bare
+    // one-column `…`, and no reachable preview width lands here (the local row's span boundaries
+    // are at 13/16/24/27 columns and the pane is never drawn that narrow).
+    assert_eq!(
+        text(clip_to_width(spans(), 15)),
+        "\u{25d0} needs you  \u{b7} ",
+        "a span with NO room left is dropped whole rather than cut to a bare `…`"
+    );
+    assert_eq!(
+        text(clip_to_width(spans(), 99)),
+        "\u{25d0} needs you  \u{b7} control pmd",
+        "and a line that fits is untouched"
+    );
+}
+
+#[test]
 fn preview_head_has_a_spawned_fact_line_from_parent() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _) = app_with_wake_fixture(dir.path(), None);
