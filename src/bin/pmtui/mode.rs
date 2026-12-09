@@ -418,6 +418,15 @@ pub(crate) enum BriefEditTarget {
         /// human was in the middle of.
         then_autopilot: bool,
     },
+    /// A session on ANOTHER machine. Nothing is written here: the drain puts the edited text back
+    /// into the goal field and runs [`App::submit_goal_edit`], which delegates `--goal` (and the
+    /// dial, after `m`) exactly as `Enter` would.
+    RemoteSession {
+        id: String,
+        host: String,
+        current: String,
+        then_autopilot: bool,
+    },
 }
 
 /// A request to compose a session's DIRECTIVE in the user's external editor — the directive

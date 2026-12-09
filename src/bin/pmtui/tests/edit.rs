@@ -253,7 +253,7 @@ fn g_opens_the_field_and_the_editor_chord_hands_the_brief_to_the_editor() {
             // `g`'s field is not `m`'s: escalating it must not carry a tier flip.
             assert!(!then_autopilot);
         }
-        BriefEditTarget::CreateForm => panic!("^E must target the live session"),
+        _ => panic!("^E must target the live LOCAL session"),
     }
     // The overlay closes first: `run()` restores the terminal into whatever mode is
     // current when the editor returns.

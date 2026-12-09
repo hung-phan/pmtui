@@ -84,11 +84,6 @@ pub(crate) enum Scope {
 pub(crate) enum Applies {
     /// Always — needs no selection.
     Always,
-    /// An overlay key that only works on a LOCAL session: `^X^E` in the goal field hands the
-    /// buffer to `$EDITOR` and ends in a write to THIS machine's `brief.md`, which names nothing
-    /// for a row on another host. A chip for a key that can only refuse is a lie, and chips are
-    /// clickable.
-    LocalOverlay,
     /// Needs at least one row to move between.
     AnyRow,
     /// Needs a selected row that is NOT a native autonomous (`Mode::Auto`) row: pmd
@@ -722,8 +717,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
         help: "",
         group: KeyGroup::Overlays,
         scope: Scope::Goal,
-        // NOT on a far row: the editor path writes this machine's `brief.md`.
-        applies: Applies::LocalOverlay,
+        applies: Applies::Always,
         rank: 2,
     },
     Binding {

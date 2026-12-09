@@ -24,6 +24,31 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-09 — `^X^E` works in a far session's goal composer
+
+**What changed** — `escalate_goal_edit` queues a `BriefEditTarget::RemoteSession` for a far row
+instead of refusing; `finish_pending_brief_edit` reopens the goal field with the editor's text and
+runs `submit_goal_edit`, which delegates. `Applies::LocalOverlay` and the key line's far-row
+variant are removed, so the chip and `^X^E $EDITOR` are offered there. `docs/SPEC.md` (the goal
+moved from "refuse" to "work" — stale since 2026-12-08), `docs/GUIDE.md` (also `Ctrl+E` corrected
+to `Ctrl+X Ctrl+E`) and `AGENTS.md` updated.
+
+**Why** — a human editing a devbox session's goal could not use `$EDITOR`.
+
+**Evidence** — four tests in `src/bin/pmtui/tests/remote_gates.rs`, asserted on the argv the stub
+ssh records: the chord is offered and aims at the far session; the edited text crosses as
+`--goal`; an empty save sends nothing and arms nothing; after `m` the goal goes before the dial.
+Red-on-revert, each separately: restoring the refusal in `prompts.rs` fails all four; restoring
+the key line, and separately the chip gate, fails the first. The key-line assertion was VACUOUS in
+its first draft (`^X^E` is also on the keybar chip) and now pins `^X^E $EDITOR`. Real binary under
+tmux: a scratch dashboard whose host's `ssh_bin` was a stub running a SECOND scratch fleet
+locally. `m` then `^X^E` on the far row ran `$EDITOR`, sent `--goal` (two lines) and then
+`--tier autopilot`, and the far fleet's `brief.md` held the text; the local fleet had none.
+`cargo test --locked` 0 failed. Coverage and the ignored suite were not run here (no `rustup`).
+
+**Follow-ups** — the same proof across a real ssh hop to the devbox needs a scratch session there,
+which only a human can create.
+
 ## 2026-12-09 — 80 runs say the two real-tmux flakes are not load, they are the platform
 
 **What changed** — `docs/review-backlog.md`'s `job_scheduler.rs:1030` row gains a third

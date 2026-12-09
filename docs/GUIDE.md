@@ -490,9 +490,10 @@ a goal**: the create form asks for one when you pick `autopilot`, and `g` on a `
 refuses and points you at `m` — on `standard` *you* are the steering.
 
 Write it like a **brief to a capable engineer**, not a one-word label: the outcome, the key
-constraints, and any context the agent cannot infer. Press **`Ctrl+E`** to compose it in
+constraints, and any context the agent cannot infer. Press **`Ctrl+X Ctrl+E`** to compose it in
 `$EDITOR`. **Enter** saves, an **empty** save keeps the current goal, and it takes effect on
-the next wake — no restart.
+the next wake — no restart. On a session from **another machine** the field opens empty (that
+goal lives over there), `Ctrl+X Ctrl+E` works the same way, and the save is sent to that machine.
 
 ```text
 Migrate the auth service from session cookies to short-lived JWTs.

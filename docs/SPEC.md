@@ -817,6 +817,9 @@ These controls work on a remote row:
   because the person decides, and performed THERE. A fork reads the terminal of the source, so
   only its own host can make one;
 - a message is typed into the pane by that host, through the same gate as a local message;
+- the goal is replaced by that host. The composer opens EMPTY, because the far goal is not read
+  here, and `$EDITOR` composes it like a local one. The text from the editor returns to the
+  composer and is sent from there, so it MUST NOT be written to a file on this machine;
 - an open decision is answered. The list of sessions carries each question and its options, so the
   dashboard shows what is asked and the person selects an answer. That host writes the answer;
 - the decision history is shown. That host reads its own history and sends it. The product asks for
@@ -835,8 +838,8 @@ preview.
 
 These controls refuse, and the refusal names the host and the way in:
 
-- the goal, the directive and both model choices, because each reads the session out of this
-  machine's own list of sessions, and the files they change are on the other machine; and
+- the directive and both model choices, because each reads the session out of this machine's own
+  list of sessions, and the files they change are on the other machine; and
 - a decision that needs keys in the pane. Only an attach can answer one, and the dashboard on that
   host refuses the same decisions.
 

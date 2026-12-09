@@ -124,7 +124,7 @@ fn inline_goal_edit_escapes_to_the_editor_with_what_was_typed() {
             assert_eq!(brief, &sp.brief(), "the same file `g` would target");
             assert!(!then_autopilot, "`g` must not carry a tier flip");
         }
-        BriefEditTarget::CreateForm => panic!("^E here must target the live session"),
+        _ => panic!("^E here must target the live LOCAL session"),
     }
     // Nothing hit disk on the way out: the editor drain is what writes.
     assert_eq!(std::fs::read_to_string(sp.brief()).unwrap(), "goal");

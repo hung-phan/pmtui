@@ -600,43 +600,39 @@ impl App {
             host,
             brief,
             input,
+            current,
             then_autopilot,
-            ..
         } = &self.mode
         else {
             return;
         };
-        // NOT FOR A FAR ROW. The editor path ends in `BriefEdit`, which writes `brief` on THIS
-        // machine, and for a remote row that path names nothing — it would create a stray file
-        // here and report a goal saved over there. Refused rather than silently made to work,
-        // because handing a far mandate to `$EDITOR` would need the far file fetched first, and
-        // the listing does not carry it. The inline field still saves, which is the thing the
-        // human came for; the composer stays open.
-        if let Some(host) = host {
-            self.status =
-                format!("{id}: $EDITOR cannot reach {host} — type the goal here, Enter saves");
-            return;
-        }
         // The BUFFER is the seed, whatever is in it: it opened on what is on disk, so handing the
         // editor anything else would discard edits made on the way to pressing the chord. (It used to
         // fall back to `current`, because a multi-line brief opened the field empty and escalating an
         // empty buffer would have replaced the mandate with a blank one. There is no empty-by-default
         // state left to compensate for.)
         let goal = input.text();
-        let (id, brief, then_autopilot) = (id.clone(), brief.clone(), *then_autopilot);
+        // A FAR ROW'S EDIT RETURNS TO THE FIELD rather than to a file: `brief` names nothing on
+        // this machine, and the field's own submit is what delegates.
+        let target = match host {
+            Some(host) => BriefEditTarget::RemoteSession {
+                id: id.clone(),
+                host: host.clone(),
+                current: current.clone(),
+                then_autopilot: *then_autopilot,
+            },
+            None => BriefEditTarget::Session {
+                id: id.clone(),
+                brief: brief.clone(),
+                then_autopilot: *then_autopilot,
+            },
+        };
         self.mode = if self.return_to_board_after_action {
             UiMode::Board
         } else {
             UiMode::Normal
         };
-        self.pending_brief_edit = Some(BriefEdit {
-            goal,
-            target: BriefEditTarget::Session {
-                id,
-                brief,
-                then_autopilot,
-            },
-        });
+        self.pending_brief_edit = Some(BriefEdit { goal, target });
     }
 
     /// The status line for an applied goal edit, shared by BOTH halves (`g` via
