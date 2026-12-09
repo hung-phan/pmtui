@@ -25,7 +25,7 @@ stays, and it holds a conversation. Most work is a job. The queue below is a que
 |---|---|
 | `next` | work you decided on, and have not dispatched |
 | `in_progress` | one line per child at work: its request id, and its task |
-| `blockers` | children that need a human, and what they need |
+| `blockers` | children and parts that need a human, and what they need |
 | `done` | finished work, and whether its branch is ready for the human |
 | `important_files` | the file that holds a longer queue, when one line each is not enough |
 
@@ -89,6 +89,12 @@ Four things change in your loop. `pmtui-spawn` states what a session is.
 
 Keep one line for it in `in_progress`, and write the word `session` in that line. A later wake then
 knows not to wait for a result.
+
+## A part for another machine
+
+`pmtui-spawn` cannot put a part on another machine. Move such a part to `blockers`. Dispatch the
+rest of the queue first. Then write a blocked marker with a `capability` stop for that part. Set
+its `scope` to `external`. A blocked marker pauses your wakes until your human answers.
 
 ## Set your own cadence, and always report new facts
 

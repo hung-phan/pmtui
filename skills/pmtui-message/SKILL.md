@@ -35,6 +35,12 @@ message now. The other two answers are `a human is attached` and `no agent runni
 one name, and two sessions can share one folder. Only the id names one session. When you know a
 name but not the id, send to the name. The refusal then tells you the id to use.
 
+**A peer on another machine has the address `id@host`.** A bare id names a session in your own
+fleet only. The host must be a label or an ssh target from the `hosts` list in `pmtui.json`.
+`--list` shows your own fleet only. The dashboard shows the far rows, so ask your human for the far
+id. A cross-host reply comes back only while your own dashboard runs, and only within one hour.
+So do not wait on that reply.
+
 ## Step 2: send one message
 
 ```bash
@@ -63,6 +69,9 @@ A message from another agent carries this label:
 ```
 [message from session start-up · hop 2/6 · reply with: pmtui message --to start-up --message "..."]
 ```
+
+A message from another machine says `reply with: pmtui message --reply <token>` instead. Use that
+command as it is. Do not reply to it with `--to`.
 
 The label means that another agent wrote this, not your human.
 
