@@ -92,17 +92,8 @@ knows not to wait for a result.
 
 ## A part for another machine
 
-You cannot dispatch a child to another machine. Every child runs on your own machine. A part can
-need another machine, for example its cores, its tools or its checkout. Then ask a peer session
-there with your `pmtui-message` skill. That skill states the cross-host address.
-
-A peer on another machine is not your child, so three things change:
-
-1. It is not in `spawn --status`, and it reports no result. Its answer arrives as a turn.
-2. That answer expires. Your `pmtui-message` skill says when. Then ask again, or tell your human.
-3. It can say no. Its own human and its own goal come first.
-
-Keep one line for it in `in_progress`. Write the word `remote` and the host in that line.
+Every child runs on your own machine, and nothing dispatches work to another one. Move such a part
+to `blockers`. Ask your human for it in your marker, and continue with the rest of the queue.
 
 ## Set your own cadence, and always report new facts
 

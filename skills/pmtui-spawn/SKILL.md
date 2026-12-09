@@ -114,5 +114,6 @@ other part. A job is cheaper, and it ends by itself.
 
 ## Work on another machine
 
-A spawn starts a child on your own machine only. It has no host argument. To use another machine,
-find a peer there with your `pmtui-message` skill. Address it as `id@host`, and ask it for the work.
+A spawn starts a child on your own machine only. It has no host argument. No command lets you hand
+work to another machine. A peer there can answer a question, but its skill tells it not to run work
+for a peer. So ask your human in your marker. Your human can direct a session on that machine.
