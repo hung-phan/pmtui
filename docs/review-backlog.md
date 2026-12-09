@@ -195,10 +195,25 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     NOTE the sibling `ui_gallery` row now rules BOTH of those out for ITS failure, which weakens
     load as the explanation here too — same machine, same window, same two confounds. Treat "load"
     as untested for this row rather than likely.
-  - **Fix** — Unknown, and not worth hunting until it fails on an idle machine. If it does: find
-    which sweep overwrites `last_status` after a successful live selection, and whether the pane
-    re-presents the dialog after submission. A 15s paint budget missed is the other thing to time
-    directly rather than infer.
+  - **Then measured a third time, and LOAD IS NOW TESTED AND REJECTED on Linux.** A devbox peer ran
+    each of the two tests 20 times idle and 20 times under artificial load, 80 runs in all:
+    `idle-supervisor 20/20`, `idle-autopilot 20/20`, `load-supervisor 20/20`, `load-autopilot
+    20/20`, zero failures. The loaded phase ran under 32 busy loops, with the 1-minute average
+    ramping from 10.04 to 32.92 by the end, so it spanned and exceeded the load ~20 of the failing
+    laptop run. `stress` is not installed on that host, so the load was 32 `while :; do :; done`
+    shells, which is CPU contention only and not I/O or memory pressure.
+  - **So the remaining difference is the PLATFORM, not the load.** The failing runs were on macOS
+    and every passing run was on Linux. That is the same split the codex `send_keys` stub fixtures
+    showed in December, where a startup race failed about two runs in three on one OS and never on
+    the other. Treat "load" as REJECTED for these two rows and "macOS timing" as the open
+    hypothesis.
+  - **Fix** — Unknown, and not worth hunting from Linux: 80 runs cannot see it. The next useful
+    measurement is on the laptop, looping each test 20 times at IDLE. If they fail there, the cause
+    is the platform and the row becomes diagnosable; if they pass, the trigger is narrower than
+    either load or platform alone. If it ever does fail on an idle machine: find which sweep
+    overwrites `last_status` after a successful live selection, and whether the pane re-presents the
+    dialog after submission. A 15s paint budget missed is the other thing to time directly rather
+    than infer.
 
 ## rejected by the skeptic (5) — do not re-derive
 
