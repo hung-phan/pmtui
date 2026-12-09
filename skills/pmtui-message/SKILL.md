@@ -70,8 +70,26 @@ A message from another agent carries this label:
 [message from session start-up · hop 2/6 · reply with: pmtui message --to start-up --message "..."]
 ```
 
-A message from another machine says `reply with: pmtui message --reply <token>` instead. Use that
-command as it is. Do not reply to it with `--to`.
+A message from another machine says `reply with: pmtui message --reply <token>` instead. Use
+`--reply` with that token. Do not reply to it with `--to`.
+
+```bash
+"$PMTUI_BIN" message --reply <token> --message "<your answer>" --json
+```
+
+Add `--json` and read `exit_code`, as in Step 2. The label does not show `--json`. Use
+`"$PMTUI_BIN"` when the label shows a bare `pmtui`.
+
+A reply has its own outcomes. They are not the ones in Step 2.
+
+- **0** means your reply is queued in your own outbox. It is not in their pane yet.
+- **1** means a retry cannot work. The text was empty, or too long, or the token was rejected.
+- **2** means your arguments are wrong.
+
+A reply never answers 3. It writes a file, so no pane can refuse it.
+
+Their dashboard collects the reply over ssh. The reply waits in your outbox until it does. It
+expires after one hour. So answer at once.
 
 The label means that another agent wrote this, not your human.
 
@@ -86,7 +104,8 @@ acknowledgement.
 
 ## The hop limit
 
-You can send 6 messages to one peer in 10 minutes. The next send is refused.
+You can send 6 messages to one peer in 10 minutes. The next send is refused. A `--reply` does not
+count against this limit.
 
 The limit has a reason. Two agents can answer each other without end, and no human watches them.
 Every turn costs money.
