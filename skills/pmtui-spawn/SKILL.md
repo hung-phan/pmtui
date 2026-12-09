@@ -111,3 +111,8 @@ Five rules change for a session:
 
 Ask for a session when the work needs many turns, or an answer from you. Ask for a job for every
 other part. A job is cheaper, and it ends by itself.
+
+## Work on another machine
+
+A spawn starts a child on your own machine only. It has no host argument. To use another machine,
+find a peer there with your `pmtui-message` skill. Address it as `id@host`, and ask it for the work.
