@@ -11,6 +11,7 @@ How to develop `agent-manager`, and what will bite you. This is not a decision l
 | `docs/SPEC.md` | the product's guarantees — the canonical design, present tense |
 | `docs/decisions.md` | every decision, its evidence, and the alternatives rejected (append-only) |
 | `docs/progress.md` | a journal: one entry per landed change, newest first (append-only) |
+| `docs/review-backlog.md` | findings a review confirmed and nobody has fixed yet; tick and delete |
 | `AGENTS.md` | how to develop this project and what will bite you |
 
 - Rationale goes in `docs/decisions.md`. Not here, and not in long code comments.
