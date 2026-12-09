@@ -122,16 +122,7 @@ pub(crate) fn render_confirm_create_dir(f: &mut Frame, area: Rect, dir: &str) {
         agent_manager::theme::accent(),
         "y / enter create \u{b7} any other key goes back",
     );
-    let text_w = usize::from(inner.width);
-    let shown = if dir.chars().count() > text_w {
-        let tail: String = dir
-            .chars()
-            .skip(dir.chars().count() - text_w.saturating_sub(1))
-            .collect();
-        format!("\u{2026}{tail}")
-    } else {
-        dir.to_string()
-    };
+    let shown = truncate_left(dir, usize::from(inner.width));
     let body = Text::from(vec![
         Line::raw("This folder does not exist yet:"),
         Line::styled(

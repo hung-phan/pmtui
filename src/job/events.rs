@@ -149,8 +149,10 @@ pub const DECISIONS_SLICE_MAX: usize = 64;
 pub(super) const AUTOPILOT_DETAIL_MAX: usize = 2000;
 
 /// One line, bounded — collapse newlines and cap length, so a stored detail can never bloat
-/// the ledger (or the render) with a paragraph.
-pub(super) fn cap_detail(s: String) -> String {
+/// the ledger (or the render) with a paragraph. The bound belongs to every worker-authored
+/// string the ledger KEEPS, not only a feed event: the disposer caps `last_status`/`last_plan`
+/// and the situation's `status` with it too.
+pub(crate) fn cap_detail(s: String) -> String {
     let one = s.replace(['\n', '\r'], " ");
     if one.chars().count() <= AUTOPILOT_DETAIL_MAX {
         one

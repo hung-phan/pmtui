@@ -39,22 +39,32 @@ fn every_runtime_option_is_parsed_without_reordering() {
     assert!(args.once);
 }
 
+/// One parser, one usage-error family: a missing value is a `UsageError` exiting 2, like an
+/// unknown argument and like the doctor parser's own missing value.
 #[test]
 fn value_options_reject_a_missing_value() {
-    for flag in ["--registry", "--socket", "--tick-ms"] {
-        let error = parse_args(argv(&[flag])).unwrap_err();
-        assert_eq!(error.to_string(), format!("{flag} needs a value"));
+    for flag in ["--registry", "--socket", "--tick-ms", "--notify"] {
+        let action = parse_args(argv(&[flag])).unwrap();
+        assert!(
+            matches!(&action, CliAction::UsageError(message)
+                if message == &format!("pmd: {flag} requires a value")),
+            "unexpected action for {flag}: {action:?}"
+        );
+        assert_eq!(dispatch(action).unwrap(), 2);
+        assert_eq!(entrypoint(argv(&[flag])).unwrap(), 2);
     }
 }
 
 #[test]
 fn tick_interval_must_be_an_unsigned_integer() {
     for value in ["later", "-1"] {
-        let error = parse_args(argv(&["--tick-ms", value])).unwrap_err();
+        let action = parse_args(argv(&["--tick-ms", value])).unwrap();
         assert!(
-            format!("{error:#}").contains("--tick-ms must be a number"),
-            "unexpected error for {value:?}: {error:#}"
+            matches!(&action, CliAction::UsageError(message)
+                if message == "pmd: --tick-ms must be a number"),
+            "unexpected action for {value:?}: {action:?}"
         );
+        assert_eq!(entrypoint(argv(&["--tick-ms", value])).unwrap(), 2);
     }
 }
 
@@ -94,10 +104,7 @@ fn dispatch_returns_the_cli_exit_codes_for_help_and_usage_errors() {
 fn entrypoint_composes_parsing_and_dispatch() {
     assert_eq!(entrypoint(argv(&["--help"])).unwrap(), 0);
     assert_eq!(entrypoint(argv(&["--invalid"])).unwrap(), 2);
-    assert_eq!(
-        entrypoint(argv(&["--tick-ms"])).unwrap_err().to_string(),
-        "--tick-ms needs a value"
-    );
+    assert_eq!(entrypoint(argv(&["--tick-ms"])).unwrap(), 2);
 }
 
 #[test]
@@ -137,11 +144,13 @@ fn a_notify_list_replaces_the_default_set_in_order() {
 /// transport failing.
 #[test]
 fn an_unknown_transport_is_a_usage_error_naming_itself() {
-    let error = parse_args(argv(&["--notify", "log,bogus"])).unwrap_err();
+    let action = parse_args(argv(&["--notify", "log,bogus"])).unwrap();
     assert!(
-        format!("{error:#}").contains("--notify: unknown transport `bogus`"),
-        "unexpected error: {error:#}"
+        matches!(&action, CliAction::UsageError(message)
+            if message.contains("--notify: unknown transport `bogus`")),
+        "unexpected action: {action:?}"
     );
+    assert_eq!(entrypoint(argv(&["--notify", "log,bogus"])).unwrap(), 2);
 }
 
 /// Every name the help text offers must parse, or the help lies.

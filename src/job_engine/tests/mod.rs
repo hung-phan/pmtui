@@ -36,6 +36,7 @@ mod drive;
 mod fallback;
 mod lifecycle;
 mod marker;
+mod marker_prose_cap;
 mod nudge;
 mod progress;
 mod scenarios;

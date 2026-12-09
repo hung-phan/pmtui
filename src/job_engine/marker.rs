@@ -297,47 +297,46 @@ impl JobScheduler {
         // match / any early
         // return, so it fires exactly once per accepted bump whichever arm wins the tick.
         next.resume_unconfirmed = false;
+        // Capped like every sibling copy of this text, and the FO-1 streak below compares the
+        // STORED form — `cap_detail` one-lines, so a raw-vs-stored comparison never matches a
+        // multi-line status. → `docs/decisions.md`, "the ledger's two prose lines are capped"
+        let status = report.status.clone().map(crate::job::cap_detail);
+        let plan = report.next_step.clone().map(crate::job::cap_detail);
         // Keep-prior for status too (symmetric with the plan below): a TERSE bump that omits
         // `status` (or sends a present-but-empty one) must NOT wipe `last_status` to None — that
         // blanks the dashboard chip AND the nudge echo, even though the agent DID report (a fresh
         // `seq`), just without new prose. Only a non-empty status overwrites; else the prior line
-        // stands. (The FO-1 streak below still compares the RAW `report.status` against the prior,
-        // so keep-prior here does not mask a genuinely-unchanged status.)
-        if let Some(status) = report.status.clone()
+        // stands.
+        if let Some(status) = status.as_ref()
             && !status.trim().is_empty()
         {
-            next.last_status = Some(status);
+            next.last_status = Some(status.clone());
         }
         // Keep-prior: only overwrite the plan when THIS report restated it with a
         // NON-EMPTY step, so an agent that reports progress without repeating its plan
         // — whether by omitting `next_step` or sending a present-but-empty "" — does not
         // lose its orientation.
-        if let Some(step) = report.next_step.clone()
+        if let Some(step) = plan.as_ref()
             && !step.trim().is_empty()
         {
-            next.last_plan = Some(step);
+            next.last_plan = Some(step.clone());
         }
         // === FO-1 (Milestone D): plan-staleness streak accrual ===
         // Compare THIS report against the PRIOR stored values (`ledger`, before the
         // keep-prior overwrite above) — the streak counts CONSECUTIVE reports whose BOTH
         // human-facing fields (status AND next_step) are trim-equal to the prior. Trim both
         // sides HERE so trailing-whitespace drift cannot spuriously reset it — the keep-prior
-        // block above stores the plan UNtrimmed (`report.next_step` verbatim, only filtered on
+        // block above stores the plan UNtrimmed (the capped text verbatim, only filtered on
         // trimmed-emptiness), so it is this comparison, not storage, that normalizes whitespace.
         // Pure equality — no prose interpretation.
-        match report
-            .next_step
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        match plan.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             // A terse bump (no/empty next_step) preserves the prior plan (keep-prior above)
             // and leaves the streak UNTOUCHED — we cannot judge staleness without a
             // restated plan, and a diligent progress bump must not reset it.
             None => {}
             Some(step) => {
                 let same_plan = ledger.last_plan.as_deref().map(str::trim) == Some(step);
-                let same_status = report.status.as_deref().map(str::trim)
+                let same_status = status.as_deref().map(str::trim)
                     == ledger.last_status.as_deref().map(str::trim);
                 if same_plan && same_status {
                     next.stale_plan_streak = next.stale_plan_streak.saturating_add(1);

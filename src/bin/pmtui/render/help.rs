@@ -32,15 +32,6 @@ pub(crate) fn help_lines(width: usize) -> Vec<Line<'static>> {
         .fg(agent_manager::theme::soft())
         .add_modifier(Modifier::BOLD);
     let dim = Style::default().add_modifier(Modifier::DIM);
-    // `truncate` renders a lone "…" for a zero budget, which would still be one column
-    // wider than the row allows; a zero budget means "no room at all".
-    let clamp = |s: &str, n: usize| -> String {
-        if n == 0 {
-            String::new()
-        } else {
-            truncate(s, n)
-        }
-    };
     let mut out: Vec<Line> = Vec::new();
     for group in KEY_GROUPS {
         let rows: Vec<&Binding> = BINDINGS
@@ -53,12 +44,12 @@ pub(crate) fn help_lines(width: usize) -> Vec<Line<'static>> {
         if !out.is_empty() {
             out.push(Line::raw(""));
         }
-        out.push(Line::styled(clamp(group.heading(), width), head));
+        out.push(Line::styled(truncate(group.heading(), width), head));
         for b in rows {
             // Both cells are clamped to `width`, so even an absurdly narrow overlay
             // yields rows that fit (the key column simply eats all of them).
-            let key = clamp(&format!(" {:<HELP_KEY_W$} ", b.key), width);
-            let desc = clamp(b.help, width.saturating_sub(text_cols(&key)));
+            let key = truncate(&format!(" {:<HELP_KEY_W$} ", b.key), width);
+            let desc = truncate(b.help, width.saturating_sub(text_cols(&key)));
             out.push(Line::from(vec![
                 Span::styled(key, key_style),
                 Span::styled(desc, dim),

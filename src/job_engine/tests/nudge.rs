@@ -703,12 +703,64 @@ fn loop_nudge_prompt_writes_the_marker_instruction() {
     assert!(p2.contains("the human said: go"));
 }
 
+/// The checkpoint path is the caller's, not the marker's filename rebuilt: `ProjectPaths`
+/// owns that name, and a nudge naming a path `pmd checkpoint` cannot read is a dead end for
+/// the agent.
+#[test]
+fn the_nudge_names_the_checkpoint_path_it_was_given() {
+    let marker = std::path::Path::new("/tmp/proj/.project-state/sessions/s/needs-you.json");
+    let checkpoint = std::path::Path::new("/tmp/proj/.project-state/sessions/s/cont/ck.json");
+    let since = SinceLastWake::default();
+    let p = loop_nudge_prompt_for_engine(
+        LoopNudgePromptInput {
+            brief: "goal",
+            extra: "",
+            last_status: "",
+            last_plan: "",
+            since: &since,
+            skill_available: true,
+            marker_path: marker,
+            checkpoint_path: checkpoint,
+        },
+        Engine::Claude,
+    );
+    assert!(
+        p.contains("/tmp/proj/.project-state/sessions/s/cont/ck.json"),
+        "the nudge must name the checkpoint path its caller resolved: {p}"
+    );
+    assert!(
+        !p.contains("/tmp/proj/.project-state/sessions/s/checkpoint.json"),
+        "the renderer must not rebuild a filename beside the marker: {p}"
+    );
+}
+
+/// ...and production hands it `ProjectPaths::checkpoint()`, the one file `pmd checkpoint` reads.
+#[test]
+fn the_composed_nudge_names_the_sessions_own_checkpoint_file() {
+    let fx = setup(Tier::Standard, Engine::Claude, Some(300));
+    write_goal(&fx, "Ship vector search.");
+    let text = fx.sched.compose_nudge(&ledger(&fx), START, false, false);
+    assert!(
+        text.contains(&fx.paths.checkpoint().display().to_string()),
+        "{text}"
+    );
+}
+
 #[test]
 fn loop_nudge_prompt_invokes_the_worker_skill_in_the_engines_native_form() {
     let marker = std::path::Path::new("/tmp/proj/.project-state/sessions/s/needs-you.json");
     let since = SinceLastWake::default();
-    let input =
-        |available| LoopNudgePromptInput::new("goal", "", "", "", &since, available, marker);
+    let checkpoint = std::path::Path::new("/tmp/proj/.project-state/sessions/s/checkpoint.json");
+    let input = |available| LoopNudgePromptInput {
+        brief: "goal",
+        extra: "",
+        last_status: "",
+        last_plan: "",
+        since: &since,
+        skill_available: available,
+        marker_path: marker,
+        checkpoint_path: checkpoint,
+    };
 
     let claude = loop_nudge_prompt_for_engine(input(true), Engine::Claude);
     assert!(!claude.starts_with("/agent-manager-worker"));
@@ -1342,8 +1394,17 @@ fn no_nudge_asks_codex_to_declare_its_own_conversation_id() {
     // and a revival would be easy to miss.
     let marker = std::path::Path::new("/tmp/proj/.project-state/sessions/s/needs-you.json");
     let since = SinceLastWake::default();
-    let input =
-        |available| LoopNudgePromptInput::new("goal", "", "", "", &since, available, marker);
+    let checkpoint = std::path::Path::new("/tmp/proj/.project-state/sessions/s/checkpoint.json");
+    let input = |available| LoopNudgePromptInput {
+        brief: "goal",
+        extra: "",
+        last_status: "",
+        last_plan: "",
+        since: &since,
+        skill_available: available,
+        marker_path: marker,
+        checkpoint_path: checkpoint,
+    };
     for engine in [Engine::Codex, Engine::Claude] {
         for skill_available in [false, true] {
             let prompt = loop_nudge_prompt_for_engine(input(skill_available), engine);

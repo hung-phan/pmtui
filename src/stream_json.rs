@@ -35,6 +35,28 @@ pub fn render_transcript(raw: &str) -> Vec<String> {
     out
 }
 
+/// The LAST `want` lines [`render_transcript`] would yield, without parsing the rest of the file.
+///
+/// EXACT, not an estimate: every event renders from its own line alone, so the render of a line
+/// SUFFIX is a suffix of the whole file's render. One source line can yield many rendered lines or
+/// none, so the walk is from the end until `want` are in hand — slicing a fixed number of RAW
+/// lines would draw a different tail. `want == 0` yields nothing.
+pub fn render_transcript_tail(raw: &str, want: usize) -> Vec<String> {
+    let mut chunks: Vec<Vec<String>> = Vec::new();
+    let mut have = 0usize;
+    for line in raw.lines().rev() {
+        if have >= want {
+            break;
+        }
+        let chunk = render_transcript(line);
+        have += chunk.len();
+        chunks.push(chunk);
+    }
+    let mut out: Vec<String> = chunks.into_iter().rev().flatten().collect();
+    out.drain(..out.len().saturating_sub(want));
+    out
+}
+
 /// Dispatch a single parsed event object on its `type`.
 ///
 /// Both engines land here: claude's `assistant`/`user`/`result` and codex's

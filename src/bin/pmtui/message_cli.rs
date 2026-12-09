@@ -520,8 +520,9 @@ fn failed(to: &str, from: &str, hop: u32, detail: impl Into<String>) -> MessageO
 /// WHAT THIS DOES NOT DO: it does not check that anyone invited the reply. An outbox directory is
 /// ordinary agent-writable state, so a local agent on this host can drop a file in without the CLI,
 /// naming a token it was never given. The nonce check that makes a forgery useless belongs to the
-/// COLLECTOR, which matches each token against its own `ReplyInvite` records — and that collector
-/// IS NOT WRITTEN YET. Until it is, treat every line of this listing as unauthenticated.
+/// COLLECTOR on the sender's machine ([`crate::collect::plan`]), which drops a reply no invitation
+/// names, one from the wrong host, and one whose invitation has expired. So every line here is
+/// unauthenticated BY DESIGN. → `docs/decisions.md`, "an outbox is attacker-writable".
 pub(crate) fn run_outbox(
     cli: &MessageCli,
     deps: &MessageDeps<'_>,

@@ -407,11 +407,13 @@ pub(crate) fn render_hosts(f: &mut Frame, app: &App, area: Rect, cursor: usize) 
             let target_w = width
                 .saturating_sub(label_w + state_w + 4)
                 .max(MIN_TARGET_W);
+            // `pad_cols`, not `{:<n$}`: char padding over column-truncated text overshoots on a
+            // wide-glyph label, and the final clip takes the state word off the row.
             let text = format!(
-                "{} {:<label_w$} {:<target_w$} {}",
+                "{} {} {} {}",
                 if here { "\u{25b8}" } else { " " },
-                truncate(host.display(), label_w),
-                truncate(&host.ssh, target_w),
+                pad_cols(host.display(), label_w),
+                pad_cols(&host.ssh, target_w),
                 truncate(&state, state_w),
             );
             let style = if here {

@@ -94,7 +94,7 @@ checkpoint <path>  print a bounded validated checkpoint as untrusted JSON data\n
                    one or more of: log, notify-send, cmux, osc\n\
 --json             emit the versioned doctor report as JSON\n\
 --version          print the pmd version and exit\n\n\
-Doctor warnings still exit 0; failures exit 1; usage errors exit 2.\n";
+Any usage error exits 2. Doctor warnings exit 0; doctor failures exit 1.\n";
 
 fn default_registry_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or(".".to_string());
@@ -128,20 +128,34 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<CliAction> {
     while i < argv.len() {
         match argv[i].as_str() {
             "--registry" => {
-                a.registry = PathBuf::from(next(&argv, &mut i, "--registry")?);
+                let Some(value) = next(&argv, &mut i) else {
+                    return Ok(usage("--registry requires a value"));
+                };
+                a.registry = PathBuf::from(value);
             }
             "--socket" => {
-                a.socket = next(&argv, &mut i, "--socket")?;
+                let Some(value) = next(&argv, &mut i) else {
+                    return Ok(usage("--socket requires a value"));
+                };
+                a.socket = value;
             }
             "--tick-ms" => {
-                a.tick_ms = next(&argv, &mut i, "--tick-ms")?
-                    .parse()
-                    .context("--tick-ms must be a number")?;
+                let Some(value) = next(&argv, &mut i) else {
+                    return Ok(usage("--tick-ms requires a value"));
+                };
+                let Ok(ms) = value.parse() else {
+                    return Ok(usage("--tick-ms must be a number"));
+                };
+                a.tick_ms = ms;
             }
             "--notify" => {
-                let list = next(&argv, &mut i, "--notify")?;
-                a.notify = Transport::parse_list(&list)
-                    .map_err(|bad| anyhow::anyhow!("--notify: unknown transport `{bad}`"))?;
+                let Some(list) = next(&argv, &mut i) else {
+                    return Ok(usage("--notify requires a value"));
+                };
+                match Transport::parse_list(&list) {
+                    Ok(transports) => a.notify = transports,
+                    Err(bad) => return Ok(usage(format!("--notify: unknown transport `{bad}`"))),
+                }
             }
             "--once" => {
                 a.once = true;
@@ -170,7 +184,7 @@ fn parse_doctor_args(argv: &[String]) -> Result<CliAction> {
     while i < argv.len() {
         match argv[i].as_str() {
             "--registry" => {
-                let Some(value) = doctor_next(argv, &mut i) else {
+                let Some(value) = next(argv, &mut i) else {
                     return Ok(CliAction::UsageError(
                         "pmd doctor: --registry requires a value".to_string(),
                     ));
@@ -178,7 +192,7 @@ fn parse_doctor_args(argv: &[String]) -> Result<CliAction> {
                 args.registry = PathBuf::from(value);
             }
             "--socket" => {
-                let Some(value) = doctor_next(argv, &mut i) else {
+                let Some(value) = next(argv, &mut i) else {
                     return Ok(CliAction::UsageError(
                         "pmd doctor: --socket requires a value".to_string(),
                     ));
@@ -200,20 +214,18 @@ fn parse_doctor_args(argv: &[String]) -> Result<CliAction> {
     Ok(CliAction::Doctor(args))
 }
 
-fn doctor_next(argv: &[String], index: &mut usize) -> Option<String> {
+fn next(argv: &[String], index: &mut usize) -> Option<String> {
     *index += 1;
     let value = argv.get(*index)?.clone();
     *index += 1;
     Some(value)
 }
 
-fn next(argv: &[String], i: &mut usize, flag: &str) -> Result<String> {
-    let v = argv
-        .get(*i + 1)
-        .cloned()
-        .with_context(|| format!("{flag} needs a value"))?;
-    *i += 2;
-    Ok(v)
+/// One usage-error family for the whole parser: a missing or unparseable value exits 2 like an
+/// unknown argument, rather than 1 through `Result`.
+/// → `docs/decisions.md`, "one parser, one usage-error exit code"
+fn usage(message: impl std::fmt::Display) -> CliAction {
+    CliAction::UsageError(format!("pmd: {message}"))
 }
 
 fn print_help() {

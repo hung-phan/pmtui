@@ -302,3 +302,49 @@ fn a_malformed_message_renders_nothing_and_user_text_is_not_prose() {
         r#"{"type":"assistant","message":{"content":[{"type":"tool_result","content":"out"}]}}"#;
     assert!(render_transcript(assistant_result).is_empty());
 }
+
+/// A log whose lines do NOT render one-for-one: a `system` event renders nothing, one assistant
+/// event renders three lines, and a plain error line passes through.
+fn uneven_log() -> String {
+    [
+        r#"{"type":"system","subtype":"init"}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"one\ntwo\nthree"}]}}"#,
+        r#"{"type":"system","subtype":"init"}"#,
+        "No conversation found",
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#,
+        r#"{"type":"result","result":"done"}"#,
+    ]
+    .join("\n")
+}
+
+/// The tail renderer must agree with rendering everything and slicing — at EVERY window size.
+/// Slicing a fixed number of RAW lines instead would draw a short tail here, because two of the six
+/// lines render nothing and one renders three.
+#[test]
+fn the_tail_is_what_rendering_everything_would_have_left() {
+    let raw = uneven_log();
+    let full = render_transcript(&raw);
+    assert_eq!(full.len(), 6, "{full:?}");
+    for want in 0..=8 {
+        let expect = &full[full.len().saturating_sub(want)..];
+        assert_eq!(render_transcript_tail(&raw, want), expect, "want {want}");
+    }
+}
+
+/// Emptiness survives the early exit: `want = 1` answers "is there any transcript at all", which is
+/// what the job preview's source probe asks.
+#[test]
+fn the_tail_is_empty_only_when_the_whole_render_is() {
+    for raw in ["", "   \n\n  ", r#"{"type":"system","subtype":"init"}"#] {
+        assert!(render_transcript_tail(raw, 1).is_empty(), "{raw}");
+    }
+    assert_eq!(
+        render_transcript_tail(r#"{"type":"result","result":"done"}"#, 1).len(),
+        1
+    );
+    // The newest end is kept, never the oldest.
+    assert_eq!(
+        render_transcript_tail(&uneven_log(), 2),
+        vec!["\u{2192} Bash: ls".to_string(), "\u{2714} done".to_string()]
+    );
+}

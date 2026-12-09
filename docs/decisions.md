@@ -320,6 +320,43 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ## tmux driver, pane input and classification
 
+### `display-message` takes the pane form (2026-12-09)
+
+- **Decision** — `exact_pane`'s table lists `display-message` under the PANE form (`=<name>:`),
+  not the session form.
+- **Evidence** — all six call sites pass `exact_pane`, and with the bare session anchor tmux exits
+  0 printing NOTHING. `session_created`'s own note records what that silence disabled: the
+  marker-independent orphan reap, quietly. The table had said the opposite, so following it on a
+  new probe reproduced exactly that silent failure.
+- **Consequence** — a doc table a reader trusts is as load-bearing as the code. This one was wrong
+  for a subcommand whose failure mode is a zero exit and no output, which no caller notices.
+
+---
+
+### Four regions the coverage gate paid for were unreachable, and were removed rather than tested (2026-12-09)
+
+- **Decision** — remove, do not test: the `Ok(())` after the codex submit loop (the bail moved
+  below the loop), `write_cancel_receipt`'s `ok_or_else(String::new)?` (one
+  `parent_requests_dir` let-else replaces the pair), `classify_dialog`'s `get(start..)?`
+  (`&non_empty[start..]`), and `render_help`'s two-armed `clamp` closure (`truncate` directly).
+- **Evidence** — each is unreachable by construction, and each surviving invariant is already
+  pinned elsewhere: `CODEX_SUBMIT_ATTEMPTS` is 3 and the non-codex arm returns before the loop ends;
+  `parent_requests_dir` answers `None` on exactly the two conditions the removed guards tested;
+  `start` comes from `saturating_sub` so it is always `<= len`; and `display::truncate`'s
+  zero-budget behaviour is pinned by its own test — the deleted comment asserted the opposite of
+  what that function does.
+- **Rejected** — a test per region. A test for an impossible input documents a falsehood, and the
+  95%-per-file gate is satisfied by the region no longer existing. The claim that each removal is
+  behaviour-preserving is carried by the lints and the existing suite, which is why no new test
+  accompanies them.
+- **Consequence** — the dropped `ok_or_else(String::new)?` would have pushed an EMPTY string into
+  `Removed::warnings`, so that one is strictly better gone. The only input whose behaviour differs
+  anywhere is `attempts == 0`, which cannot occur, and which now bails instead of silently
+  reporting success.
+
+---
+
+
 ### Pane input holds one lock; only codex needs a submit proof
 
 - **Decision** — every pmd or pmtui pane input owns `input.lock` across the final pane recheck,
@@ -1662,6 +1699,55 @@ which stands as written — this entry bounds WHEN the keeping applies.
 
 ## Dashboard rendering
 
+### A padded column is padded in COLUMNS (2026-12-09)
+
+- **Decision** — the Remote-hosts list pads with `pad_cols`, the house helper, instead of
+  `{:<width$}`; `render_confirm_create_dir` uses `truncate_left`.
+- **Evidence** — the list computed its widths with `text_cols` and then padded the
+  column-TRUNCATED result by CHARS, so a double-width label came out `label_w + k` columns wide and
+  the final clip took the state word — the one fact the three-column split exists to show.
+  Verified on screen at 100x28: an 18-column CJK label, a 6-column ASCII one and a mixed one now
+  start their target column at the same screen column, with every state word intact.
+- **Consequence** — `truncate_left(dir, 0)` still answers `"…"`, a one-column overflow, exactly as
+  the hand-rolled code did. Pre-existing and pinned by `truncate`'s own test.
+
+---
+
+### A wheel tick's "did the selection change?" answer is keyed on `(host, id)` (2026-12-09)
+
+- **Decision** — `board_wheel_column` compares `(view.host, view.id)`, like `open_board_session`
+  two functions above it.
+- **Evidence** — the id alone is unique within ONE registry, so a tick between two same-id rows in
+  one board lane answered `false` while `binding_applies` — which reads `v.host` — had in fact
+  changed the card's chips; `event_dispatch` turns that `false` into "keep coalescing", so a queued
+  click could land on stale chips. Third shipped instance of the `RowKey` rule.
+- **Consequence** — the backlog row named three sites and two were already gone:
+  `render/decisions.rs` and `render/turns.rs` both read `render::AuditSource`, which resolves
+  `(host, id)`. A row's own claim can go stale between filing and fixing.
+
+---
+
+### The step and job transcript is tailed, not re-rendered whole (2026-12-09)
+
+- **Decision** — `render_transcript_tail(&raw, tail_h)` walks `raw.lines().rev()` and renders only
+  what the window can hold, instead of `render_transcript` materialising one `String` per line of
+  the entire file on every frame.
+- **Evidence** — `preview_log_lines` is called unconditionally from `render_preview` on every draw
+  and the `PREVIEW_CAPTURE_TTL` cache covers only the log_src SELECTION, not this arm. Output is
+  byte-identical, which is the point and also the limit: NO test at the call site can be red on
+  revert, so the change is pinned by an equivalence test over every window size, and the call-site
+  test says in its own doc that it is characterization.
+- **Rejected** — the row's prescribed "cheap emptiness test on `raw`" for the probe. A log of
+  nothing but `system` events renders EMPTY, and a bytes-only test would call that a transcript and
+  draw a dash over the honest placeholder. The probe asks for one RENDERED line instead.
+- **Consequence** — a log whose whole render is empty is still scanned in full by that probe, so
+  the row's "twice per frame" cost survives in that one case. It is bounded in practice: the scan
+  starts at the END and stops at the first rendering line, so only an all-empty log pays, and an
+  all-empty log is a young and small one.
+
+---
+
+
 ### A row budget is columns, and a chip is reserved first (2026-12-09)
 
 - **Decision** — `render::stops::wrap_clamped` measures its row budget in COLUMNS, accumulated over
@@ -2219,6 +2305,67 @@ which stands as written — this entry bounds WHEN the keeping applies.
 ---
 
 ## Daemon and job engine
+
+### The ledger's two prose lines are capped, and the staleness streak compares the stored form (2026-12-09)
+
+- **Decision** — `dispose_report` stores `last_status`/`last_plan` through `cap_detail`, like every
+  sibling copy of the same text, AND the FO-1 stale-plan comparison reads the STORED form.
+- **Evidence** — they were the only worker-authored strings the ledger kept unbounded, while the
+  feed capped at 2000 chars, the turn trace at 240, the decider audit at 400 and a status line at
+  200. These two carry the highest recurring cost: `persist_run` rewrites the ledger on every
+  `BUSY_RECHECK_S` hold and `compose_nudge` renders them verbatim into every heartbeat, re-injecting
+  them into the agent's own context on each wake.
+- **The backlog row's premise was WRONG and the fix deviates from it.** The row said the streak
+  compares the raw report fields so capping at store time could not affect it, and prescribed
+  capping storage alone. That would have BROKEN the streak: `cap_detail` one-lines
+  unconditionally, so a stored `"wire it then test"` could never equal a raw `"wire it\nthen
+  test"`, and no multi-line prose could ever accrue staleness again. Found by review of the fix,
+  not of the row.
+- **Consequence** — two statuses longer than the cap that differ only past it now compare EQUAL, so
+  the streak can accrue on genuinely changed prose. That needs a >2000-char status and is the
+  accepted cost of bounding. On upgrade, a ledger holding an uncapped value mismatches once and
+  resets the streak to 0; it self-heals on the next report.
+- **AND `situation.status` IS CAPPED TOO**, which was not in the row. `marker_already_disposed`
+  compares it against the RAW `report.status`, so the two forms must not both be live — that reader
+  is reached only with no `last_marker_revision`, which `dispose_report` always sets before writing
+  a situation. Anything that ever writes a situation without a revision turns this into a duplicate
+  escalation; the field's own doc names that reader.
+
+---
+
+### One parser, one usage-error exit code (2026-12-09)
+
+- **Decision** — pmd's main parser returns `CliAction::UsageError` for a missing or unparseable
+  flag value, so it exits 2 like an unknown argument instead of 1 through `Result`. The help
+  sentence now covers the whole binary rather than Doctor alone.
+- **Evidence** — one parser answered 1 and 2 for two kinds of usage error, while
+  `parse_doctor_args` beside it already returned `UsageError` for a missing value. The HELP line
+  claiming "usage errors exit 2" sat in a Doctor-scoped sentence, so the EXTERNAL contract was
+  ambiguous and the internal inconsistency is what justified the change — not the help text, which
+  was widened to match rather than cited as the reason.
+- **Consequence** — the same inconsistency still exists in pmtui's own parser, where a missing
+  `--registry`/`--socket` value exits 1 and an unknown argument exits 2. Recorded in
+  `docs/review-backlog.md`; it was outside this change's brief.
+
+---
+
+### The nudge takes the checkpoint path it is given (2026-12-09)
+
+- **Decision** — `LoopNudgePromptInput` carries `checkpoint_path`, filled from
+  `ProjectPaths::checkpoint()`, instead of the renderer rebuilding it as
+  `marker_path.with_file_name("checkpoint.json")`.
+- **Evidence** — `ProjectPaths` owns that filename. The two agreed only because `needs_you()` is a
+  sibling of `checkpoint()`, and the firewall tests assert the rendered PROSE rather than the
+  path's provenance — so moving the checkpoint would have silently named the agent a path
+  `pmd checkpoint` cannot read, with every test still green.
+- **Consequence** — no emitted byte changes, so no test here can be red on revert; what the new
+  test pins is that the renderer uses its argument. Its 8th parameter would have tripped
+  `too_many_arguments`, so the constructor is gone and callers use a struct literal — named fields
+  at a call site being what that lint is for. A lint suppression bought by a byte-neutral change is
+  not worth having.
+
+---
+
 
 ### One persistent agent per session, nudged by a metronome
 
