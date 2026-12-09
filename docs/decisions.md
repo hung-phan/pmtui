@@ -288,6 +288,36 @@ source. Where an entry has no date, the evidence predates this record; version m
   `restart_agent`'s, and adds its `could not resume {id}` prefix only when the refusal does not
   already name the row — `start_refusal` returns a whole sentence that does.
 
+### The report-debt clock pauses while a human holds the pane (2026-12-09)
+
+- **Decision** — `report_debt_backstop` subtracts `AgentLoopState::human_held_for`, banked when a
+  human detaches and keyed to the `nudged_at` it was earned against (`credited_nudge`).
+- **Why** — it was the ONE harness clock the human-present gate did not pause, so an attach longer
+  than `REPORT_DEBT_CEILING_S` produced a false "the agent has not reported in Ns" Stuck on the
+  FIRST sweep after the human left: the dashboard accusing an agent of silence while a person sat
+  in its pane.
+- **NOT by re-stamping `nudged_at`**, which is the obvious fix and is wrong: pmd owns that field,
+  and `predates_what_we_told_it` would then read a report the agent wrote DURING the attach as
+  predating the nudge.
+- **PER EPISODE, or it disables the backstop instead of pausing it.** `nudged_at` is re-stamped at
+  every nudge, so a credit that accumulated over the process's life grew with every attach pmd
+  ever saw: a 45-minute morning attach bought the afternoon's silence 45 extra minutes, and on a
+  daemon that lives for days the ceiling became unreachable. The first version of this fix did
+  exactly that while its own test asserted "paused, not disabled" — the test never crossed a
+  second nudge, so it could not see it. Found by review.
+- **PERSISTED, because the clock it offsets is.** `nudged_at` survives a restart, so an in-memory
+  credit would be lost while its clock kept running and the ceiling would fire EARLY — the same
+  false escalation, in the dangerous direction. The first version claimed a restart was "the
+  conservative direction", which was backwards.
+- **Banked in `tick` BEFORE anything copies the ledger**, not in the gate that observes the
+  detach: a tick writes the ledger from its own `base` copy several times, so a mid-tick write of
+  this field was simply lost and no credit ever reached disk. Both defer gates stamp the arrival;
+  only `tick` banks it.
+- **Evidence** — `an_attached_human_does_not_become_the_agents_report_debt` fails on the sweep
+  after the detach and still proves the backstop fires afterwards;
+  `a_credit_from_one_attach_does_not_pay_for_the_next_debt` re-opens the debt with a fresh
+  `nudged_at` and fails if a stale credit postpones it.
+
 ## tmux driver, pane input and classification
 
 ### Pane input holds one lock; only codex needs a submit proof
@@ -1631,6 +1661,35 @@ which stands as written — this entry bounds WHEN the keeping applies.
   close a stop, and nothing can retype an answer this path threw away.
 
 ## Dashboard rendering
+
+### A row budget is columns, and a chip is reserved first (2026-12-09)
+
+- **Decision** — `render::stops::wrap_clamped` measures its row budget in COLUMNS, accumulated over
+  grapheme clusters the way `display::truncate` already does. The `/` switcher reserves the host
+  chip BEFORE truncating the identity. `report_debt_backstop` subtracts `human_held_for`, an
+  in-memory credit banked when a human detaches.
+- **Why (the wrap)** — every caller passes a column budget and draws the result with no wrapping of
+  its own, so counting chars overflowed the row by one cell per double-width glyph and ratatui
+  CLIPPED the overflow: those characters appeared on NO row at all.
+- **A boundary space is a break**, which the char loop got from scanning `chars[..=width]`
+  INCLUSIVELY. The first cut of the column loop broke before considering it and cost
+  `"one two three"` at width 7 its `"one two"` first row — caught by the test that was already
+  there, which is the argument for not rewriting a loop without one.
+- **Why (the chip)** — it was reserved out of the ROOT's budget alone, so a long label and id
+  saturated that budget to zero and ratatui clipped the END: the chip, which is the only field
+  telling two machines' namesakes apart. `overlay_title` states the order for every other overlay.
+- **A cluster wider than the WHOLE budget takes its own row and overflows.** Cutting at zero
+  pushed an empty row and consumed nothing, so every remaining row was blank and that glyph — with
+  everything after it — appeared on no row: the same defect at the narrow end. A review measured
+  `wrap_clamped("日本語", 1, 4)` answering `["", "", "", "…"]`. Overflowing is the honest choice at
+  a budget that cannot hold the glyph, because the alternative drops text and `wrap_all`'s
+  scrolling callers are promised every character.
+- **Evidence** — each red on revert. The wrap one fails with `row "日本" is 4 columns in a
+  2-column budget`, the stall one by reproducing `["", "", "", "…"]`, and the switcher one is
+  located by the label's head so that a revert fails for the right reason — it COUNTS the chip,
+  as `AGENTS.md` requires of every host-chip site.
+
+
 
 ### The reader's bound keeps the NEWEST end (2026-12-08)
 

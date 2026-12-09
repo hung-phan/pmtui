@@ -214,6 +214,26 @@ pub struct AgentLoopState {
     /// queues the text and runs it after the turn in flight, which is exactly the disruption the
     /// user described. The agent's own report is not a heuristic.
     ///
+    /// How long a HUMAN has held this session's pane since the current report debt opened.
+    ///
+    /// `report_debt_backstop` subtracts it, so an attach longer than `REPORT_DEBT_CEILING_S` does
+    /// not become a false "the agent has not reported in Ns" on the first sweep after they leave.
+    ///
+    /// PERSISTED, and `nudged_at` is why: that field survives a restart, so a credit held only in
+    /// memory would be lost while the clock it offsets kept running — and the ceiling would fire
+    /// EARLY, reproducing the false escalation in the dangerous direction. (The first version of
+    /// this field was in-memory and its decision entry claimed a restart was "the conservative
+    /// direction", which was backwards. Found by review.)
+    ///
+    /// RESET WHEN THE DEBT RE-OPENS, because `nudged_at` is re-stamped at every nudge: a
+    /// lifetime-cumulative credit grew with every attach a long-lived pmd ever saw and made the
+    /// ceiling unreachable — disabling the backstop rather than pausing it.
+    /// → `docs/decisions.md`, "the report-debt clock pauses while a human holds the pane".
+    #[serde(default)]
+    pub human_held_for: Epoch,
+    /// The `nudged_at` the credit above belongs to. A different one means a new debt episode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credited_nudge: Option<Epoch>,
     /// Kept durable for compatibility until the next delivered nudge records pmd-owned identity.
     #[serde(default)]
     pub nudged_at_seq: Option<u64>,
@@ -552,6 +572,8 @@ impl AgentLoopState {
             decisions: Vec::new(),
             situation: None,
             updated_at: now,
+            human_held_for: 0,
+            credited_nudge: None,
         }
     }
 }

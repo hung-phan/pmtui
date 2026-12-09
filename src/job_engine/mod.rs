@@ -123,6 +123,10 @@ pub struct JobScheduler {
     /// `wakes`: a daemon restart starts a fresh window (consistent with the notify-dedup
     /// set), which is fail-safe — it can only ever DELAY an escalation.
     window_start: Option<Epoch>,
+    /// WHEN THE HUMAN ARRIVED, in memory: the open end of an attach, banked into the LEDGER's
+    /// `human_held_for` when they leave. Only the duration needs to survive a restart, and the
+    /// ledger is where it lives — see `AgentLoopState::human_held_for` for why both halves exist.
+    human_present_since: Option<Epoch>,
     /// Stall backstop window: when the pane was FIRST seen continuously Busy with no
     /// intervening progress, else `None`. RESET on every sign of life — an idle nudge, a valid
     /// marker bump, a human attaching, a cold-start launch, an answer-resume. In-memory, so a
@@ -277,6 +281,7 @@ impl JobScheduler {
             max_wakes: DEFAULT_MAX_WAKES,
             max_wall_clock_s: DEFAULT_MAX_WALL_CLOCK_S,
             window_start: None,
+            human_present_since: None,
             busy_since: None,
             last_busy_progress_fingerprint: None,
             idle_confirmations: 0,
@@ -460,9 +465,26 @@ impl JobScheduler {
             .with_context(|| format!("load agent-loop ledger for {}", self.project_id))?;
         let was_missing = loaded.is_none();
         let mut ledger = loaded.unwrap_or_else(|| AgentLoopState::fresh(self.engine, None, now));
+        let mut control_changed_by_credit = false;
+        // A HUMAN HAS LEFT: bank what they held onto the ledger BEFORE anything takes a copy of
+        // it. The defer gates stamp `human_present_since` while a client is attached; the credit
+        // is what keeps `report_debt_backstop` from reading their time as the agent's silence.
+        //
+        // HERE, AND NOT IN THE GATE THAT OBSERVES THE DETACH: a tick writes the ledger from its
+        // own `base` copy several times, so a mid-tick write of this field was simply lost — my
+        // first version banked it in `drive` and no credit ever reached disk. Before `base` is
+        // taken, every later save carries it.
+        if !self.human_present(driver, now)
+            && let Some(since) = self.human_present_since.take()
+            && now > since
+        {
+            ledger.human_held_for += now - since;
+            ledger.credited_nudge = ledger.nudged_at;
+            control_changed_by_credit = true;
+        }
         let control = state::read_control(&self.paths)
             .with_context(|| format!("read control for {}", self.project_id))?;
-        let mut control_changed = was_missing;
+        let mut control_changed = was_missing || control_changed_by_credit;
         let mut human_cadence_changed = false;
         // CLAMPED LIKE EVERY OTHER CONSUMER OF A CADENCE. `control.json` is hand-editable, and
         // `retime` PINS what it is given, so an out-of-range value became permanent: at one second
@@ -558,6 +580,14 @@ impl JobScheduler {
     /// The only caller obligation: whoever STARTS a consult sets `self.advise` before saving.
     fn save_ledger(&self, next: &mut AgentLoopState) -> Result<()> {
         self.save_ledger_inner(next, true)
+    }
+
+    /// [`Self::save_ledger`] for a test that needs to move a persisted field the engine owns —
+    /// re-opening a report debt by stamping a new `nudged_at`, for instance, which no fixture
+    /// helper can do because pmd is the only writer.
+    #[cfg(test)]
+    pub(crate) fn save_ledger_for_test(&self, next: &mut AgentLoopState) {
+        self.save_ledger(next).expect("save the test ledger");
     }
 
     /// Save state after folding in `control.json`.
