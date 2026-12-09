@@ -16,7 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (9)
+## observed, not yet diagnosed (8)
 
 - [ ] **tests/integration/ui_gallery.rs:341** · `one failure, three hypotheses, three negatives`
   - **Claim** — `scripts/pmtui-dogfood.sh --sizes 100x28` once failed "the Session view after
@@ -64,28 +64,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     own answer. A watchdog that kills by pid cannot tell a reaped child from a reused pid — which
     the worker protocol forbids outright — and a non-blocking read loop has to decide what a
     timeout MEANS to `pane_gone`. Do not add a deadline without answering that.
-- [ ] **src/advise/preflight.rs:128** · `the hard floor is ASCII-only and says so nowhere a caller reads`
-  - **Claim** — `segments` splits with `char::is_alphanumeric` but decides boundaries with
-    `is_ascii_uppercase`/`is_ascii_lowercase`, and `hard_floor_hit` folds case with
-    `to_ascii_lowercase`. So a non-ASCII capital glues a token (`ÖPassword` stays whole and misses
-    `password`), a homoglyph or full-width spelling can never match (`раssword` with Cyrillic
-    letters, `ＰＡＳＳＷＯＲＤ`), and a zero-width or soft-hyphen character INSIDE a marker splits it
-    (`pass\u{200b}word` → `pass`,`word` → no hit). All measured by review.
-  - **Why it survives** — `HARD_FLOOR_MARKERS` is ASCII English, so a marker written in another
-    script could never match whatever the splitter did; the ASCII guards are consistent with the
-    list rather than at odds with it. The real gap is the ZERO-WIDTH case, which hides an ASCII
-    marker from an ASCII list. The rustdoc now states the ASCII property, so this row is about
-    whether to CLOSE the zero-width hole, not about documenting it.
-  - **The zero-width half is DONE.** `segments` drops invisible characters before splitting
-    (`is_invisible`: soft hyphen, zero-width space/joiners, bidi marks and overrides, word joiner,
-    BOM). A named short list rather than a `Default_Ignorable_Code_Point` table, which this crate
-    has no other use for. Red on revert.
-  - **Fix (what is left)** — the homoglyph and full-width spellings. They need NFKC folding, which
-    is a larger behaviour change than this floor has evidence for and would pull in a Unicode
-    dependency; a marker written in another script can never match an ASCII list whatever the
-    splitter does, so the honest question is whether to fold at all. The rustdoc now states the
-    ASCII-only property, so this row is only about that decision.
-
 - [ ] **src/tmux/dialog.rs:203** · `a marker wrapped across two pane rows is invisible by construction`
   - **Claim** — `classify_dialog` takes the question as ONE trimmed capture line, so a marker that
     the far pane wrapped (`del` / `ete`) can never be seen by the floor. Review calls this the
