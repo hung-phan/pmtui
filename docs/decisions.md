@@ -3717,7 +3717,9 @@ which stands as written — this entry bounds WHEN the keeping applies.
 ### A skill names the cross-host address its command accepts
 
 - **Decision** — `pmtui-message` documents `id@host` beside the bare id, and `pmtui-spawn`
-  states that it is local only and points at `id@host` for work on another machine.
+  states that it is local only and points at `id@host` for work on another machine. The
+  coordinator gets the same pointer, plus the three ways a far peer differs from a child, and
+  does not restate the address (the skills compose; none repeats another).
 - **Evidence** — the address was in `--help` alone. An agent working from the skill sent a bare
   id to a devbox peer, read the refusal as "cross-host is unsupported", and repeated that to its
   human, who corrected it twice. A skill is what an agent reads first, so a capability absent from

@@ -24,13 +24,17 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
-## 2026-12-09 — The message and spawn skills name the cross-host address
+## 2026-12-09 — The message, spawn and coordinator skills name the cross-host address
 
 **What changed** — `skills/pmtui-message/SKILL.md` now says a peer on another machine is
 `id@host`, that the host must match a `hosts` entry in `pmtui.json`, that `--list` shows only this
 fleet, that a cross-host reply arrives only while the sender's dashboard runs and within the
 one-hour invitation, and that such a message is answered with `--reply <token>`, never `--to`. `skills/pmtui-spawn/SKILL.md`
 gains "Work on another machine": spawn is local only, so message a peer there instead.
+`skills/agent-manager-coordinator/SKILL.md` gains "A part for another machine": a peer there is
+not a child, is absent from `spawn --status`, its answer expires, and it can decline; the line in
+`in_progress` carries `remote` and the host. It points at `pmtui-message` rather than restating
+the address.
 
 **Why** — `id@host` was documented in `pmtui message --help` and nowhere in either skill. An agent
 following the skill sent a bare id to a devbox peer, got "no such session", and concluded from
