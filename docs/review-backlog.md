@@ -18,20 +18,25 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 ## observed, not yet diagnosed (6)
 
-- [ ] **tests/integration/ui_gallery.rs:341** · `a developer gallery passes in the matrix and fails alone`
-  - **Claim** — `scripts/pmtui-dogfood.sh --sizes 100x28` fails "the Session view after switching never
-    rendered at 100x28", and the captured pane shows the session list scrolled PAST its
-    `THIS MACHINE (n)` header, first visible line a state line. The SAME size passes inside the
-    default three-size matrix, in the full ignored run.
-  - **Why it survives** — not diagnosed. Running one size alone differs from running it third in a
-    matrix, which points at state the gallery carries between sizes, or at a wait that the earlier
-    sizes happen to satisfy. I did NOT establish which, and I did not re-run main at a single size to
-    attribute it — note that an earlier measurement in this session found `origin/main` failing a
-    `ui_gallery` assertion too, but main has moved twice since and I have not repeated it.
-  - **Fix** — Unknown. First establish whether a single-size run fails on an UNMODIFIED main; only
-    then look for the carried state. The test is `#[ignore]` and part of the mandatory suite, so a
-    real failure here would show in CI's `real-tmux` job — which is green on the commit this branched
-    from, which is itself evidence the matrix path is sound.
+- [ ] **tests/integration/ui_gallery.rs:341** · `one failure, three hypotheses, three negatives`
+  - **Claim** — `scripts/pmtui-dogfood.sh --sizes 100x28` once failed "the Session view after
+    switching never rendered at 100x28", with the captured pane showing the session list scrolled
+    PAST its `THIS MACHINE (n)` header, first visible line a state line.
+  - **NOT REPRODUCED, and the row's original framing was wrong.** It said the size passes inside the
+    three-size matrix and fails alone. It does not fail alone. Measured, all at `--sizes 100x28`:
+    unmodified `main` at b8cc460 passes in 12.13s; the current tree passes in 12.10s **at load
+    average 20.52**, which is the same load as the failing run, so LOAD ALONE IS RULED OUT; and the
+    current tree with the half-reverted full-file render restored — the other confound present when
+    it failed — passes in 12.26s, so that is ruled out too.
+  - **Why it survives** — one unreproduced observation. Do not re-test the three conditions above;
+    they are answered. What is left unexamined: the failing run was the FIRST gallery invocation
+    after a long full-suite run, so a leftover tmux server, a stale `target/` artifact or a
+    scrollback state carried from an earlier test are untested. The assertion itself reads the pane
+    for specific text, so a capture taken mid-scroll would also produce it.
+  - **Fix** — Unknown, and not worth hunting on one observation. If it recurs, capture the pane on
+    EVERY poll of the wait rather than only at timeout, so the question becomes "did it render and
+    scroll" rather than "did it render". The test is `#[ignore]` and part of the mandatory suite, so
+    a real failure shows in CI's `real-tmux` job.
 
 - [ ] **src/remote/host.rs:414** · `the size bound closed one axis of two`
   - **Claim** — `run_bounded` bounds how MANY bytes a far host may send, not how LONG it may take.
@@ -96,8 +101,13 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     emits an SGR run per attribute CHANGE, so a per-cell truecolor pane costs roughly 38 bytes a
     cell and 200 rows by ~550 columns passes 4 MiB. Over it the row answers `Unreachable` for ever
     while re-reading and discarding 4 MiB every `PREVIEW_TTL` for as long as it is selected.
-  - **Why it survives** — reasoned by review, not measured. It needs a very wide far pane running a
-    per-cell-truecolor renderer, and a far pane is normally fitted by its OWN dashboard.
+  - **NOW MEASURED, and it is not marginal.** A real `capture-pane -p -e` over a 200-line window is
+    **45 bytes per cell** with fg and bg truecolor per cell: a 200-COLUMN pane already produces
+    1,814,613 bytes, which is 43% of `SSH_ANSWER_MAX` (4 MiB), and **466 columns reaches the
+    bound**. That is achievable on a wide monitor, not absurd — review's estimate of ~38 bytes and
+    ~550 columns was close but read as hypothetical. Over the bound the row answers `Unreachable`
+    FOREVER while re-reading and discarding 4 MiB every `PREVIEW_TTL` for as long as it is
+    selected, and `Unreachable` is indistinguishable on screen from a host that is down.
   - **Fix** — If it is ever seen: size the capture bound from `PREVIEW_LINES` and a per-cell worst
     case rather than sharing the listing's number, and say on the row that the pane was too large
     to read rather than leaving it indistinguishable from unreachable.
@@ -125,6 +135,9 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     failed in that same loaded run at `assert!(fx.up)` — pmtui not painting inside a 15s budget —
     and also passes on the quiet machine; its two runs differ in TWO ways (load, and a half-reverted
     tail fix that had restored the slow full-file render), so that one is not attributed at all.
+    NOTE the sibling `ui_gallery` row now rules BOTH of those out for ITS failure, which weakens
+    load as the explanation here too — same machine, same window, same two confounds. Treat "load"
+    as untested for this row rather than likely.
   - **Fix** — Unknown, and not worth hunting until it fails on an idle machine. If it does: find
     which sweep overwrites `last_status` after a successful live selection, and whether the pane
     re-presents the dialog after submission. A 15s paint budget missed is the other thing to time
