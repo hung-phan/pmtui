@@ -26,6 +26,40 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-09 — two clocks tightened: one in the product, one in a test
+
+**What changed** — `batch()` carries `ServerAliveInterval`/`ServerAliveCountMax`, so every ssh form
+built from it is bounded against a half-open channel rather than only the long-lived `serve`, which
+loses its splice and the `saturating_sub(3)` index arithmetic with it.
+`armed_drain_keeps_waiting_through_a_slow_daemon_boot` drives the probe cache with
+`expire_daemon_cache` instead of looping 20 drains and hoping they fit inside a 3s TTL.
+
+**Why** — two rows from this session's own reviews and runs. `ConnectTimeout` bounds the handshake
+and nothing after it, and the cost of a wedged poll thread is not one answer: that host's rows
+freeze `stale`, its outbox collection stops, and the serve channel stops with it, for the life of
+the process. The test, meanwhile, was the defect it existed to rule out — its own comment says the
+behaviour it guards exists so an honest give-up does not "become its own false alarm on a loaded
+machine".
+
+**Evidence** — `build --locked`, `fmt --check`, `clippy --all-targets -D warnings`, and the lib,
+bin and integration suites green. The test rewrite is red on revert (disarming at streak 2 fails
+it) and now covers every streak below the bound rather than only the first. Two argv-exactness
+tests caught the keepalive change and were updated with the reason, which is the behaviour those
+tests exist for.
+
+**What is deliberately NOT done** — the keepalive does not bound a far command that is alive and
+silent: sshd answers it. Only a real deadline closes that half, and it needs its own design answer
+— a watchdog that kills by pid cannot tell a reaped child from a reused pid, which the worker
+protocol forbids outright. The row stays open saying so. `attach_argv` and `update_argv` bypass
+`batch` and carry no keepalive; they are excluded WITH their reason in the test rather than
+silently, and whether they should carry one is a user-visible trade-off left as a row.
+
+**Follow-ups** — 6 rows. Also corrected a false claim this session put in the docs: pmtui's parser
+does NOT share pmd's exit-code split — all four of its usage errors already exit 2 and print the
+usage document. Measured, not reasoned.
+
+---
+
 ## 2026-12-09 — the 2026-12-08 whole-repo review is cleared, in one parallel batch
 
 **What changed** — the last seven rows, fixed by six agents in parallel worktrees and applied

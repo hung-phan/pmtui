@@ -885,6 +885,47 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ## Remote fleet
 
+### Every ssh form carries the keepalive, not only the one that idles (2026-12-09)
+
+- **Decision** — `batch()` adds `ServerAliveInterval`/`ServerAliveCountMax`, so every form built
+  from it is bounded against a half-open channel. `serve_argv` loses the splice that used to add
+  them for itself alone, and with it the `saturating_sub(3)` index arithmetic.
+- **Evidence** — `ConnectTimeout` bounds the HANDSHAKE and nothing after it, so a dropped NAT
+  mapping or a slept laptop leaves a channel an already-connected read waits on for ever. The cost
+  is not one answer: the poll thread never iterates again, so that host's rows freeze `stale`, its
+  outbox collection stops, and `tend_serve_channel` — which runs after the listing in the same loop
+  body — never runs again. Every form shares one ControlMaster, so ONE half-open master does this
+  to every later call, which is why the keepalive could not stay on `serve_argv`.
+- **IT DOES NOT BOUND A SILENT FAR COMMAND**, and the entry says so because the previous one in
+  this section did not: sshd answers the keepalives while the far command is alive. Only a real
+  deadline closes that, and it is a design question with its own answer required — see
+  `docs/review-backlog.md`.
+- **Rejected** — the two `-t` forms. `attach_argv` and `update_argv` bypass `batch` by design,
+  carrying no `BatchMode` or `ConnectTimeout` because they may prompt, and neither is on a poll
+  thread — so the frozen-poll failure cannot reach them. They are excluded WITH their reason
+  stated in the test, because a silent omission is the trap `AGENTS.md` already pins for the
+  multiplexing claim: a loop that tests one form passes while "every form" is false.
+- **Consequence** — `every_ssh_form_carries_the_keepalive` holds the claim over the whole list and
+  asserts the option appears ONCE, which is what a duplicated splice would have broken.
+
+---
+
+### A boot-window test drives the probe cache instead of racing it (2026-12-09)
+
+- **Decision** — `armed_drain_keeps_waiting_through_a_slow_daemon_boot` forces each fresh sample
+  with `expire_daemon_cache` and asserts every streak below `DAEMON_DOWN_DISARM_SAMPLES` keeps the
+  arm, instead of looping 20 drains and asserting the streak is 1.
+- **Evidence** — `DAEMON_PROBE_TTL` is 3s and each drain is a registry load, a config read, a
+  ledger read and a tmux probe. On a loaded machine 20 of them outrun 3 seconds, a second sample
+  lands, and the test fails — and at 4 samples it would have disarmed, so the whole test depended
+  on the timing, not just one assertion. Observed under the full suite. The test's own comment said
+  the behaviour it guards exists so an honest give-up does not "become its own false alarm on a
+  loaded machine"; the test was that false alarm.
+- **Consequence** — it now covers MORE than the loop did: every streak below the bound rather than
+  only the first. Red on revert — disarming at streak 2 fails it.
+
+---
+
 ### The bound on another machine's answer is on the READ (2026-12-08)
 
 - **Decision** — every one-shot ssh command in `src/remote/fleet.rs` goes through

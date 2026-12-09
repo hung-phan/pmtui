@@ -16,23 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (7)
-
-- [ ] **src/bin/pmtui/tests/pmd.rs:608** · `a test races a wall-clock TTL it does not control`
-  - **Claim** — `armed_drain_keeps_waiting_through_a_slow_daemon_boot` loops 20 `drain_armed_first_chat()`
-    calls and asserts `daemon_down_streak == 1`, i.e. that all 20 landed inside ONE probe TTL. It has
-    no control over how long 20 drains take, so under load the TTL expires mid-loop, a second probe
-    runs, the streak reaches 2 and the test fails. Observed once here: 1506 passed / 1 failed while
-    the ignored integration suite and a review agent were running; it passes alone in 0.40s.
-  - **Why it survives** — the test's OWN comment says the behaviour it guards exists so an honest
-    give-up does not "become its own false alarm on a loaded machine" — and the test is that false
-    alarm. Nothing in it injects or freezes a clock; it races the real one. Not caused by the pmd
-    argument-parsing change in the same batch: that touches `next()`/`parse_args` and this test never
-    parses an argument (checked).
-  - **Fix** — Assert the CACHE rather than the elapsed-time consequence: drive the probe through an
-    injectable clock, or assert that exactly one probe was issued by counting probes instead of
-    inferring it from the streak. A loop count tuned to fit a real TTL is the thing to remove, not to
-    retune.
+## observed, not yet diagnosed (6)
 
 - [ ] **tests/integration/ui_gallery.rs:341** · `a developer gallery passes in the matrix and fails alone`
   - **Claim** — `scripts/pmtui-dogfood.sh --sizes 100x28` fails "the Session view after switching never
@@ -63,11 +47,21 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     `read_to_end` never returns: that host's rows freeze `stale` for the life of the process, its
     outbox collection and queued acks stop, and `tend_serve_channel` — which runs after the listing
     in the same loop body — never runs again. Pre-existing: `output()` had the same hole.
-  - **Fix** — The cheap half is one more `-o ServerAliveInterval` on `batch()`, which closes the
-    half-open case and nothing else. A connected-but-silent far command needs a real deadline, and
-    that is a design question with its own answer required: a watchdog that kills by pid cannot
-    tell a reaped child from a reused pid, and a non-blocking read loop has to decide what a
+  - **Half done.** `batch()` carries `ServerAliveInterval`/`ServerAliveCountMax` now, so every form
+    built from it is bounded against a HALF-OPEN channel, and `serve_argv` lost the splice that
+    used to add them for itself alone. `every_ssh_form_carries_the_keepalive` holds the claim over
+    the whole list.
+  - **Fix (what is left)** — a connected-but-silent far command is still unbounded: sshd answers
+    the keepalives, so only a real deadline closes it, and that is a design question needing its
+    own answer. A watchdog that kills by pid cannot tell a reaped child from a reused pid — which
+    the worker protocol forbids outright — and a non-blocking read loop has to decide what a
     timeout MEANS to `pane_gone`. Do not add a deadline without answering that.
+  - **And a sibling question, deliberately not decided** — `attach_argv` and `update_argv` are the
+    two `-t` forms that bypass `batch`, so they carry no keepalive. Neither is on a poll thread, so
+    the frozen-poll failure cannot reach them, but `update_argv` runs a long install from a
+    keypress and a half-open channel there wedges whatever called it. The trade-off is a dropped
+    attach versus a wedged terminal, and it is a user-visible choice rather than a bug: decide it
+    deliberately, with the reason recorded.
 
 - [ ] **src/advise/preflight.rs:128** · `the hard floor is ASCII-only and says so nowhere a caller reads`
   - **Claim** — `segments` splits with `char::is_alphanumeric` but decides boundaries with

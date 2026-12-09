@@ -628,7 +628,11 @@ fn armed_drain_keeps_waiting_through_a_slow_daemon_boot() {
 
     // One drain is exactly one fresh sample, because the arm cleared the cache.
     app.drain_armed_first_chat();
-    assert_eq!(app.daemon_down_streak.get(), 1, "one drain, one observation");
+    assert_eq!(
+        app.daemon_down_streak.get(),
+        1,
+        "one drain, one observation"
+    );
 
     // Every further sample BELOW the bound keeps the arm, and each is forced rather than waited
     // for, so the assertion holds whatever the machine is doing.

@@ -202,12 +202,11 @@ impl RemoteHost {
     /// — measured on this pair, the devbox cannot route to the laptop on ANY port, so a dashboard
     /// that listened would be unreachable and a listening socket would only move the socket.
     ///
-    /// IT IS THE ONLY FORM THAT NEEDS A KEEPALIVE, and it needs one BECAUSE of the NAT this whole
-    /// design exists for. Every other argv is a short round trip that fails fast; this one sits
-    /// idle for as long as nobody replies. A dropped NAT mapping or a slept laptop otherwise leaves
-    /// a HALF-OPEN channel: the far `serve` never sees EOF so it never exits, and the dashboard
-    /// never sees a frame, with neither end able to tell that from a quiet host.
-    /// `ServerAliveInterval` is what turns that silence into an error both ends can act on.
+    /// IT NEEDED THE KEEPALIVE FIRST, and `batch` now carries one for every form — see there for
+    /// why a short round trip needs it too. This one sits idle for as long as nobody replies, so a
+    /// dropped NAT mapping or a slept laptop otherwise leaves a HALF-OPEN channel: the far `serve`
+    /// never sees EOF so it never exits, and the dashboard never sees a frame, with neither end
+    /// able to tell that from a quiet host.
     ///
     /// `AGENT_MANAGER_NO_UPDATE=1` because the far `pmtui` is a WRAPPER that may run `install.sh`
     /// in the background before `exec`ing the real binary. A one-shot form can afford that; a
@@ -219,26 +218,13 @@ impl RemoteHost {
     /// dashboard uses a non-default registry announces nothing and says nothing about why.
     /// → `docs/decisions.md`, "the cross-host reply channel is stdio over the held-open ssh".
     pub fn serve_argv(&self) -> Vec<String> {
-        let mut argv = self.batch(&[
+        self.batch(&[
             "env",
             "AGENT_MANAGER_NO_UPDATE=1",
             &self.bin,
             "serve",
             "--stdio",
-        ]);
-        // AFTER `multiplex`, BEFORE the destination: ssh takes options anywhere ahead of the host,
-        // and `batch` puts the destination last but one. Inserting before it keeps both true.
-        let at = argv.len().saturating_sub(3);
-        argv.splice(
-            at..at,
-            [
-                "-o".to_string(),
-                format!("ServerAliveInterval={SERVER_ALIVE_INTERVAL_S}"),
-                "-o".to_string(),
-                format!("ServerAliveCountMax={SERVER_ALIVE_COUNT_MAX}"),
-            ],
-        );
-        argv
+        ])
     }
 
     /// The tmux sessions this host's own server can see — the only honest answer to "does that
@@ -418,6 +404,18 @@ impl RemoteHost {
             "BatchMode=yes".to_string(),
             "-o".to_string(),
             format!("ConnectTimeout={CONNECT_TIMEOUT_S}"),
+            // EVERY FORM CARRIES THE KEEPALIVE, not only the long-lived `serve`. `ConnectTimeout`
+            // bounds the HANDSHAKE and nothing after it, so a dropped NAT mapping or a slept
+            // laptop leaves a half-open channel that a one-shot read waits on for ever — and the
+            // poll thread never iterates again, which freezes that host's rows, its outbox
+            // collection and its acks for the life of the process. All forms share one
+            // ControlMaster, so one half-open master does this to every later call.
+            // It does NOT bound a far command that is alive and silent: sshd answers the
+            // keepalives. → `docs/review-backlog.md`.
+            "-o".to_string(),
+            format!("ServerAliveInterval={SERVER_ALIVE_INTERVAL_S}"),
+            "-o".to_string(),
+            format!("ServerAliveCountMax={SERVER_ALIVE_COUNT_MAX}"),
             self.ssh.clone(),
             "--".to_string(),
             line,

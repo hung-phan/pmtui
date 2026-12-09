@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use crate::remote::host::{RemoteHost, remote_command};
+use crate::remote::host::{
+    RemoteHost, SERVER_ALIVE_COUNT_MAX, SERVER_ALIVE_INTERVAL_S, remote_command,
+};
 
 /// The argv with the shared-connection options dropped, so a test asserts on the part this
 /// module decides rather than on the machine's `$HOME`. Their own test is below.
@@ -32,6 +34,10 @@ fn host() -> RemoteHost {
 }
 
 /// A listing is unattended, so it may not prompt and may not hang.
+///
+/// `ConnectTimeout` bounds the HANDSHAKE only, which is why the keepalive is here too and not
+/// only on the long-lived `serve`: a half-open channel is answered by neither, and a one-shot read
+/// waits on it for ever, freezing that host's rows for the life of the process.
 #[test]
 fn a_listing_is_batch_mode_and_time_limited() {
     assert_eq!(
@@ -42,6 +48,10 @@ fn a_listing_is_batch_mode_and_time_limited() {
             "BatchMode=yes",
             "-o",
             "ConnectTimeout=8",
+            "-o",
+            "ServerAliveInterval=30",
+            "-o",
+            "ServerAliveCountMax=3",
             "devbox",
             "--",
             "'pmtui' 'message' '--list' '--json'",
@@ -62,6 +72,10 @@ fn the_pane_question_is_a_plain_quoted_argv() {
             "BatchMode=yes",
             "-o",
             "ConnectTimeout=8",
+            "-o",
+            "ServerAliveInterval=30",
+            "-o",
+            "ServerAliveCountMax=3",
             "devbox",
             "--",
             "'tmux' '-L' 'pmd' 'list-sessions' '-F' '#{session_name}'",
@@ -333,6 +347,58 @@ fn every_ssh_form_shares_one_connection() {
         assert!(joined.contains("ControlMaster=auto"), "{joined}");
         assert!(joined.contains("ControlPersist="), "{joined}");
         assert!(joined.contains("ControlPath="), "{joined}");
+    }
+}
+
+/// AND EVERY FORM CARRIES THE KEEPALIVE, for the reason the loop above exists: a claim about
+/// "every form" that tests one of them passes while being false.
+///
+/// `ConnectTimeout` bounds the HANDSHAKE and nothing after it, so a dropped NAT mapping or a slept
+/// laptop leaves a half-open channel that an already-connected read waits on for ever. That costs
+/// more than one answer: the poll thread never iterates again, so the host's rows freeze `stale`,
+/// its outbox collection stops and its queued acks stop with it. Every form shares one
+/// ControlMaster, so one half-open master does this to every later call — which is why the
+/// keepalive could not stay on `serve_argv` alone.
+///
+/// It does NOT bound a far command that is alive and silent: sshd answers the keepalives. That
+/// half is still open — see `docs/review-backlog.md`.
+#[test]
+fn every_ssh_form_carries_the_keepalive() {
+    let h = host();
+    for argv in [
+        h.list_argv(),
+        h.capture_argv("pm-a-1", 40),
+        // `attach_argv` AND `update_argv` ARE DELIBERATELY ABSENT, and say so here rather than
+        // being quietly left out — a silent omission is exactly what the loop above warns about.
+        // They are the two `-t` forms that bypass `batch` by design, carrying no `BatchMode` or
+        // `ConnectTimeout` because they may prompt, and NEITHER is on a poll thread — so the
+        // failure the keepalive exists for, a frozen poll taking a host's rows, outbox and acks
+        // with it, cannot happen through them. Whether they SHOULD carry one is a separate
+        // trade-off (a dropped attach versus a wedged terminal) and is a backlog row, not a
+        // silent decision here.
+        h.session_argv("a", "/r", &["--pause"]),
+        h.send_argv("a", "hi"),
+        h.panes_argv(),
+        h.has_session_argv("pm-a-1"),
+        h.serve_argv(),
+        h.outbox_argv(),
+        h.ack_argv("sender.aaaaaaaaaaaaaaaa"),
+    ] {
+        let joined = argv.join(" ");
+        assert!(
+            joined.contains(&format!("ServerAliveInterval={SERVER_ALIVE_INTERVAL_S}")),
+            "{joined}"
+        );
+        assert!(
+            joined.contains(&format!("ServerAliveCountMax={SERVER_ALIVE_COUNT_MAX}")),
+            "{joined}"
+        );
+        // ONCE, not twice: `serve_argv` used to splice its own pair on top of `batch`'s.
+        assert_eq!(
+            joined.matches("ServerAliveInterval=").count(),
+            1,
+            "{joined}"
+        );
     }
 }
 
