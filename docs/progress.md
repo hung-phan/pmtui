@@ -24,6 +24,24 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-09 — v0.3.12, and the heavy gates run on the devbox
+
+**What changed** — v0.3.12 ships the cross-host skill text from #98. The skills are embedded with
+`include_str!`, so an agent sees the new text only after its binary is updated. No source change
+since v0.3.11.
+
+**Why** — the skill fix reaches agents only through a release.
+
+**Evidence** — the laptop cannot run `tests/coverage_test.sh` (no `rustup`), and two real-tmux
+tests failed there at load ~20. A devbox peer ran all three heavy gates on `main` 9710401 (Linux,
+32 cores, `rustup` + `cargo-llvm-cov`, load 0.09): coverage passes on every file, the ignored suite
+76/76 in 764s (both laptop failures pass), and `cargo test --locked` 0 failed. The release run and
+the tagged commit's CI both succeeded; four archives plus `checksums.txt` published, and the
+laptop's `install.sh --check` reads `current=v0.3.12`.
+
+**Follow-ups** — the two laptop failures pass once each when idle, which points at load but cannot
+rule out a low-rate race; a looped or `stress -c 32` run on the devbox would settle it.
+
 ## 2026-12-09 — The message, spawn and coordinator skills name the cross-host address
 
 **What changed** — `skills/pmtui-message/SKILL.md` now says a peer on another machine is
