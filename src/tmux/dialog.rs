@@ -157,7 +157,8 @@ pub(super) const DIALOG_MAX_QUESTION_GAP: usize = 4;
 pub fn classify_dialog(capture: &str) -> Option<PaneDialog> {
     let non_empty: Vec<&str> = capture.lines().filter(|l| !l.trim().is_empty()).collect();
     let start = non_empty.len().saturating_sub(DIALOG_TAIL_LINES);
-    let window = non_empty.get(start..)?;
+    // `saturating_sub` keeps `start <= len`, so the slice cannot be out of range.
+    let window = &non_empty[start..];
     for q in (0..window.len()).rev() {
         let question = window[q].trim();
         // (1) A question line — and not a numbered option that happens to end in `?`.

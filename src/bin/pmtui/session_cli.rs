@@ -204,16 +204,10 @@ const KNOWN_FLAGS: &[&str] = &[
 ];
 
 /// Is this session's `brief.md` missing or blank? The one question `--tier autopilot` has to ask
-/// before it arms a drive, and only the owning host can answer it.
-///
-/// A MISSING FILE COUNTS AS EMPTY: a session that has never had a goal written is precisely the
-/// case this guards, not an error to report differently. An UNREADABLE one counts as empty too —
-/// refusing to arm autopilot is the safe direction when the mandate cannot be read.
-fn goal_is_empty(root: &std::path::Path, id: &str) -> bool {
-    let brief = agent_manager::state::ProjectPaths::for_session(root, id).brief();
-    std::fs::read_to_string(&brief)
-        .map(|t| t.trim().is_empty())
-        .unwrap_or(true)
+/// before it arms a drive, and only the owning host can answer it. [`crate::edit::goal_is_empty`]
+/// is the one predicate, shared with the dashboard's own flip.
+fn goal_is_empty(root: &Path, id: &str) -> bool {
+    crate::edit::goal_is_empty(&agent_manager::state::ProjectPaths::for_session(root, id).brief())
 }
 
 /// Hand-rolled like the other two surfaces. A repeated or conflicting verb is a usage error,

@@ -2655,3 +2655,30 @@ fn a_duplicate_host_label_refuses_the_composer_too() {
         "and the prose never crossed the wire"
     );
 }
+
+/// A WHEEL TICK BETWEEN TWO SAME-ID ROWS IN ONE LANE CHANGED THE SELECTION. `board_wheel_column`
+/// answers `event_dispatch`'s "stop coalescing?" question, and keying that answer on the id alone
+/// said `false` while the card-specific chips had in fact changed.
+#[test]
+fn a_board_wheel_between_two_same_id_rows_reports_the_selection_changed() {
+    let local = crate::tests::agent_loop_view("alpha");
+    let mut remote = crate::tests::agent_loop_view("alpha");
+    remote.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![local, remote], UiMode::Board);
+
+    assert_eq!(
+        app.selected_view().and_then(|v| v.host.clone()),
+        None,
+        "the local namesake must be selected first"
+    );
+    let changed = app.board_wheel_column(crate::mode::BoardColumn::Pending, true);
+    assert_eq!(
+        app.selected_view().and_then(|v| v.host.clone()),
+        Some("devbox".into()),
+        "the tick must land on the remote namesake"
+    );
+    assert!(
+        changed,
+        "a tick onto another machine's row of the same id must report a changed selection"
+    );
+}

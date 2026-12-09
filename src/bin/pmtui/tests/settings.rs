@@ -1172,3 +1172,67 @@ fn a_host_edit_is_idempotent_and_refuses_a_duplicate() {
     assert!(app.status.contains("already a host"), "{:?}", app.status);
     assert_eq!(app.settings.hosts[0].ssh, "one.invalid");
 }
+
+/// A WIDE-GLYPH LABEL MUST NOT PUSH THE STATE OFF THE ROW. The label and target columns are sized
+/// in terminal columns, so they must be PADDED in columns too: `{:<n$}` pads by chars, which on a
+/// double-width label spends n + k columns and let the final clip eat the state word — the one
+/// fact the three-column split exists to protect.
+#[test]
+fn a_wide_glyph_host_label_keeps_the_state_word_on_the_row() {
+    use agent_manager::remote::{RemoteFleet, RemoteHost};
+
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    let mut wide = RemoteHost::new("me@dev-dsk.example.com");
+    // Twelve double-width glyphs: 12 chars, 24 columns — exactly the label column's cap.
+    wide.label = Some("東京開発機箱東京開発機箱".into());
+    let mut plain = RemoteHost::new("192.168.1.40");
+    plain.label = Some("devbox".into());
+    app.settings.hosts = vec![wide.clone(), plain.clone()];
+    app.remote = RemoteFleet::idle_for_test(vec![wide.clone(), plain.clone()]);
+    app.remote.seed_for_test(
+        &wide.ssh,
+        "/r/registry.json",
+        vec![crate::tests::summary_for_host_list()],
+    );
+    app.begin_hosts();
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render hosts");
+    let buf = terminal.backend().buffer().clone();
+    // ONE CELL IS ONE COLUMN, so a cell INDEX is the column — which is what makes the alignment
+    // assertion below a column claim rather than a char one (a wide glyph's second cell holds a
+    // blank symbol, so a reconstructed string measures neither).
+    let rows: Vec<Vec<String>> = (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect()
+        })
+        .collect();
+    let col_of = |cells: &[String], needle: &str| -> Option<usize> {
+        (0..cells.len()).find(|&i| cells[i..].concat().starts_with(needle))
+    };
+    let row_with = |needle: &str| -> Vec<String> {
+        rows.iter()
+            .find(|cells| col_of(cells, needle).is_some())
+            .unwrap_or_else(|| panic!("no row carries {needle:?}: {rows:#?}"))
+            .clone()
+    };
+    let wide_row = row_with("東");
+    let plain_row = row_with("devbox");
+
+    assert!(
+        col_of(&wide_row, "1 session").is_some(),
+        "the state word was clipped off: {}",
+        wide_row.concat()
+    );
+    // The targets line up: char padding over a column-truncated label shifts this one right by a
+    // column per wide glyph, and the row's final clip then takes the state word.
+    assert_eq!(
+        col_of(&wide_row, "me@dev-dsk"),
+        col_of(&plain_row, "192.168.1.40"),
+        "the target column is ragged: {} / {}",
+        wide_row.concat(),
+        plain_row.concat()
+    );
+}

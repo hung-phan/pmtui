@@ -28,11 +28,18 @@ pub struct LedgerSituation {
 
 impl LedgerSituation {
     /// Snapshot the just-disposed `report` (its state/status/seq) plus the stop ids the
-    /// session is open on at disposition time.
+    /// session is open on at disposition time. The status is stored CAPPED, like every other
+    /// worker-authored string the ledger keeps: this one is rewritten on every accepted bump and
+    /// again on every re-park, and it crosses into a decider prompt.
+    ///
+    /// `marker_already_disposed` compares this against the RAW `report.status`, so the two forms
+    /// must not both be live: that reader is only reached with no `last_marker_revision`, which
+    /// `dispose_report` always sets before writing a situation.
+    /// → `docs/decisions.md`, "the ledger's two prose lines are capped"
     pub fn from_report(report: &WakeReport, open_stops: &[String], now: Epoch) -> Self {
         Self {
             state: report.state,
-            status: report.status.clone(),
+            status: report.status.clone().map(super::cap_detail),
             open_stops: open_stops.to_vec(),
             seq: report.seq,
             at: now,

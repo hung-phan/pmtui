@@ -492,15 +492,17 @@ fn judge_prompt(nonce: &str, situation: &Situation, nudge: &str) -> String {
 /// Generate the nudge text for a situation, exactly as the harness would type it.
 fn nudge_for(situation: &Situation) -> String {
     let marker = Path::new("/tmp/session/needs-you.json");
-    let input = LoopNudgePromptInput::new(
-        situation.goal,
-        situation.extra,
-        situation.last_status,
-        situation.last_plan,
-        &situation.since,
-        situation.skill_available,
-        marker,
-    );
+    let checkpoint = Path::new("/tmp/session/checkpoint.json");
+    let input = LoopNudgePromptInput {
+        brief: situation.goal,
+        extra: situation.extra,
+        last_status: situation.last_status,
+        last_plan: situation.last_plan,
+        since: &situation.since,
+        skill_available: situation.skill_available,
+        marker_path: marker,
+        checkpoint_path: checkpoint,
+    };
     loop_nudge_prompt_for_engine(input, situation.engine)
 }
 

@@ -129,9 +129,13 @@ impl App {
 
     /// One wheel tick over `column`: the first tick over another lane selects that lane's first
     /// card, later ticks move within it, and a lane with no cards changes nothing — the selection
-    /// never moves in a lane the pointer is not over. Returns whether the selected id changed.
+    /// never moves in a lane the pointer is not over. Returns whether the selected row changed.
     pub(crate) fn board_wheel_column(&mut self, column: BoardColumn, down: bool) -> bool {
-        let before = self.selected_view().map(|view| view.id.clone());
+        // `(host, id)` like `open_board_session` above: the id alone answered "unchanged" for a
+        // tick between two same-id rows, which kept coalescing on against changed chips.
+        let before = self
+            .selected_view()
+            .map(|view| (view.host.clone(), view.id.clone()));
         let Some(first) = self
             .projects
             .iter()
@@ -147,6 +151,8 @@ impl App {
         } else {
             self.select_project_index(first);
         }
-        self.selected_view().map(|view| view.id.as_str()) != before.as_deref()
+        self.selected_view()
+            .map(|view| (view.host.clone(), view.id.clone()))
+            != before
     }
 }

@@ -51,7 +51,9 @@ use decider::{
     cap_audit_option, cap_audit_text, cap_decider_outcome, de_advice_queue_bounded,
     de_decider_runs_lenient,
 };
-use events::{cap_detail, de_decisions_lenient, de_events_lenient};
+use events::{de_decisions_lenient, de_events_lenient};
+// The disposer stores `last_status`/`last_plan` through it, so the bound reaches outside `job`.
+pub(crate) use events::cap_detail;
 
 /// The harness's run state for one agent-loop session. Mirrors
 /// `scheduler::RunState` but is serializable (persisted in the per-session ledger)

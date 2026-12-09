@@ -300,6 +300,45 @@ fn create_directory_confirmation_keeps_the_tail_of_a_long_path() {
     );
 }
 
+/// AND IT CUTS BY COLUMNS, not by chars. The overlay's height budgets ONE line for the path, so a
+/// char-counted tail of double-width glyphs is twice the box's width and wraps onto a second —
+/// spending a row the fixed-height frame has not got to spare.
+#[test]
+fn create_directory_confirmation_cuts_a_wide_glyph_path_by_columns() {
+    let leaf = "leaf-name-must-stay";
+    let dir = format!("/{}/{leaf}", "\u{6f22}".repeat(80));
+    let app = app_with(
+        vec![],
+        UiMode::ConfirmCreateDir {
+            form: CreateForm::new(),
+            dir,
+        },
+    );
+    let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render");
+    let rows: Vec<String> = (0..20)
+        .map(|y| {
+            (0..90)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
+                .collect()
+        })
+        .collect();
+    let head = rows
+        .iter()
+        .position(|r| r.contains("does not exist yet"))
+        .expect("the overlay is drawn");
+    assert!(
+        rows[head + 2].contains("Create it and set up"),
+        "the path took two rows: {:#?}",
+        &rows[head..head + 4]
+    );
+    assert!(
+        rows[head + 1].contains(leaf),
+        "the folder name must still be the part kept: {:?}",
+        rows[head + 1]
+    );
+}
+
 #[test]
 fn the_send_overlay_survives_a_tiny_terminal() {
     for (w, h) in [(1, 1), (MIN_W, MIN_H), (24, 8), (80, 24)] {

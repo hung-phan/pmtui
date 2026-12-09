@@ -240,9 +240,12 @@ pub(super) fn exact(session: &str) -> String {
 /// keeps the anti-cross-talk guarantee `exact()` exists for.
 ///
 /// Which form each subcommand we use needs:
-/// - PANE form (`=<name>:`): `send-keys`, `paste-buffer`, `capture-pane`.
-/// - session form (`=<name>`): `has-session`, `list-clients`, `display-message`,
-///   `kill-session`, `attach-session`.
+/// - PANE form (`=<name>:`): `send-keys`, `paste-buffer`, `capture-pane`,
+///   `display-message` — it resolves its target like a pane, and the bare
+///   session anchor is answered with exit 0 and no output.
+///   → `docs/decisions.md`, "`display-message` takes the pane form"
+/// - session form (`=<name>`): `has-session`, `list-clients`, `kill-session`,
+///   `attach-session`.
 ///
 /// Getting this wrong is silent-ish and expensive: every `send_keys` returned
 /// `Err`, `JobScheduler::nudge` read that as a transient error and re-parked
@@ -985,7 +988,7 @@ impl Driver for TmuxDriver {
         // box — see docs/decisions.md. `pane_refusal` still reads BOTH composers, because that is a
         // different question: a retry must not paste onto codex's stranded text.
         let attempts = if codex { CODEX_SUBMIT_ATTEMPTS } else { 1 };
-        for attempt in 0..attempts {
+        for _ in 0..attempts {
             let status = send_enter()?;
             if !status.success() {
                 bail!("tmux send-keys (Enter) failed for session {session}");
@@ -1003,13 +1006,10 @@ impl Driver for TmuxDriver {
             if submit_proven(&capture, text, uses_paste_buffer) {
                 return Ok(());
             }
-            if attempt + 1 == attempts {
-                bail!(
-                    "{SUBMIT_UNPROVEN} after {CODEX_SUBMIT_ATTEMPTS} Enter presses for session {session}"
-                );
-            }
         }
-        Ok(())
+        // Only codex reaches here: every other engine returned inside the loop. Falling out means
+        // the draft was still in the box after the last Enter.
+        bail!("{SUBMIT_UNPROVEN} after {CODEX_SUBMIT_ATTEMPTS} Enter presses for session {session}")
     }
 
     fn select_dialog_option(&self, session: &str, current: usize, target: usize) -> Result<()> {

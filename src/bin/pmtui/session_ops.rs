@@ -868,14 +868,11 @@ pub(crate) fn write_cancel_receipt(
     let Some(launch) = row.launch.as_ref() else {
         return Ok(());
     };
-    let Some(parent) = row.spawned_by.as_deref() else {
+    // `parent_requests_dir` answers None for a row with no parent, or a parent no longer in the
+    // registry: both mean there is nobody to tell.
+    let Some(dir) = parent_requests_dir(reg, row) else {
         return Ok(());
     };
-    let Some(entry) = reg.projects.iter().find(|p| p.id == parent) else {
-        return Ok(());
-    };
-    let dir = parent_requests_dir(reg, row).ok_or_else(String::new)?;
-    let _ = entry;
     // A job's RECORDED outcome is never overwritten: it is the durable answer the parent already
     // has. Only a session's `ready`, which is not terminal, is replaced.
     if spawn::read_receipt(&dir, &launch.request_id)

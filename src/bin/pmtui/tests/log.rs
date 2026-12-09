@@ -496,3 +496,48 @@ fn wrapping_keeps_styles_and_never_halves_a_character() {
         .count();
     assert!(reds >= 2, "the first run was split across rows");
 }
+
+/// A step log of `n` assistant lines, plus the `loop_entry` the Log section resolves files through.
+fn step_log_entry(dir: &Path, n: usize) -> (ProjectPaths, String, String) {
+    let paths = ProjectPaths::for_session(dir, "step");
+    std::fs::create_dir_all(paths.steps_dir()).unwrap();
+    let raw: String = (0..n)
+        .map(|i| {
+            format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"line-{i}\"}}]}}}}\n"
+            )
+        })
+        .collect();
+    std::fs::write(paths.step_log(0), raw).unwrap();
+    (paths, String::new(), String::new())
+}
+
+/// The step/job transcript is tailed, and a window with NO ROWS still tells an empty log from one it
+/// has no room for: only an empty log draws the dash.
+///
+/// CHARACTERIZATION, NOT A REGRESSION TEST, and it says so because review found it green against
+/// the pre-tail code. It cannot be otherwise: the tail renders BYTE-IDENTICALLY to rendering the
+/// whole file, so no test at this call site can be red on revert. What pins the change is
+/// `stream_json::tests::the_tail_is_what_rendering_everything_would_have_left`, an equivalence
+/// test over every window size; this one holds the drawn output while that equivalence is relied
+/// on.
+#[test]
+fn a_step_transcript_is_tailed_and_a_zero_row_window_is_not_an_empty_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = step_log_entry(dir.path(), 20);
+
+    let (lines, max) = preview_log_lines(&PreviewLog::Step(0), Some(&entry), 40, 3, 0, false);
+    assert_eq!(max, 0, "this arm never scrolls");
+    assert_eq!(
+        rows(&lines[1..]),
+        vec!["  line-17", "  line-18", "  line-19"],
+        "the newest rows, and only as many as fit"
+    );
+
+    let (none, _) = preview_log_lines(&PreviewLog::Step(0), Some(&entry), 40, 0, 0, false);
+    assert_eq!(rows(&none[1..]), Vec::<String>::new(), "{:?}", rows(&none));
+
+    let empty = step_log_entry(dir.path(), 0);
+    let (dash, _) = preview_log_lines(&PreviewLog::Step(0), Some(&empty), 40, 3, 0, false);
+    assert_eq!(rows(&dash[1..]), vec!["  \u{2014}"]);
+}

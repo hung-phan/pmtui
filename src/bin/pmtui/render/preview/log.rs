@@ -60,7 +60,10 @@ pub(crate) fn preview_log_source(
     // (a0) A JOB first: its pane holds the raw event stream, the tee'd `job.log` the same bytes rendered.
     if job {
         let raw = std::fs::read_to_string(paths.job_log()).unwrap_or_default();
-        if !agent_manager::stream_json::render_transcript(&raw).is_empty() {
+        // Asked of ONE rendered line, not of `raw`: a log of nothing but `system` events renders
+        // empty, and a bytes-only test would call that a transcript and draw a dash over the
+        // honest placeholder below.
+        if !agent_manager::stream_json::render_transcript_tail(&raw, 1).is_empty() {
             return PreviewLog::Job;
         }
     }
@@ -293,7 +296,10 @@ pub(crate) fn preview_log_lines<'a>(
                     std::fs::read_to_string(file).unwrap_or_default()
                 })
                 .unwrap_or_default();
-            let rendered = agent_manager::stream_json::render_transcript(&raw);
+            // `tail_h.max(1)`: nothing above the window is drawn (this arm ignores `back` and
+            // leaves `max` at 0), but a zero-row window must still tell an EMPTY log from a
+            // transcript it has no room for — only the first draws the dash.
+            let rendered = agent_manager::stream_json::render_transcript_tail(&raw, tail_h.max(1));
             if rendered.is_empty() {
                 log.push(Line::styled("  —", dim));
             } else {
