@@ -430,7 +430,8 @@ impl App {
         match armed_route(tier, decision, loop_alive) {
             ArmedRoute::AttachLoop => {
                 self.disarm();
-                self.status = format!("attached {id} — Ctrl+q to detach (it keeps running)");
+                let name = self.shown_name(None, &id);
+                self.status = format!("attached {name} — Ctrl+q to detach (it keeps running)");
                 self.pending_attach_loop = Some((id.clone(), loop_session));
             }
             // STANDARD ONLY (see `armed_route`): no live `pmloop-` owns this conversation
@@ -438,7 +439,7 @@ impl App {
             // backstops the collision.
             ArmedRoute::Chat(cid) => {
                 self.disarm();
-                self.status = format!("{id} is ready — opening its chat");
+                self.status = format!("{} is ready — opening its chat", self.shown_name(None, &id));
                 // Compute the chat tmux session name while `id`/`e.root` are still
                 // borrowable (before `id` moves into `label`).
                 let session = session_name(&id, &e.root);
@@ -459,7 +460,9 @@ impl App {
             }
             ArmedRoute::Blocked => {
                 self.disarm();
-                self.status = format!("{id} has a question — press s to answer it before chatting");
+                let name = self.shown_name(None, &id);
+                self.status =
+                    format!("{name} has a question — press s to answer it before chatting");
             }
             ArmedRoute::Stay => self.tick_armed_bound(&id), // still waiting — keep the arm
         }
@@ -488,7 +491,8 @@ impl App {
             self.disarm();
             // SHORT and front-loaded: `keybar_line` reserves at most a third of the bar
             // for a status and truncates the TAIL, so the verdict has to come first.
-            self.status = format!("pmd is not running — nothing will drive {id}; Enter retries");
+            let name = self.shown_name(None, id);
+            self.status = format!("pmd is not running — nothing will drive {name}; Enter retries");
             return;
         }
         let Some(left) = self.armed_drains_left else {
@@ -497,8 +501,9 @@ impl App {
         match left.saturating_sub(1) {
             0 => {
                 self.disarm();
+                let name = self.shown_name(None, id);
                 self.status =
-                    format!("{id}: autopilot could not start the agent — press Enter to retry");
+                    format!("{name}: autopilot could not start the agent — press Enter to retry");
             }
             n => self.armed_drains_left = Some(n),
         }

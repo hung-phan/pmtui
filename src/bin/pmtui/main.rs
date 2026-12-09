@@ -466,7 +466,7 @@ fn finish_pending_chat(app: &mut App, label: &str, result: Result<bool>) {
         app.initial_message_retries.remove(label);
     }
     app.status = match result {
-        Ok(live) => chat_return_status(label, live),
+        Ok(live) => chat_return_status(&app.shown_name(None, label), live),
         Err(e) => format!("chat ended: {e}"),
     };
     app.forget_agent_pane_fit();
@@ -477,7 +477,11 @@ fn finish_pending_create_chat(app: &mut App, label: &str, result: Result<bool>) 
         app.initial_message_retries.remove(label);
     }
     app.status = match result {
-        Ok(live) => format!("created {label}; {}", chat_park_note(live)),
+        Ok(live) => format!(
+            "created {}; {}",
+            app.shown_name(None, label),
+            chat_park_note(live)
+        ),
         Err(e) => format!("create chat ended: {e}"),
     };
     app.forget_agent_pane_fit();
@@ -502,7 +506,10 @@ fn pending_attach_context(app: &App, id: &str) -> (String, Option<ProjectPaths>)
 fn finish_pending_attach(app: &mut App, label: &str, result: Option<Result<()>>) {
     app.status = match result {
         Some(result) => match result {
-            Ok(()) => format!("detached from {label} (still running)"),
+            Ok(()) => format!(
+                "detached from {} (still running)",
+                app.shown_name(None, label)
+            ),
             Err(e) => format!("attach failed: {e}"),
         },
         None => format!("attach failed: {label} is gone from the registry"),
@@ -536,6 +543,7 @@ fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Optio
             // `ok` tracks whether a goal is actually ON DISK now, which is the only condition under
             // which the pending autopilot flip may proceed.
             let ok;
+            let name = app.shown_name(None, &id);
             app.status = match edited {
                 Ok(Some(goal)) => {
                     let outcome = apply_goal_edit(&brief, &goal);
@@ -544,11 +552,11 @@ fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Optio
                 }
                 Ok(None) => {
                     ok = !req.goal.trim().is_empty();
-                    format!("{id} goal unchanged (empty/all-comments)")
+                    format!("{name} goal unchanged (empty/all-comments)")
                 }
                 Err(e) => {
                     ok = false;
-                    format!("{id} goal editor failed: {e}")
+                    format!("{name} goal editor failed: {e}")
                 }
             };
             if then_autopilot {
@@ -579,15 +587,19 @@ fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Optio
                 app.submit_goal_edit();
             }
             Ok(None) => {
+                let name = app.shown_name(Some(&host), &id);
                 app.status = if then_autopilot {
-                    format!("{id} goal unchanged on {host} — autopilot NOT turned on")
+                    format!("{name} goal unchanged on {host} — autopilot NOT turned on")
                 } else {
-                    format!("{id} goal unchanged on {host} (empty/all-comments)")
+                    format!("{name} goal unchanged on {host} (empty/all-comments)")
                 };
                 app.finish_board_action();
             }
             Err(e) => {
-                app.status = format!("{id} goal editor failed: {e}");
+                app.status = format!(
+                    "{} goal editor failed: {e}",
+                    app.shown_name(Some(&host), &id)
+                );
                 app.finish_board_action();
             }
         },
@@ -605,9 +617,12 @@ fn finish_pending_directive_edit(
         }
         Ok(None) => format!(
             "{} directive unchanged (empty save keeps it — press ^X to rescind)",
-            req.id
+            app.shown_name(None, &req.id)
         ),
-        Err(e) => format!("{} directive editor failed: {e}", req.id),
+        Err(e) => format!(
+            "{} directive editor failed: {e}",
+            app.shown_name(None, &req.id)
+        ),
     };
 }
 

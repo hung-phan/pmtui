@@ -128,7 +128,8 @@ impl App {
                     if let Err(error) = self.agent_tmux.request_stop(session) {
                         self.log_line(&format!("spawn: could not signal {} ({error:#})", row.id));
                     }
-                    self.status = format!("cancelling {} \u{2014} asked it to stop", row.id);
+                    let name = self.shown_name(None, &row.id);
+                    self.status = format!("cancelling {name} \u{2014} asked it to stop");
                     self.record_status();
                     return;
                 }
@@ -147,18 +148,17 @@ impl App {
         // work it never committed, and that work exists nowhere but its worktree — which retiring the row
         // is what removes. The `done` path has always kept the row for this; the cancel path dropped it,
         // leaving the only copy with nothing on screen pointing at it.
+        // Read before `remove_project`, which takes the row and its label with it.
+        let name = self.shown_name(None, &row.id);
         if self.job_left_uncommitted_work(row) {
             self.disable_row(&row.id);
-            self.status = format!(
-                "{} \u{b7} cancelled, with uncommitted work in its worktree",
-                row.id
-            );
+            self.status = format!("{name} \u{b7} cancelled, with uncommitted work in its worktree");
             self.record_status();
             return;
         }
         // A SPAWNED CHILD IS THIS MACHINE'S: its request was claimed by this dashboard's broker.
         self.remove_project(&(None, row.id.clone()), session);
-        self.status = format!("retired {} \u{b7} cancelled", row.id);
+        self.status = format!("retired {name} \u{b7} cancelled");
         self.record_status();
     }
 
@@ -297,6 +297,8 @@ impl App {
             .or_else(|| receipt.error.as_ref().map(|e| e.message.clone()))
             .unwrap_or_default();
         let headline = summary.lines().next().unwrap_or("").trim().to_string();
+        // Read before `remove_project`, which takes the row and its label with it.
+        let name = self.shown_name(None, &row.id);
         if state == ReceiptState::Done {
             // UNCOMMITTED WORK OUTRANKS RETIREMENT. Everything else about a job is in the receipt above,
             // but changes the child never committed exist only in its worktree — and retiring the row
@@ -306,8 +308,7 @@ impl App {
                 // (The same question `job_left_uncommitted_work` answers, from the work already read.)
                 self.disable_row(&row.id);
                 self.status = format!(
-                    "{} \u{b7} done, with uncommitted work in its worktree \u{2014} {headline}",
-                    row.id
+                    "{name} \u{b7} done, with uncommitted work in its worktree \u{2014} {headline}"
                 );
                 self.record_status();
                 return;
@@ -315,14 +316,13 @@ impl App {
             self.remove_project(&(None, row.id.clone()), &session_name(&row.id, &row.root));
             self.status = match work.as_ref().and_then(|found| found.commit.as_deref()) {
                 Some(commit) => format!(
-                    "retired {} \u{b7} done \u{2014} {headline} (commit {} on {})",
-                    row.id,
+                    "retired {name} \u{b7} done \u{2014} {headline} (commit {} on {})",
                     &commit[..commit.len().min(8)],
                     work.as_ref()
                         .map(|found| found.branch.as_str())
                         .unwrap_or("")
                 ),
-                None => format!("retired {} \u{b7} done \u{2014} {headline}", row.id),
+                None => format!("retired {name} \u{b7} done \u{2014} {headline}"),
             };
             self.record_status();
             return;
@@ -334,8 +334,7 @@ impl App {
         self.pin_codex_thread(row);
         self.disable_row(&row.id);
         self.status = format!(
-            "{} \u{b7} {} \u{2014} {headline}",
-            row.id,
+            "{name} \u{b7} {} \u{2014} {headline}",
             job_state_word(state)
         );
         self.record_status();
