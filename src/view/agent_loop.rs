@@ -73,8 +73,11 @@ impl ProjectView {
         // and with autopilot off pmd would never deliver the answer.
         if tier == Some(Tier::Standard)
             && stops.is_empty()
-            && let Ok(Some(report)) =
-                state::read_json_opt::<job::WakeReport>(&session_paths.needs_you())
+            // THROUGH THE GUARDED READER (`job_engine::parse_report`): this runs in the
+            // dashboard's refresh for every STANDARD row — the row a human owns — and a plain
+            // read of a FIFO at `needs-you.json` blocks in the open, hanging the frame.
+            && let Ok(report) =
+                crate::job_engine::parse_report(&session_paths.needs_you())
             && report.state == job::WakeState::Blocked
         {
             posture = Posture::NeedsYou;

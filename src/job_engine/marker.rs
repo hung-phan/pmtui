@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use anyhow::Result;
+use anyhow::{Context, Result, anyhow};
 
 use crate::clock::Epoch;
 use crate::job::{
@@ -58,6 +58,20 @@ pub(super) struct MarkerStamp {
     pub(super) len: u64,
     pub(super) inode: u64,
 }
+
+/// The most bytes a decision marker may weigh.
+///
+/// It is WORKER-AUTHORED, like `checkpoint.json`, which is bounded at 64 KiB for the same reason.
+/// A marker is one small JSON object — status, next step and at most a few stops — so this is
+/// slack rather than a limit a reporting worker meets. Over it, the marker reads as absent and the
+/// worker is nudged to report again.
+pub(crate) const MARKER_MAX_BYTES: u64 = 64 * 1024;
+
+/// DOCTOR AND PMD MUST AGREE ABOUT A LEGAL MARKER. `pmtui doctor` is the human's only diagnostic
+/// for this file, so a marker it calls fine while pmd silently ignores it would make the
+/// diagnostic contradict the behaviour. Checked at COMPILE time, because both sides are constants
+/// — a runtime test of two constants is a constant, which clippy says plainly.
+const _: () = assert!(MARKER_MAX_BYTES <= crate::doctor::RUNTIME_JSON_MAX_BYTES);
 
 impl MarkerStamp {
     fn from_file(file: &File) -> Result<Self> {
@@ -123,8 +137,11 @@ fn marker_already_disposed(
 
 impl JobScheduler {
     /// The current atomic marker-file revision, or `None` when absent/unreadable.
+    ///
+    /// THE 500 ms FAST PATH, so it is the hazard's shortest route in: a plain `File::open` on a
+    /// FIFO blocks in the open, and this runs on every sweep of every driven session.
     fn marker_revision(&self) -> Option<MarkerStamp> {
-        File::open(self.paths.needs_you())
+        crate::state::open_unblocking(&self.paths.needs_you())
             .ok()
             .and_then(|file| MarkerStamp::from_file(&file).ok())
     }
@@ -151,15 +168,31 @@ impl JobScheduler {
     ) -> Result<Option<JobTick>> {
         // Read metadata and bytes from one descriptor so an atomic rename cannot combine two
         // marker revisions. The cheap revision comparison avoids parsing unchanged content.
-        let Ok(mut file) = File::open(self.paths.needs_you()) else {
+        // OPENED WITHOUT WAITING ON THE WRITER. The marker is WORKER-AUTHORED, and a plain
+        // `File::open` on a FIFO blocks in the OPEN — measured — so pmd's sweep wedges and every
+        // session it drives stops. `state::open_unblocking` is the opener `checkpoint.json` has
+        // used since it was introduced; the regular-file test below is only reachable because of
+        // it. An unreadable, non-regular or over-sized marker reads as NO marker, a state this
+        // loop already handles: the worker is nudged to report again.
+        let Ok(file) = crate::state::open_unblocking(&self.paths.needs_you()) else {
             return Ok(None);
         };
         let revision = MarkerStamp::from_file(&file)?;
         if self.last_marker_stamp == Some(revision) {
             return Ok(None);
         }
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            // THE STAMP IS RECORDED so this is not re-opened every 500 ms sweep for ever.
+            self.last_marker_stamp = Some(revision);
+            return Ok(None);
+        }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        file.take(MARKER_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MARKER_MAX_BYTES {
+            // The same: an over-sized marker is read ONCE per revision, not 64 KiB every sweep.
+            self.last_marker_stamp = Some(revision);
+            return Ok(None);
+        }
 
         match serde_json::from_slice::<WakeReport>(&bytes) {
             // Mode B (malformed), with the write/read-race guard.
@@ -908,7 +941,16 @@ impl JobScheduler {
 /// report is an `Err` the caller turns into a lenient `working` bump (never a
 /// silent stop). Mirrors [`crate::worker::parse_result`] for the phase worker.
 pub fn parse_report(path: &Path) -> Result<WakeReport> {
-    state::read_json(path)
+    // THE SAME GUARDS AS THE SWEEP'S OWN READ, because this is the DASHBOARD's reader: a FIFO at
+    // `needs-you.json` blocks in `open`, and this runs inside `render_preview` — a hung frame, not
+    // a hung daemon. `read_bounded` answers `None` for absent, non-regular and over-sized alike.
+    let bytes = state::read_bounded(path, MARKER_MAX_BYTES).ok_or_else(|| {
+        anyhow!(
+            "read marker {} (absent, not a regular file, or over {MARKER_MAX_BYTES} bytes)",
+            path.display()
+        )
+    })?;
+    serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))
 }
 
 /// A RECOVERY parse for a marker that FAILED the strict [`parse_report`]. `WakeReport` is

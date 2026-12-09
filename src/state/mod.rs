@@ -21,6 +21,7 @@
 mod atomic;
 mod checkpoint;
 pub mod codex_identity;
+mod guarded_read;
 mod paths;
 mod purge;
 mod records;
@@ -33,6 +34,7 @@ pub use checkpoint::{
     CHECKPOINT_MAX_BYTES, CHECKPOINT_MAX_LIST_ITEMS, CheckpointActivity, CheckpointActivityStatus,
     WorkerCheckpoint, read_checkpoint,
 };
+pub use guarded_read::{open_unblocking, read_bounded};
 pub use paths::{ProjectPaths, STATE_DIR};
 pub use purge::purge_session_state;
 pub use records::{

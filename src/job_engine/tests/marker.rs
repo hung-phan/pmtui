@@ -1820,3 +1820,95 @@ fn a_question_already_answered_is_not_re_asked_from_a_report_that_predates_the_n
         "and it is the NEW question, not the answered one"
     );
 }
+
+/// AN OVER-SIZED MARKER READS AS ABSENT, rather than into memory in full. The marker is
+/// WORKER-AUTHORED, like `checkpoint.json`, which has had this bound by name all along; this read
+/// had neither a cap nor an `is_file` check. A worker that reports again is nudged normally, so
+/// "absent" is a state this loop already handles. Found by a repo-wide review.
+#[test]
+fn an_oversized_marker_is_ignored_rather_than_read_whole() {
+    let (mut fx, _session) = marker_fx(Tier::Autopilot, |_| {});
+    // A VALID report, then padding past the bound inside its own `status` — so the only reason to
+    // ignore it is its SIZE, not its shape.
+    let padding = "p".repeat(crate::job_engine::marker::MARKER_MAX_BYTES as usize);
+    write_marker(
+        &fx,
+        &format!(r#"{{"seq":11,"state":"working","status":"{padding}","next_step":"go"}}"#),
+    );
+
+    fx.clock.set(START + 1);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert_ne!(
+        ledger(&fx).last_marker_seq,
+        11,
+        "an over-sized marker must not be adopted"
+    );
+
+    // AND A MARKER UNDER THE BOUND STILL LANDS, so the guard is a bound and not a wall.
+    write_marker(
+        &fx,
+        r#"{"seq":12,"state":"working","status":"small","next_step":"go"}"#,
+    );
+    fx.clock.set(START + 2);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert_eq!(ledger(&fx).last_marker_seq, 12);
+}
+
+/// AND A FIFO IN ITS PLACE IS IGNORED RATHER THAN WAITED ON. This is the case the guard exists
+/// for: `O_RDONLY` on a named pipe blocks in the OPEN until a writer appears — measured on this
+/// machine, `timeout 2 head -c1 fifo` exits 124 — so a plain `File::open` wedges pmd's sweep
+/// thread and every session it drives stops. `state::open_unblocking` passes `O_NONBLOCK`, which
+/// is what makes the regular-file test below reachable at all.
+///
+/// THE FIRST CUT OF THIS TEST USED A DIRECTORY, which `is_file` catches without the opener ever
+/// being the question — so it passed while the hang it claimed to pin was untouched. Found by
+/// review. This test HANGS rather than fails if the opener regresses, which is the honest signal:
+/// a wedged sweep is what the product would do.
+#[test]
+fn a_fifo_in_place_of_the_marker_is_ignored_rather_than_waited_on() {
+    let (mut fx, _session) = marker_fx(Tier::Autopilot, |_| {});
+    let path = fx.paths.needs_you();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let status = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success(), "mkfifo {}", path.display());
+
+    fx.clock.set(START + 1);
+    let out = fx.sched.tick(&fx.driver, &fx.clock);
+    assert!(
+        out.is_ok(),
+        "a FIFO is not a report and not an error: {out:?}"
+    );
+    assert_eq!(ledger(&fx).last_marker_seq, 0);
+
+    // AND THE FAST PATH TOO: `marker_revision` runs every 500 ms sweep and opens the same file.
+    assert!(
+        !fx.sched.marker_revision_advanced(),
+        "the 500 ms probe must not treat an unopenable marker as a new revision"
+    );
+}
+
+/// AND A MARKER THAT IS NOT A REGULAR FILE IS IGNORED. A FIFO in its place makes an unbounded
+/// `read_to_end` block for ever, which stops pmd sweeping EVERY session it drives — the same
+/// hazard the outbox collector names ("a FIFO hangs `read_to_string` forever").
+#[test]
+fn a_marker_that_is_not_a_regular_file_is_ignored() {
+    let (mut fx, _session) = marker_fx(Tier::Autopilot, |_| {});
+    let path = fx.paths.needs_you();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    // A DIRECTORY stands in for the FIFO: same predicate, and no risk of hanging this test if the
+    // guard is ever removed.
+    std::fs::create_dir(&path).unwrap();
+
+    fx.clock.set(START + 1);
+    let out = fx.sched.tick(&fx.driver, &fx.clock);
+    assert!(
+        out.is_ok(),
+        "a marker that is not a regular file is not an error, just not a report: {out:?}"
+    );
+    assert_eq!(ledger(&fx).last_marker_seq, 0);
+}

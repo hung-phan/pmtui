@@ -16,7 +16,7 @@ impl App {
             self.status = "s sends text to a session's agent (nothing is selected)".into();
             return;
         };
-        let (id, mode, tier) = (v.id.clone(), v.mode, v.tier);
+        let (id, mode, tier, enabled) = (v.id.clone(), v.mode, v.tier, v.enabled);
         // A REMOTE row is not in the local registry, so the read below would call it gone. The
         // send itself is delegated (`deliver_remote`), and the field it fills is the same one, so
         // only the TARGET is built differently: from the view plus the root the listing carries.
@@ -39,7 +39,7 @@ impl App {
                     root,
                     session,
                     agent_loop: mode == Mode::AgentLoop,
-                    driven: daemon::pmd_drives_row(mode, tier),
+                    driven: enabled && daemon::pmd_drives_row(mode, tier),
                     in_chat: false,
                     engine,
                 },
@@ -72,7 +72,7 @@ impl App {
                 root: e.root.clone(),
                 session,
                 agent_loop: true,
-                driven: daemon::pmd_drives_row(mode, tier),
+                driven: e.enabled && daemon::pmd_drives_row(mode, tier),
                 // Resolved at SUBMIT, not here: a chat can open or close while the human types.
                 in_chat: false,
                 engine: e.engine,

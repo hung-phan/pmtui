@@ -464,7 +464,14 @@ impl JobScheduler {
             .with_context(|| format!("read control for {}", self.project_id))?;
         let mut control_changed = was_missing;
         let mut human_cadence_changed = false;
-        if let Some(secs) = control.human_cadence_s
+        // CLAMPED LIKE EVERY OTHER CONSUMER OF A CADENCE. `control.json` is hand-editable, and
+        // `retime` PINS what it is given, so an out-of-range value became permanent: at one second
+        // the loop nudges in a storm no agent can correct, because a pinned cadence outranks the
+        // agent's own proposal. `nudge::retime`'s own path clamps; this was the one that did not.
+        // Re-reading the same out-of-range value is then a no-op, so this does not churn.
+        if let Some(secs) = control
+            .human_cadence_s
+            .map(|secs| secs.clamp(CADENCE_MIN_S, CADENCE_MAX_S))
             && (ledger.cadence_s != Some(secs) || !ledger.cadence_pinned)
         {
             ledger.retime(secs, now);

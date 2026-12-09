@@ -1391,3 +1391,45 @@ fn the_done_rule_floor_is_present_on_both_skill_available_and_degrade_paths() {
         );
     }
 }
+
+/// A HUMAN CADENCE IS CLAMPED BEFORE IT IS PINNED. `control.json` is hand-editable and `retime`
+/// pins what it is handed, so a one-second value became a permanent nudge storm the agent could
+/// not correct — a pinned cadence outranks its own proposal. Every other consumer of a cadence
+/// clamps; this was the one that did not. Found by a repo-wide review.
+#[test]
+fn an_out_of_range_human_cadence_is_clamped_rather_than_pinned_as_given() {
+    let mut fx = setup_with(Tier::Autopilot, Engine::Claude, Some(300), |_| {});
+    state::write_control(
+        &fx.paths,
+        &state::Control {
+            human_cadence_s: Some(1),
+            wake_generation: 0,
+        },
+    )
+    .unwrap();
+
+    let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    let applied = ledger(&fx);
+    assert_eq!(
+        applied.cadence_s,
+        Some(crate::job_engine::CADENCE_MIN_S),
+        "one second is clamped to the floor, not pinned as given"
+    );
+    assert!(applied.cadence_pinned, "and it is still the human's choice");
+
+    // THE OTHER END, and the same rule.
+    state::write_control(
+        &fx.paths,
+        &state::Control {
+            human_cadence_s: Some(crate::job_engine::CADENCE_MAX_S * 10),
+            wake_generation: 0,
+        },
+    )
+    .unwrap();
+    fx.clock.set(START + 1);
+    let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert_eq!(
+        ledger(&fx).cadence_s,
+        Some(crate::job_engine::CADENCE_MAX_S)
+    );
+}

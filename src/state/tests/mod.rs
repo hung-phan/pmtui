@@ -3,6 +3,7 @@
 mod atomic;
 mod checkpoint;
 mod codex_identity;
+mod guarded_read;
 mod paths;
 mod purge;
 mod records;
