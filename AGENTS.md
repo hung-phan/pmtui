@@ -846,10 +846,29 @@ Do not commit or push unless asked. Work on a branch rather than directly on `ma
 unrelated user changes.
 
 `main`'s ruleset requires VERIFIED SIGNATURES, so an unsigned commit makes a green PR unmergeable
-with only "the base branch policy prohibits the merge" to go on. Check with
-`git log --format='%h %G?'`. Signing needs the key registered on GitHub a SECOND time, as a
-*signing* key — an authentication key of the same bytes does not count, and the commit then reads
-`UNKNOWN_KEY`.
+with only "the base branch policy prohibits the merge" to go on. Signing needs the key registered
+on GitHub a SECOND time, as a *signing* key — an authentication key of the same bytes does not
+count, and the commit then reads `UNKNOWN_KEY`.
+
+ASK GITHUB WHETHER A COMMIT IS SIGNED, NOT `%G?`:
+
+```bash
+gh api repos/<owner>/<repo>/commits/<sha> -q '.commit.verification | "\(.verified) \(.reason)"'
+```
+
+`git log --format='%h %G?'` is what this file used to recommend, and it is MISLEADING for ssh
+signing: without `gpg.ssh.allowedSignersFile` it answers `N` (no signature) for a commit whose
+object carries a valid `gpgsig`, and GitHub calls that same commit `verified=true reason=valid`.
+`E` is likewise routine rather than a problem — every squash merge on `main` is signed by GitHub's
+own GPG key, which no local ssh allowed-signers file can check. Measured on the devbox, where
+chasing `N` cost an hour against a commit that was correctly signed the whole time.
+
+AND A SHELL WRAPPER CAN SWALLOW THE SIGNATURE SILENTLY. Measured: through this machine's `rtk` git
+proxy, `git commit -S` wrote an UNSIGNED commit, printed no error and exited 0. Call
+`/usr/bin/git` directly for any commit that must be signed, and verify with the `gh api` line
+above rather than trusting the exit code. An ssh key with a passphrase also needs an agent: this
+host runs one at `/run/user/$(id -u)/ssh-agent.socket`, which is NOT exported into every shell, so
+`SSH_AUTH_SOCK` may have to be set per command.
 
 AFTER TAGGING A RELEASE, MERGE NOTHING TO `main` WHILE THE TAGGED COMMIT'S CI IS STILL RUNNING.
 Once that run has CONCLUDED a later merge cannot disturb it, because the gate reads the check-runs
