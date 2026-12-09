@@ -12,7 +12,12 @@ use super::{
 use crate::job::{WakeReport, WakeState};
 use crate::state::{TurnSignalHealth, turn_signal_health};
 
-const RUNTIME_JSON_MAX_BYTES: u64 = 1024 * 1024;
+/// The most a runtime JSON file may weigh before `doctor` reports it.
+///
+/// `pub(crate)` so a test can hold it against `job_engine::marker::MARKER_MAX_BYTES`: a marker
+/// doctor calls fine but pmd ignores would make the human's only diagnostic contradict the
+/// behaviour.
+pub(crate) const RUNTIME_JSON_MAX_BYTES: u64 = 1024 * 1024;
 
 pub(super) fn registry(path: &Path, checks: &mut Vec<Check>) -> Option<Registry> {
     match fs::read(path) {

@@ -104,6 +104,17 @@ pub(crate) fn audit(
     ))
 }
 
+/// The session's own autonomy dial, defaulting to `Standard` when no `config.json` has been
+/// written. The same read `resume` does, which is the shape to copy: a row's tier is NEVER
+/// derivable from the registry alone, and passing `None` to `pmd_drives_row` is a constant
+/// "nobody drives this" because driving is opt-in.
+fn session_tier(root: &Path, id: &str) -> Tier {
+    let paths = ProjectPaths::for_session(root, id);
+    state::read_json::<agent_manager::state::Config>(&paths.config())
+        .map(|c| c.autonomy)
+        .unwrap_or(Tier::Standard)
+}
+
 /// Never `unwrap_or_default`: a corrupt registry would read as empty and the next write would
 /// make that permanent, losing every row rather than the one being acted on.
 fn read(path: &Path) -> Result<Registry, Refusal> {
@@ -927,14 +938,26 @@ pub(crate) fn send_message(
         root: row.root.clone(),
         session: agent_manager::tmux::session_name(&row.id, &row.root),
         agent_loop: row.mode == agent_manager::registry::Mode::AgentLoop,
-        driven: agent_manager::daemon::pmd_drives_row(row.mode, None),
+        // THE TIER IS IN THE SESSION'S OWN `config.json`, and passing `None` made this a constant
+        // `false` — driving is opt-in, so `pmd_drives_row(_, None)` never says yes. The dashboard
+        // reads the real dial; this surface told a caller "press Enter to open one" about a row
+        // pmd was driving, and asked the pane the wrong question. Found by a repo-wide review.
+        driven: row.enabled
+            && agent_manager::daemon::pmd_drives_row(row.mode, Some(session_tier(&row.root, id))),
         in_chat: false,
         engine: row.engine,
     };
-    // THE PANE DECIDES. A refusal here is RETRYABLE — a human may detach, a dialog may be
-    // answered, a draft may be cleared — except a failed submit proof, where the bytes are in the
-    // box and only a person can clear them.
-    let receipt = match crate::send::send_decision(&target, &crate::send::probe(driver, &target)) {
+    // THE PANE DECIDES. A refusal here is usually RETRYABLE — a human may detach, a dialog may be
+    // answered, a draft may be cleared.
+    //
+    // EXCEPT WHEN NOTHING WILL START THE AGENT, which `send::refusal_is_terminal` decides for
+    // BOTH surfaces — from the probe, never from the refusal's wording.
+    let probe = crate::send::probe(driver, &target);
+    let nothing_will_start_it = !target.driven && (probe.pane_dead || probe.alive == Some(false));
+    let receipt = match crate::send::send_decision(&target, &probe) {
+        crate::send::SendPlan::Refuse(why) if nothing_will_start_it => {
+            return Err(Refusal::Terminal(why));
+        }
         crate::send::SendPlan::Refuse(why) => return Err(Refusal::Retryable(why)),
         crate::send::SendPlan::Send(receipt) => receipt,
     };

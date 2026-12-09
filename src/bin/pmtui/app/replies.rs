@@ -123,14 +123,15 @@ impl crate::app::App {
             root: entry.root.clone(),
             session: session_name(&entry.id, &entry.root),
             agent_loop: entry.mode == agent_manager::registry::Mode::AgentLoop,
-            driven: agent_manager::daemon::pmd_drives_row(
-                entry.mode,
-                agent_manager::state::read_json::<agent_manager::state::Config>(
-                    &ProjectPaths::for_session(&entry.root, &entry.id).config(),
-                )
-                .map(|c| c.autonomy)
-                .ok(),
-            ),
+            driven: entry.enabled
+                && agent_manager::daemon::pmd_drives_row(
+                    entry.mode,
+                    agent_manager::state::read_json::<agent_manager::state::Config>(
+                        &ProjectPaths::for_session(&entry.root, &entry.id).config(),
+                    )
+                    .map(|c| c.autonomy)
+                    .ok(),
+                ),
             in_chat: false,
             engine: entry.engine,
         };

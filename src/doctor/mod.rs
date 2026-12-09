@@ -1,4 +1,6 @@
 mod checks;
+
+pub(crate) use checks::RUNTIME_JSON_MAX_BYTES;
 mod render;
 
 use std::collections::{BTreeMap, HashSet};

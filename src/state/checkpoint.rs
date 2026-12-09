@@ -4,7 +4,6 @@
 //! pmtui only read it, and no scheduler, policy, stop, cadence, or completion decision depends on
 //! it. Its strings are display data, never instructions.
 
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
@@ -214,7 +213,7 @@ impl WorkerCheckpoint {
 
 /// Read and validate an optional checkpoint without ever creating or modifying it.
 pub fn read_checkpoint(path: &Path) -> Result<Option<WorkerCheckpoint>> {
-    let file = match open_checkpoint(path) {
+    let file = match super::open_unblocking(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
@@ -244,24 +243,6 @@ pub fn read_checkpoint(path: &Path) -> Result<Option<WorkerCheckpoint>> {
     checkpoint.clamp_lists();
     checkpoint.validate()?;
     Ok(Some(checkpoint))
-}
-
-#[cfg(unix)]
-fn open_checkpoint(path: &Path) -> std::io::Result<File> {
-    use rustix::fs::{Mode, OFlags};
-
-    let fd = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| std::io::Error::from_raw_os_error(error.raw_os_error()))?;
-    Ok(fd.into())
-}
-
-#[cfg(not(unix))]
-fn open_checkpoint(path: &Path) -> std::io::Result<File> {
-    File::open(path)
 }
 
 fn validate_list(label: &str, values: &[String]) -> Result<()> {

@@ -38,7 +38,12 @@ pub(crate) struct SendTarget {
     /// An agent-loop row, which has a per-session state dir and therefore a chat
     /// interlock. Interactive rows have neither — pmd never sends them keys.
     pub(crate) agent_loop: bool,
-    /// pmd DRIVES this row (`daemon::pmd_drives_row`), so a nudge may be in flight.
+    /// pmd DRIVES this row, so a nudge may be in flight AND a dead pane will come back.
+    ///
+    /// IT INCLUDES `enabled`, not only the dial: pmd skips a disabled row, so a PAUSED Autopilot
+    /// row is not driven by anybody. Without that conjunct the gate said "agent not up yet — pmd
+    /// starts it" about a row pmd would never touch, and [`refusal_is_terminal`] then told a
+    /// caller to retry for ever. Found by review.
     pub(crate) driven: bool,
     /// `session` above is the CHAT pane, not the loop pane, because that is where this
     /// conversation currently lives — set by `App::resolve_send_pane` when the `pmloop-`
@@ -166,6 +171,22 @@ pub(crate) fn send_decision(t: &SendTarget, p: &SendProbe) -> SendPlan {
         return SendPlan::Send(format!("sent → {} (it was working)", t.id));
     }
     SendPlan::Send(format!("sent → {}", t.id))
+}
+
+/// Is a [`SendPlan::Refuse`] SETTLED, rather than worth asking again?
+///
+/// ONE PREDICATE FOR BOTH SURFACES. `pmtui message` and `pmtui session --message` answer the same
+/// question for the same pane, and they each had their own opinion: `message` matched refusal
+/// STRINGS and ignored `driven`, `session` mapped everything to ask-again. So the two reported
+/// different exit families for one pane — and a wording change would have silently moved one of
+/// them, because wording is not a contract.
+///
+/// Nothing but a dead or absent pane is settled: a human may detach, a dialog may be answered, a
+/// draft may be cleared. A dead pane is settled only when NOTHING WILL START THE AGENT — pmd
+/// restarts a driven row's pane, so there it is the 3 family; on an undriven or paused row only a
+/// human's `Enter` opens one, and no number of retries changes that.
+pub(crate) fn refusal_is_terminal(t: &SendTarget, p: &SendProbe) -> bool {
+    !t.driven && (p.pane_dead || p.alive == Some(false))
 }
 
 /// Probe the target pane for everything [`send_decision`] needs.

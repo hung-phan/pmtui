@@ -695,7 +695,7 @@ fn target_of(entry: &agent_manager::registry::ProjectEntry) -> SendTarget {
         root: entry.root.clone(),
         session: tmux::session_name(&entry.id, &entry.root),
         agent_loop: entry.mode == Mode::AgentLoop,
-        driven: agent_manager::daemon::pmd_drives_row(entry.mode, tier),
+        driven: entry.enabled && agent_manager::daemon::pmd_drives_row(entry.mode, tier),
         // shortcut: always the loop pane, so a session whose agent is in a detached `pmchat-`
         // REPL instead reads as "no agent running" rather than being reached there; upgrade by
         // mirroring `App::resolve_send_pane` if messaging a paused-with-open-chat session matters.
@@ -1033,12 +1033,14 @@ pub(crate) fn run_message(cli: &MessageCli, deps: &MessageDeps<'_>) -> MessageOu
         );
     };
 
-    let plan = send_decision(&target, &send::probe(&*driver, &target));
+    let probe = send::probe(&*driver, &target);
+    let plan = send_decision(&target, &probe);
     if let SendPlan::Refuse(why) = plan {
         return MessageOutput {
-            // A pane that is not up at all will not become reachable by retrying this command;
-            // every other refusal is the transient pane state the 3 family is for.
-            status: if why.contains("nothing to type into") || why.contains("no agent running") {
+            // ONE PREDICATE, shared with `pmtui session --message`: this used to match refusal
+            // STRINGS and ignore `driven`, so the two surfaces reported different families for
+            // the same pane and a reworded refusal would have moved one of them silently.
+            status: if send::refusal_is_terminal(&target, &probe) {
                 Status::Failed
             } else {
                 Status::Refused

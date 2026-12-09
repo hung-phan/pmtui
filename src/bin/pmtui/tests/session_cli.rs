@@ -557,6 +557,123 @@ fn a_message_to_an_attached_session_is_busy() {
     assert_eq!(exit_code(&out), 3);
 }
 
+/// A DEAD PANE ON AN UNDRIVEN ROW IS SETTLED, not "ask again". Only a human's `Enter` opens an
+/// agent for a Standard row, so no number of retries changes the answer — and this surface's exit
+/// table says so ("1 | ... no agent that anything will start"). Every refusal used to map to the
+/// 3 family, which told a caller to poll for ever. Found by a repo-wide review.
+#[test]
+fn a_message_to_a_standard_row_with_no_agent_is_terminal_not_retryable() {
+    let (_d, reg) = fixture();
+    let pane = crate::tests::FakePane::default();
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--message", "ship it"], pane);
+    assert_eq!(out.state, "failed", "{out:?}");
+    assert_eq!(
+        exit_code(&out),
+        1,
+        "nothing will start this agent, so retrying cannot help"
+    );
+    assert!(
+        out.detail.contains("Enter"),
+        "and the refusal names the way in: {}",
+        out.detail
+    );
+}
+
+/// BUT ON AN AUTOPILOT ROW IT IS RETRYABLE, because pmd starts the agent. The tier comes from the
+/// session's own `config.json`; passing `None` to `pmd_drives_row` made `driven` a constant false,
+/// so this surface asked the pane the wrong question and gave the wrong advice.
+#[test]
+fn a_message_to_an_autopilot_row_with_no_agent_is_retryable() {
+    let (d, reg) = fixture();
+    let root = d.path().join("proj");
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.config().parent().unwrap()).unwrap();
+    agent_manager::state::write_json_atomic(
+        &paths.config(),
+        &agent_manager::state::Config {
+            autonomy: agent_manager::state::Tier::Autopilot,
+            step_timeout_s: 100,
+            max_failures: 3,
+            stuck_threshold: 3,
+            coordinator_lease_s: 60,
+            decider_engine: Engine::Claude,
+            decider_model: None,
+        },
+    )
+    .unwrap();
+    let pane = crate::tests::FakePane::default();
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--message", "ship it"], pane);
+    assert_eq!(out.state, "busy", "{out:?}");
+    assert_eq!(exit_code(&out), 3, "pmd will start it, so ask again");
+    assert!(
+        out.detail.contains("pmd"),
+        "and the advice names who starts it: {}",
+        out.detail
+    );
+}
+
+/// A PAUSED AUTOPILOT ROW IS NOT DRIVEN BY ANYBODY. pmd skips a disabled row, so a dead pane
+/// there is settled too — and the advice "pmd starts it" was a promise nobody would keep. The
+/// first cut of this guard read the dial and not `enabled`, so a paused row still answered 3 for
+/// ever. `restart` on this same surface already had the conjunct. Found by review.
+#[test]
+fn a_message_to_a_paused_autopilot_row_is_terminal() {
+    let (d, reg) = fixture();
+    let root = d.path().join("proj");
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.config().parent().unwrap()).unwrap();
+    agent_manager::state::write_json_atomic(
+        &paths.config(),
+        &agent_manager::state::Config {
+            autonomy: agent_manager::state::Tier::Autopilot,
+            step_timeout_s: 100,
+            max_failures: 3,
+            stuck_threshold: 3,
+            coordinator_lease_s: 60,
+            decider_engine: Engine::Claude,
+            decider_model: None,
+        },
+    )
+    .unwrap();
+    let mut registry = Registry::load(&reg).unwrap();
+    registry.projects[0].enabled = false;
+    registry.save(&reg).unwrap();
+
+    let out = run_verb_on(
+        &reg,
+        &["--id", "alpha", "--message", "x"],
+        crate::tests::FakePane::default(),
+    );
+    assert_eq!(out.state, "failed", "{out:?}");
+    assert_eq!(
+        exit_code(&out),
+        1,
+        "pmd skips a paused row, so retrying cannot help"
+    );
+}
+
+/// AND A DEAD PANE (not merely an absent one) IS THE SAME FAMILY. `pane_dead` is the other half of
+/// the predicate — a corpse pane under `remain-on-exit` still answers `is_alive` — and it was the
+/// half no test reached, which is also the half where the two surfaces used to disagree.
+#[test]
+fn a_message_to_a_standard_row_whose_pane_is_a_corpse_is_terminal() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::corpse(&session, "> ");
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--message", "x"], pane);
+    assert_eq!(out.state, "failed", "{out:?}");
+    assert_eq!(exit_code(&out), 1);
+    assert!(
+        out.detail.contains("exited"),
+        "the refusal says the agent exited: {}",
+        out.detail
+    );
+}
+
 /// A WORKTREE THAT WILL NOT PRUNE keeps the session's state, which the document reports as
 /// `changed: false` — the row went, but not everything the caller asked for.
 #[test]
