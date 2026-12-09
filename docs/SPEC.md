@@ -522,6 +522,14 @@ if the line is too narrow for all of them. It gives the heartbeat only for a ses
 supervisor drives, because a heartbeat on a session that nothing drives promises a wake that nothing
 sends.
 
+The first line of the preview answers, for the selected session, whether it is healthy, which machine
+it is on, and who owns its input. The state, the machine and the owner of the input MUST stay visible
+at every width, and so MUST the mode, because the mode is what says whether the supervisor may answer
+for that session. The product sheds the heartbeat first, then the engine, then the count of waiting
+decisions, then the age of the oldest one. A cut that is still needed after all of that MUST end in an
+ellipsis, so that a person can see something was dropped. The product MUST NOT end this line in the
+middle of a word.
+
 The selection covers the two lines of text of one session. It MUST NOT cover the blank line, because
 the selection would then touch the next session.
 
