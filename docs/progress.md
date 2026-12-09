@@ -44,7 +44,9 @@ its first draft (`^X^E` is also on the keybar chip) and now pins `^X^E $EDITOR`.
 tmux: a scratch dashboard whose host's `ssh_bin` was a stub running a SECOND scratch fleet
 locally. `m` then `^X^E` on the far row ran `$EDITOR`, sent `--goal` (two lines) and then
 `--tier autopilot`, and the far fleet's `brief.md` held the text; the local fleet had none.
-`cargo test --locked` 0 failed. Coverage and the ignored suite were not run here (no `rustup`).
+`cargo test --locked` 0 failed. The devbox ran `tests/coverage_test.sh` on the first push and
+it FAILED: `main.rs` fell to 94.77/95.24/94.80, because the new drain's editor-failure arm and its
+plain empty-save arm had no test. Two more tests cover them.
 
 **Follow-ups** — the same proof across a real ssh hop to the devbox needs a scratch session there,
 which only a human can create.

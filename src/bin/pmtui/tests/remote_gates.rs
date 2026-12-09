@@ -1079,6 +1079,49 @@ fn an_empty_editor_save_on_a_far_goal_sends_nothing() {
     );
 }
 
+/// AN EMPTY EDITOR SAVE FROM `g` says the far goal is unchanged and sends nothing — the plain arm,
+/// with no dial involved.
+#[test]
+fn an_empty_editor_save_from_g_on_a_far_goal_keeps_it() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.begin_goal_edit();
+    app.escalate_goal_edit();
+    crate::tests::pending::drain_pending_brief_edit(&mut app, |_| Ok(None));
+    assert!(
+        sent_argv(dir.path()).is_empty(),
+        "nothing may cross the wire"
+    );
+    assert!(
+        app.status.contains("goal unchanged on devbox") && !app.status.contains("autopilot"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// A FAILED EDITOR SENDS NOTHING and says so, from `m` too: no goal was composed, so no dial arms.
+#[test]
+fn a_failed_editor_on_a_far_goal_sends_nothing() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.cycle_tier();
+    app.escalate_goal_edit();
+    crate::tests::pending::drain_pending_brief_edit(&mut app, |_| {
+        Err(anyhow::anyhow!("editor exited 1"))
+    });
+    assert!(
+        sent_argv(dir.path()).is_empty(),
+        "nothing may cross the wire"
+    );
+    assert!(
+        app.status.contains("goal editor failed: editor exited 1"),
+        "{:?}",
+        app.status
+    );
+}
+
 /// AND FROM `m`, THE EDITOR'S GOAL GOES BEFORE THE DIAL — the same order `Enter` keeps, because
 /// it is the same submit.
 #[test]
