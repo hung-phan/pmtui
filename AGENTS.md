@@ -463,7 +463,8 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   it for a long one. Covered: both confirmations, cadence, rename, goal, directive, the composer
   band and shelf, the answer title, BOTH AUDIT TABS (whose host comes from the MODE, because the
   row can leave the listing while the overlay is open), and each `/` switcher result (where the
-  ROOT yields, not the id). NOT the model picker: `e`/`w` refuse a remote row before it opens. A test must COUNT the
+  IDENTITY yields first and the root second — the chip is reserved before both, because reserving
+  it out of the root's budget alone let a long label and id clip it off the end). NOT the model picker: `e`/`w` refuse a remote row before it opens. A test must COUNT the
   chip — a bare `contains` passes with the fix reverted.
   → `docs/decisions.md`, "a row's host chip is a ladder, and an overlay truncates the id before it".
 - THE SORT TIERS DESCRIBE ROOTS ONLY. `push_descendants` emits a root's children straight after it

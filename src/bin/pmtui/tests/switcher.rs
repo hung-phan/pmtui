@@ -343,3 +343,46 @@ fn every_dashboard_hit_region_clears_before_a_too_small_frame_returns() {
     assert_eq!(app.preview_attach_hit.get(), Rect::ZERO);
     assert_eq!(app.panes.get(), PaneRects::default());
 }
+
+/// THE CHIP SURVIVES A LONG IDENTITY. It was reserved out of the ROOT's budget only, so once the
+/// label and id filled the row that budget saturated to zero and ratatui clipped the END — the
+/// chip, which is the one field telling two machines' namesakes apart. The identity yields now,
+/// in `overlay_title`'s order. Found by a repo-wide review.
+#[test]
+fn a_long_identity_yields_to_the_host_chip_rather_than_clipping_it() {
+    let mut app = switcher_app(0);
+    app.mode = UiMode::Switching {
+        query: Field::new(),
+        cursor: 0,
+        items: vec![SwitchItem {
+            host: Some("devbox".into()),
+            // Longer than the row on its own, so SOMETHING must be cut.
+            id: "a-very-long-session-identifier-that-fills-the-whole-row".into(),
+            label: "An equally long human label for the same session".into(),
+            root: String::new(),
+        }],
+    };
+    let width = 60u16;
+    let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).expect("render");
+    let screen = screen_rows(&terminal);
+    // LOCATED BY THE LABEL'S HEAD, which survives either way: locating by the chip or by the
+    // id's tail made the test fail with "the result draws" on revert, reporting the wrong cause.
+    let row = screen
+        .iter()
+        .map(|(text, _)| text)
+        .find(|line| line.contains("An equally long"))
+        .expect("the result draws");
+
+    // COUNTED, not merely contained, as `AGENTS.md` requires of every host-chip site.
+    assert_eq!(
+        row.matches("@devbox").count(),
+        1,
+        "the chip must survive exactly once, whatever the identity costs: {row:?}"
+    );
+    assert!(
+        crate::display::text_cols(row.trim_end()) <= usize::from(width),
+        "and the row still fits: {} columns of {width}",
+        crate::display::text_cols(row.trim_end())
+    );
+}

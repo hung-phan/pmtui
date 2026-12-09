@@ -8,6 +8,7 @@ use crate::*;
 // `escalation::Escalation::for_stops` shares the bare-`kind` fallback rather than copying it — in
 // two copies, a synthesized park once told a human `[stop-…] confirm_done` and nothing else.
 use agent_manager::state::stop_product_text;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The rows one stop contributes to the pinned `Stops` block, laid out into the `budget` rows it has
 /// been given. Never exceeds `budget`: this block's height is RESERVED out of the transcript's, so a
@@ -142,24 +143,57 @@ pub(crate) fn wrap_clamped(s: &str, width: usize, max_lines: usize) -> Vec<Strin
     let mut rows: Vec<String> = Vec::new();
     let mut rest = s.trim();
     while !rest.is_empty() && rows.len() < max_lines {
-        // Char-indexed throughout (a byte index from `str::rfind` would split
-        // multi-byte text); the break is the last whitespace that fits, else a hard
-        // cut for a single word longer than the row.
-        let chars: Vec<char> = rest.chars().collect();
-        if chars.len() <= width {
+        // COLUMNS, NOT CHARS. `width` is a column budget — every caller passes one and draws the
+        // result with no wrapping of its own — so counting chars overflowed the row by one cell
+        // per double-width glyph, and ratatui clipped the overflow: those characters appeared on
+        // NO row at all. The accumulation walks grapheme clusters, the same way `truncate` does,
+        // because a cluster is what the buffer draws as a unit (`⚠` + U+FE0F is two cells as a
+        // cluster and one as separate chars). The break is still the last whitespace that fits,
+        // else a hard cut for a single word longer than the row.
+        // → `docs/decisions.md`, "a row budget is columns".
+        let mut fits_whole = true;
+        let mut used = 0usize;
+        // Byte offset of the cut, and of the last whitespace cluster that still fits.
+        let mut cut = rest.len();
+        let mut last_space: Option<usize> = None;
+        for (offset, cluster) in rest.grapheme_indices(true) {
+            let w = text_cols(cluster);
+            let whitespace = cluster.chars().all(char::is_whitespace);
+            if used + w > width {
+                fits_whole = false;
+                // THE OVERFLOWING CLUSTER IS ITSELF A BREAK when it is whitespace: the row ends
+                // exactly full and the space is consumed by the `trim_start` below. The original
+                // char loop got this from scanning `chars[..=width]` INCLUSIVELY, and dropping
+                // that cost "one two three" at width 7 its "one two" first row.
+                cut = offset;
+                if !whitespace {
+                    cut = last_space.unwrap_or(offset);
+                }
+                // A CLUSTER WIDER THAN THE WHOLE BUDGET STILL HAS TO BE CONSUMED. At `offset == 0`
+                // with no earlier break the cut is zero, the row is EMPTY and `rest` is unchanged,
+                // so every remaining row is blank and that cluster — and everything after it —
+                // appears on no row at all: the very defect this function was fixed for, at the
+                // narrow end. Measured: `wrap_clamped("日本語", 1, 4)` gave `["", "", "", "…"]`.
+                // Taking it alone OVERFLOWS a one-column row, which is the honest choice: the
+                // alternative loses the text, and `wrap_all`'s scrolling callers are promised
+                // every character. The char loop could not reach this, because a char always fits.
+                if cut == 0 {
+                    cut = offset + cluster.len();
+                }
+                break;
+            }
+            if whitespace && offset > 0 {
+                last_space = Some(offset);
+            }
+            used += w;
+        }
+        if fits_whole {
             rows.push(rest.to_string());
             rest = "";
             break;
         }
-        let cut = chars[..=width]
-            .iter()
-            .rposition(|c| c.is_whitespace())
-            .filter(|i| *i > 0)
-            .unwrap_or(width);
-        let head: String = chars[..cut].iter().collect();
-        let consumed: usize = chars[..cut].iter().map(|c| c.len_utf8()).sum();
-        rows.push(head.trim_end().to_string());
-        rest = rest[consumed..].trim_start();
+        rows.push(rest[..cut].trim_end().to_string());
+        rest = rest[cut..].trim_start();
     }
     // Text left over with no rows to spare: mark the elision on the last row.
     if !rest.is_empty()

@@ -524,3 +524,84 @@ fn wrap_clamped_fits_the_budget_and_marks_elision() {
     // Multi-byte text splits on char boundaries.
     assert_eq!(wrap_clamped("ααα βββ", 3, 2), vec!["ααα", "βββ"]);
 }
+
+/// A ROW BUDGET IS COLUMNS, NOT CHARS. Every caller passes a column budget and draws the result
+/// with no wrapping of its own, so a row measured in chars overflowed by one cell per
+/// double-width glyph — and ratatui CLIPPED the overflow, so those characters appeared on no row
+/// at all. Found by a repo-wide review.
+#[test]
+fn a_wrapped_row_never_exceeds_its_column_budget() {
+    // Each of these is ONE char and TWO columns, so the budgets below start at the width of the
+    // widest cluster — see `a_cluster_wider_than_the_whole_budget_still_makes_progress` for what
+    // happens under it, which is the one case the column invariant cannot hold.
+    let wide = "日本語のテキストです";
+    for width in [2, 3, 5, 8, 13] {
+        for row in wrap_clamped(wide, width, 4) {
+            assert!(
+                crate::display::text_cols(&row) <= width,
+                "row {row:?} is {} columns in a {width}-column budget",
+                crate::display::text_cols(&row)
+            );
+        }
+    }
+
+    // AND NOTHING IS LOST: at a budget that fits two glyphs per row, five rows hold all ten.
+    let rows = wrap_clamped(wide, 4, 5);
+    assert_eq!(
+        rows.concat().chars().filter(|c| !c.is_whitespace()).count(),
+        wide.chars().count(),
+        "every glyph lands on some row: {rows:?}"
+    );
+
+    // Mixed widths in one word, which is where a char count and a column count diverge mid-row.
+    for row in wrap_clamped("ab日cd本ef語gh", 5, 6) {
+        assert!(crate::display::text_cols(&row) <= 5, "{row:?}");
+    }
+}
+
+/// AND A WHITESPACE BREAK STILL WINS over a hard cut when one fits, measured the same way. The
+/// tail here is 4 COLUMNS in a 5-column budget — the first version of this test asked for a
+/// 6-column tail to fit, which was my arithmetic being wrong rather than the wrap.
+#[test]
+fn a_column_measured_row_still_breaks_on_whitespace() {
+    assert_eq!(wrap_clamped("日本 語で", 5, 3), vec!["日本", "語で"]);
+    // A space sitting exactly ON the boundary is the break, and is consumed: this is what the
+    // original char loop got from scanning its slice inclusively.
+    assert_eq!(
+        wrap_clamped("one two three", 7, 3),
+        vec!["one two", "three"]
+    );
+}
+
+/// A CLUSTER WIDER THAN THE WHOLE BUDGET STILL MAKES PROGRESS. At width 1 a 2-column glyph fits
+/// nowhere, and cutting at zero pushed an EMPTY row while leaving the text unconsumed — so every
+/// remaining row was blank and the glyph and everything after it appeared on NO row, which is the
+/// defect the column measure was introduced to fix, reappearing at the narrow end. Measured by a
+/// review before this landed: `wrap_clamped("日本語", 1, 4)` answered `["", "", "", "…"]`.
+///
+/// The cluster takes its own row and OVERFLOWS, which is the honest choice at a budget that
+/// cannot hold it: the alternative drops text, and `wrap_all`'s scrolling callers are promised
+/// every character. The char loop could not reach this, because a char always "fits".
+#[test]
+fn a_cluster_wider_than_the_whole_budget_still_makes_progress() {
+    let rows = wrap_clamped("日本語", 1, 4);
+    assert!(
+        rows.iter().all(|row| !row.is_empty()),
+        "no blank rows: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains('日')),
+        "and the text is drawn rather than stranded: {rows:?}"
+    );
+
+    // Mixed, which is where the stall used to begin mid-string: "a", "b", then the wide glyph.
+    let rows = wrap_clamped("ab日cd", 1, 8);
+    assert!(
+        rows.iter().all(|row| !row.is_empty()),
+        "no blank rows: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains('日')),
+        "the wide glyph is not swallowed: {rows:?}"
+    );
+}

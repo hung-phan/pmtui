@@ -67,6 +67,10 @@ impl JobScheduler {
             if self.window_start.is_some() {
                 self.window_start = Some(now);
             }
+            // AND START THE REPORT-DEBT CREDIT. This gate returns below, so nothing fires while
+            // they are here — the fault was the FIRST sweep after they left, which counted their
+            // whole attach as the agent's silence.
+            self.human_present_since.get_or_insert(now);
             // A human attached is not a stall: the pane looks Busy because they're
             // typing/thinking, so clear the stall backstop timer. A human owning the pane
             // also voids any earlier Idle observations (they may have typed since), so the
@@ -552,7 +556,18 @@ impl JobScheduler {
         let Some(since) = base.nudged_at else {
             return Ok(None);
         };
-        let owed_for = now - since;
+        // MINUS WHAT A HUMAN HELD DURING THIS DEBT EPISODE. `nudged_at` is re-stamped at every
+        // nudge, so a credit that accumulated over the process's life grew with every attach pmd
+        // ever saw and made the ceiling unreachable — disabling the backstop rather than pausing
+        // it. The credit counts only while it belongs to the SAME `nudged_at` it was banked
+        // against. Found by review, which is also where the measurement came from: a 45-minute
+        // morning attach otherwise bought the afternoon's silence 45 extra minutes.
+        let credit = if base.credited_nudge == Some(since) {
+            base.human_held_for
+        } else {
+            0
+        };
+        let owed_for = (now - since - credit).max(0);
         if owed_for < REPORT_DEBT_CEILING_S {
             return Ok(None);
         }
@@ -680,6 +695,9 @@ impl JobScheduler {
             if self.window_start.is_some() {
                 self.window_start = Some(now);
             }
+            // AND THE REPORT-DEBT CREDIT, for the same parity: this gate returns too, so without
+            // it an attach observed only on marker-only sweeps was charged to the agent.
+            self.human_present_since.get_or_insert(now);
             // Not a stall, and earlier Idle observations are void (parity with `drive`).
             self.busy_since = None;
             self.reset_idle_gate();

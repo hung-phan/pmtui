@@ -462,3 +462,99 @@ fn a_confirmed_idle_claude_pane_still_holds_without_a_turn_hook() {
     );
     assert_eq!(ledger(&fx).marker_less_rechecks, 0);
 }
+
+/// A HUMAN HOLDING THE PANE IS NOT THE AGENT'S SILENCE. The report-debt ceiling was the one
+/// harness clock the human-present gate did not pause, so an attach longer than the ceiling
+/// produced a false "the agent has not reported in Ns" Stuck on the FIRST sweep after they
+/// detached — the dashboard accusing an agent of silence while a person sat in its pane.
+///
+/// The fix is an in-memory credit, NOT a re-stamp of `nudged_at`: pmd owns that field, and
+/// `predates_what_we_told_it` would then read a report the agent wrote DURING the attach as
+/// predating the nudge. Found by a repo-wide review.
+#[test]
+fn an_attached_human_does_not_become_the_agents_report_debt() {
+    let mut fx = setup(Tier::Autopilot, Engine::Claude, Some(300));
+    let sess = loop_session(&fx);
+    nudged_with_no_turn_hook(&mut fx, &sess);
+
+    // A HUMAN SITS IN THE PANE for longer than the whole ceiling.
+    fx.driver.set_clients(&sess, true);
+    let attached_ticks = (REPORT_DEBT_CEILING_S / BUSY_RECHECK_S) as u32 + 4;
+    for _ in 0..attached_ticks {
+        fx.clock.advance(BUSY_RECHECK_S);
+        let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+        assert!(
+            matches!(out, JobTick::Monitoring { .. }),
+            "while a human holds the pane the harness defers, not escalates: {out:?}"
+        );
+    }
+
+    // THEY LEAVE. The very next sweep must not blame the agent for their time.
+    fx.driver.set_clients(&sess, false);
+    fx.clock.advance(BUSY_RECHECK_S);
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert!(
+        !matches!(out, JobTick::Escalated(_)),
+        "the sweep after a detach must not read the attach as the agent's silence: {out:?}"
+    );
+    assert!(
+        ledger(&fx)
+            .open_stops
+            .iter()
+            .all(|stop| stop.kind != StopKind::Stuck),
+        "and nothing is filed as a stall: {:?}",
+        ledger(&fx).open_stops
+    );
+
+    // AND THE CEILING STILL FIRES on silence that is actually the agent's: once they are gone,
+    // the clock runs again from where it was credited.
+    let last = hold_for(&mut fx, attached_ticks + 4);
+    assert!(
+        matches!(last, JobTick::Escalated(_)),
+        "the backstop is paused, not disabled: {last:?}"
+    );
+}
+
+/// AND THE CREDIT BELONGS TO ONE DEBT EPISODE. `nudged_at` is re-stamped at every nudge, so a
+/// credit that accumulated over the process's life grew with every attach pmd ever saw: a
+/// 45-minute morning attach bought the afternoon's silence 45 extra minutes, and on a long-lived
+/// daemon the ceiling became unreachable — the backstop DISABLED rather than paused, which the
+/// first version of this fix did while its own test asserted the opposite. The test could not see
+/// it because it never crossed a second nudge. Found by review.
+#[test]
+fn a_credit_from_one_attach_does_not_pay_for_the_next_debt() {
+    let mut fx = setup(Tier::Autopilot, Engine::Claude, Some(300));
+    let sess = loop_session(&fx);
+    nudged_with_no_turn_hook(&mut fx, &sess);
+
+    // EPISODE ONE: a human holds the pane past the ceiling, then leaves.
+    fx.driver.set_clients(&sess, true);
+    let attached_ticks = (REPORT_DEBT_CEILING_S / BUSY_RECHECK_S) as u32 + 4;
+    for _ in 0..attached_ticks {
+        fx.clock.advance(BUSY_RECHECK_S);
+        fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    }
+    fx.driver.set_clients(&sess, false);
+    fx.clock.advance(BUSY_RECHECK_S);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    let banked = ledger(&fx).human_held_for;
+    assert!(banked > 0, "the attach was credited at all");
+
+    // THE DEBT RE-OPENS: a fresh nudge moves `nudged_at`, so the old credit must not apply to it.
+    let reopened = ledger(&fx);
+    assert_eq!(
+        reopened.credited_nudge, reopened.nudged_at,
+        "the credit names the episode it belongs to"
+    );
+    let mut next = reopened.clone();
+    next.nudged_at = Some(fx.clock.now());
+    fx.sched.save_ledger_for_test(&mut next);
+
+    // EPISODE TWO: silence that is genuinely the agent's must reach the ceiling on time, not
+    // after the ceiling PLUS the first attach.
+    let last = hold_for(&mut fx, attached_ticks);
+    assert!(
+        matches!(last, JobTick::Escalated(_)),
+        "a new debt pays its own way: a stale credit must not postpone it ({last:?}), banked {banked}s"
+    );
+}
