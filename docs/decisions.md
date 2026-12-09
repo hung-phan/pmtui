@@ -1469,6 +1469,111 @@ which stands as written — this entry bounds WHEN the keeping applies.
 
 ## Dashboard rendering
 
+### The reader's bound keeps the NEWEST end (2026-12-08)
+
+- **Decision** — `parse_remote_audit` refuses an answer over `MAX_AUDIT_BYTES` (512 KiB) BEFORE it
+  parses, then cuts each list with `keep_newest`, which drains the oldest.
+- **Why** — the first cut of this guard used `Vec::truncate`, which keeps the HEAD. These lists are
+  oldest-first and the overlay tail-follows, so a far answer over the bound left the OLDEST rows on
+  screen under a title reading "older not shown" — the opposite of what it showed, hiding exactly
+  the decisions `v` was pressed for. It also made `docs/SPEC.md`'s "keeps the newest" false on the
+  one path where a cut is reachable at all. A SECOND review of the fixes found it; the first review
+  asked for the bound and I added it with the wrong end.
+- **Bytes before lists**, because the cost is the parse: `Command::output` reads the far stdout to
+  EOF and serde walks all of it on the UI thread, both before any per-list bound could apply. The
+  outbox collector states the same rule, and the comment citing it was overstating what a count cap
+  achieved.
+- **Still a shortcut, and it says so in source** — the far-authored `question`, `options` and
+  `model` reach `Line::raw` unsanitized, as the local ledger's own text already does. The REACH is
+  what changed: an agent on another machine now paints into this terminal.
+- **Evidence** — `a_far_audit_over_the_bound_keeps_its_newest_entries` fails on "the OLDEST 50
+  went" with `truncate` restored, and `a_far_audit_over_the_byte_bound_is_refused` covers the byte
+  gate. Both call `parse_remote_audit` directly: it had NO test, which is why the wrong end shipped
+  past a green suite.
+
+### The audit overlay's host comes from the MODE, not from the row (2026-12-08)
+
+- **Decision** — `AuditSource` carries the `host` the mode captured, and both overlay titles use
+  it. `App::decisions_seen` is keyed on `RowKey`. `session_ops::audit` is where `--audit` lives, so
+  it refuses a job row like every write. `parse_remote_audit` truncates every list it READS.
+  `remote_audit` is dropped when the overlay closes.
+- **Why** — a review of the first cut found eight defects and was right about all of them. Two were
+  the `(host, id)` family again: `AuditSource.view` is `None` the moment the row leaves the
+  listing, and `refresh` runs every idle tick, so a title taking the host from the row collapsed to
+  a bare id WHILE THE BODY WENT ON DRAWING that host's decisions, with a `decider unknown · idle`
+  header above them. The mode owns the stash key, so it owns the title. And `decisions_seen` was an
+  id-only CACHE KEY — one of the places that rule explicitly covers — so a look at the local
+  `alpha` stamped the watermark the far `alpha` read, in both directions.
+- **Reproduced on screen**, which is the part worth keeping: with the overlay open, the stub host
+  was made to list nothing. The title held `@devbox` and the header said "devbox no longer lists
+  this session · the decisions below are the last answer". Reverted to `source.view`, the same
+  frame reads `Audit · alpha` over devbox's rows.
+  `a_far_rows_overlay_keeps_naming_its_host_after_the_row_leaves_the_listing` COUNTS the chip,
+  because a bare `contains` passes with the fix reverted.
+- **The reader bounds what it reads.** `AUDIT_MAX` on the writer is a CEILING, not a cut: the
+  ledger's own caps are 50 runs, 8 queued, 64 turns and 100 events, all at or under it, so a
+  document pmd wrote can never reach it. The copy that works is in `parse_remote_audit` — the
+  answer comes from another machine's `pmtui`, resolved off that machine's PATH, and a stale or
+  hostile one can say anything. Same rule as the outbox collector: a write-time bound is not a
+  control. FOUND WHILE FIXING the review's finding, not by the review.
+- **A count must compare like with like.** The Decisions tab merges runs AND decision events, so
+  `counted(rows.len(), totals.decider_runs)` printed a bare "130" for 120 runs plus 30 events — a
+  real cut, silently — and "105 of 212" for the other shape, two numbers that do not divide. It
+  says "· older not shown" instead, from a predicate over both source lists. The Turns tab keeps
+  `N of M`, which is like-for-like.
+- **Rejected** — nothing. Every finding was real; the four smaller ones (the unreachable host
+  reported as needing an update, the queue's uncut total, the retained stash, the stale `truncated`
+  claims in `AGENTS.md` and `--help`) are fixed as described.
+
+### `v` on a remote row reads the far host's own ledger (2026-12-08)
+
+- **Decision** — `pmtui session --audit` is a new READ verb that answers `view::SessionAudit`: the
+  session's `decider_runs`, `autopilot_events`, `advice_queue` and `turn_trace`, bounded to the
+  newest `AUDIT_MAX` (100) of each, plus `AuditTotals` (how many there really were, PER LIST), the
+  configured decider engine/model and the ledger's `digest`. `v` on a remote row fetches it with one
+  ssh ON THE KEYPRESS, stashes it in `App::remote_audit` keyed on `(host, id)`, and both overlay
+  tabs read it through the ONE resolver `render::AuditSource`.
+- **Why** — the lists live in the owning host's ledger, which this machine cannot read, so `v`
+  could only refuse. The user asked for it directly: *"also when i try to audit, it doesn't work as
+  well"*.
+- **Not on the poll.** The poll runs every 2s per host; the audit is wanted only while a human is
+  reading it, and `DeciderRun` carries the question, the policy and the reason, so a document per
+  host per poll would be the largest thing on the wire for nothing. The ssh connection is already
+  held open (`host::multiplex`), so one round trip on the keypress is ~100ms.
+- **Keyed, not merely stashed.** Two machines can hold the same id and `row_order` sorts local
+  first. An unkeyed stash would draw one machine's decisions under the other's title — the
+  `(host, id)` family of bugs, this time in what a human READS rather than in a write.
+  `a_stashed_remote_audit_is_drawn_only_for_the_row_it_came_from` fails on exactly that when the
+  key is dropped.
+- **And it removed two of the surviving id-only lookups.** `render/decisions.rs` and
+  `render/turns.rs` both did `find(|v| v.id == id)`, safe only because the overlay could not open
+  on a far row. `AuditSource` resolves `(host, id)` for the lists AND for the header, so that
+  safety is no longer load-bearing.
+- **`turn_trace` is in the projection** though the user named only the three decision lists: the
+  overlay has two TABS, and a projection feeding one would leave the other silently empty, which
+  is the half-fix shape two reviews have already caught in this work.
+- **A count cap, not a byte cap** — deliberately, and unlike `spawn::fit_receipt`: nothing refuses
+  an over-long audit, so the worst case is a slow frame rather than a document its reader rejects.
+  Each tab's title reports ITS OWN cut: the Turns tab as `N of M`, the Decisions tab as a note
+  (see the entry above — that tab merges two lists, so a ratio there compared two populations).
+- **TWO DEFECTS CAME OUT OF THE LIVE RENDER, not out of a test.** A single document-wide
+  `truncated` flag made the Turns tab say `0 (newest only)` while only the decisions were over the
+  bound, so the bound is now per-list totals and `truncated()` is derived from them. And
+  `audit_header` read THIS machine's `ProjectView`, which for a far row has no decider config and
+  an empty digest: the header printed `unknown/(default) · idle` and `disposed 0` directly above
+  two real far decisions. The header now reads `AuditSource`, and the engine, model and counters
+  cross with the audit. Both were invisible to the unit suite and obvious on screen.
+- **Skew** — the wrapper has no `deny_unknown_fields` and every list is `#[serde(default)]`, so a
+  fleet mid-upgrade still shows an audit. A host without the verb is told apart by the CONTRACT (a
+  document with no `audit` field), never by error wording, because an older pmtui's
+  `unknown argument` and a new build's usage error both exit 2.
+- **Evidence** — `the_decision_log_comes_from_the_far_host` and
+  `an_older_remote_without_the_audit_verb_says_so` drive the real key handler against a stub ssh
+  whose document is SERIALIZED FROM THE PUBLISHED TYPE; the first cut of that fixture was
+  hand-written JSON whose enums did not match, the whole document failed to parse, and the test
+  read that as "the far host has no audit verb". Plus six projection tests and three CLI tests.
+
+
 ### A reply no ack can clear is never collected (2026-12-08)
 
 - **Decision** — `fleet::fetch_outbox` drops every reply whose TOKEN does not parse

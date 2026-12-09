@@ -330,12 +330,26 @@ pub(crate) struct App {
     /// `PMTUI_BIN` ([`App::managed_env`]), or `None` to omit it. Resolved once at startup
     /// from [`tmux::pmtui_bin_for_current_process`]; a unit test sets it directly.
     pub(crate) pmtui_bin: Option<PathBuf>,
-    /// The PER-SESSION review watermark for the DECISION LANE (`v`): session id → the instant the
+    /// The PER-SESSION review watermark for the DECISION LANE (`v`): `(host, id)` → the instant the
     /// human last opened THAT session's decision log, so the view can draw its "new since you last
-    /// looked" divider against the right session. In-memory (resets each launch) — see the `app`
+    /// looked" divider against the right session.
+    ///
+    /// KEYED BY THE ROW, not by the id. `v` reaches a remote row now, and two machines can hold one
+    /// id: an id-only key let a look at the local `alpha` stamp the watermark the far `alpha` reads,
+    /// so the divider and its count came from the wrong row's last look — in both directions. A
+    /// CACHE KEY is on the list of places that rule covers. Found by review. In-memory (resets each launch) — see the `app`
     /// `decisions` module; a durable, cross-restart watermark is a deliberate follow-up, kept off
     /// the single-writer ledger pmtui must never touch.
-    pub(crate) decisions_seen: std::collections::HashMap<String, Epoch>,
+    pub(crate) decisions_seen: std::collections::HashMap<RowKey, Epoch>,
+    /// The audit `v` fetched for a REMOTE row, keyed by the `(host, id)` it was fetched FOR.
+    /// CLEARED when the overlay closes, so one far session's history is not held for the session.
+    ///
+    /// A remote row has no ledger on this machine, so the overlay cannot read one: the owning host
+    /// answers `pmtui session --audit` and this holds that answer for as long as the overlay is
+    /// open. KEYED, because the key is what proves the document belongs to the row being drawn —
+    /// two machines can hold the same id, and an unkeyed stash would draw one machine's decisions
+    /// under the other's title. Fetched on the KEYPRESS, never on the poll.
+    pub(crate) remote_audit: Option<(RowKey, agent_manager::view::SessionAudit)>,
     /// CLICK-to-select map for the SESSIONS list: each entry is `(absolute terminal row, index into
     /// projects)` for a row the LAST frame drew. Rebuilt by [`render_sessions`] every frame from the
     /// list's own scroll offset (so it survives scrolling), and interior-mutable for the same reason
@@ -508,6 +522,7 @@ impl App {
             claude_home: None,
             pmtui_bin: tmux::pmtui_bin_for_current_process(),
             decisions_seen: std::collections::HashMap::new(),
+            remote_audit: None,
             row_hits: std::cell::RefCell::new(Vec::new()),
             settings_hits: std::cell::RefCell::new(Vec::new()),
             create_hits: std::cell::RefCell::new(Vec::new()),

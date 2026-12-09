@@ -30,6 +30,57 @@ fn summary() -> SessionSummary {
 /// `the_fleet_read_keeps_rows_when_the_answer_is_not_a_listing`, which calls `fleet::fetch`
 /// directly. That a stub answering the session document to EVERYTHING fed the poll a garbage pane
 /// set is the bug those fixtures had; see `docs/decisions.md`.
+/// The `--audit` document the stub answers, with ONE decider run so the overlay has something to
+/// draw and the count in the status is falsifiable.
+///
+/// BUILT FROM THE REAL TYPES, not hand-written JSON: the first cut of this was hand-written, the
+/// enums did not match, and the whole document failed to parse — which the test then read as "the
+/// far host has no audit verb". Serializing the published type is also what keeps this fixture
+/// honest if a field is added to it.
+fn audit_document() -> String {
+    let audit = agent_manager::view::SessionAudit {
+        id: "alpha".into(),
+        decider_runs: vec![agent_manager::job::DeciderRun {
+            seq: 1,
+            started_at: 100,
+            finished_at: Some(101),
+            engine: agent_manager::registry::Engine::Claude,
+            model: Some("sonnet-audit".into()),
+            target: agent_manager::job::DeciderTarget::Marker,
+            question: "Which formatter should run?".into(),
+            options: vec!["prettier".into(), "dprint".into()],
+            reported_kind: None,
+            effect: None,
+            policy: agent_manager::job::DeciderPolicy {
+                kind: agent_manager::pmstate::StopKind::Ambiguity,
+                labelled_risk: agent_manager::state::RiskClass::Low,
+                effective_risk: agent_manager::state::RiskClass::Low,
+            },
+            outcome: agent_manager::job::DeciderOutcome::Consulting,
+        }],
+        autopilot_events: Vec::new(),
+        advice_queue: Vec::new(),
+        turn_trace: Vec::new(),
+        totals: agent_manager::view::AuditTotals {
+            decider_runs: 1,
+            ..Default::default()
+        },
+        decider_engine: Some(agent_manager::registry::Engine::Claude),
+        decider_model: Some("sonnet-audit".into()),
+        digest: Default::default(),
+    };
+    serde_json::json!({
+        "command": "session",
+        "verb": "audit",
+        "id": "alpha",
+        "state": "done",
+        "changed": false,
+        "detail": "alpha: 1 decider run, 0 events, 0 queued",
+        "audit": audit,
+    })
+    .to_string()
+}
+
 fn stub_ssh(dir: &std::path::Path) -> String {
     let path = dir.join("ssh-done");
     // The detail ECHOES THE ARGV, so a delegation test can assert WHICH verb crossed rather than
@@ -46,8 +97,9 @@ fn stub_ssh(dir: &std::path::Path) -> String {
     std::fs::write(
         &path,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*)\nprintf '%s [%s]\"}}\\n' '{done}' \"$*\"\n;;\nesac\n",
-            log.display()
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*--audit*)\ncat <<'AUDITEOF'\n{audit}\nAUDITEOF\n;;\n*)\nprintf '%s [%s]\"}}\\n' '{done}' \"$*\"\n;;\nesac\n",
+            log.display(),
+            audit = audit_document()
         ),
     )
     .unwrap();
@@ -672,7 +724,7 @@ fn the_keybar_hides_the_local_only_chips_on_a_remote_row() {
     app.projects[0].mode = Mode::AgentLoop;
 
     let bar = crate::tests::line_text(&crate::tests::keybar_line(&app, 200));
-    for gone in ["Directive", "Decider", "Worker", "Audit"] {
+    for gone in ["Directive", "Decider", "Worker"] {
         assert!(!bar.contains(gone), "{gone} is offered but refuses: {bar}");
     }
     assert!(
@@ -680,7 +732,8 @@ fn the_keybar_hides_the_local_only_chips_on_a_remote_row() {
         "`g` delegates, so hiding its chip would hide a working key: {bar}"
     );
     // The delegated neighbours on the SAME old variants stay — this must not be a blanket gate.
-    for kept in ["Cadence", "Restart"] {
+    // `Audit` is among them NOW: `v` fetches the far host's answer rather than refusing.
+    for kept in ["Cadence", "Restart", "Audit"] {
         assert!(
             bar.contains(kept),
             "{kept} is delegated and must stay: {bar}"
@@ -985,14 +1038,93 @@ fn the_editor_chord_is_still_offered_on_a_local_goal() {
     );
 }
 
-/// `v` reads a LOCAL ledger, which is empty for a remote row — an authoritative-looking empty
-/// list is worse than a refusal.
+/// `v` NO LONGER REFUSES: the audit comes from the host that owns the ledger, fetched on this
+/// keypress. The mode carries the host, and the stash is KEYED on `(host, id)` — an unkeyed one
+/// would draw this machine's namesake's decisions under the far row's title.
 #[test]
-fn the_decision_log_refuses() {
+fn the_decision_log_comes_from_the_far_host() {
     let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
     app.open_decisions();
-    assert!(app.status.contains("the decision log"), "{:?}", app.status);
-    assert!(matches!(app.mode, UiMode::Normal), "no view opened");
+    let UiMode::Decisions { id, host, .. } = &app.mode else {
+        panic!("the audit did not open: {:?} / {:?}", app.mode, app.status);
+    };
+    assert_eq!((id.as_str(), host.as_deref()), ("alpha", Some("devbox")));
+    let ((h, i), audit) = app.remote_audit.as_ref().expect("the answer is stashed");
+    assert_eq!((h.as_deref(), i.as_str()), (Some("devbox"), "alpha"));
+    assert_eq!(audit.decider_runs.len(), 1, "the far run crossed the wire");
+    assert!(
+        app.status.contains("1 audit row"),
+        "the count is the far host's: {:?}",
+        app.status
+    );
+}
+
+/// AND A HOST WITHOUT THE VERB SAYS SO, by the CONTRACT rather than by error wording: an older
+/// pmtui answers `unknown argument "--audit"` with exit 2, and a new build's own usage error does
+/// too — what tells them apart is a document with no `audit` field. The overlay stays shut,
+/// because there is nothing to put in it.
+#[test]
+fn an_older_remote_without_the_audit_verb_says_so() {
+    let (mut app, d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    // The refusing stub answers a well-formed `session` document that carries no audit.
+    let ssh = stub_ssh_refusing(d.path());
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: ssh,
+    };
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
+
+    app.open_decisions();
+    assert!(matches!(app.mode, UiMode::Normal), "no overlay opened");
+    assert!(app.remote_audit.is_none(), "and nothing was stashed");
+    // THE CONTRACT, not "some non-empty status". The stub answers a well-formed `session`
+    // document, so its own `detail` is what must reach the human — the first cut of this asserted
+    // only `!is_empty()`, which passes for any leftover status from an unrelated path.
+    assert_eq!(
+        app.status, "alpha: the registry is busy — try again",
+        "a `session` document with no audit reports ITS OWN detail"
+    );
+}
+
+/// AND A HOST THAT CANNOT BE REACHED IS NOT AN OLD ONE. ssh exits 255 with nothing on stdout for a
+/// host that is down, unresolvable or refusing a key, which lands in the same no-document arm —
+/// reporting that as "needs a pmtui update" sends a human to Settings for a network fault.
+#[test]
+fn an_unreachable_host_is_not_reported_as_needing_an_update() {
+    let (mut app, d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    let path = d.path().join("ssh-down");
+    std::fs::write(&path, "#!/bin/sh\nexit 255\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: path.display().to_string(),
+    };
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
+
+    app.open_decisions();
+    assert!(matches!(app.mode, UiMode::Normal), "no overlay opened");
+    assert!(
+        app.status.contains("could not be reached"),
+        "an unreachable host must be named as such: {:?}",
+        app.status
+    );
 }
 
 /// `s` SPLITS BY WHAT IS WAITING, the same way it does locally: with nothing open it is the
@@ -2128,8 +2260,8 @@ fn the_board_keybar_hides_the_local_only_chips_on_a_remote_row() {
 
     let bar = crate::tests::line_text(&crate::tests::keybar_line(&app, 200));
     assert!(
-        !bar.contains("Audit"),
-        "the Board bar offers v Audit on a remote row, which can only refuse: {bar}"
+        bar.contains("Audit"),
+        "the Board bar must offer v Audit on a remote row now that it is delegated: {bar}"
     );
 }
 
@@ -2294,5 +2426,117 @@ fn a_stale_host_stops_claiming_its_rows_are_working() {
     assert!(
         app.projects.first().is_some_and(|v| v.session_live),
         "but it is still not called dead: silence is not death"
+    );
+}
+
+/// THE READER'S BOUND KEEPS THE NEWEST END. These lists are oldest-first and the overlay
+/// tail-follows, so a `truncate` — which keeps the HEAD — left the OLDEST rows on screen under a
+/// title saying "older not shown", hiding the very decisions `v` was pressed for. That was the
+/// first cut of this guard and a second review caught it; this test is what proves the end.
+///
+/// IT ALSO PROVES THE GUARD EXISTS: `AUDIT_MAX` is the writer's rule and the writer here is
+/// another machine's `pmtui`, so a document over the bound must be cut on arrival.
+#[test]
+fn a_far_audit_over_the_bound_keeps_its_newest_entries() {
+    let max = agent_manager::view::AUDIT_MAX;
+    let runs: Vec<String> = (0..max + 50)
+        .map(|seq| {
+            format!(
+                r#"{{"seq":{seq},"started_at":{},"engine":"claude","target":"marker","question":"q{seq}","policy":{{"kind":"ambiguity","labelled_risk":"low","effective_risk":"low"}},"outcome":"consulting"}}"#,
+                100 + seq
+            )
+        })
+        .collect();
+    let doc = format!(
+        r#"{{"command":"session","verb":"audit","id":"alpha","state":"done","changed":false,"detail":"x","audit":{{"id":"alpha","decider_runs":[{}],"totals":{{"decider_runs":{}}}}}}}"#,
+        runs.join(","),
+        max + 50
+    );
+
+    let audit =
+        crate::app::remote_ops::parse_remote_audit(&doc).expect("a conforming document parses");
+    assert_eq!(
+        audit.decider_runs.len(),
+        max,
+        "the reader applies the bound"
+    );
+    assert_eq!(
+        audit.decider_runs.first().map(|r| r.seq),
+        Some(50),
+        "the OLDEST 50 went"
+    );
+    assert_eq!(
+        audit.decider_runs.last().map(|r| r.seq),
+        Some(max as u64 + 49),
+        "and the newest is still last — `truncate` kept exactly the wrong end"
+    );
+    assert_eq!(
+        audit.totals.decider_runs,
+        max + 50,
+        "the far side's own total is left alone, so the overlay still reports the cut"
+    );
+}
+
+/// AND AN ANSWER TOO BIG TO WEIGH IS REFUSED BEFORE IT IS PARSED. `Command::output` reads to EOF
+/// and serde walks all of it on the UI thread, so the byte bound is the only one that runs before
+/// the cost is paid.
+#[test]
+fn a_far_audit_over_the_byte_bound_is_refused() {
+    let padding = "x".repeat(600 * 1024);
+    let doc = format!(
+        r#"{{"command":"session","verb":"audit","id":"alpha","state":"done","changed":false,"detail":"{padding}","audit":{{"id":"alpha"}}}}"#
+    );
+    assert!(
+        crate::app::remote_ops::parse_remote_audit(&doc).is_none(),
+        "a flood is refused rather than parsed"
+    );
+}
+
+/// THE STASH GOES WITH THE OVERLAY. It holds up to a hundred of each list, and the field's own doc
+/// promises it lives only while the overlay is open.
+#[test]
+fn closing_the_audit_drops_the_far_hosts_answer() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.open_decisions();
+    assert!(app.remote_audit.is_some(), "it was fetched");
+
+    crate::keys::handle_key(
+        &mut app,
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    assert!(matches!(app.mode, UiMode::Normal), "the overlay closed");
+    assert!(
+        app.remote_audit.is_none(),
+        "and the far host's answer went with it"
+    );
+}
+
+/// THE REVIEW WATERMARK IS PER ROW, NOT PER ID. `v` reaches a remote row now, and two machines can
+/// hold one id: an id-only key let a look at the LOCAL `alpha` stamp the watermark the far `alpha`
+/// reads, so each row's "new since you last looked" divider came from the other's last look.
+#[test]
+fn looking_at_a_local_row_does_not_stamp_the_far_rows_watermark() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    // A LOCAL namesake, which `row_order` sorts first.
+    let mut local = crate::tests::autopilot_loop_view("alpha");
+    local.host = None;
+    app.projects.insert(0, local);
+
+    app.selected = 0;
+    app.open_decisions();
+    assert!(
+        app.decisions_seen
+            .contains_key(&(None, "alpha".to_string())),
+        "the local row's look is recorded"
+    );
+    assert!(
+        !app.decisions_seen
+            .contains_key(&(Some("devbox".to_string()), "alpha".to_string())),
+        "and the far row of the same name is untouched"
     );
 }

@@ -818,7 +818,11 @@ These controls work on a remote row:
   only its own host can make one;
 - a message is typed into the pane by that host, through the same gate as a local message;
 - an open decision is answered. The list of sessions carries each question and its options, so the
-  dashboard shows what is asked and the person selects an answer. That host writes the answer; and
+  dashboard shows what is asked and the person selects an answer. That host writes the answer;
+- the decision history is shown. That host reads its own history and sends it. The product asks for
+  it when the person opens the history, and not before. So the history does not change while the
+  person reads it. The history has a size limit. It keeps the newest decisions when there are many,
+  and it says that it cut the older ones; and
 - the preview shows the pane of that agent, in the colours of that agent. The first frame says that
   it is loading, because the read is in the background. If the terminal of that session is gone,
   the preview says that instead. It MUST NOT say that it is loading, because that read never
@@ -831,7 +835,6 @@ preview.
 
 These controls refuse, and the refusal names the host and the way in:
 
-- the decision log, because the log is local and an empty list would look authoritative;
 - the goal, the directive and both model choices, because each reads the session out of this
   machine's own list of sessions, and the files they change are on the other machine; and
 - a decision that needs keys in the pane. Only an attach can answer one, and the dashboard on that

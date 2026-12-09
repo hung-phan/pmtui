@@ -25,7 +25,7 @@ fn queued(id: &str, question: &str) -> job::QueuedAdvice {
     }
 }
 
-fn audit_run(
+pub(crate) fn audit_run(
     seq: u64,
     started_at: Epoch,
     finished_at: Option<Epoch>,
@@ -79,7 +79,14 @@ fn audit_header_names_decider_state_and_lifetime_counters() {
 
     terminal
         .draw(|frame| {
-            render_decisions(frame, &app, 0, None, "alpha", frame.area());
+            render_decisions(
+                frame,
+                0,
+                None,
+                "alpha",
+                &AuditSource::of(&app, None, "alpha"),
+                frame.area(),
+            );
         })
         .unwrap();
 
@@ -134,7 +141,14 @@ fn completed_audit_expands_the_record_without_hiding_compatibility_events() {
 
     terminal
         .draw(|frame| {
-            render_decisions(frame, &app, 0, None, "alpha", frame.area());
+            render_decisions(
+                frame,
+                0,
+                None,
+                "alpha",
+                &AuditSource::of(&app, None, "alpha"),
+                frame.area(),
+            );
         })
         .unwrap();
 
@@ -197,7 +211,14 @@ fn deterministic_preflight_skip_explains_why_no_decider_was_called() {
 
     terminal
         .draw(|frame| {
-            render_decisions(frame, &app, 0, None, "alpha", frame.area());
+            render_decisions(
+                frame,
+                0,
+                None,
+                "alpha",
+                &AuditSource::of(&app, None, "alpha"),
+                frame.area(),
+            );
         })
         .unwrap();
 
@@ -241,7 +262,14 @@ fn unfinished_audits_distinguish_live_consults_from_interrupted_ones() {
     let mut live_terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
     live_terminal
         .draw(|frame| {
-            render_decisions(frame, &app, 0, None, "live", frame.area());
+            render_decisions(
+                frame,
+                0,
+                None,
+                "live",
+                &AuditSource::of(&app, None, "live"),
+                frame.area(),
+            );
         })
         .unwrap();
     let live_screen = screen_text(&live_terminal);
@@ -256,7 +284,14 @@ fn unfinished_audits_distinguish_live_consults_from_interrupted_ones() {
     let mut interrupted_terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
     interrupted_terminal
         .draw(|frame| {
-            render_decisions(frame, &app, 0, None, "interrupted", frame.area());
+            render_decisions(
+                frame,
+                0,
+                None,
+                "interrupted",
+                &AuditSource::of(&app, None, "interrupted"),
+                frame.area(),
+            );
         })
         .unwrap();
     let interrupted_screen = screen_text(&interrupted_terminal);
@@ -291,7 +326,14 @@ fn non_resolved_audit_does_not_hide_same_second_resolution_event() {
 
     terminal
         .draw(|frame| {
-            render_decisions(frame, &app, 0, None, "alpha", frame.area());
+            render_decisions(
+                frame,
+                0,
+                None,
+                "alpha",
+                &AuditSource::of(&app, None, "alpha"),
+                frame.area(),
+            );
         })
         .unwrap();
 
@@ -327,7 +369,14 @@ fn audit_view_tail_follows_and_is_safe_on_a_tiny_terminal() {
 
     terminal
         .draw(|frame| {
-            max_scroll = render_decisions(frame, &app, 0, None, "alpha", frame.area());
+            max_scroll = render_decisions(
+                frame,
+                0,
+                None,
+                "alpha",
+                &AuditSource::of(&app, None, "alpha"),
+                frame.area(),
+            );
         })
         .unwrap();
     let tail = screen_text(&terminal);
@@ -338,7 +387,14 @@ fn audit_view_tail_follows_and_is_safe_on_a_tiny_terminal() {
 
     terminal
         .draw(|frame| {
-            render_decisions(frame, &app, usize::MAX, None, "alpha", frame.area());
+            render_decisions(
+                frame,
+                usize::MAX,
+                None,
+                "alpha",
+                &AuditSource::of(&app, None, "alpha"),
+                frame.area(),
+            );
         })
         .unwrap();
     assert!(
@@ -348,7 +404,14 @@ fn audit_view_tail_follows_and_is_safe_on_a_tiny_terminal() {
 
     let mut tiny = Terminal::new(TestBackend::new(12, 4)).unwrap();
     tiny.draw(|frame| {
-        render_decisions(frame, &app, usize::MAX, None, "alpha", frame.area());
+        render_decisions(
+            frame,
+            usize::MAX,
+            None,
+            "alpha",
+            &AuditSource::of(&app, None, "alpha"),
+            frame.area(),
+        );
     })
     .expect("tiny decision audit remains panic-free");
 }
@@ -420,7 +483,14 @@ fn audit_renderer_handles_every_outcome_policy_label_and_zero_width() {
 
     terminal
         .draw(|frame| {
-            render_decisions(frame, &app, 0, None, "alpha", frame.area());
+            render_decisions(
+                frame,
+                0,
+                None,
+                "alpha",
+                &AuditSource::of(&app, None, "alpha"),
+                frame.area(),
+            );
         })
         .unwrap();
     let screen = screen_text(&terminal);
@@ -449,7 +519,14 @@ fn audit_renderer_handles_every_outcome_policy_label_and_zero_width() {
 
     terminal
         .draw(|frame| {
-            render_decisions(frame, &app, 0, None, "alpha", Rect::new(0, 0, 0, 4));
+            render_decisions(
+                frame,
+                0,
+                None,
+                "alpha",
+                &AuditSource::of(&app, None, "alpha"),
+                Rect::new(0, 0, 0, 4),
+            );
         })
         .expect("zero-width layout remains panic-free");
 }
@@ -549,7 +626,14 @@ fn an_empty_or_unknown_decision_lane_degrades_to_calm_copy() {
     let mut max = usize::MAX;
     terminal
         .draw(|frame| {
-            max = render_decisions(frame, &app, 99, Some(100), "missing", frame.area());
+            max = render_decisions(
+                frame,
+                99,
+                Some(100),
+                "missing",
+                &AuditSource::of(&app, None, "missing"),
+                frame.area(),
+            );
         })
         .unwrap();
 
@@ -574,7 +658,14 @@ fn coalesced_decisions_wrap_with_a_hanging_indent() {
     let mut terminal = Terminal::new(TestBackend::new(52, 12)).unwrap();
     terminal
         .draw(|frame| {
-            render_decisions(frame, &app, 3, None, "alpha", frame.area());
+            render_decisions(
+                frame,
+                3,
+                None,
+                "alpha",
+                &AuditSource::of(&app, None, "alpha"),
+                frame.area(),
+            );
         })
         .unwrap();
     let screen = screen_text(&terminal);
@@ -594,7 +685,7 @@ fn the_new_since_divider_tracks_the_per_session_watermark() {
     a.autopilot_events = vec![ev(500, K::AutoAnswered(Some("recent choice".into())))];
     let mut app = app_with(vec![a], UiMode::Normal);
     // A prior look at 400 → the 500 decision is NEW since.
-    app.decisions_seen.insert("alpha".into(), 400);
+    app.decisions_seen.insert((None, "alpha".into()), 400);
     app.open_decisions();
     let mut t = Terminal::new(TestBackend::new(100, 30)).unwrap();
     t.draw(|f| render(f, &app)).unwrap();
@@ -608,12 +699,14 @@ fn the_new_since_divider_tracks_the_per_session_watermark() {
 fn opening_the_lane_advances_the_sessions_watermark() {
     let mut app = app_with(vec![autopilot_loop_view("alpha")], UiMode::Normal);
     assert!(
-        !app.decisions_seen.contains_key("alpha"),
+        !app.decisions_seen
+            .contains_key(&(None, "alpha".to_string())),
         "no watermark before the first open"
     );
     app.open_decisions();
     assert!(
-        app.decisions_seen.contains_key("alpha"),
+        app.decisions_seen
+            .contains_key(&(None, "alpha".to_string())),
         "opening the lane records the session as seen"
     );
     // The mode carries the PREVIOUS (absent) watermark, so the first-ever open shows no divider.

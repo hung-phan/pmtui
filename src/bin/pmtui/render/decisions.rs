@@ -32,25 +32,17 @@ impl DecisionRow<'_> {
 /// the newest result at the bottom. Returns the body's maximum scroll for key-handling clamps.
 pub(crate) fn render_decisions(
     f: &mut Frame,
-    app: &App,
     scroll: usize,
     since: Option<Epoch>,
     id: &str,
+    source: &AuditSource,
     area: Rect,
 ) -> usize {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let [body, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
-    let project = app.projects.iter().find(|view| view.id == id);
-    let runs = project
-        .map(|view| view.decider_runs.as_slice())
-        .unwrap_or(&[]);
-    let events = project
-        .map(|view| view.autopilot_events.as_slice())
-        .unwrap_or(&[]);
-    let advice = project.and_then(|view| view.advice_inflight.as_ref());
-    let queue = project
-        .map(|view| view.advice_queue.as_slice())
-        .unwrap_or(&[]);
+    // FROM THE SOURCE, NOT FROM A LOOKUP HERE: a remote row's lists are in its own host's answer,
+    // and the row is named by `(host, id)` — which is what `AuditSource` resolves once.
+    let (runs, events, advice, queue) = (source.runs, source.events, source.inflight, source.queue);
 
     // Advice sequence numbers may repeat after a daemon restart. Only the newest unfinished audit
     // with the same target is the live consult; an older Consulting record is interrupted.
@@ -79,9 +71,18 @@ pub(crate) fn render_decisions(
 
     let block = Block::bordered()
         .border_style(attention::rule())
+        // THE HOST IS NAMED, and the id is truncated BEFORE the chip is appended — the other
+        // order mangles the host for an ordinary id. The overlay can now open on a far row, so a
+        // title that named no machine would be the ambiguity `overlay_title` exists to stop.
         .title(format!(
-            " Audit · {id} · Turns  [Decisions] · {} ",
-            rows.len()
+            " Audit · {} · Turns  [Decisions] · {}{} ",
+            overlay_title(id, source.host, 32),
+            rows.len(),
+            if source.decisions_cut() {
+                " \u{b7} older not shown"
+            } else {
+                ""
+            }
         ))
         .title_style(attention::pane_title())
         .padding(Padding::horizontal(2));
@@ -91,16 +92,23 @@ pub(crate) fn render_decisions(
     let header_h = inner.height.min(2);
     let [header, log] =
         Layout::vertical([Constraint::Length(header_h), Constraint::Min(0)]).areas(inner);
-    if let Some(view) = project {
-        f.render_widget(Paragraph::new(audit_header(view, header.width)), header);
+    if source.view.is_some() {
+        f.render_widget(Paragraph::new(audit_header(source, header.width)), header);
     } else {
-        f.render_widget(
-            Paragraph::new(vec![
-                Line::styled("decider unknown · idle", dim),
-                Line::styled("no counters available", dim),
-            ]),
-            header,
-        );
+        // THE ROW IS GONE FROM THE LIST, which for a far row means its host stopped listing it
+        // while this overlay was open. Say that rather than "decider unknown": the rows below are
+        // still that host's, and a placeholder reading like a configuration gap contradicted them.
+        let gone = match source.host {
+            Some(host) => format!("{host} no longer lists this session"),
+            None => "this session is no longer in the list".to_string(),
+        };
+        let mut lines = vec![Line::styled(clipped(&gone, header.width), dim)];
+        // ONLY A FAR ROW HAS A LAST ANSWER. A local row's lists come from the same absent view, so
+        // they are empty by construction and that second line would sit above nothing.
+        if source.host.is_some() {
+            lines.push(Line::styled("the decisions below are the last answer", dim));
+        }
+        f.render_widget(Paragraph::new(lines), header);
     }
 
     let width = log.width;
@@ -152,7 +160,12 @@ pub(crate) fn render_decisions(
             lines.push(Line::raw(""));
         }
         lines.push(section_line_styled(
-            &format!("decision queue ({})", queue.len()),
+            // `N of M` when the far queue was longer than the wire carried: this count is one a
+            // human acts on, so a silently-cut one is worse than a long one.
+            &format!(
+                "decision queue ({})",
+                counted(queue.len(), source.totals.advice_queue)
+            ),
             width,
             Style::default().fg(agent_manager::theme::accent()),
         ));
@@ -204,30 +217,36 @@ pub(crate) fn render_decisions(
     max_scroll
 }
 
-fn audit_header(view: &ProjectView, width: u16) -> Vec<Line<'static>> {
-    let engine = view.decider_engine.map(Engine::label).unwrap_or("unknown");
-    let state = match view.advice_inflight.as_ref() {
+/// FROM THE SOURCE, so a far row's header is its own host's answer. Reading this machine's view
+/// instead printed "unknown/(default) \u{b7} idle" and "disposed 0" above a list of real far
+/// decisions — a header contradicting the body under it. Seen on a live two-machine render.
+fn audit_header(source: &AuditSource, width: u16) -> Vec<Line<'static>> {
+    let engine = source
+        .decider_engine
+        .map(Engine::label)
+        .unwrap_or("unknown");
+    let state = match source.inflight {
         Some(parked) => {
             let current = usize::from(
                 !parked.pane_dialog
-                    && view
-                        .advice_queue
+                    && source
+                        .queue
                         .iter()
                         .any(|queued| parked.stop_ids.contains(&queued.stop_id)),
             );
-            let next = view.advice_queue.len().saturating_sub(current);
+            let next = source.queue.len().saturating_sub(current);
             if next == 0 {
                 format!("consulting #{}", parked.seq)
             } else {
                 format!("consulting #{} · {next} next", parked.seq)
             }
         }
-        None if !view.advice_queue.is_empty() => {
-            format!("{} queued", view.advice_queue.len())
+        None if !source.queue.is_empty() => {
+            format!("{} queued", source.queue.len())
         }
         None => "idle".to_string(),
     };
-    let configured_model = view.decider_model.as_deref().unwrap_or("(default)");
+    let configured_model = source.decider_model.as_deref().unwrap_or("(default)");
     let model = if engine.len() + configured_model.len() + state.len() + 4 <= usize::from(width) {
         configured_model
     } else {
@@ -236,7 +255,7 @@ fn audit_header(view: &ProjectView, width: u16) -> Vec<Line<'static>> {
             .next()
             .unwrap_or(configured_model)
     };
-    let counters = view.decision_digest;
+    let counters = source.digest;
 
     vec![
         Line::from(vec![

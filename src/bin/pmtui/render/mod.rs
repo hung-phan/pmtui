@@ -12,6 +12,7 @@
 //! the only code that spends it.
 
 mod answer;
+mod audit_source;
 mod board;
 mod chrome;
 mod confirm;
@@ -32,6 +33,7 @@ mod turns;
 mod wake;
 
 pub(crate) use answer::*;
+pub(crate) use audit_source::AuditSource;
 pub(crate) use board::*;
 pub(crate) use chrome::*;
 pub(crate) use confirm::*;
@@ -104,12 +106,14 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
         scroll,
         since,
         id,
+        host,
         ..
     } = &app.mode
     {
+        let audit = AuditSource::of(app, host.as_deref(), id);
         let max = match tab {
-            AuditTab::Turns => render_turns(f, app, *scroll, *since, id, f.area()),
-            AuditTab::Decisions => render_decisions(f, app, *scroll, *since, id, f.area()),
+            AuditTab::Turns => render_turns(f, *scroll, *since, id, &audit, f.area()),
+            AuditTab::Decisions => render_decisions(f, *scroll, *since, id, &audit, f.area()),
         };
         app.scroll_max.set(max);
         return;
@@ -568,6 +572,20 @@ pub(crate) fn overlay_title(id: &str, host: Option<&str>, id_cols: usize) -> Str
             host_chip(host, OVERLAY_HOST_COLS)
         ),
         None => truncate(id, id_cols),
+    }
+}
+
+/// `"4"`, or `"4 of 212"` when the list was cut to fit the wire.
+///
+/// PER LIST, not per document. The audit overlay draws ONE list per tab, so a document-wide
+/// "(newest only)" note read as a lie on the tab whose list had not been cut — the Turns tab said
+/// `0 (newest only)` while only the decisions were over the bound. Seen on a live two-machine
+/// render, not in a test.
+pub(crate) fn counted(drawn: usize, total: usize) -> String {
+    if total > drawn {
+        format!("{drawn} of {total}")
+    } else {
+        drawn.to_string()
     }
 }
 

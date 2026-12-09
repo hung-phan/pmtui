@@ -118,7 +118,7 @@ mod create;
 mod create_form;
 mod daemonctl;
 mod decider_activity;
-mod decisions;
+pub(crate) mod decisions;
 mod dir_complete;
 mod directive;
 mod display;
@@ -790,6 +790,7 @@ pub(crate) fn app_with_driver(
         needy_notified: None,
         notifier: Box::new(CaptureNotifier::default()),
         decisions_seen: std::collections::HashMap::new(),
+        remote_audit: None,
         row_hits: std::cell::RefCell::new(Vec::new()),
         settings_hits: std::cell::RefCell::new(Vec::new()),
         create_hits: std::cell::RefCell::new(Vec::new()),
@@ -1238,6 +1239,7 @@ fn creating_loop_app(
         needy_notified: None,
         notifier: Box::new(CaptureNotifier::default()),
         decisions_seen: std::collections::HashMap::new(),
+        remote_audit: None,
         row_hits: std::cell::RefCell::new(Vec::new()),
         settings_hits: std::cell::RefCell::new(Vec::new()),
         create_hits: std::cell::RefCell::new(Vec::new()),

@@ -109,7 +109,7 @@ pub(crate) enum Applies {
     /// Tier-aware, unlike [`Applies::Driven`], which is mode-only. User: *"make the bottom menu to
     /// only display cadence if we change to autopilot"*.
     Autopilot,
-    /// [`Applies::Autopilot`], and ON THIS MACHINE (`i`, `e`, `v`; `g` is delegated now). These read the selected
+    /// [`Applies::Autopilot`], and ON THIS MACHINE (`i`, `e`; `g` and `v` are delegated now). These read the selected
     /// session out of the LOCAL registry or ledger, so they REFUSE a remote row and name its host —
     /// unlike `c` and `r`, which share the two variants above and are DELEGATED. A chip for a key
     /// that can only refuse is the lie this enum's doc forbids, and it is clickable.
@@ -365,7 +365,10 @@ pub(crate) const BINDINGS: &[Binding] = &[
         help: "Review heartbeat turns and decider decisions for the selected session",
         group: KeyGroup::Session,
         scope: Scope::Normal,
-        applies: Applies::LocalAutopilot,
+        // NO LONGER LOCAL-ONLY: a remote row's audit comes from its own host, fetched on this
+        // keypress (`App::fetch_remote_audit`). The tier gate stays — a Standard row records no
+        // decisions on either machine.
+        applies: Applies::Autopilot,
         rank: 6,
     },
     Binding {
@@ -574,9 +577,8 @@ pub(crate) const BINDINGS: &[Binding] = &[
         label: "Audit",
         help: "",
         group: KeyGroup::Overlays,
-        // LOCAL, like its Normal-scope twin: `v` reads THIS machine's ledger and can only refuse
-        // on a remote row. A chip for a key that can only refuse is a lie, and it is clickable.
-        applies: Applies::LocalAutopilot,
+        // Delegated, like its Normal-scope twin: the owning host answers `--audit`.
+        applies: Applies::Autopilot,
         scope: Scope::Board,
         rank: 4,
     },
