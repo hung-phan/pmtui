@@ -140,6 +140,7 @@ mod overlays;
 pub(crate) mod pending;
 pub(crate) use pending::*;
 mod naming;
+mod naming_lifecycle;
 mod pane_dialog_answering;
 mod path_complete;
 mod pmd;
