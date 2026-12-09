@@ -14,7 +14,8 @@ use crate::tmux::codex::{
 };
 use crate::tmux::fake::FakeDriver;
 use crate::tmux::real::{
-    codex_draft_visible, exact, exact_pane, launched_binary, pane_dimension, shq, wrapper_script,
+    codex_draft_visible, exact, exact_pane, launched_binary, pane_dimension, shq, submit_proven,
+    wrapper_script,
 };
 use crate::tmux::{
     Driver, Observation, PaneDialog, StepHandle, TmuxDriver, classify_dialog, observe,
@@ -1582,5 +1583,33 @@ fn a_kill_session_on_a_server_that_is_not_there_is_not_a_failure() {
     }
     for real_failure in ["permission denied", "lost server", ""] {
         assert!(!session_already_gone(real_failure), "{real_failure:?}");
+    }
+}
+
+/// AN UNREADABLE CAPTURE IS NOT PROOF OF SUBMISSION. `capture_tail_styled` maps a nonzero tmux
+/// exit to `Ok("")`, so asking `codex_draft_visible` alone answered "nothing in the box" — i.e.
+/// submitted — about a pane it could not read, and a send whose bytes never went reported success
+/// instead of the mandated `SUBMIT_UNPROVEN` exit 1. Found by a repo-wide review.
+#[test]
+fn an_unreadable_capture_never_proves_a_codex_submit() {
+    let text = "ship the release";
+    // The pane answered, and the composer is clear: THAT is proof.
+    assert!(submit_proven(
+        "› Ask Codex to do anything\n\n  model footer\n",
+        text,
+        false
+    ));
+    // The draft is still in the box: not proof, and the caller presses Enter again.
+    assert!(!submit_proven(
+        "› ship the release\n\n  model footer\n",
+        text,
+        false
+    ));
+    // AND A CAPTURE THAT SAYS NOTHING IS NOT PROOF EITHER — the arm this test exists for.
+    for unreadable in ["", "   ", "\n\n", "\t\n "] {
+        assert!(
+            !submit_proven(unreadable, text, false),
+            "an empty capture must never read as a submitted draft: {unreadable:?}"
+        );
     }
 }

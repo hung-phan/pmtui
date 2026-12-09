@@ -41,6 +41,7 @@ pub const MAX_UNFINISHED_PER_PARENT: usize = 16;
 /// for, so this bounds one listing rather than the fan-out; it is slack for a long-lived session's
 /// tombstones rather than a limit anyone should reach.
 pub const MAX_RECEIPTS_LISTED: usize = 256;
+
 /// The most unsettled request entries the dashboard opens per parent directory in one refresh; a
 /// settled request (its receipt already final) is skipped without opening anything.
 pub const MAX_OPENED_PER_PARENT: usize = 64;

@@ -327,8 +327,19 @@ pub fn remove_request(dir: &Path, id: &str) -> Result<()> {
 ///
 /// Names only: this opens no file, so the hardened [`read_receipt`] stays the one path that parses one.
 /// A name that is not `<valid request id>.receipt.json` is ignored, as is a directory that is missing or
-/// is not a real directory. Capped at [`MAX_RECEIPTS_LISTED`] so a pathological directory cannot turn a
-/// listing into unbounded work.
+/// is not a real directory.
+///
+/// IT SORTS BEFORE IT CAPS, AND NOTHING CAPS THE SCAN. The cap used to be a `.take` on the
+/// `read_dir` ITERATOR, which made the doc above false past [`MAX_RECEIPTS_LISTED`]: the surviving
+/// set was whatever the directory yielded first, in an order no caller controls, so
+/// `spawn --status` could omit a child that had just finished and keep omitting it. Receipts are
+/// TOMBSTONES and are never removed, so a long-lived project reaches that cap.
+///
+/// A scan cap was the first cut of the fix and it was WRONG TWICE: it moved the same
+/// non-determinism out by one multiple instead of removing it, and it bounded only VALID receipt
+/// names, so the "pathological directory" of junk it claimed to protect against was still read in
+/// full. This opens no file, so walking the directory costs what `read_dir` costs either way.
+/// Found by review, twice.
 pub fn list_receipt_ids(dir: &Path) -> Vec<String> {
     let entries = match fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => match fs::read_dir(dir) {
@@ -344,9 +355,9 @@ pub fn list_receipt_ids(dir: &Path) -> Vec<String> {
             let id = name.strip_suffix(RECEIPT_SUFFIX)?;
             is_valid_request_id(id).then(|| id.to_string())
         })
-        .take(MAX_RECEIPTS_LISTED)
         .collect();
     ids.sort_unstable();
+    ids.truncate(MAX_RECEIPTS_LISTED);
     ids
 }
 

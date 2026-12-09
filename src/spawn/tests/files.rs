@@ -990,3 +990,40 @@ fn a_receipt_near_the_cap_is_still_readable_whatever_the_count_field_weighs() {
         "this test is only worth running if some iteration lands within 40 bytes of the cap"
     );
 }
+
+/// IT SORTS BEFORE IT CAPS. The cap was a `.take` on the `read_dir` iterator, so past
+/// `MAX_RECEIPTS_LISTED` the returned set was whatever the directory yielded first — an order no
+/// caller controls — and `spawn --status` could omit a child that had just finished and go on
+/// omitting it, because receipts are tombstones that are never removed.
+///
+/// The ids here are deliberately written in an order that is not their sorted one, and the
+/// smallest are written LAST: a listing that still capped the iterator would return the ones it
+/// happened to read first, so the assertion below is false for it on any directory where
+/// `read_dir` does not already answer in sorted order.
+#[test]
+fn a_receipt_listing_returns_the_first_ids_in_order_not_the_first_ids_read() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("receipts");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let total = crate::spawn::MAX_RECEIPTS_LISTED + 40;
+    let mut ids: Vec<String> = (0..total)
+        .map(|i| format!("550e8400-e29b-41d4-a716-{i:012x}"))
+        .collect();
+    for id in ids.iter().rev() {
+        std::fs::write(dir.join(format!("{id}.receipt.json")), "{}").unwrap();
+    }
+
+    let listed = list_receipt_ids(&dir);
+    assert_eq!(
+        listed.len(),
+        crate::spawn::MAX_RECEIPTS_LISTED,
+        "the cap still bounds what is returned"
+    );
+    ids.sort();
+    assert_eq!(
+        listed,
+        ids[..crate::spawn::MAX_RECEIPTS_LISTED],
+        "and it is the FIRST ids in id order, whatever order the directory was read in"
+    );
+}

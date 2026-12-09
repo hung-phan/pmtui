@@ -363,9 +363,11 @@ fn remote_pane(
     let host_label = v.host.as_deref()?;
     let host = app
         .remote
-        .hosts()
-        .iter()
-        .find(|h| h.display() == host_label)?
+        // ONE RESOLVER: a label two hosts share answers None, so this panel goes blank rather
+        // than drawing one machine's transcript under the other's title — and rather than letting
+        // the first host's pane set declare the second host's row `gone`. It is the panel a human
+        // reads before pressing `d`.
+        .host_by_label(host_label)?
         .clone();
     let root = app
         .remote

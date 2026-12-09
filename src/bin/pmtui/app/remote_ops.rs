@@ -84,12 +84,9 @@ impl App {
         host_label: &str,
         id: &str,
     ) -> Option<(agent_manager::remote::RemoteHost, String)> {
-        let host = self
-            .remote
-            .hosts()
-            .iter()
-            .find(|h| h.display() == host_label)?
-            .clone();
+        // ONE RESOLVER for the label (`RemoteFleet::host_by_label`): a collision answers None, so
+        // `Enter` refuses to attach rather than ssh into whichever host was configured first.
+        let host = self.remote.host_by_label(host_label)?.clone();
         let root = self
             .remote
             .snapshot(&host.ssh)
@@ -202,14 +199,22 @@ impl App {
         };
         let (id, label) = (view.id.clone(), view.label().to_string());
 
-        let Some(host) = self
-            .remote
-            .hosts()
-            .iter()
-            .find(|h| h.display() == host_label)
-            .cloned()
-        else {
-            self.status = format!("{label}: {host_label} is no longer configured");
+        // ONE LABEL, ONE MACHINE, OR NOTHING IS SENT. `display()` is the match key and nothing
+        // stops two configured hosts carrying the same label, so a `find` sent every verb on the
+        // SECOND host's rows to the FIRST — including `d`, which is `--remove --yes` over there.
+        // `AGENTS.md` states the hazard ("two targets can share a short name, and a collision
+        // routes a delegated verb to the wrong machine") and nothing enforced it. Refusing is the
+        // only safe answer: the dashboard cannot know which machine the human meant, and picking
+        // is how a session on the wrong host gets closed. Found by a repo-wide review.
+        let Some(host) = self.remote.host_by_label(&host_label).cloned() else {
+            // TOLD APART in the status, because the two need different actions from the human.
+            self.status = match self.remote.hosts_labelled(&host_label) {
+                0 => format!("{label}: {host_label} is no longer configured"),
+                n => format!(
+                    "{label}: {n} hosts are labelled {host_label:?} — give each a distinct label \
+                     in pmtui.json before acting on its sessions"
+                ),
+            };
             return Target::Refused;
         };
         // The far host's own registry path: without it, a verb would be applied to the wrong fleet.
@@ -662,14 +667,18 @@ impl App {
         let Some(host_label) = t.host.clone() else {
             return Ok(None);
         };
-        let Some(host) = self
-            .remote
-            .hosts()
-            .iter()
-            .find(|h| h.display() == host_label)
-            .cloned()
-        else {
-            anyhow::bail!("{host_label} is no longer configured");
+        // THE SAME RESOLVER, and this is the site that matters most: `s` carries prose a human
+        // typed, and `plan_send` routes a remote target here BEFORE every local gate, so this
+        // never passes through `remote_target`. A `find` typed that prose into whichever host was
+        // configured first and then reported it delivered. `--answer` rides the same path.
+        let Some(host) = self.remote.host_by_label(&host_label).cloned() else {
+            anyhow::bail!(match self.remote.hosts_labelled(&host_label) {
+                0 => format!("{host_label} is no longer configured"),
+                n => format!(
+                    "{n} hosts are labelled {host_label:?} — give each a distinct label in \
+                     pmtui.json before sending to its sessions"
+                ),
+            });
         };
         let Some(registry) = self.remote.snapshot(&host.ssh).registry else {
             anyhow::bail!("{host_label} has not answered yet");
