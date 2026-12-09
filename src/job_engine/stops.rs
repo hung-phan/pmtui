@@ -616,7 +616,7 @@ fn answers_extra(answers: &[Answer], stop_ids: &[String], since: Epoch) -> Strin
 
 pub(super) fn dashboard_answerable_dialog(dialog: &tmux::PaneDialog) -> bool {
     dialog.dashboard_answerable()
-        && advise::hard_floor_hit_in(&dialog.question, &dialog.options).is_none()
+        && advise::hard_floor_hit_in(&dialog.authority_text(), &dialog.options).is_none()
 }
 
 fn reset_persisted_progress(state: &mut AgentLoopState) {

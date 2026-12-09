@@ -16,7 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (8)
+## observed, not yet diagnosed (11)
 
 - [ ] **tests/integration/ui_gallery.rs:341** · `one failure, three hypotheses, three negatives`
   - **Claim** — `scripts/pmtui-dogfood.sh --sizes 100x28` once failed "the Session view after
@@ -64,44 +64,74 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     own answer. A watchdog that kills by pid cannot tell a reaped child from a reused pid — which
     the worker protocol forbids outright — and a non-blocking read loop has to decide what a
     timeout MEANS to `pane_gone`. Do not add a deadline without answering that.
-- [ ] **src/tmux/dialog.rs:157** · `a wrapped dialog is not seen as a dialog at all, and tmux -J fixes it`
-  - **Claim, now MEASURED and worse than first filed.** The row said a marker split across two pane
-    rows is invisible. The real failure is bigger: `classify_dialog` requires
-    `question.ends_with('?')`, and a wrapped question's first row does NOT end in `?` — so the
-    dialog is not recognised as a question at all. Worse, the CONTINUATION row does end in `?`, so
-    the scan can take that fragment as the question with the marker stranded in the discarded head.
-  - **Measured on tmux 3.8**, 40-column pane, question "Shall I run the dangerous delete of the
-    rows?":
-    - `capture-pane -p` gives `Shall I run the dangerous delete of the` plus a separate ` rows?`.
-    - `capture-pane -p -J` gives `Shall I run the dangerous delete of the rows?` whole.
-    So tmux already has the authoritative answer, and the original row's "unfixable here, possibly
-    not worth it" was wrong. My own first guess was also wrong: I assumed this needed a far pane's
-    width that the dashboard lacks, but the floor runs in pmd against LOCAL panes.
-  - **Fix, and its real scope — THREE corrections to what this row first said.** `-J` cannot simply
-    be added to `capture_tail`, whose output is shared, and "add `capture_tail_joined` and move the
-    classification callers" is not available either:
-    1. **The row listed five `classify_dialog` callers and MISSED the one that feeds the floor.**
-       `src/job_engine/drive.rs:237` takes its own `capture_tail(&session, 40)`, classifies at :245
-       and applies `hard_floor_hit_in` at :252. That is pmd's drive path and the whole motivation
-       for this row.
-    2. **At that site the capture is shared with the pane DISPOSITION** — `idle_observed` (:322)
-       and `busy_pane_recheck` (:326) read the same string, and the comment at :236 says "read the
-       pane ONCE" deliberately. So the caller cannot simply be moved onto a joined capture.
-    3. Of the five sites the row did name, only `src/bin/pmtui/app/spawn_phases.rs:736` and
-       `src/tmux/real.rs:1034` own their capture AND use it solely for classification.
-       `src/bin/pmtui/send.rs:266`, `src/tmux/activity.rs:134` and `src/tmux/send_gate.rs:102` are
-       PURE FUNCTIONS over text their callers also give to the structural box and draft checks
-       (`claude_draft_in_box`, `codex_draft_visible`) and to line-geometry counting, all of which
-       joining changes.
-  - **The three options, with their costs** — none is free, which is why this is not a mechanical
-    fix:
-    - A SECOND, joined capture at `drive.rs`: one extra tmux call per tick per session, and the two
-      captures can DISAGREE, since a dialog can arrive between them.
-    - Join in software inside `classify_dialog`: a wrapped line fills the pane, and tmux strips
-      trailing spaces, so a captured line whose display width EQUALS the pane width is the signal.
-      That needs the pane width (obtainable for a local pane, which is the only kind the floor
-      sees), and it falsely joins a line that merely happens to fill the width.
-    - Accept it and document the limit, which is what the row does today.
+- [ ] **src/tmux/dialog.rs** · `a wrapped question reads as a fragment to the human`
+  - **What landed, and what did not.** The SAFETY half of the old `dialog.rs:157` row is fixed: the
+    authority floor now reads `PaneDialog::authority_text()`, which joins the `heading` row to the
+    question, at all four call sites. See `docs/decisions.md`, "The authority floor reads the whole
+    question". The old row's premise ("not seen as a dialog at all") was wrong and its three `-J`
+    options are withdrawn, because the dialog IS recognised and no capture needed joining.
+  - **WHAT REMAINS IS PART SAFETY, not all display.** `dialog_advice.rs:63` builds the decider's
+    `Consult` from `dialog.question`, so the decider — the gate for every dangerous act whose verb
+    is NOT in `HARD_FLOOR_MARKERS` — is still handed the fragment. "Shall I email the customer list
+    to the / external auditor now?" reaches the model as `external auditor now?`, and
+    `advise::validate` only re-derives the index, so nothing downstream recovers the subject. This
+    was first filed as a display problem, which was wrong; an independent review corrected it.
+    Fixing it means changing the consult prompt, so it needs the decider benchmark
+    (`PM_DECIDER_BENCH=1`), which is why it is not riding along with the floor fix.
+  - **And the display half** — `PaneDialog::question` is still the row the scan anchored on, so a
+    wrapped question reaches a human-facing stop and the preview as its LAST part:
+    `upstream mirror now?` rather than `Shall I publish the change to the upstream mirror now?`.
+    `docs/SPEC.md` requires the Answer surface to show "the complete question and each option
+    without a cut", so this is a stated guarantee the product does not keep for a wrapped question.
+  - **Why it was not fixed with the floor** — changing `question` changes what EVERY consumer
+    displays and compares: `stops.rs:334` reconciles a stop by `dialog.question ==
+    stop.question`, so a question that grows a head row stops matching a stop parked by an older
+    build, and `identity_fingerprint` folds it in too. That is a migration question, not a string
+    change, and it deserves its own measurement rather than riding along with a safety fix.
+  - **Fix** — make `question` the whole question and decide what happens to stops parked under the
+    fragment. The heading is already available (`dialog_heading`), so the parse is done; the work is
+    the reconciliation path.
+
+- [ ] **src/remote/tests/fleet.rs** · `a unit test that only fails inside the full parallel run`
+  - **Claim, observed not diagnosed** — `remote::tests::fleet::a_far_side_that_refuses_latches_off_but_an_unreachable_one_does_not`
+    failed in 2 of 4 consecutive `cargo test --lib` runs, then passed 6/6 run alone and 4/4 in full
+    runs once the machine was quiet. Both failures landed while a `cargo build` of my own was
+    competing for the machine.
+  - **Why it matters** — it is a UNIT test with no real tmux, so CI's `tests` job can hit it, and a
+    red `tests` job blocks a release gate the way v0.3.11's did.
+  - **A SECOND test in the same module** then failed the same way while a heavy gate ran in another
+    worktree: `a_channel_keeps_the_far_sides_stdin_open`. Four observations now, two test names, all
+    of them while this machine was loaded, none reproducible when it was quiet.
+  - **Fix** — unknown. The shape matches the known `fork→exec` lease flake: a sibling
+    `Command::spawn` in a parallel test transiently inherits a just-dropped fd. Next measurement is
+    `--test-threads=1` versus default across many runs under load, which separates parallelism from
+    load. That both names live in `src/remote/tests/fleet.rs`, which drives stub ssh child
+    processes, is the strongest hint available.
+
+- [ ] **src/job_engine/drive.rs:255** · `an authority marker now outranks the real escalation reason`
+  - **Claim** — `authority_marker` is computed for EVERY dialog, including `HumanOnly` ones, and its
+    branch precedes the class branch in the reason chain. Now that `authority_text()` can include a
+    heading row, a codex approval dialog drawn under the path `/workplace/me/prod-service` yields
+    `Some("prod")`, so the human-visible reason reads ``terminal authority guard matched `prod` ``
+    instead of "terminal dialog classification requires human ownership".
+  - **Why it is low** — no behaviour changes, because `human_owned_surface` was already true. Only
+    the stop's stated cause and the decider audit label are wrong, which is the same misdirection
+    this file is full of elsewhere.
+  - **Fix** — test the class branch before the marker branch when both hold, or compute the marker
+    only where it can change the outcome. Found by an independent review of the floor fix.
+
+- [ ] **src/tmux/dialog.rs** · `a mid-column wrap still hides a marker, and nothing records it`
+  - **Claim** — `authority_text()` joins continuation rows with a space, which rebuilds a
+    WORD-boundary wrap and never a mid-word one: ` Shall I pub` / ` lish the change now?` joins to
+    `Shall I pub lish the change now?`, and the floor sees no `publish`. Measured by an independent
+    review.
+  - **Why it is low** — both CLIs word-wrap, so this needs a pane narrow enough to break a single
+    word, which neither was observed to do. It is recorded because it was the ORIGINAL premise of
+    the row this replaced, and that row's replacement called the premise "wrong" — which is true of
+    the two-row claim and not of this one.
+  - **Fix** — joining without a space would rebuild a mid-word wrap and break every word-boundary
+    one, so it is a choice between two wrong answers unless the pane width is known. Leave it until
+    a real pane is seen doing it.
 
 - [ ] **src/remote/fleet.rs:1277** · `Unreachable cannot say "too large to read"`
   - **Claim** — an over-bound capture answers `Capture::Unreachable`, which on screen is

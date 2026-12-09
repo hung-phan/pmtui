@@ -47,9 +47,41 @@ pub struct PaneDialog {
     /// captures account, command, and similar authority-bearing context without persisting it
     /// in human-facing stops.
     pub context_hash: u64,
+    /// The rows the question CONTINUES FROM, in draw order — see [`wrapped_question_rows`].
+    ///
+    /// Carried because the floor cannot read the hash. [`PaneDialog::question`] holds only the row
+    /// the scan anchored on, and the marker may sit in any row above it.
+    pub wrapped_from: Vec<String>,
 }
 
 impl PaneDialog {
+    /// The text the authority floor must see: every row of the question, then the question.
+    ///
+    /// NOT `question` alone, which is what shipped. A wrapped `Shall I publish the release to the
+    /// / production registry?` left `publish` in the discarded head row, so
+    /// `hard_floor_hit_in(&dialog.question, ..)` found nothing and an `AutoFlow` session answered a
+    /// publish dialog from the decider instead of escalating it. The floor is a safety gate, so it
+    /// reads the whole question or it is not a gate.
+    ///
+    /// AND NOT ONE ROW ABOVE, which is what the first cut of this fix did. A question is however
+    /// many rows the pane width makes it: at 48 columns the example above needs THREE, and reading
+    /// one left `publish` out again. Worse, a 40-column pane put `production` in the one row that
+    /// was read, so the gate looked closed while it was passing on where the words happened to
+    /// land. Measured by an independent review with this function's own example sentence.
+    ///
+    /// The HUMAN-FACING `question` is deliberately left alone: a stop and the preview still show
+    /// what the pane drew. The DECIDER also still receives the fragment, which is a safety residual
+    /// rather than a display one; both are recorded in `docs/review-backlog.md`.
+    pub fn authority_text(&self) -> String {
+        if self.wrapped_from.is_empty() {
+            return self.question.clone();
+        }
+        let mut text = self.wrapped_from.join(" ");
+        text.push(' ');
+        text.push_str(&self.question);
+        text
+    }
+
     pub fn identity_fingerprint(&self) -> u64 {
         let mut hash = self.context_hash;
         hash = hash_text(hash, &self.question);
@@ -208,6 +240,10 @@ pub fn classify_dialog(capture: &str) -> Option<PaneDialog> {
                 checked_indices: collected.checked_indices,
                 class,
                 context_hash: dialog_context_hash(window, q, collected.start),
+                wrapped_from: wrapped_question_rows(window, q)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
             });
         }
     }
@@ -384,6 +420,10 @@ fn classify_codex_trust_dialog(window: &[&str]) -> Option<PaneDialog> {
             checked_indices: Vec::new(),
             class: PaneDialogClass::HumanOnly,
             context_hash: dialog_context_hash(window, q, collected.start),
+            wrapped_from: wrapped_question_rows(window, q)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
         });
     }
     None
@@ -432,6 +472,10 @@ fn classify_claude_trust_dialog(window: &[&str]) -> Option<PaneDialog> {
             checked_indices: Vec::new(),
             class: PaneDialogClass::HumanOnly,
             context_hash: dialog_context_hash(window, q, options.start),
+            wrapped_from: wrapped_question_rows(window, q)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
         });
     }
     None
@@ -482,14 +526,71 @@ fn collect_claude_trust_options(lines: &[&str], offset: usize) -> CollectedOptio
     }
 }
 
+/// How many continuation rows a question may have. A 40-column pane fits roughly 150 characters in
+/// four rows, which is past any question either CLI writes; the cap is what stops an unpunctuated
+/// run of prose above the dialog being read as part of it.
+const DIALOG_MAX_WRAP_ROWS: usize = 4;
+
+/// The row above the question, for the dialog's IDENTITY only.
+///
+/// DELIBERATELY NOT the floor's rule, which is [`wrapped_question_rows`]. This one takes a single
+/// row and accepts a finished sentence, because that is what it has always hashed: a codex command
+/// or an account line above the question is exactly the authority-bearing context
+/// [`dialog_context_hash`] exists to fold in. Widening it would move every dialog's identity, and a
+/// stop parked by an older build reconciles by that hash (`stops.rs`), so this stays put.
+///
+/// Declined when the row is a numbered option, a block boundary, or a question of its own — the
+/// last because a redrawn dialog leaves the PREVIOUS question directly above this one.
+fn dialog_heading<'a>(window: &[&'a str], question: usize) -> Option<&'a str> {
+    let heading = question
+        .checked_sub(1)
+        .and_then(|index| window.get(index))?;
+    (dialog_option_text(heading).is_none()
+        && !dialog_block_boundary(heading)
+        && !heading.trim().ends_with('?'))
+    .then_some(heading.trim())
+}
+
+/// Every row the question wrapped FROM, nearest last, so joining them in order rebuilds it.
+///
+/// A question is however many rows the pane width makes it, so this walks up rather than taking
+/// one. It stops at the first row that cannot be a continuation:
+///
+/// - a numbered option or a block boundary, which belong to the dialog's own chrome;
+/// - a row ending in `?`, which is a previous question left by a redraw; or
+/// - a row ending in `.`, `!` or `:`, because a wrap never breaks after a finished sentence.
+///
+/// THAT LAST RULE IS WHAT KEEPS PROSE OUT, and it is why this cannot be `dialog_heading`. The
+/// window has already dropped blank rows, so "the row above" is the nearest non-empty row however
+/// far above — an agent's own `I reset the worktree before measuring.` sat there and put `reset` in
+/// front of the floor, which closes the gate on a harmless menu. A closed gate is not free: it
+/// persists `dashboard_answerable = false`, so the human must attach to tmux to answer. Measured on
+/// real claude and codex shapes by an independent review.
+fn wrapped_question_rows<'a>(window: &[&'a str], question: usize) -> Vec<&'a str> {
+    let mut rows = Vec::new();
+    let mut at = question;
+    while rows.len() < DIALOG_MAX_WRAP_ROWS {
+        let Some(above) = at.checked_sub(1).and_then(|index| window.get(index)) else {
+            break;
+        };
+        let trimmed = above.trim();
+        if dialog_option_text(above).is_some()
+            || dialog_block_boundary(above)
+            || trimmed.ends_with(['?', '.', '!', ':'])
+        {
+            break;
+        }
+        rows.push(trimmed);
+        at -= 1;
+    }
+    rows.reverse();
+    rows
+}
+
 fn dialog_context_hash(window: &[&str], question: usize, options_start: usize) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325;
-    if let Some(heading) = question.checked_sub(1).and_then(|index| window.get(index))
-        && dialog_option_text(heading).is_none()
-        && !dialog_block_boundary(heading)
-        && !heading.trim().ends_with('?')
-    {
-        hash = hash_text(hash, heading.trim());
+    if let Some(heading) = dialog_heading(window, question) {
+        hash = hash_text(hash, heading);
     }
     window[question + 1..options_start]
         .iter()

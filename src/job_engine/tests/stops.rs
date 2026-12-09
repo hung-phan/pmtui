@@ -1275,3 +1275,44 @@ fn two_same_named_sessions_blocking_in_one_second_mint_different_stop_ids() {
          one could be accepted by the other"
     );
 }
+
+/// THE GATE READS THE WHOLE QUESTION, not the row that happens to end in `?`.
+///
+/// tmux wraps a long question across two pane rows, and the CONTINUATION row is the one ending in
+/// `?` — so `PaneDialog::question` is the fragment and a marker in the head row is above the
+/// scan's anchor. `dashboard_answerable_dialog` asked the floor about the fragment, so a `publish`
+/// dialog read as answerable without a human.
+///
+/// RED ON REVERT: with `authority_text()` returning `question` alone, the first assertion fails
+/// and the dashboard offers to answer a publish prompt.
+#[test]
+fn a_wrapped_marker_keeps_a_dialog_off_the_dashboards_answer_path() {
+    let wrapped = concat!(
+        " Shall I publish the change to the\n",
+        " upstream mirror now?\n",
+        " \u{276f} 1. Yes\n",
+        "   2. No\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let dialog = tmux::classify_dialog(wrapped).expect("dialog recognised");
+    assert_eq!(
+        dialog.question, "upstream mirror now?",
+        "the fragment is the question"
+    );
+    assert!(
+        !crate::job_engine::stops::dashboard_answerable_dialog(&dialog),
+        "a publish marker in the head row must still close this gate"
+    );
+
+    // And the gate stays OPEN for a dialog whose whole question carries no marker, so this is not
+    // a blanket refusal of wrapped dialogs.
+    let harmless = concat!(
+        " Which test layers should I run for the\n",
+        " current change?\n",
+        " \u{276f} 1. unit only\n",
+        "   2. unit and integration\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let fine = tmux::classify_dialog(harmless).expect("dialog recognised");
+    assert!(crate::job_engine::stops::dashboard_answerable_dialog(&fine));
+}
