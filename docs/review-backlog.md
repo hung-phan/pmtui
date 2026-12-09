@@ -47,22 +47,18 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     `read_to_end` never returns: that host's rows freeze `stale` for the life of the process, its
     outbox collection and queued acks stop, and `tend_serve_channel` — which runs after the listing
     in the same loop body — never runs again. Pre-existing: `output()` had the same hole.
-  - **Half done.** `batch()` carries `ServerAliveInterval`/`ServerAliveCountMax` now, so every form
-    built from it is bounded against a HALF-OPEN channel, and `serve_argv` lost the splice that
-    used to add them for itself alone. `every_ssh_form_carries_the_keepalive` holds the claim over
-    the whole list.
+  - **Half done.** `multiplex()` carries `ServerAliveInterval`/`ServerAliveCountMax`, so every one
+    of the eleven forms is bounded against a HALF-OPEN channel, and `serve_argv` lost the splice
+    that used to add them for itself alone. They go with the MASTER options because the option is
+    the master's alone — a multiplexed slave has no transport to probe — which also means the pair
+    on `serve_argv` was dead configuration, since `serve` is essentially never the connection that
+    becomes the master. `every_ssh_form_shares_one_connection` asserts them in the same loop as the
+    multiplexing options so the two lists cannot drift.
   - **Fix (what is left)** — a connected-but-silent far command is still unbounded: sshd answers
     the keepalives, so only a real deadline closes it, and that is a design question needing its
     own answer. A watchdog that kills by pid cannot tell a reaped child from a reused pid — which
     the worker protocol forbids outright — and a non-blocking read loop has to decide what a
     timeout MEANS to `pane_gone`. Do not add a deadline without answering that.
-  - **And a sibling question, deliberately not decided** — `attach_argv` and `update_argv` are the
-    two `-t` forms that bypass `batch`, so they carry no keepalive. Neither is on a poll thread, so
-    the frozen-poll failure cannot reach them, but `update_argv` runs a long install from a
-    keypress and a half-open channel there wedges whatever called it. The trade-off is a dropped
-    attach versus a wedged terminal, and it is a user-visible choice rather than a bug: decide it
-    deliberately, with the reason recorded.
-
 - [ ] **src/advise/preflight.rs:128** · `the hard floor is ASCII-only and says so nowhere a caller reads`
   - **Claim** — `segments` splits with `char::is_alphanumeric` but decides boundaries with
     `is_ascii_uppercase`/`is_ascii_lowercase`, and `hard_floor_hit` folds case with

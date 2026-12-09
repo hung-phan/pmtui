@@ -636,7 +636,14 @@ fn armed_drain_keeps_waiting_through_a_slow_daemon_boot() {
 
     // Every further sample BELOW the bound keeps the arm, and each is forced rather than waited
     // for, so the assertion holds whatever the machine is doing.
+    //
+    // THE LOOP MUST RUN. `2..DAEMON_DOWN_DISARM_SAMPLES` is an EMPTY range for any bound <= 2, so
+    // lowering the constant would skip this whole body and leave only the first assertion —
+    // review measured the full bin suite green with the bound halved. `ran` is what makes that a
+    // failure.
+    let mut ran = 0;
     for expected in 2..DAEMON_DOWN_DISARM_SAMPLES {
+        ran += 1;
         expire_daemon_cache(&app);
         app.drain_armed_first_chat();
         assert_eq!(
@@ -656,6 +663,27 @@ fn armed_drain_keeps_waiting_through_a_slow_daemon_boot() {
             app.status
         );
     }
+    assert!(
+        ran >= 1,
+        "the below-the-bound body never ran: DAEMON_DOWN_DISARM_SAMPLES is {DAEMON_DOWN_DISARM_SAMPLES}, \
+         so this test asserts almost nothing"
+    );
+}
+
+/// THE DISARM BOUND IS A TUNED NUMBER, so one test holds it against the window its own doc
+/// promises. Every other test here derives its expectations FROM the constant, which review
+/// measured: halving it left the whole 1507-test bin suite green. A number whose doc names a
+/// duration needs that duration asserted somewhere, or the doc is the only thing holding it.
+#[test]
+fn the_disarm_window_is_the_nine_seconds_its_doc_promises() {
+    assert_eq!(DAEMON_DOWN_DISARM_SAMPLES, 4);
+    assert_eq!(DAEMON_PROBE_TTL, std::time::Duration::from_secs(3));
+    let window = DAEMON_PROBE_TTL * DAEMON_DOWN_DISARM_SAMPLES;
+    assert_eq!(
+        window,
+        std::time::Duration::from_secs(12),
+        "N * TTL is the worst case; the doc's \u{2248}9s is N-1 intervals of unbroken DOWN"
+    );
 }
 
 #[test]

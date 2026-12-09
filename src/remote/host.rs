@@ -22,12 +22,18 @@ pub const DEFAULT_BIN: &str = "pmtui";
 /// Short: an unreachable host is a reported state, never a hang.
 pub const CONNECT_TIMEOUT_S: u32 = 8;
 
-/// How long an idle reply channel waits before ssh probes the far end.
+/// How long a connection waits before ssh probes the far end.
 ///
-/// ONLY `serve_argv` uses these. A silent connection is indistinguishable from a quiet host, and
-/// on a NAT a dropped mapping leaves BOTH ends waiting for the other for ever — so the probe is
-/// what converts that into an error. Three misses at 30s fails a genuinely dead link inside two
-/// minutes while never troubling a host that is merely idle.
+/// EVERY form carries these, through [`multiplex`], because the option is the MASTER's alone — a
+/// multiplexed slave has no transport to probe. It used to sit on `serve_argv` only, where it was
+/// dead configuration: the poll lists before it tends the channel, so `serve` is essentially never
+/// the connection that becomes the master.
+///
+/// A silent connection is indistinguishable from a quiet host, and on a NAT a dropped mapping
+/// leaves BOTH ends waiting for the other for ever — so the probe is what converts that into an
+/// error. Three misses at 30s fails a genuinely dead link inside two minutes while never troubling
+/// a host that is merely idle. It does NOT bound a far command that is alive and silent: sshd
+/// answers the probes.
 pub const SERVER_ALIVE_INTERVAL_S: u32 = 30;
 /// Missed probes before ssh gives up. See [`SERVER_ALIVE_INTERVAL_S`].
 pub const SERVER_ALIVE_COUNT_MAX: u32 = 3;
@@ -134,6 +140,16 @@ pub(crate) fn multiplex(dir: &std::path::Path) -> Vec<String> {
             format!("ControlPath={path}"),
             "-o".to_string(),
             format!("ControlPersist={CONTROL_PERSIST_S}"),
+            // THE KEEPALIVE LIVES WITH THE MASTER OPTIONS BECAUSE IT IS THE MASTER'S ALONE: a
+            // multiplexed SLAVE has no ssh transport of its own, so the option does nothing on
+            // one. Whichever form connects first becomes the master and governs every later
+            // call, which is why it cannot sit on any subset of the forms.
+            // → `docs/decisions.md`, "the keepalive is the master's, so it goes where the master
+            // options go".
+            "-o".to_string(),
+            format!("ServerAliveInterval={SERVER_ALIVE_INTERVAL_S}"),
+            "-o".to_string(),
+            format!("ServerAliveCountMax={SERVER_ALIVE_COUNT_MAX}"),
         ],
     }
 }
@@ -202,11 +218,12 @@ impl RemoteHost {
     /// — measured on this pair, the devbox cannot route to the laptop on ANY port, so a dashboard
     /// that listened would be unreachable and a listening socket would only move the socket.
     ///
-    /// IT NEEDED THE KEEPALIVE FIRST, and `batch` now carries one for every form — see there for
-    /// why a short round trip needs it too. This one sits idle for as long as nobody replies, so a
-    /// dropped NAT mapping or a slept laptop otherwise leaves a HALF-OPEN channel: the far `serve`
-    /// never sees EOF so it never exits, and the dashboard never sees a frame, with neither end
-    /// able to tell that from a quiet host.
+    /// IT NEEDED THE KEEPALIVE FIRST and could not have it alone: the option is the MASTER's, and
+    /// this form is essentially never the connection that becomes the master, so carrying it here
+    /// was dead configuration. `multiplex` carries it for every form now. This one sits idle for as
+    /// long as nobody replies, so a dropped NAT mapping or a slept laptop otherwise leaves a
+    /// HALF-OPEN channel: the far `serve` never sees EOF so it never exits, and the dashboard never
+    /// sees a frame, with neither end able to tell that from a quiet host.
     ///
     /// `AGENT_MANAGER_NO_UPDATE=1` because the far `pmtui` is a WRAPPER that may run `install.sh`
     /// in the background before `exec`ing the real binary. A one-shot form can afford that; a
@@ -404,18 +421,6 @@ impl RemoteHost {
             "BatchMode=yes".to_string(),
             "-o".to_string(),
             format!("ConnectTimeout={CONNECT_TIMEOUT_S}"),
-            // EVERY FORM CARRIES THE KEEPALIVE, not only the long-lived `serve`. `ConnectTimeout`
-            // bounds the HANDSHAKE and nothing after it, so a dropped NAT mapping or a slept
-            // laptop leaves a half-open channel that a one-shot read waits on for ever — and the
-            // poll thread never iterates again, which freezes that host's rows, its outbox
-            // collection and its acks for the life of the process. All forms share one
-            // ControlMaster, so one half-open master does this to every later call.
-            // It does NOT bound a far command that is alive and silent: sshd answers the
-            // keepalives. → `docs/review-backlog.md`.
-            "-o".to_string(),
-            format!("ServerAliveInterval={SERVER_ALIVE_INTERVAL_S}"),
-            "-o".to_string(),
-            format!("ServerAliveCountMax={SERVER_ALIVE_COUNT_MAX}"),
             self.ssh.clone(),
             "--".to_string(),
             line,
