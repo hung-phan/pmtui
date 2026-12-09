@@ -604,12 +604,19 @@ fn armed_drain_disarms_for_both_engines_when_pmd_is_observed_down() {
     }
 }
 
+/// The boot race, from the other side: a freshly-armed row has a ZERO streak (the arm calls
+/// `restart_daemon_watch`), so drains inside one boot window must NOT disarm — otherwise this
+/// "honest" give-up becomes its own false alarm on a loaded machine.
+///
+/// IT DRIVES THE CACHE RATHER THAN RACING IT. The first cut looped 20 drains and asserted the
+/// streak was 1, i.e. that all 20 landed inside one `DAEMON_PROBE_TTL` — with nothing holding the
+/// clock. On a loaded machine 20 drains (each a registry load, a config read, a ledger read and a
+/// tmux probe) outrun 3 seconds, a second sample lands, and the test fails for the reason it
+/// exists to rule out. Observed under the full suite; it is the defect the test was guarding
+/// against, in the test. `expire_daemon_cache` makes each fresh sample deliberate, which also
+/// covers MORE than the loop did: every streak below the bound, not just the first.
 #[test]
 fn armed_drain_keeps_waiting_through_a_slow_daemon_boot() {
-    // The boot race, from the other side: a freshly-armed row has a ZERO streak (the
-    // arm calls `restart_daemon_watch`), so several drains inside one boot window
-    // must NOT disarm — otherwise this "honest" give-up becomes its own false alarm
-    // on a loaded machine.
     let dir = tempfile::tempdir().unwrap();
     let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
     let sp = ProjectPaths::for_session(&root, "bot");
@@ -619,22 +626,32 @@ fn armed_drain_keeps_waiting_through_a_slow_daemon_boot() {
     app.armed_drains_left = Some(AUTOPILOT_ARM_DRAINS);
     app.restart_daemon_watch();
 
-    // Many idle ticks, all inside ONE probe TTL (that is what the cache buys).
-    for _ in 0..20 {
+    // One drain is exactly one fresh sample, because the arm cleared the cache.
+    app.drain_armed_first_chat();
+    assert_eq!(app.daemon_down_streak.get(), 1, "one drain, one observation");
+
+    // Every further sample BELOW the bound keeps the arm, and each is forced rather than waited
+    // for, so the assertion holds whatever the machine is doing.
+    for expected in 2..DAEMON_DOWN_DISARM_SAMPLES {
+        expire_daemon_cache(&app);
         app.drain_armed_first_chat();
+        assert_eq!(
+            app.daemon_down_streak.get(),
+            expected,
+            "one fresh sample per expiry"
+        );
+        assert_eq!(
+            app.pending_first_chat.as_deref(),
+            Some("bot"),
+            "a streak below {DAEMON_DOWN_DISARM_SAMPLES} must not disarm: {}",
+            app.status
+        );
+        assert!(
+            !app.status.starts_with("pmd is not running"),
+            "no premature verdict: {}",
+            app.status
+        );
     }
-    assert_eq!(
-        app.pending_first_chat.as_deref(),
-        Some("bot"),
-        "20 drains inside one TTL must not disarm a booting daemon: {}",
-        app.status
-    );
-    assert_eq!(app.daemon_down_streak.get(), 1, "one observation, not 20");
-    assert!(
-        !app.status.starts_with("pmd is not running"),
-        "no premature verdict: {}",
-        app.status
-    );
 }
 
 #[test]
