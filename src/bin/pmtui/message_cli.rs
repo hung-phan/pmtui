@@ -1207,12 +1207,32 @@ fn send_across_hosts(
         crate::settings::load(&crate::settings::settings_path(&registry_path)).unwrap_or_default();
     // BY LABEL OR BY SSH TARGET. An envelope carries the ssh target, because the sender cannot
     // know what the recipient's own config calls a machine, so a reply must be able to use it.
-    let Some(host) = settings
+    // AND ONE MATCH, OR NONE. Two hosts can carry one label (`display()` is not unique), and a
+    // `find` delivered an agent's message to whichever was configured first. The ssh target IS
+    // unique, so a reply using it is unaffected — only a label collision refuses. The dashboard's
+    // `RemoteFleet::host_by_label` states the rule; this surface has no fleet, so it repeats the
+    // predicate and not the reasoning.
+    let matching: Vec<_> = settings
         .hosts
         .iter()
-        .find(|h| h.display() == label || h.ssh == label)
-        .cloned()
-    else {
+        .filter(|h| h.display() == label || h.ssh == label)
+        .collect();
+    // TWO DIFFERENT PROBLEMS, two messages: one asks the human to add a host, the other to stop
+    // two hosts sharing a name. A single wording for both sent them to the wrong edit.
+    if matching.len() > 1 {
+        return failed(
+            &to,
+            from,
+            0,
+            format!(
+                "{} hosts in {} answer to {label} — give each a distinct `label`; a message \
+                 cannot be delivered to a name that means two machines",
+                matching.len(),
+                crate::settings::settings_path(&registry_path).to_string_lossy()
+            ),
+        );
+    }
+    let Some(host) = matching.into_iter().next().cloned() else {
         return failed(
             &to,
             from,

@@ -236,6 +236,13 @@ impl JobScheduler {
             Ok(capture) => capture,
             Err(_) => return Ok(JobTick::Escalated(stop_ids.to_vec())),
         };
+        // AN EMPTY CAPTURE IS NOT AN ANSWER, and it is not an `Err` either: `capture_tail` maps a
+        // NONZERO tmux exit to `Ok("")` ("diagnostics only, so empty is fine" — true of its other
+        // callers, not of this one). Reading it as a changed pane cleared the stop AND DISCARDED
+        // THE HUMAN'S ANSWER, which only they can retype; keeping the stop costs one more sweep.
+        if capture.trim().is_empty() {
+            return Ok(JobTick::Escalated(stop_ids.to_vec()));
+        }
         let Some(current) = tmux::classify_dialog(&capture).filter(|dialog| {
             dialog.identity_fingerprint() == snapshot.fingerprint
                 && dashboard_answerable_dialog(dialog)
@@ -317,6 +324,10 @@ impl JobScheduler {
             Ok(capture) => capture,
             Err(_) => return Ok(JobTick::Escalated(stop_ids.to_vec())),
         };
+        // EMPTY IS A FAILED READ, not a pane without a dialog — see `apply_dialog_answer`.
+        if capture.trim().is_empty() {
+            return Ok(JobTick::Escalated(stop_ids.to_vec()));
+        }
         let same_dialog = tmux::classify_dialog(&capture).is_some_and(|dialog| {
             stop.pane_dialog.as_ref().map_or_else(
                 || {

@@ -78,6 +78,20 @@ pub(super) fn codex_draft_visible(capture: &str, text: &str, pasted: bool) -> bo
     })
 }
 
+/// Did that capture PROVE the draft was submitted?
+///
+/// AN UNREADABLE CAPTURE PROVES NOTHING. `capture_tail_styled` maps a nonzero tmux exit to
+/// `Ok("")`, so asking `codex_draft_visible` alone answered "no draft showing" — i.e. SUBMITTED —
+/// for a pane it could not read at all, and a send whose bytes were never submitted reported
+/// success. The rule is the opposite: a failed proof is `SUBMIT_UNPROVEN` and exit 1, because the
+/// bytes are in the box and only a person can clear them.
+///
+/// A codex pane that submitted still draws its composer, so empty here is a failed read and never
+/// a quiet success.
+pub(super) fn submit_proven(capture: &str, text: &str, pasted: bool) -> bool {
+    !capture.trim().is_empty() && !codex_draft_visible(capture, text, pasted)
+}
+
 /// POSIX single-quote escaping so arbitrary argv/paths survive the shell.
 pub(crate) fn shq(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -735,7 +749,9 @@ impl Driver for TmuxDriver {
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
-            // Session likely gone — diagnostics only, so empty is fine.
+            // Session likely gone. EMPTY IS NOT "NO DIALOG": a caller that classifies this must
+            // test for empty itself, because a nonzero exit and a blank pane are the same value
+            // here. `job_engine::stops` read it as a changed pane and discarded a human's answer.
             Ok(String::new())
         }
     }
@@ -761,7 +777,9 @@ impl Driver for TmuxDriver {
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
-            // Session likely gone — the render path degrades to its next source.
+            // Session likely gone. EMPTY IS NOT A READING: `submit_proven` must test for it,
+            // because a nonzero exit and a blank pane are the same value here — and a codex pane
+            // that submitted still draws its composer, so blank means the read failed.
             Ok(String::new())
         }
     }
@@ -982,7 +1000,7 @@ impl Driver for TmuxDriver {
             std::thread::sleep(CODEX_SUBMIT_RECHECK_GUARD);
             // Styled, so the dim placeholder can be told from a still-typed draft.
             let capture = self.capture_tail_styled(session, 80)?;
-            if !codex_draft_visible(&capture, text, uses_paste_buffer) {
+            if submit_proven(&capture, text, uses_paste_buffer) {
                 return Ok(());
             }
             if attempt + 1 == attempts {

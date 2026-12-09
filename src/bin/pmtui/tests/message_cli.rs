@@ -1886,6 +1886,42 @@ fn a_cross_host_send_records_an_invitation_naming_the_peer_and_host() {
     assert_eq!(parsed.nonce.len(), agent_manager::message::NONCE_HEX_LEN);
 }
 
+/// A NAME THAT MEANS TWO MACHINES DELIVERS TO NEITHER. `display()` is not unique and nothing stops
+/// two entries in `hosts` sharing a label, so a `find` delivered an agent's message to whichever
+/// was configured first. The ssh TARGET is unique, so a reply addressed by one is unaffected.
+/// Found by a repo-wide review, which found the same key guessed in five places.
+#[test]
+fn a_send_to_a_duplicated_host_label_refuses_and_says_which_name_collides() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let state = fx.dir.path().join("sender-state");
+    let env = |k: &str| match k {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        "PMTUI_STATE_DIR" => Some(state.display().to_string()),
+        _ => None,
+    };
+    std::fs::write(
+        crate::settings::settings_path(&fx.registry),
+        r#"{"hosts":[{"ssh":"one.invalid","label":"devbox"},{"ssh":"two.invalid","label":"devbox"}]}"#,
+    )
+    .unwrap();
+
+    let out = run_message(
+        &cross_host_cli(&fx.registry, "alpha@devbox", "hi"),
+        &MessageDeps {
+            env: &env,
+            clock: &At(NOW),
+            driver: &|_| None,
+            default_registry: &|| PathBuf::from("/nonexistent/registry.json"),
+        },
+    );
+    assert_eq!(out.status, Status::Failed, "{}", out.detail);
+    assert!(
+        out.detail.contains("answer to devbox") && out.detail.contains("distinct"),
+        "the refusal names the colliding label and the fix: {}",
+        out.detail
+    );
+}
+
 /// AN UNCONFIGURED HOST IS REFUSED, and the refusal NAMES THE FILE to edit: `hosts` is hand-edited,
 /// so "no such host" without a path is a dead end.
 #[test]

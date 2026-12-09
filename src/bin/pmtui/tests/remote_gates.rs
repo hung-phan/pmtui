@@ -2549,3 +2549,109 @@ fn looking_at_a_local_row_does_not_stamp_the_far_rows_watermark() {
         "and the far row of the same name is untouched"
     );
 }
+
+/// TWO HOSTS WITH ONE LABEL SEND NOTHING — INCLUDING `s`, which carries prose a human typed.
+///
+/// `plan_send` routes a remote target straight to `deliver_remote`, BEFORE every local gate, so
+/// that verb never passes through `remote_target`: the first cut of this guard fixed one of five
+/// label consumers while its decision entry claimed the verb was safe. `host_by_label` is now the
+/// ONE resolver, and this test drives the pause path AND the send path. `RemoteHost::display` is the match key and nothing stops
+/// two configured hosts sharing a label, so resolving with `find` sent every verb aimed at the
+/// SECOND host's rows to the FIRST — and `d` on a remote row is `session --remove --yes` over
+/// there, so the collision closed a session on a machine the human never pointed at. `AGENTS.md`
+/// states the hazard and nothing enforced it. Found by a repo-wide review.
+#[test]
+fn a_duplicate_host_label_refuses_the_verb_instead_of_guessing() {
+    let (mut app, d) = remote_app();
+    let twin = RemoteHost {
+        // A DIFFERENT MACHINE, the SAME label.
+        ssh: "other.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(d.path()),
+    };
+    let first = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(d.path()),
+    };
+    app.remote = RemoteFleet::idle_for_test(vec![first.clone(), twin]);
+    app.remote
+        .seed_for_test(&first.ssh, "/r/registry.json", vec![summary()]);
+    let log = d.path().join("sent.log");
+    let before = std::fs::read_to_string(&log).unwrap_or_default();
+
+    app.pause_session();
+    assert!(
+        app.status.contains("labelled") && app.status.contains("devbox"),
+        "the refusal names the collision and what to do: {:?}",
+        app.status
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap_or_default(),
+        before,
+        "and NOTHING crossed the wire — no machine is guessed"
+    );
+}
+
+/// AND `s` REFUSES IT TOO, which is the consumer that matters most: it carries prose a human
+/// typed, and `plan_send` routes a remote target to `deliver_remote` BEFORE every local gate, so
+/// it never passes through `remote_target`. The first cut of this guard fixed one of five label
+/// consumers while its decision entry claimed the verb was safe — worse than the bug, because the
+/// next reader trusts the entry. Found by review.
+#[test]
+fn a_duplicate_host_label_refuses_the_composer_too() {
+    let (mut app, d) = remote_app();
+    press_s(&mut app);
+    assert!(
+        matches!(app.mode, UiMode::Sending { .. }),
+        "the composer opens on a single-labelled host: {:?}",
+        app.mode
+    );
+    // THE COLLISION APPEARS WHILE THE DRAFT IS BEING TYPED — `hosts` is hand-edited and the poll
+    // re-reads it, so this is the ordinary way a human meets it.
+    let twin = RemoteHost {
+        ssh: "other.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(d.path()),
+    };
+    let first = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: stub_ssh(d.path()),
+    };
+    app.remote = RemoteFleet::idle_for_test(vec![first.clone(), twin]);
+    app.remote
+        .seed_for_test(&first.ssh, "/r/registry.json", vec![summary()]);
+    let log = d.path().join("sent.log");
+    let before = std::fs::read_to_string(&log).unwrap_or_default();
+
+    crate::keys::handle_key(
+        &mut app,
+        crossterm::event::KeyCode::Char('h'),
+        crossterm::event::KeyModifiers::NONE,
+    );
+    crate::keys::handle_key(
+        &mut app,
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    assert!(
+        app.status.contains("labelled"),
+        "`s` must refuse the collision rather than type into the first host: {:?}",
+        app.status
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap_or_default(),
+        before,
+        "and the prose never crossed the wire"
+    );
+}

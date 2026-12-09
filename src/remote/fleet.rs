@@ -312,6 +312,30 @@ impl RemoteFleet {
         &self.hosts
     }
 
+    /// The one host carrying `label`, or `None` when none does — OR WHEN MORE THAN ONE DOES.
+    ///
+    /// `RemoteHost::display` is the key every row, verb, attach and preview is matched on, and
+    /// nothing stops two configured hosts sharing it. Resolving with `find` sent everything aimed
+    /// at the second host's rows to the FIRST: a delegated `d` is `--remove --yes` over there, `s`
+    /// types a human's prose into the wrong machine's pane, `Enter` attaches to the wrong
+    /// terminal, and the preview draws one host's transcript under the other's title. A collision
+    /// has no correct reading, so this answers NOTHING and each caller says so in its own words.
+    ///
+    /// ONE RESOLVER, because the first cut of this guard fixed one of the five callers while its
+    /// decision entry claimed the verb was safe — which is worse than the bug, since the next
+    /// reader trusts the entry. Found by review. → `docs/decisions.md`.
+    pub fn host_by_label(&self, label: &str) -> Option<&RemoteHost> {
+        let mut matching = self.hosts.iter().filter(|h| h.display() == label);
+        let first = matching.next()?;
+        matching.next().is_none().then_some(first)
+    }
+
+    /// How many configured hosts carry `label`. For the caller that tells "no such host" from
+    /// "two hosts with one name" in its status line.
+    pub fn hosts_labelled(&self, label: &str) -> usize {
+        self.hosts.iter().filter(|h| h.display() == label).count()
+    }
+
     /// Whether any host is configured at all.
     pub fn is_empty(&self) -> bool {
         self.hosts.is_empty()

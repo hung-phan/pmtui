@@ -749,6 +749,91 @@ fn a_human_answer_is_not_applied_to_a_changed_dialog() {
     );
 }
 
+/// AN UNREADABLE PANE IS NOT A CHANGED DIALOG, and the difference is a human's answer.
+/// `capture_tail` maps a NONZERO tmux exit to `Ok("")`, so an empty capture used to classify as
+/// no dialog, clear the stop and report "the prompt changed" — discarding the one thing in this
+/// path only a person can retype. The stop now stays open and the answer applies on the first
+/// sweep that can read the pane. Found by a repo-wide review, which also found it had no test.
+#[test]
+fn a_human_answer_survives_a_pane_that_cannot_be_read() {
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    fx.sched.set_supervisor_enabled(false);
+    fx.driver.set_tail(&sess, CHOICE_DIALOG_PANE);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    let id = parked_dialog_id(&fx);
+    fx.clock.set(START + 1);
+    answer_dialog(&fx, &id, "dprint", fx.clock.now());
+    // WHAT A NONZERO `tmux capture-pane` EXIT LOOKS LIKE from here.
+    fx.driver.set_tail(&sess, "");
+
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert!(
+        matches!(out, JobTick::Escalated(_)),
+        "an unreadable pane keeps the stop: {out:?}"
+    );
+    assert!(
+        fx.driver.applied_dialog_selections().is_empty(),
+        "and nothing is selected against a pane nobody could read"
+    );
+    let l = ledger(&fx);
+    assert_eq!(
+        l.open_stops.len(),
+        1,
+        "the stop is still open, so the answer still has somewhere to land"
+    );
+    assert_eq!(l.open_stops[0].id, id);
+    assert!(
+        !l.last_status
+            .as_deref()
+            .unwrap_or_default()
+            .contains("prompt changed"),
+        "and it does not claim the prompt changed: {:?}",
+        l.last_status
+    );
+
+    // THE ANSWER IS STILL THERE: the pane comes back and the same answer applies.
+    fx.driver.set_tail(&sess, CHOICE_DIALOG_PANE);
+    fx.clock.set(START + 2);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert_eq!(
+        fx.driver.applied_dialog_selections().len(),
+        1,
+        "the human's answer was never consumed, so it lands on the next readable sweep"
+    );
+    assert!(
+        ledger(&fx).open_stops.is_empty(),
+        "and the stop then clears"
+    );
+}
+
+/// THE SAME FOR THE HELD PATH. `reconcile_dialog_stop` decides whether an already-escalated dialog
+/// stop still stands, and it classified an empty capture as "resolved or changed in the terminal".
+#[test]
+fn a_held_dialog_stop_survives_a_pane_that_cannot_be_read() {
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    fx.sched.set_supervisor_enabled(false);
+    fx.driver.set_tail(&sess, DIALOG_PANE);
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    let JobTick::Escalated(ids) = &out else {
+        panic!("the permission dialog escalates: {out:?}");
+    };
+    let id = ids[0].clone();
+
+    fx.driver.set_tail(&sess, "");
+    fx.clock.set(START + 1);
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert!(
+        matches!(out, JobTick::Escalated(_)),
+        "an unreadable pane is not a resolved dialog: {out:?}"
+    );
+    let l = ledger(&fx);
+    assert_eq!(l.open_stops.len(), 1, "the stop stands");
+    assert_eq!(
+        l.open_stops[0].id, id,
+        "and it is the SAME stop, not a new one"
+    );
+}
+
 #[test]
 fn a_human_answer_is_not_applied_when_only_dialog_context_changed() {
     let first = concat!(

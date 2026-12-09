@@ -184,12 +184,21 @@ impl JobScheduler {
             )?;
             return Ok(AdviseStep::Yields(tick));
         }
+        // EMPTY IS A FAILED READ, not a changed prompt: `capture_tail` maps a nonzero tmux exit
+        // to `Ok("")`, and classifying that recorded `Interrupted` with "the interactive prompt
+        // changed before its delegated choice returned" — a statement that was not true, plus a
+        // discarded decider run, repeated every reap tick while the pane stayed unreadable. The
+        // `Err` arm below already has the honest answer, so empty routes into it.
         let capture = match driver.capture_tail(&session, 40) {
-            Ok(capture) => capture,
-            Err(e) => {
+            Ok(capture) if !capture.trim().is_empty() => capture,
+            other => {
+                let why = match other {
+                    Err(e) => format!("({e})"),
+                    _ => "(it answered nothing)".to_string(),
+                };
                 let refusal = Refusal::NoResult {
                     detail: format!(
-                        "the worker pane could not be re-read before selecting its choice ({e})"
+                        "the worker pane could not be re-read before selecting its choice {why}"
                     ),
                 };
                 let audited = audited_outcome(
