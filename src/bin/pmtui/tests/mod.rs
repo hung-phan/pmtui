@@ -139,6 +139,7 @@ mod needy_notify;
 mod overlays;
 pub(crate) mod pending;
 pub(crate) use pending::*;
+mod naming;
 mod pane_dialog_answering;
 mod path_complete;
 mod pmd;

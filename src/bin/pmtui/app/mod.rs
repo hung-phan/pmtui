@@ -10,6 +10,7 @@ mod decisions;
 mod enter;
 pub(crate) mod forking;
 mod lifecycle;
+pub(crate) mod naming;
 pub(crate) mod needy_notify;
 mod pmd;
 mod prompts;
