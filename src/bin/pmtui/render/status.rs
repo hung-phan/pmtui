@@ -77,7 +77,15 @@ fn lead_spans(app: &App, width: u16) -> Vec<Span<'static>> {
 }
 
 /// Top status bar: the ` pmtui ` chip, the view tabs, the need-you CTA, the `pmd up`/`pmd DOWN`
-/// indicator, then the routine tallies and a dim socket hint.
+/// indicator, then the routine tallies, a dim socket hint, and a warning for any host that cannot
+/// be reached.
+///
+/// Everything through the daemon chip is MANDATORY. The rest is a tail admitted against the
+/// columns the top-right controls leave, and it is a PREFIX of `running · stuck · idle · sock`,
+/// cut at the first entry that does not fit — so the socket name goes first, then idle, then
+/// stuck, then running. The unreachable-host warning is NOT in that sequence: it is reserved
+/// before any of it, because its absence is the one here that can mislead. See the budget note in
+/// the body for what this replaced and why.
 ///
 /// The daemon indicator comes BEFORE the socket: `app.socket` is a tmux socket NAME, not liveness.
 /// `app.daemon_live()` is CACHED ([`DAEMON_PROBE_TTL`]) — this bar redraws every ~500ms.
@@ -93,50 +101,143 @@ pub(crate) fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let mut spans = lead_spans(app, area.width);
     // Columns through the daemon chip: the part of this line the top controls may never clip.
     let daemon_end: usize = spans.iter().map(Span::width).sum();
-    spans.push(Span::styled("  · ", dim));
+    // Decided BEFORE the tail is admitted, because the controls own a fixed slice of the right edge
+    // (see the `Layout` below) and the tail may only spend what is left after it. `top_controls` is
+    // a pure function of the app, the width and `daemon_end`, so asking here changes nothing.
+    let controls = top_controls(app, area.width, daemon_end);
+    let mut room = usize::from(area.width)
+        .saturating_sub(daemon_end)
+        .saturating_sub(controls.as_ref().map_or(0, |c| controls_cols(c)));
+
+    // THE TAIL IS ADMITTED AGAINST THE ROOM LEFT, lowest priority shed first. Everything appended
+    // after the daemon chip used to be unbudgeted: `top_controls` checks only that `daemon_end`
+    // plus the controls fit, so the tail was silently truncated at the controls' left edge,
+    // wherever that landed. Measured in the dogfood fixture, at 120 columns `○ 5 idle` was already
+    // cut to `○ 5`, at 110 `● 5 running` to `● 5 runn`, and at 80 the running count was a bare `●`
+    // glyph with no number — a shed that leaves a stub says less than no shed at all.
+    //
+    // THE TAIL IS A PREFIX of `running · stuck · idle · sock`, cut at the first entry that does not
+    // fit — NOT a best-fit that takes whatever is cheap enough.
+    //
+    // Best-fit was measured and rejected: at 110 columns it dropped `  · ● 5 running` (16 columns)
+    // and then admitted ` · ○ 5 idle` (11) behind it, so the bar read `pmd DOWN · ○ 5 idle` on a
+    // fleet with five sessions running. The tally is ONE fact in three parts, and its idle part
+    // alone says the opposite of the truth — the same reason an undriven row shows no countdown:
+    // a number for an event that is not happening is worse than no number.
+    //
+    // THE UNREACHABLE-HOST WARNING IS NOT IN THIS SEQUENCE AT ALL — it is reserved below, before
+    // any of this is admitted. Ordering it first would not have saved it: it is also the LONGEST
+    // entry, so wherever the tail is tighter than 21 columns it loses a race it is first in.
+    //
+    // Each entry carries its own separator AS A SEPARATE DIM SPAN, and is charged for both. Folding
+    // the separator into the entry's own format string also folded in its STYLE: the `·` before
+    // `✕ 2 stuck` came out bold in the attention hue, and the one before `● 5 running` green, where
+    // every separator on this line had been dim. Measured cell by cell at 200 columns. The budget
+    // still measures exactly what is drawn, because it charges the pair.
+    let mut tail: Vec<(&'static str, String, Style)> = Vec::new();
     // NO SEPARATE need-you TALLY: the loud CTA chip above already carries that count (`needs + stuck`).
     // Running is the tally's anchor; stuck (only when non-zero) and idle follow.
-    spans.push(Span::styled(
+    tail.push((
+        "  · ",
         format!("{rg} {running} running"),
         Style::default().fg(rc),
     ));
-    // Only when non-zero: this is a clipped `Paragraph` with the daemon chip to its right, so a
-    // permanently-present fourth count would spend a narrow terminal's last columns on a zero.
+    // Only when non-zero: a permanently-present fourth count would spend a narrow terminal's last
+    // columns on a zero.
     if stuck > 0 {
-        spans.push(Span::styled(" · ", dim));
-        spans.push(Span::styled(
+        tail.push((
+            " · ",
             format!("{sg} {stuck} stuck"),
             Style::default().fg(sc).add_modifier(Modifier::BOLD),
         ));
     }
-    spans.push(Span::styled(" · ", dim));
-    spans.push(Span::styled(
-        format!("{ig} {idle} idle"),
-        Style::default().fg(ic),
-    ));
+    tail.push((" · ", format!("{ig} {idle} idle"), Style::default().fg(ic)));
     if !app.socket.is_empty() {
         // Labelled `sock`, because the default socket is itself NAMED "pmd": unlabelled
         // it rendered as "· pmd up  · pmd", which reads as the daemon being mentioned
         // twice rather than as a daemon state plus the tmux socket it drives.
-        spans.push(Span::styled(format!("  · sock {}", app.socket), dim));
+        tail.push(("  · ", format!("sock {}", app.socket), dim));
     }
     // A HOST THAT CANNOT BE SEEN MUST SAY SO: an unreachable host keeps showing the rows it last saw,
     // so without this a human acts on a stale row believing it current. ONLY the troubled ones are
     // named — the `@host` tag on a working host's rows already says where they live.
-    for host in app.remote.hosts() {
-        let snapshot = app.remote.snapshot(&host.ssh);
-        if let Some(trouble) = snapshot.trouble(std::time::Instant::now()) {
-            spans.push(Span::styled(
-                format!("  · {} {}", host.display(), trouble),
-                Style::default().fg(sc).add_modifier(Modifier::BOLD),
-            ));
+    //
+    // RESERVED, NOT RANKED: this is the one thing here whose absence can make a person trust
+    // something false, so it spends its columns BEFORE any tally is offered any, and the tallies
+    // get what is left. Ordering it first would not have saved it — it is also the longest entry,
+    // so wherever the tail is tighter than it is, it loses a race it is first in.
+    let troubled: Vec<String> = app
+        .remote
+        .hosts()
+        .iter()
+        .filter_map(|host| {
+            app.remote
+                .snapshot(&host.ssh)
+                .trouble(std::time::Instant::now())
+                .map(|trouble| format!("{} {}", host.display(), trouble))
+        })
+        .collect();
+    let warn_style = Style::default().fg(sc).add_modifier(Modifier::BOLD);
+    const WARN_SEP: &str = "  · ";
+    // Below this there is no room to name a host at all, and what got drawn instead was a bare `…`
+    // — measured at 100 columns with a need-you chip present, where the reservation left two
+    // columns, spent the whole tally on them, and said nothing with the result. A warning that
+    // names nobody is not worth a count, so under this it is not drawn.
+    const WARN_MIN_COLS: usize = 14;
+    let sep_cols = text_cols(WARN_SEP);
+    let whole: usize = troubled.iter().map(|t| sep_cols + text_cols(t)).sum();
+    let warnings: Vec<(&'static str, String)> = if troubled.is_empty() {
+        Vec::new()
+    } else if whole <= room {
+        troubled.iter().map(|t| (WARN_SEP, t.clone())).collect()
+    } else if room >= WARN_MIN_COLS {
+        // NOT ALL OF THEM FIT. Name the first and COUNT the rest: pushing every warning and letting
+        // the line's clip sort it out dropped hosts 2..n with no signal they existed, so a bar with
+        // three unreachable hosts said one — and the ellipsis on the first name read as that name
+        // being cut, not as "there are others". `+2` is three columns and cannot be misread as part
+        // of a hostname. A room this tight can still cut the `+n` away; that is the floor of what
+        // this line can carry, and the Settings host list is where the full picture lives.
+        let more = troubled.len() - 1;
+        let one = if more == 0 {
+            troubled[0].clone()
+        } else {
+            format!("{} +{more}", troubled[0])
+        };
+        vec![(WARN_SEP, truncate(&one, room - sep_cols))]
+    } else {
+        Vec::new()
+    };
+    room = room.saturating_sub(
+        warnings
+            .iter()
+            .map(|(sep, text)| text_cols(sep) + text_cols(text))
+            .sum(),
+    );
+    for (sep, text, style) in tail {
+        let cols = text_cols(sep) + text_cols(&text);
+        if cols > room {
+            break;
         }
+        room -= cols;
+        spans.push(Span::styled(sep, dim));
+        spans.push(Span::styled(text, style));
+    }
+    // LAST, so that when the lead itself is too wide the line's own clip lands here rather than on
+    // a tally — and inside the warning it eats the trouble word before the host's name.
+    for (sep, text) in warnings {
+        spans.push(Span::styled(sep, dim));
+        spans.push(Span::styled(text, warn_style));
     }
     // The tabs are drawn as part of the lead, so their hit regions are published even where the
     // action controls yield — they are location, and they survive longest.
     let mut hits = tab_hits(app, area);
-    let Some(controls) = top_controls(app, area.width, daemon_end) else {
-        f.render_widget(Paragraph::new(Line::from(spans)), area);
+    let Some(controls) = controls else {
+        // STILL CLIPPED, as a backstop: the lead itself (brand, tabs, CTA, daemon chip) is never
+        // shed, so a terminal too narrow for it has to lose something, and an ellipsis says so.
+        f.render_widget(
+            Paragraph::new(Line::from(clip_to_width(spans, usize::from(area.width)))),
+            area,
+        );
         *app.top_hits.borrow_mut() = hits;
         return;
     };
@@ -147,7 +248,10 @@ pub(crate) fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         .min(area.width);
     let [main, controls_area] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(action_width)]).areas(area);
-    f.render_widget(Paragraph::new(Line::from(spans)), main);
+    f.render_widget(
+        Paragraph::new(Line::from(clip_to_width(spans, usize::from(main.width)))),
+        main,
+    );
     let mut action_spans = vec![Span::styled(" │ ", dim)];
     let mut x = controls_area.x.saturating_add(3);
     for (index, (key, label, code)) in controls.iter().enumerate() {

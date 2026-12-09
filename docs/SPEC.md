@@ -808,6 +808,22 @@ The dashboard reads a host in the background. A frame MUST NOT wait for ssh, bec
 is longer than a frame. A host that cannot be reached KEEPS the rows it last gave, and the top bar
 names that host as unreachable. To drop the rows would read as sessions that ended.
 
+That naming outranks everything else the bar says after the daemon state. It is the one thing there
+whose absence can make a person act on a row that is no longer true, so the counts and the socket
+name all yield to it, and where there is not room for the whole of it the product cuts it and ends
+the cut in an ellipsis, keeping the name of the host and losing the word for its trouble. Where
+there is not even room to name a host, the product draws no warning at all rather than an ellipsis
+on its own: a mark that names nobody is not worth the count it costs. When more than one host is in
+trouble and they do not all fit, the product names the first and says how many others there are, so
+that a second unreachable host is never silently absent. The full picture is in the host settings.
+
+The counts after the daemon state are shown as a run from the start: the running count, then the
+stuck count, then the idle count, then the socket name, each one only if the one before it is there
+too. The product MUST NOT show a later count without an earlier one, because the counts are one
+fact in parts and the idle count alone says the opposite of what is true. The product MUST NOT show
+a count cut short, or a glyph with no number beside it. The marks that separate these facts are
+dim, whatever the colour of the fact that follows them.
+
 With each read, the dashboard also asks that host which of its terminals exist. A row is offline
 only if that host listed its terminals and this one was not among them. If the host could not be
 asked, the product says NOTHING about the terminal of that row: it MUST NOT read silence as a
