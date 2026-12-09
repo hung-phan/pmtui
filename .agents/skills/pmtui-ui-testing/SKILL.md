@@ -31,8 +31,16 @@ The default matrix holds three sizes. `80x24` is a constrained terminal. `100x28
 
 The gallery captures the main dashboard, dense Task columns, and the Task inspector, create and
 Answer states. It also captures the Needs You answer surface, a long Message composer, the switcher
-and the help overlay. Use `--sizes 63x24,64x24,89x28,90x28,97x28,98x28` to review the responsive
-boundaries.
+and the help overlay. Use `--sizes 89x28,90x28,97x28,98x28` to review the responsive boundaries.
+
+THE GALLERY NEEDS 78 COLUMNS OR MORE. Measured: 76 columns fails and 78 columns passes, at any
+height. The harness drives real keys and asserts the text each surface shows. A narrower pane sheds
+or truncates that text, so the run fails and writes NO captures for that size. The first failure is
+the card `Restart` chip, which a narrow card sheds. The product is correct there, because the keybar
+still offers `r`.
+
+To review a width under 78 columns, build a scratch pmtui by hand. Follow steps 2 to 5 below. That
+route asserts nothing, so it renders at any size.
 
 The gallery stages `pmtui` without a sibling `pmd`. It uses typed scratch state. It launches only
 inert shell panes. It tears down both unique tmux servers through the integration fixture. It

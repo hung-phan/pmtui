@@ -142,22 +142,25 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     `PREVIEW_LINES`, which cuts the transfer AND the parse. Windowing before the wrap is NOT the
     fix and would reintroduce the bug the order exists to prevent.
 
-- [ ] **tests/integration/ui_gallery.rs:107** · `the gallery cannot run at the widths its own docs name`
-  - **Claim** — `scripts/pmtui-dogfood.sh` fails below ~80 columns, so it writes NO captures for
-    exactly the narrow sizes `pmtui-ui-testing` tells a reader to use for boundary review
-    (`--sizes 63x24,64x24,89x28,90x28,97x28,98x28`).
-  - **Why it survives** — measured: 63x24, 64x24, 63x28 and 72x28 all fail; 80x28, 98x28, 100x24
-    and 100x28 pass. So it is a WIDTH threshold between 72 and 80, at either height, and not the
-    100-column `KEYBAR_LABELS_W`. The first failure is `Restart card action missing`: the test
-    clicks a card chip found by the literal `" r  Restart"`, and that chip is SHED on a narrow card.
-    THE PRODUCT IS FINE — the keybar still offers `r` key-only, so the action is reachable and only
-    the click target is gone, which is correct responsive behaviour. Making that one stage
-    conditional is not enough: a second stage (`goal-multiline`) then fails at 63x28, so there is a
-    chain of >=80-column assumptions.
-  - **Fix** — decide what the gallery is for at narrow widths. Either make each interaction stage
-    skip when its affordance is shed (so the captures still get written, which is the gallery's
-    actual job), or correct the skill to name only sizes the harness supports and point at the
-    manual scratch-pmtui route for narrower review, which works at any size.
+- [ ] **tests/integration/ui_gallery.rs:107** · `the gallery needs 78 columns, and now says so`
+  - **Half done.** The skill no longer names sizes the harness cannot run: `pmtui-ui-testing` states
+    the 78-column floor, keeps only the boundary sizes at or above it (89/90/97/98), and points at
+    the manual scratch-pmtui route for anything narrower, which asserts nothing and so renders at
+    any size. Measured exactly: 76 columns fails, 78 passes, at either height; 63x24, 64x24, 63x28,
+    72x28 and 76x28 all fail, and 78x28, 80x28, 98x28, 100x24 and 100x28 all pass. NOT the
+    100-column `KEYBAR_LABELS_W` threshold, which I assumed first and measured false.
+  - **THE PRODUCT IS CORRECT**, which is why this is a harness row and not a UI one. The first
+    failure is `Restart card action missing`: the test clicks a card chip found by the literal
+    `" r  Restart"`, and a narrow card sheds that chip while the keybar still offers `r` key-only.
+    The action stays reachable; only the click target goes.
+  - **Fix (what is left, and its real scope)** — running below 78 columns is NOT test plumbing. The
+    harness drives real keys and asserts the text each surface shows, across about fourteen stages:
+    the Restart chip, the Answer / Goal / Directive overlay titles, the `^X^E` composer chip,
+    `Switch session`, `NAVIGATION`, `PENDING 4`, `New task` and the rest. Overlay titles go through
+    `overlay_title` truncation and keybar chips shed, so each stage needs a DECISION about what the
+    correct narrow rendering is, which is the UI review work itself. I conditioned the first stage
+    and a second (`goal-multiline`) failed at once; that is how the scope was established. Do not
+    start this as a mechanical fix.
 
 - [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
   - **Claim** — `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` failed once in a
