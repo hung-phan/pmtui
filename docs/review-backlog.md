@@ -16,7 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (6)
+## observed, not yet diagnosed (9)
 
 - [ ] **tests/integration/ui_gallery.rs:341** · `one failure, three hypotheses, three negatives`
   - **Claim** — `scripts/pmtui-dogfood.sh --sizes 100x28` once failed "the Session view after
@@ -96,21 +96,61 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     far pane's width, which the dashboard does not have for a remote row. Record the limit rather
     than pretend the floor is line-independent.
 
-- [ ] **src/remote/fleet.rs:1168** · `a legitimate capture can exceed the bound (marginal)`
-  - **Claim** — `capture` passes `SSH_ANSWER_MAX` (4 MiB) for `capture-pane -p -e -S -200`. `-e`
-    emits an SGR run per attribute CHANGE, so a per-cell truecolor pane costs roughly 38 bytes a
-    cell and 200 rows by ~550 columns passes 4 MiB. Over it the row answers `Unreachable` for ever
-    while re-reading and discarding 4 MiB every `PREVIEW_TTL` for as long as it is selected.
-  - **NOW MEASURED, and it is not marginal.** A real `capture-pane -p -e` over a 200-line window is
-    **45 bytes per cell** with fg and bg truecolor per cell: a 200-COLUMN pane already produces
-    1,814,613 bytes, which is 43% of `SSH_ANSWER_MAX` (4 MiB), and **466 columns reaches the
-    bound**. That is achievable on a wide monitor, not absurd — review's estimate of ~38 bytes and
-    ~550 columns was close but read as hypothetical. Over the bound the row answers `Unreachable`
-    FOREVER while re-reading and discarding 4 MiB every `PREVIEW_TTL` for as long as it is
-    selected, and `Unreachable` is indistinguishable on screen from a host that is down.
-  - **Fix** — If it is ever seen: size the capture bound from `PREVIEW_LINES` and a per-cell worst
-    case rather than sharing the listing's number, and say on the row that the pane was too large
-    to read rather than leaving it indistinguishable from unreachable.
+- [ ] **src/remote/fleet.rs:1277** · `Unreachable cannot say "too large to read"`
+  - **Claim** — an over-bound capture answers `Capture::Unreachable`, which on screen is
+    indistinguishable from a host that is down, while the read is retried and discarded every
+    `PREVIEW_TTL` for as long as the row is selected.
+  - **Why it survives** — this is the SECOND clause of the old capture-bound row, and it was never
+    done: a previous attempt addressed only the size and the row was deleted anyway. The size half
+    is now settled and REJECTED (see `docs/decisions.md`, "a pane capture keeps the listing's
+    bound"): real panes cost 0.28-1.55 bytes a cell — htop 1.08, nvim 0.82, pmtui 1.55 — so a
+    realistic 1024-column, 50-row pane is ~397 KB, under 10% of the 4 MiB bound. The content that
+    does reach ~36 bytes a cell is per-cell-truecolor IMAGE output (chafa-style half-block), which
+    is the real motivating case and is NOT "a wide monitor".
+  - **Fix** — a distinct state, not a bigger number: a `Capture::TooLarge` arm whose preview says
+    the pane was too large to read, so a human can tell it from an unreachable host and from a dead
+    pane. `apply_capture` must keep treating it like `Unreachable` for `gone` and the two clocks.
+
+- [ ] **src/remote/fleet.rs:116** · `the preview map never evicts`
+  - **Claim** — `previews` has no eviction: every capture for every `(host, session)` ever selected
+    is retained for the life of the process, up to the bound each. Ten visited remote rows is ~42 MB
+    resident. `preview()` also returns `slot.text.clone()`, a full String copy on EVERY call, which
+    is every 500ms idle tick.
+  - **Why it survives** — found by review, which checked every use of the map (fleet.rs:351, 359,
+    364, 399, 468, 481, 515) and found nothing that removes an entry. Not a leak in the unbounded
+    sense — it is bounded by the number of rows ever selected — but it is retention, not the
+    transient cost the bound's own reasoning assumes.
+  - **Fix** — evict a slot when its row leaves the listing, or keep only the selected row's text
+    and let the rest fall back to a fresh fetch. Hand out `&str` rather than a clone where the
+    caller only reads.
+
+- [ ] **src/bin/pmtui/render/preview/log.rs:187** · `the render path re-parses the whole capture per frame`
+  - **Claim** — `pane_window` runs `styled_lines` over the WHOLE capture, then wraps all of it, then
+    windows to `tail_h`, on the UI thread, every frame. Measured by review: 26.5 ms and ~256,000
+    spans (~10 MB of `Vec<Span>`) for a 9.3 MB capture, against 31 µs for a realistic one.
+  - **Why it survives** — the wrap-before-window ORDER is required and correct (`AGENTS.md`: a
+    remote pane is wrapped, not truncated, and wrapping after windowing counts source rows while
+    the screen counts wrapped ones). The waste is parsing rows the window will discard.
+  - **Fix** — the cheap half is sizing `-S` from `tail_h` plus scroll headroom rather than a fixed
+    `PREVIEW_LINES`, which cuts the transfer AND the parse. Windowing before the wrap is NOT the
+    fix and would reintroduce the bug the order exists to prevent.
+
+- [ ] **tests/integration/ui_gallery.rs:107** · `the gallery cannot run at the widths its own docs name`
+  - **Claim** — `scripts/pmtui-dogfood.sh` fails below ~80 columns, so it writes NO captures for
+    exactly the narrow sizes `pmtui-ui-testing` tells a reader to use for boundary review
+    (`--sizes 63x24,64x24,89x28,90x28,97x28,98x28`).
+  - **Why it survives** — measured: 63x24, 64x24, 63x28 and 72x28 all fail; 80x28, 98x28, 100x24
+    and 100x28 pass. So it is a WIDTH threshold between 72 and 80, at either height, and not the
+    100-column `KEYBAR_LABELS_W`. The first failure is `Restart card action missing`: the test
+    clicks a card chip found by the literal `" r  Restart"`, and that chip is SHED on a narrow card.
+    THE PRODUCT IS FINE — the keybar still offers `r` key-only, so the action is reachable and only
+    the click target is gone, which is correct responsive behaviour. Making that one stage
+    conditional is not enough: a second stage (`goal-multiline`) then fails at 63x28, so there is a
+    chain of >=80-column assumptions.
+  - **Fix** — decide what the gallery is for at narrow widths. Either make each interaction stage
+    skip when its affordance is shed (so the captures still get written, which is the gallery's
+    actual job), or correct the skill to name only sizes the harness supports and point at the
+    manual scratch-pmtui route for narrower review, which works at any size.
 
 - [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
   - **Claim** — `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` failed once in a
