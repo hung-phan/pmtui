@@ -11,6 +11,8 @@
 
 use agent_manager::view::ProjectView;
 
+use super::naming::lead_with_name;
+
 use crate::*;
 
 impl App {
@@ -303,7 +305,7 @@ impl App {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let done = out.code == Some(0);
                 let status = match parse_remote_result(&stdout) {
-                    Some(detail) => detail,
+                    Some(detail) => lead_with_name(&detail, id, label),
                     // No `command: "session"` ⇒ that pmtui predates this surface. Told apart by
                     // the CONTRACT, never the wording: a new build's usage error also exits 2.
                     None => format!(
@@ -379,7 +381,7 @@ impl App {
                     // copied without that half. Found by review.
                     None => {
                         self.status = match parse_remote_result(&stdout) {
-                            Some(detail) => detail,
+                            Some(detail) => lead_with_name(&detail, &id, &label),
                             None => format!(
                                 "{label}: {host_label} needs a pmtui update \
                                  (Settings → Host updates), or could not be reached"
@@ -679,6 +681,7 @@ impl App {
         let Some(registry) = self.remote.snapshot(&host.ssh).registry else {
             anyhow::bail!("{host_label} has not answered yet");
         };
+        let label = self.shown_name(Some(&host_label), &t.id);
         let argv = host.session_argv(&t.id, &registry, &["--message", text]);
         let out = agent_manager::remote::fleet::run_delegated(&argv)
             .map_err(|e| anyhow::anyhow!("could not reach {host_label}: {e}"))?;
@@ -686,12 +689,13 @@ impl App {
         // Exit code first: saying "sent" for a refused send is the one outcome that must never
         // happen here.
         match (out.code, parse_remote_result(&stdout)) {
-            (Some(0), detail) => {
-                Ok(Some(detail.unwrap_or_else(|| {
-                    format!("delivered to {} on {host_label}", t.id)
-                })))
+            (Some(0), detail) => Ok(Some(detail.map_or_else(
+                || format!("delivered to {label} on {host_label}"),
+                |d| lead_with_name(&d, &t.id, &label),
+            ))),
+            (_, Some(detail)) => {
+                anyhow::bail!("{host_label}: {}", lead_with_name(&detail, &t.id, &label))
             }
-            (_, Some(detail)) => anyhow::bail!("{host_label}: {detail}"),
             (_, None) => anyhow::bail!(
                 "{host_label} needs a pmtui update (Settings \u{2192} Host updates), \
                  or could not be reached"

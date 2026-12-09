@@ -58,6 +58,7 @@ impl App {
             queued = audit.advice_queue.len();
             self.remote_audit = Some((row, audit));
         }
+        let name = self.shown_name(host.as_deref(), &id);
         let key = (host.clone(), id.clone());
         let since = self.decisions_seen.get(&key).copied();
         self.decisions_seen.insert(key, SystemClock.now());
@@ -70,10 +71,10 @@ impl App {
             host,
         };
         self.status = if n == 0 && queued == 0 {
-            format!("{id}: no autopilot decisions yet")
+            format!("{name}: no autopilot decisions yet")
         } else {
             format!(
-                "reviewing {n} audit row{} and {queued} queued decision{} for {id}",
+                "reviewing {n} audit row{} and {queued} queued decision{} for {name}",
                 if n == 1 { "" } else { "s" },
                 if queued == 1 { "" } else { "s" }
             )

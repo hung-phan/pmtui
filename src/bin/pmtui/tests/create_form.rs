@@ -1328,3 +1328,30 @@ fn scrollbar_thumb_tracks_the_selected_model() {
 }
 
 // --- M9: edit a LIVE session's goal (`g`) ------------------------------------
+
+/// `created …` names the new session by the name typed into the form. No row exists yet, so the
+/// name comes from the entry rather than from the list.
+#[test]
+fn submit_create_names_the_session_it_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg_path = dir.path().join("registry.json");
+    let proj = std::fs::canonicalize({
+        let p = dir.path().join("proj");
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    })
+    .unwrap();
+    let mut app = creating_agent_loop_app(&reg_path, &proj, Engine::Claude, "", 300);
+    if let UiMode::Creating(f) = &mut app.mode {
+        f.name = "Release Gate".into();
+    }
+    app.submit_create();
+    let id = Registry::load(&reg_path).unwrap().projects[0].id.clone();
+    assert_ne!(id, "Release Gate");
+    assert!(
+        app.status.contains("created Release Gate")
+            && !app.status.contains(&format!("created {id}")),
+        "{}",
+        app.status
+    );
+}

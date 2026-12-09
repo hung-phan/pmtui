@@ -83,7 +83,7 @@ impl App {
         // trip. A remote fork is then performed BY ITS HOST — it reads that machine's pane under
         // that machine's input lock, and `fork_core` is the same code there.
         if let Some(refusal) = fork_refusal(view) {
-            self.status = refusal;
+            self.status = crate::app::naming::lead_with_name(&refusal, &view.id, view.label());
             return;
         }
         if view.host.is_some() {
@@ -222,7 +222,9 @@ impl App {
     pub(crate) fn refuse_unstartable(&mut self, entry: &ProjectEntry) -> bool {
         match start_refusal(entry) {
             Some(refusal) => {
-                self.status = refusal;
+                // `entry` is from THIS registry, so the row is local.
+                let name = self.shown_name(None, &entry.id);
+                self.status = crate::app::naming::lead_with_name(&refusal, &entry.id, &name);
                 true
             }
             None => false,

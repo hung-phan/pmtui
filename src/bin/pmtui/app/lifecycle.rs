@@ -5,6 +5,8 @@
 
 use crate::*;
 
+use crate::app::naming::lead_with_name;
+
 impl App {
     /// `p` — PAUSE: clear `registry.enabled` (what actually stops pmd) and kill the agent.
     ///
@@ -21,6 +23,7 @@ impl App {
             return;
         };
         let id = v.id.clone();
+        let name = v.label().to_string();
         // DECIDE from a plain read, then APPLY under the write lease — same split as
         // `resume_session`, and for the same reason: the refusals below bail without writing.
         // `unwrap_or_default` + `reg.save` was a lost update, and on a corrupt registry it blanked
@@ -28,7 +31,7 @@ impl App {
         let reg = match Registry::load(&self.registry_path) {
             Ok(reg) => reg,
             Err(e) => {
-                self.status = format!("{id}: could not read the list ({e:#})");
+                self.status = format!("{name}: could not read the list ({e:#})");
                 return;
             }
         };
@@ -39,7 +42,7 @@ impl App {
         };
         if !e.enabled {
             if !self.refuse_unstartable(e) {
-                self.status = format!("{id} is already paused — Enter resumes it");
+                self.status = format!("{name} is already paused — Enter resumes it");
             }
             return;
         }
@@ -53,14 +56,16 @@ impl App {
         // what did and did not happen rather than implying nothing changed. Autopilot is named
         // first when it is the part that went wrong: it is the half that would come back by itself.
         self.status = match paused {
-            Err(why) => format!("{id}: could not pause ({})", why.message()),
+            Err(why) => format!("{name}: could not pause ({})", why.message()),
             Ok(p) => match (p.dial, p.pane) {
                 (Ok(()), Ok(())) => {
-                    format!("{id} paused — autopilot off, agent stopped; Enter resumes")
+                    format!("{name} paused — autopilot off, agent stopped; Enter resumes")
                 }
-                (Ok(()), Err(err)) => format!("{id} paused, but its pane may still be up ({err})"),
+                (Ok(()), Err(err)) => {
+                    format!("{name} paused, but its pane may still be up ({err})")
+                }
                 (Err(e), _) => {
-                    format!("{id} paused, but autopilot could not be turned off ({e}) — m it off")
+                    format!("{name} paused, but autopilot could not be turned off ({e}) — m it off")
                 }
             },
         };
@@ -156,13 +161,15 @@ impl App {
         outcome: Result<crate::session_ops::Resumed, crate::session_ops::Refusal>,
         daemon: Option<&crate::app::DaemonEnsure>,
     ) -> String {
+        // `resume_session` is reached only for a LOCAL row; a remote one is delegated.
+        let name = self.shown_name(None, id);
         match outcome {
             // A refusal from `start_refusal` is ALREADY a whole sentence naming the session
             // ("kid is still being created by a spawn request"); a lease or IO error is not. So
             // the prefix is added only when the message does not already name the row, rather
             // than printing "could not resume kid: kid is ...".
-            Err(why) if why.message().starts_with(id) => why.message().to_string(),
-            Err(why) => format!("could not resume {id}: {}", why.message()),
+            Err(why) if why.message().starts_with(id) => lead_with_name(why.message(), id, &name),
+            Err(why) => format!("could not resume {name}: {}", why.message()),
             Ok(resumed) => {
                 let started = match &resumed.started {
                     // A LIVE AGENT, left alone — read from its own field rather than inferred
@@ -189,8 +196,8 @@ impl App {
                     }
                 };
                 match resumed.woken {
-                    Err(why) => why,
-                    Ok(()) => format!("{id} resumed{started}"),
+                    Err(why) => lead_with_name(&why, id, &name),
+                    Ok(()) => format!("{name} resumed{started}"),
                 }
             }
         }
@@ -253,6 +260,7 @@ impl App {
             return;
         };
         let (root, mode) = (entry.root.clone(), entry.mode);
+        let name = self.shown_name(None, id);
         let session = session_name(&entry.id, &entry.root);
         let tier = state::read_json::<Config>(&ProjectPaths::for_session(&root, id).config())
             .map(|c| c.autonomy)
@@ -266,7 +274,7 @@ impl App {
         if cycle_daemon && !stopped && daemon_before != Some(DaemonLive::Down) {
             let daemon = self.ensure_daemon();
             self.restart_daemon_watch();
-            self.status = format!("{id}: could not stop pmd; agent left unchanged; {daemon}");
+            self.status = format!("{name}: could not stop pmd; agent left unchanged; {daemon}");
             self.refresh();
             return;
         }
@@ -289,7 +297,7 @@ impl App {
         // `DAEMON_PROBE_TTL`, so the header would lie about it for a few seconds.
         self.restart_daemon_watch();
         self.status = match outcome {
-            Err(refusal) => refusal.message().to_string(),
+            Err(refusal) => lead_with_name(refusal.message(), id, &name),
             Ok(restarted) => {
                 let started = match &restarted.started {
                     // pmd's launch. `stop_daemon` reports whether a daemon was actually there to
@@ -313,8 +321,8 @@ impl App {
                     None => String::new(),
                 };
                 match restarted.outcome() {
-                    Ok(_) => format!("{id} restarted{started}{daemon}"),
-                    Err(why) => format!("{id}: {}{daemon}", why.message()),
+                    Ok(_) => format!("{name} restarted{started}{daemon}"),
+                    Err(why) => format!("{name}: {}{daemon}", why.message()),
                 }
             }
         };
@@ -369,14 +377,15 @@ impl App {
             return;
         };
         if !v.job {
-            self.status = format!("{} is not a job; a applies a job's commit", v.id);
+            self.status = format!("{} is not a job; a applies a job's commit", v.label());
             return;
         }
         let (id, commit, branch) = (v.id.clone(), v.job_commit.clone(), v.job_branch.clone());
+        let name = v.label().to_string();
         let Some(commit) = commit else {
             self.status = match branch {
-                Some(branch) => format!("{id} committed nothing on {branch}"),
-                None => format!("{id} has no worktree of its own, so there is nothing to apply"),
+                Some(branch) => format!("{name} committed nothing on {branch}"),
+                None => format!("{name} has no worktree of its own, so there is nothing to apply"),
             };
             return;
         };
@@ -417,13 +426,16 @@ impl App {
         // The worktree is kept, not just its `JobWork`: `base` is the other end of the range
         // `integrate` applies, and picking only the tip left earlier commits behind while the
         // message below named the whole branch's file count.
+        // `a` is local by construction (see `begin_apply`).
+        let name = self.shown_name(None, id);
         let Some(worktree) = job_worktree(row) else {
-            self.status = format!("{id} has no worktree of its own, so there is nothing to apply");
+            self.status =
+                format!("{name} has no worktree of its own, so there is nothing to apply");
             return;
         };
         let work = agent_manager::worktree::collect(&worktree);
         let Some(commit) = work.commit.as_deref() else {
-            self.status = format!("{id} committed nothing on {}", work.branch);
+            self.status = format!("{name} committed nothing on {}", work.branch);
             return;
         };
         let short = &commit[..commit.len().min(8)];
@@ -483,6 +495,7 @@ impl App {
             }
             crate::app::Delegation::Local => {}
         }
+        let name = self.shown_name(None, id);
         match crate::session_ops::remove(&self.registry_path, id, session, self.agent_tmux.as_ref())
         {
             Ok(done) => {
@@ -492,9 +505,9 @@ impl App {
                 self.message_drafts.remove(key);
                 self.initial_message_retries.remove(id);
                 self.status = if done.state_kept {
-                    format!("removed {id} — its state is kept (uncommitted work)")
+                    format!("removed {name} — its state is kept (uncommitted work)")
                 } else {
-                    format!("removed {id}")
+                    format!("removed {name}")
                 };
             }
             Err(why) => {
@@ -502,7 +515,7 @@ impl App {
                 // be absent and it is. `refresh` below drops the stale row from the screen.
                 self.message_drafts.remove(key);
                 self.initial_message_retries.remove(id);
-                self.status = why.message().to_string();
+                self.status = lead_with_name(why.message(), id, &name);
             }
         }
         self.mode = UiMode::Normal;

@@ -58,7 +58,10 @@ impl App {
                 job.id(),
                 row.id
             );
-            self.status = format!("spawn request from {} failed: {message}", job.parent);
+            self.status = format!(
+                "spawn request from {} failed: {message}",
+                self.shown_name(None, &job.parent)
+            );
             // The id stays bound to the arguments that created its child, so a replay of those
             // arguments is recognized and any other replay is a conflict too.
             let receipt = SpawnReceipt {
@@ -116,7 +119,7 @@ impl App {
                 .to_string();
             self.status = format!(
                 "spawn request from {}: launch outcome unknown ({message})",
-                job.parent
+                self.shown_name(None, &job.parent)
             );
             let receipt = SpawnReceipt {
                 session: previous.session,
@@ -148,7 +151,7 @@ impl App {
             Err(error) => {
                 self.status = format!(
                     "spawn request from {}: could not claim {} ({error:#})",
-                    job.parent,
+                    self.shown_name(None, &job.parent),
                     job.id()
                 );
                 SpawnPhase::Done
@@ -246,6 +249,7 @@ impl App {
         if let Some(existing) = existing {
             let released =
                 super::forking::cleanup_unstaged_fork(&ProjectPaths::for_session(&row.root, &id));
+            let existing = self.shown_name(None, &existing);
             self.status = match released {
                 Ok(()) => format!(
                     "spawn: {existing} already stages request {}; resuming it",
@@ -429,9 +433,9 @@ impl App {
         let lease = match lease::try_acquire(&paths.daemon_dir().join("driver.lock")) {
             Ok(Some(lease)) => lease,
             Ok(None) => {
+                let name = self.shown_name(None, &child.id);
                 self.status = format!(
-                    "spawn: {} is claimed by another driver; launching it on a later frame",
-                    child.id
+                    "spawn: {name} is claimed by another driver; launching it on a later frame"
                 );
                 return SpawnPhase::Staged { child };
             }
@@ -644,7 +648,8 @@ impl App {
                 && launch_state(entry) == Some(LaunchState::FailedBeforeStart)
         });
         if let Err(kept) = removed {
-            self.status = format!("spawn: could not discard {} ({kept}); will retry", child.id);
+            let name = self.shown_name(None, &child.id);
+            self.status = format!("spawn: could not discard {name} ({kept}); will retry");
             return SpawnPhase::Staged { child };
         }
         let message = format!(
@@ -662,7 +667,10 @@ impl App {
                 ..job.receipt(ReceiptState::Failed)
             },
         );
-        self.status = format!("spawn request from {} failed: {message}", job.parent);
+        self.status = format!(
+            "spawn request from {} failed: {message}",
+            self.shown_name(None, &job.parent)
+        );
         SpawnPhase::Done
     }
 
@@ -811,7 +819,11 @@ impl App {
         let detail = error.as_ref().map(|error| error.message.clone());
         let receipt = self.final_receipt(job, child, row.as_ref(), outcome, launch_state, error);
         self.put_receipt(job, receipt);
-        let spawned = format!("dashboard spawned {} from {}", child.id, job.parent);
+        let spawned = format!(
+            "dashboard spawned {} from {}",
+            self.shown_name(None, &child.id),
+            self.shown_name(None, &job.parent)
+        );
         self.status = match (outcome, detail) {
             (SpawnOutcome::Ready, _) => spawned,
             (SpawnOutcome::NeedsAttention, _) => {
@@ -864,7 +876,10 @@ impl App {
 
     /// A final `failed` receipt naming no session: nothing was launched for this request.
     fn fail(&mut self, job: &SpawnJob, code: ErrorCode, message: String) -> SpawnPhase {
-        let status = format!("spawn request from {} failed: {message}", job.parent);
+        let status = format!(
+            "spawn request from {} failed: {message}",
+            self.shown_name(None, &job.parent)
+        );
         self.put_receipt(
             job,
             SpawnReceipt {
@@ -884,7 +899,10 @@ impl App {
         phase: SpawnPhase,
         error: &anyhow::Error,
     ) -> SpawnPhase {
-        self.status = format!("spawn request from {}: {error:#}; will retry", job.parent);
+        self.status = format!(
+            "spawn request from {}: {error:#}; will retry",
+            self.shown_name(None, &job.parent)
+        );
         phase
     }
 
@@ -924,7 +942,7 @@ impl App {
         if let Err(error) = write_job_receipt(job, &receipt) {
             self.status = format!(
                 "spawn request from {}: could not write the receipt of {} ({error:#})",
-                job.parent,
+                self.shown_name(None, &job.parent),
                 job.id()
             );
         }

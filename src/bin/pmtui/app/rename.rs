@@ -51,6 +51,8 @@ impl App {
                 return;
             }
         }
+        // What the screen called the row before this rename; the new label is `name` itself.
+        let before = self.shown_name(None, &id);
         let mut found = false;
         let stored = name.clone();
         if let Err(error) = Registry::update(&self.registry_path, |registry| {
@@ -59,7 +61,7 @@ impl App {
                 found = true;
             }
         }) {
-            self.status = format!("could not rename {id}: {error}");
+            self.status = format!("could not rename {before}: {error}");
             return;
         }
         if !found {
@@ -71,8 +73,8 @@ impl App {
         self.finish_rename();
         self.refresh();
         self.status = match name {
-            Some(name) => format!("renamed {id} to {name}"),
-            None => format!("cleared the name for {id}"),
+            Some(name) => format!("renamed {before} to {name}"),
+            None => format!("cleared the name for {}", self.shown_name(None, &id)),
         };
     }
 

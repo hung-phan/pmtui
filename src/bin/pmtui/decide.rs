@@ -165,17 +165,17 @@ pub(crate) enum FirstWakeAction {
 ///   wake completes").
 /// - codex + free lock → open a FRESH codex chat now (no id to mint/seed — codex
 ///   creates the conversation itself; a live REPL opens like claude's create-and-chat).
-pub(crate) fn first_wake_action(engine: Engine, lease_free: bool, id: &str) -> FirstWakeAction {
+pub(crate) fn first_wake_action(engine: Engine, lease_free: bool, name: &str) -> FirstWakeAction {
     match (engine, lease_free) {
         (Engine::Claude, true) => FirstWakeAction::CreateAndChat,
         (Engine::Claude, false) => FirstWakeAction::Arm(format!(
-            "{id}: creating on the first wake — you'll drop in automatically"
+            "{name}: creating on the first wake — you'll drop in automatically"
         )),
         (Engine::Codex, false) => FirstWakeAction::Arm(format!(
-            "{id}: codex: the conversation is created after the first wake completes"
+            "{name}: codex: the conversation is created after the first wake completes"
         )),
         (Engine::Codex, true) => FirstWakeAction::CreateChatNoSeed(format!(
-            "creating a codex chat for {id} — a live REPL opens now (Ctrl+q returns; codex creates the conversation)"
+            "creating a codex chat for {name} — a live REPL opens now (Ctrl+q returns; codex creates the conversation)"
         )),
     }
 }
@@ -235,14 +235,14 @@ pub(crate) enum AutopilotFirstEnter {
 ///
 /// The `Refuse` reason is last in its string because `keybar_line` truncates the TAIL; the `m` hint
 /// must survive a narrow pane.
-pub(crate) fn autopilot_first_enter(id: &str, ensure: &DaemonEnsure) -> AutopilotFirstEnter {
+pub(crate) fn autopilot_first_enter(name: &str, ensure: &DaemonEnsure) -> AutopilotFirstEnter {
     if ensure.is_up() {
         AutopilotFirstEnter::Arm(format!(
-            "{id}: autopilot is starting the agent — you'll drop in"
+            "{name}: autopilot is starting the agent — you'll drop in"
         ))
     } else {
         AutopilotFirstEnter::Refuse(format!(
-            "{id}: autopilot needs pmd — press m for Standard to chat now ({ensure})"
+            "{name}: autopilot needs pmd — press m for Standard to chat now ({ensure})"
         ))
     }
 }

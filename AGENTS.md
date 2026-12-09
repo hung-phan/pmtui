@@ -507,6 +507,12 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   That count is what replaced the retired `NEEDS YOU` section, whose ordering `docs/decisions.md`
   records as load-bearing for discoverability, so a change that drops it removes the only
   accounting of needy sessions in the list.
+- A STATUS LINE NAMES A SESSION BY WHAT THE SCREEN SHOWS: `App::shown_name(host, id)` (the
+  label, else the id), read BEFORE anything removes the row, with the host the action CAPTURED.
+  Wording built where only the id is known — `session_ops`, a far host's `detail`, `send.rs`'s
+  receipt — is renamed at the dashboard's boundary by `naming::lead_with_name`, so the CLI and its
+  JSON keep the id. A "gone from the list" line keeps the id. A test asserts the label AND the
+  ABSENCE of the id: every fixture row has label == id, so `contains(label)` alone proves nothing.
 - A ROW NEVER NAMES ITS MACHINE: its SECTION does. The host appears in exactly three
   non-overlapping places — the section header, the PREVIEW HEAD of the selected row (which is what
   answers "which machine" once a long section is scrolled past its header), and any overlay that

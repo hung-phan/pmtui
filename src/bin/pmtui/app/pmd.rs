@@ -85,7 +85,7 @@ impl App {
             .collect();
         let label = match on_autopilot.as_slice() {
             [] => return,
-            [one] => format!("{one} is on Autopilot"),
+            [one] => format!("{} is on Autopilot", self.shown_name(None, one)),
             many => format!("{} sessions on Autopilot", many.len()),
         };
         self.status = format!("{label}; {}", self.ensure_daemon());
