@@ -1345,3 +1345,197 @@ fn renders_the_new_indicators_at_every_size_without_panicking() {
         drop(held);
     }
 }
+
+/// THE TAIL OF THE TOP BAR IS BUDGETED, and what it costs to lose decides what survives.
+///
+/// Everything after the daemon chip used to be unbudgeted: `top_controls` checks only that the
+/// lead plus the controls fit, so the tail was truncated wherever the controls' left edge landed.
+/// Measured in the dogfood fixture, the idle label was already cut at 120 columns, `● 5 running`
+/// became `● 5 runn` at 110, and at 80 the running count was a bare `●` with no number. Worse, the
+/// append order put the unreachable-host warning LAST, so the one fact here whose absence can make
+/// a person trust a stale row died first — ahead of a dim socket name.
+#[test]
+fn the_top_bar_keeps_an_unreachable_host_and_sheds_the_socket_hint_for_it() {
+    use agent_manager::remote::{RemoteFleet, RemoteHost};
+
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    let mut host = RemoteHost::new("me@dev-dsk-me-1a-0b1c2d3e");
+    host.label = Some("devbox".into());
+    app.settings.hosts = vec![host.clone()];
+    // Never probed, so `Snapshot::trouble` answers "connecting" — a host whose rows cannot be
+    // trusted to be current, which is exactly the case the warning exists for.
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
+    app.socket = "am-a-socket-name".into();
+
+    // NARROW: the warning wants 21 columns and the whole tail has 18, so every tally yields to it
+    // and the line's clip takes the ellipsis out of the warning's own tail. `· devbox connec…`
+    // still says that host cannot be trusted; dropping it said nothing at all.
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render");
+    let bar = screen_rows_styled(&terminal)[0].0.clone();
+    // The host is NAMED. Not an exact string: how much of `connecting` survives is a function of
+    // the lead's width, and pinning that made this assertion sit one column from red.
+    assert!(
+        bar.contains("devbox"),
+        "the unreachable host must survive a narrow bar, named: {bar}"
+    );
+    assert!(
+        !bar.contains("sock "),
+        "…and the dim socket name is the first thing that pays for it: {bar}"
+    );
+    assert!(
+        !bar.contains("running"),
+        "…and a routine tally yields to it too, not the other way round: {bar}"
+    );
+
+    // WIDE: nothing is sacrificed and the warning is whole, so the narrow case above is a budget
+    // decision rather than the warning always arriving cut.
+    let mut wide = Terminal::new(TestBackend::new(160, 24)).unwrap();
+    wide.draw(|f| render(f, &app)).expect("render wide");
+    let bar = screen_rows_styled(&wide)[0].0.clone();
+    for want in [
+        "devbox connecting",
+        "sock am-a-socket-name",
+        "running",
+        "idle",
+    ] {
+        assert!(bar.contains(want), "a wide bar keeps {want:?}: {bar}");
+    }
+}
+
+/// A SHED LEAVES NO STUB. A fact is admitted whole or not at all, so the bar never shows a glyph
+/// with no number after it, or a count cut mid-word — both of which say less than silence does.
+#[test]
+fn the_top_bars_counts_are_admitted_whole_or_not_at_all() {
+    for width in [60u16, 70, 80, 90, 100, 110, 120, 140, 200] {
+        let app = app_with(Vec::new(), UiMode::Normal);
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        terminal
+            .draw(|f| render(f, &app))
+            .unwrap_or_else(|e| panic!("render {width}: {e}"));
+        let bar = screen_rows_styled(&terminal)[0].0.clone();
+        let (rg, _) = category_glyph(1);
+        let (ig, _) = category_glyph(2);
+        assert_eq!(
+            bar.contains(rg),
+            bar.contains("running"),
+            "the running glyph and its word must arrive together at {width}: {bar}"
+        );
+        assert_eq!(
+            bar.contains(ig),
+            bar.contains("idle"),
+            "and so must the idle pair at {width}: {bar}"
+        );
+    }
+}
+
+/// THE TAIL IS A PREFIX, at every width and in every branch. This is the MUST in `docs/SPEC.md`
+/// ("MUST NOT show a later count without an earlier one"), and until this test it was guarded by
+/// nothing: the two assertions in `the_top_bars_counts_are_admitted_whole_or_not_at_all` are
+/// independent equalities, so a bar drawing `○ 2 idle` with no running count satisfied both.
+#[test]
+fn the_top_bars_tail_is_always_a_prefix_of_running_stuck_idle_sock() {
+    use agent_manager::remote::{RemoteFleet, RemoteHost};
+
+    let mut troubled = RemoteHost::new("me@dev-dsk-me-1a-0b1c2d3e");
+    troubled.label = Some("devbox".into());
+    let (rg, _) = category_glyph(1);
+    let (ig, _) = category_glyph(2);
+
+    for stuck in [0usize, 2] {
+        for hosts in 0usize..=2 {
+            // THE BOUNDARIES, not a dense sweep: every tier edge this line has (`TAB_MIN_W` 33,
+            // the controls' 72, `TAB_LABELS_W` 84) plus the widths the defect was measured at.
+            // A 2-column sweep of 24..240 cost this suite 40 seconds for the same verdict.
+            for width in [
+                24u16, 30, 33, 34, 40, 50, 60, 70, 71, 72, 73, 80, 84, 85, 90, 100, 104, 110, 116,
+                120, 130, 140, 160, 180, 200, 240,
+            ] {
+                let mut rows = vec![
+                    view("r1", Posture::Working, vec![]),
+                    view("r2", Posture::Working, vec![]),
+                ];
+                for i in 0..stuck {
+                    rows.push(view(&format!("s{i}"), Posture::Stuck, vec![]));
+                }
+                let fleet: Vec<RemoteHost> = (0..hosts)
+                    .map(|i| {
+                        let mut h = RemoteHost::new(format!("me@host-{i}"));
+                        h.label = Some(["devbox", "buildbox"][i].into());
+                        h
+                    })
+                    .collect();
+                let mut app = app_with(rows, UiMode::Normal);
+                app.settings.hosts = fleet.clone();
+                app.remote = RemoteFleet::idle_for_test(fleet);
+                app.socket = "am-a-socket-name".into();
+
+                let mut t = Terminal::new(TestBackend::new(width, 24)).unwrap();
+                t.draw(|f| render(f, &app))
+                    .unwrap_or_else(|e| panic!("render {width}: {e}"));
+                let bar = screen_rows_styled(&t)[0].0.clone();
+                let at = format!("stuck={stuck} hosts={hosts} w={width}");
+                let (run, idle) = (bar.contains("running"), bar.contains("idle"));
+                assert!(!idle || run, "idle without running at {at}: {bar}");
+                assert!(
+                    !bar.contains(" stuck") || run,
+                    "stuck without running at {at}: {bar}"
+                );
+                assert!(
+                    !bar.contains("sock ") || idle,
+                    "sock without idle at {at}: {bar}"
+                );
+                // And no stub: a glyph arrives with its word or not at all.
+                // Only the running and idle glyphs can be checked this way. The stuck glyph is
+                // ALSO the need-you CTA chip's, because that chip counts needs + stuck and wears
+                // the severity shape — at 24 columns the chip alone renders `✕ 2`, which reads as
+                // a stuck stub that is not there. `…counts_are_admitted_whole_or_not_at_all`
+                // covers the pattern, and the stuck entry is built exactly like the other three.
+                assert_eq!(bar.contains(rg), run, "running stub at {at}: {bar}");
+                assert_eq!(bar.contains(ig), idle, "idle stub at {at}: {bar}");
+                assert!(
+                    !bar.trim_end().ends_with('\u{b7}'),
+                    "a separator with nothing after it at {at}: {bar}"
+                );
+            }
+        }
+    }
+}
+
+/// EVERY SEPARATOR ON THIS LINE IS DIM. Folding each entry's `  · ` into its own format string —
+/// which is what makes the budget charge exactly what it draws — also folded in its STYLE, so the
+/// dot before `✕ 2 stuck` came out bold in the attention hue and the one before `● 2 running`
+/// green. Nothing in the suite could see it, which is why this test exists and not just the fix.
+#[test]
+fn the_top_bars_tally_separators_stay_dim() {
+    let app = app_with(
+        vec![
+            view("r1", Posture::Working, vec![]),
+            view("s1", Posture::Stuck, vec![]),
+            view("s2", Posture::Stuck, vec![]),
+        ],
+        UiMode::Normal,
+    );
+    let mut terminal = Terminal::new(TestBackend::new(200, 24)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render");
+
+    let (rg, _) = category_glyph(1);
+    let (sg, _) = category_glyph(3);
+    for (label, needle) in [
+        ("running", format!("\u{b7} {rg}")),
+        ("stuck", format!("\u{b7} {sg}")),
+    ] {
+        let cells = styles_under(&terminal, &needle)
+            .unwrap_or_else(|| panic!("no {label} separator on the bar"));
+        assert!(
+            cells[0].1.contains(Modifier::DIM),
+            "the {label} separator must stay dim, not take the count's own emphasis: {:?}",
+            cells[0]
+        );
+        assert!(
+            !cells[0].1.contains(Modifier::BOLD),
+            "…and must never be bold: {:?}",
+            cells[0]
+        );
+    }
+}

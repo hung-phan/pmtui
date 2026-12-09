@@ -1219,7 +1219,10 @@ fn a_wide_glyph_host_label_keeps_the_state_word_on_the_row() {
             .clone()
     };
     let wide_row = row_with("東");
-    let plain_row = row_with("devbox");
+    // ANCHORED ON THE TARGET, not on the label: `devbox` also names this host in the top bar's
+    // unreachable-host warning, which now survives a narrow bar instead of being clipped off it,
+    // and that row carries no target column to compare.
+    let plain_row = row_with("192.168.1.40");
 
     assert!(
         col_of(&wide_row, "1 session").is_some(),
