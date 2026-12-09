@@ -54,6 +54,16 @@ protocol forbids outright. The row stays open saying so. `attach_argv` and `upda
 `batch` and carry no keepalive; they are excluded WITH their reason in the test rather than
 silently, and whether they should carry one is a user-visible trade-off left as a row.
 
+**And the hard floor stopped being broken by characters nobody can see.** `segments` drops the
+soft hyphen, the zero-width spaces and joiners, the bidi marks and overrides, the word joiner and
+the BOM before splitting. None is alphanumeric, so each one used to SPLIT a token: a zero-width
+space inside `password` gave `pass` + `word` and a floor that matches a segment exactly saw
+neither. That is the one gap in its ASCII-only matching that ASCII text can reach. Red on revert.
+Stripping GLUES, so a zero-width space inside `dropdown` still does not manufacture `drop`. NFKC
+folding — which would also catch homoglyph and full-width spellings — is REJECTED for now and the
+reason is recorded: a marker in another script can never match an ASCII list whatever the splitter
+does.
+
 **Follow-ups** — 6 rows. Also corrected a false claim this session put in the docs: pmtui's parser
 does NOT share pmd's exit-code split — all four of its usage errors already exit 2 and print the
 usage document. Measured, not reasoned.

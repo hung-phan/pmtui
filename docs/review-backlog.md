@@ -75,9 +75,15 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     list rather than at odds with it. The real gap is the ZERO-WIDTH case, which hides an ASCII
     marker from an ASCII list. The rustdoc now states the ASCII property, so this row is about
     whether to CLOSE the zero-width hole, not about documenting it.
-  - **Fix** — Strip default-ignorable code points (`\u{200b}`-`\u{200d}`, `\u{00ad}`, `\u{feff}`)
-    before splitting. Decide separately whether NFKC-folding the text is wanted; it would catch the
-    homoglyph spellings and is a larger behaviour change than this floor has evidence for.
+  - **The zero-width half is DONE.** `segments` drops invisible characters before splitting
+    (`is_invisible`: soft hyphen, zero-width space/joiners, bidi marks and overrides, word joiner,
+    BOM). A named short list rather than a `Default_Ignorable_Code_Point` table, which this crate
+    has no other use for. Red on revert.
+  - **Fix (what is left)** — the homoglyph and full-width spellings. They need NFKC folding, which
+    is a larger behaviour change than this floor has evidence for and would pull in a Unicode
+    dependency; a marker written in another script can never match an ASCII list whatever the
+    splitter does, so the honest question is whether to fold at all. The rustdoc now states the
+    ASCII-only property, so this row is only about that decision.
 
 - [ ] **src/tmux/dialog.rs:203** · `a marker wrapped across two pane rows is invisible by construction`
   - **Claim** — `classify_dialog` takes the question as ONE trimmed capture line, so a marker that
