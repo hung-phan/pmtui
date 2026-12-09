@@ -287,9 +287,7 @@ impl App {
         verb: &[&str],
     ) -> Delegation {
         let argv = host.session_argv(id, registry, verb);
-        let run = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .output();
+        let run = agent_manager::remote::fleet::run_delegated(&argv);
         // THE EXIT CODE DECIDES, not the fact that ssh returned — the same rule `deliver_remote`
         // states below, and this was the one remote caller that did not follow it. Exit 3 is "the
         // far registry lease was contended, NOTHING was written", 1 is "will not work by
@@ -303,7 +301,7 @@ impl App {
             ),
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
-                let done = out.status.code() == Some(0);
+                let done = out.code == Some(0);
                 let status = match parse_remote_result(&stdout) {
                     Some(detail) => detail,
                     // No `command: "session"` ⇒ that pmtui predates this surface. Told apart by
@@ -360,9 +358,7 @@ impl App {
         };
         let host_label = host.display().to_string();
         let argv = host.session_argv(&id, &registry, &["--audit"]);
-        let run = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .output();
+        let run = agent_manager::remote::fleet::run_delegated(&argv);
         match run {
             Err(e) => {
                 self.status = format!("{label}: could not reach {host_label} ({e})");
@@ -684,14 +680,12 @@ impl App {
             anyhow::bail!("{host_label} has not answered yet");
         };
         let argv = host.session_argv(&t.id, &registry, &["--message", text]);
-        let out = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .output()
+        let out = agent_manager::remote::fleet::run_delegated(&argv)
             .map_err(|e| anyhow::anyhow!("could not reach {host_label}: {e}"))?;
         let stdout = String::from_utf8_lossy(&out.stdout);
         // Exit code first: saying "sent" for a refused send is the one outcome that must never
         // happen here.
-        match (out.status.code(), parse_remote_result(&stdout)) {
+        match (out.code, parse_remote_result(&stdout)) {
             (Some(0), detail) => {
                 Ok(Some(detail.unwrap_or_else(|| {
                     format!("delivered to {} on {host_label}", t.id)

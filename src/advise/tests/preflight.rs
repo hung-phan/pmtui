@@ -39,6 +39,35 @@ fn hard_floor_matches_segments_without_matching_identifier_substrings() {
     assert_eq!(hard_floor_hit("auth"), None);
 }
 
+/// AN ACRONYM RUNS INTO THE WORD AFTER IT, and the floor matches a segment exactly — so without
+/// that boundary `AWSCredentials` was ONE segment and the `credentials` in it was invisible. Every
+/// name here carries its marker ONLY inside such a run: a question that also said "rotate" or
+/// "grant" would hit on that word and pass against the unfixed splitter.
+#[test]
+fn hard_floor_sees_a_marker_after_an_acronym() {
+    for hit in [
+        "which AWSCredentials file?",
+        "put it in DBPassword?",
+        "read the APIToken from env?",
+        "store it as GCPSecret?",
+        "widen IAMPermissions?",
+    ] {
+        assert!(hard_floor_hit(hit).is_some(), "should hit: {hit}");
+    }
+
+    // AND THE SPLIT DOES NOT INVENT A MARKER. The last capital of a run joins the next word only
+    // when a LOWERCASE follows it, so a bare acronym stays whole and the words either side of one
+    // are still matched on their own.
+    for miss in [
+        "rename AWSAuthor to Owner?",
+        "is the TLSHandshake test flaky?",
+        "which AWS region?",
+        "call it HTTPDropdown or Select?",
+    ] {
+        assert_eq!(hard_floor_hit(miss), None, "must not hit: {miss}");
+    }
+}
+
 #[test]
 fn hard_floor_checks_options_as_well_as_the_question() {
     assert_eq!(hard_floor_hit("Ready to ship?"), None);
@@ -97,5 +126,46 @@ fn every_hard_floor_marker_hits_the_floor_bare_and_inside_a_host() {
             hard_floor_hit(&camel).is_some(),
             "`{m}` must be found as a camelCase hump of `{camel}`"
         );
+    }
+}
+
+/// AND THE ACRONYM BOUNDARY COSTS NO COVERAGE. It cannot tell a marker's own last letter from the
+/// first letter of a following word, so on its own it cut `PERMISSIONs` into `PERMISSIO` + `Ns`
+/// and the floor stopped seeing `permissions` — a STRICT LOSS on a guard whose stated failure
+/// direction is over-triggering. Every caps-spelled inflection the marker list deliberately
+/// spells out broke the same way. Emitting the split token WHOLE as well restores them.
+///
+/// Measured by review over ~70 inputs; these are the shapes that regressed. Each one hits ONLY on
+/// the capitalised marker, so a question that also said "rotate" or "grant" would pass against the
+/// broken splitter.
+#[test]
+fn a_caps_spelled_marker_with_an_inflection_still_hits() {
+    for (text, want) in [
+        ("widen the PERMISSIONs?", "permissions"),
+        ("all CREDENTIALs?", "credentials"),
+        ("which TOKENs?", "tokens"),
+        ("these SECRETs?", "secrets"),
+        ("MIGRATIONs pending?", "migrations"),
+        ("PUSHed to origin?", "pushed"),
+        ("MERGEd to main?", "merged"),
+        ("DEPLOYed to the box?", "deployed"),
+        ("ADMINistrator rights?", "administrator"),
+    ] {
+        assert_eq!(
+            hard_floor_hit(text),
+            Some(want),
+            "should hit {want}: {text}"
+        );
+    }
+
+    // AND THE WHOLE TOKEN CANNOT MANUFACTURE ONE: a token only reaches the floor whole when it
+    // SPLIT, and these split without any piece or whole equalling a marker.
+    for miss in [
+        "call it HTTPDropdown or Select?",
+        "rename AWSAuthor to Owner?",
+        "is the TLSHandshake test flaky?",
+        "swap XMLParser for a streaming one?",
+    ] {
+        assert_eq!(hard_floor_hit(miss), None, "must not hit: {miss}");
     }
 }

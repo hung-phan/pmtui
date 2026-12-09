@@ -9,6 +9,7 @@
 //! dropped connection would read as a session that ended.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -616,25 +617,183 @@ pub const ACKS_PER_POLL: usize = 16;
 /// anything else: this is a pipe from another machine, read onto this process's heap.
 pub const MAX_SERVE_LINE: usize = crate::message::OUTBOX_FILE_MAX + 4 * 1024;
 
+/// The largest answer any other ssh command may write before it is read as no answer at all.
+///
+/// Generous for a real listing, a real pane set and a styled [`PREVIEW_LINES`] capture; bounded
+/// against anything else, because the size of every one of those is the FAR SIDE'S CHOICE unless
+/// this side is the one that stops reading. The outbox keeps its own, tighter
+/// [`OUTBOX_ANSWER_MAX`], which is derived from what a legitimate outbox can hold.
+pub const SSH_ANSWER_MAX: usize = 4 * 1024 * 1024;
+
+/// How much of ssh's own stderr is kept for [`short_error`]. It is a banner and a reason, so this
+/// is far more than enough.
+const STDERR_MAX: usize = 64 * 1024;
+
+/// How long the stdout path waits for the stderr tail once the child itself is gone.
+///
+/// A `join` here has NO BOUND: `kill` reaches the direct child only, so a surviving descendant
+/// holds the write end and EOF never comes — measured at 20.2s against a stub that backgrounds a
+/// process. The reason is worth a short wait and nothing more; without it the row falls back to
+/// "unreachable", which is the same thing it said before any of this existed.
+const STDERR_WAIT: Duration = Duration::from_millis(500);
+
+/// Whether a command's stderr is worth a pipe and a thread to read it.
+///
+/// Only the LISTING shows its reason to a human (`short_error`, on the host row). Everything else
+/// gets `Stdio::null()`, and that is not an optimisation: a captured pipe needs a reader thread,
+/// that thread can only end at EOF, and EOF is not ours to guarantee. Null has no reader, so it
+/// has none of that.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stderr {
+    Discard,
+    Keep,
+}
+
+/// Read `err` to EOF on its own thread, keeping only the LAST [`STDERR_MAX`] bytes.
+///
+/// THE TAIL, NOT THE HEAD. `short_error` shows the last non-empty line, because ssh's first lines
+/// are a banner rather than the reason. A `take(STDERR_MAX)` kept the HEAD, so past the bound the
+/// host row showed a partial line from the middle of the stream and ssh's actual reason — always
+/// last — was exactly the part thrown away: a loud stub put `noisy-banner-lin` on the row. This is
+/// the end-keeping rule the audit reader already follows (`keep_newest`, never `truncate`).
+///
+/// AND IT READS TO EOF rather than stopping at the bound, so the writer is never SIGPIPE'd
+/// mid-answer. Stopping at the bound killed a chatty-but-working far side and lost the document it
+/// was in the middle of printing.
+///
+/// shortcut: a descendant that holds the write end for ever leaves this thread alive with a
+/// bounded buffer, one per poll of that host. Upgrade to a deadline if a wedged host is ever
+/// observed accumulating them.
+fn spawn_stderr_tail(mut err: std::process::ChildStderr) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 8 * 1024];
+        while let Ok(read) = err.read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..read]);
+            if buf.len() > STDERR_MAX {
+                buf.drain(..buf.len() - STDERR_MAX);
+            }
+        }
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+/// What one ssh command answered, with its stdout BOUNDED.
+pub struct Answer {
+    /// `None` when a signal killed our side, exactly as [`std::process::ExitStatus::code`] reports
+    /// it — [`classify_capture`] reads that difference.
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+impl Answer {
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+/// Run one DELEGATED ssh command for the dashboard, reading at most [`SSH_ANSWER_MAX`] bytes.
+///
+/// Same bound as the poll's, for a worse-placed instance of the same defect: these run on the
+/// KEYPRESS rather than on a poll thread, so an unbounded read lets the far side choose how much
+/// of the UI thread's heap to take — and the dashboard, not one host's rows, is what stops.
+/// `--audit` is the one `AGENTS.md` names as keypress-driven.
+///
+/// Stderr is discarded because all three callers report the spawn error and never the far side's
+/// text; `Err` therefore also carries "answer too large".
+pub fn run_delegated(argv: &[String]) -> Result<Answer, String> {
+    run_bounded(argv, SSH_ANSWER_MAX, Stderr::Discard)
+}
+
+/// Run `argv` and read AT MOST `max` bytes of its stdout.
+///
+/// `Command::output()` reads until EOF, so the answer's size was the far side's to choose: the
+/// per-answer checks that used to follow it ran only once the whole thing was already on this
+/// heap, which is no bound at all. This stops reading at the bound instead, and a far side that
+/// writes past it is killed rather than waited on.
+///
+/// OVER THE BOUND IS NOT A SHORT ANSWER. Every caller here reads a short answer as a FACT — a
+/// pane set with a name missing says that session's pane is gone, which blanks a live preview — so
+/// the bound returns `Err` and each caller maps it onto the "could not be asked" it already has.
+///
+/// IT BOUNDS THE SIZE AND NOT THE TIME. A far side that writes UNDER the bound and then holds the
+/// pipe open wedges this call exactly as `output()` did — measured at 8.25s against a stub that
+/// prints one line and sleeps. That wedge is older than this function and is not fixed here; see
+/// `docs/review-backlog.md`. What is fixed is the heap.
+///
+/// STDIN IS NULL, which `output()` did for us and `spawn()` does not: an ssh that inherited the
+/// dashboard's stdin would read the human's keystrokes.
+fn run_bounded(argv: &[String], max: usize, want: Stderr) -> Result<Answer, String> {
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(match want {
+            Stderr::Keep => std::process::Stdio::piped(),
+            Stderr::Discard => std::process::Stdio::null(),
+        })
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // A CAPTURED STDERR IS READ BY A THREAD, because a pipe nobody reads fills and then blocks the
+    // child mid-stdout — and this thread would be waiting on a stdout that can no longer come.
+    // `output()` reads both at once for the same reason.
+    let errors = child.stderr.take().map(spawn_stderr_tail);
+    let mut stdout = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .ok_or_else(|| "no stdout".to_string())
+        .and_then(|out| {
+            out.take(max as u64 + 1)
+                .read_to_end(&mut stdout)
+                .map_err(|e| e.to_string())
+        });
+    if read.is_err() || stdout.len() > max {
+        // IT IS KILLED, not waited on: it still holds a pipe we have stopped reading, so leaving
+        // it runs a blocked ssh per poll for as long as the dashboard is up.
+        let _ = child.kill();
+        let _ = child.wait();
+        // AND ITS STDERR IS DROPPED UNREAD. Nothing shows the reason for an over-long answer — the
+        // bound is the reason — and waiting on that thread is the unbounded wait above.
+        drop(errors);
+        return Err(read.err().unwrap_or_else(|| "answer too large".to_string()));
+    }
+    let code = child.wait().map_err(|e| e.to_string())?.code();
+    let stderr = errors
+        .and_then(|rx| rx.recv_timeout(STDERR_WAIT).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    Ok(Answer {
+        code,
+        stdout,
+        stderr,
+    })
+}
+
 pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
     #[derive(serde::Deserialize)]
     struct Doc {
         replies: Vec<crate::message::OutboxReply>,
     }
     let argv = host.outbox_argv();
-    let Ok(out) = Command::new(&argv[0]).args(&argv[1..]).output() else {
+    // THE COLLECTOR BOUNDS WHAT IT READS, because a write-time bound is not a control: the far
+    // side caps a session's outbox at `OUTBOX_MAX_ENTRIES`, but a planted file never goes through
+    // the CLI. Without this, N planted files became N megabytes parsed per poll AND N sequential
+    // ssh acks on this thread. The bound is on the READ (`run_bounded`) and not on the answer: it
+    // used to be a length test AFTER `output()` had the whole document on this heap, which bounded
+    // the parse and nothing else. → `docs/decisions.md`, "an outbox is attacker-writable".
+    let Ok(out) = run_bounded(&argv, OUTBOX_ANSWER_MAX, Stderr::Discard) else {
         return Vec::new();
     };
     // ONLY A ZERO EXIT IS AN ANSWER, the same rule the pane query follows: a nonzero exit prints
     // its document too, and that document is a FAILURE report whose `replies` key is absent.
-    if !out.status.success() {
-        return Vec::new();
-    }
-    // THE COLLECTOR BOUNDS WHAT IT READS, because a write-time bound is not a control: the far
-    // side caps a session's outbox at `OUTBOX_MAX_ENTRIES`, but a planted file never goes through
-    // the CLI. Without this, N planted files became N megabytes parsed per poll AND N sequential
-    // ssh acks on this thread. → `docs/decisions.md`, "an outbox is attacker-writable".
-    if out.stdout.len() > OUTBOX_ANSWER_MAX {
+    if !out.success() {
         return Vec::new();
     }
     let mut replies = serde_json::from_str::<Doc>(String::from_utf8_lossy(&out.stdout).trim())
@@ -971,19 +1130,13 @@ pub(crate) fn drain_reply_mail(host: &RemoteHost, mail: &ReplyMail) {
 /// acked: the next poll sees the reply again, and the caller's delivered-set turns it into another
 /// ack rather than a second delivery into a human's pane.
 pub fn ack_outbox(host: &RemoteHost, token: &str) -> bool {
-    let argv = host.ack_argv(token);
-    Command::new(&argv[0])
-        .args(&argv[1..])
-        .output()
-        .is_ok_and(|out| out.status.success())
+    run_bounded(&host.ack_argv(token), SSH_ANSWER_MAX, Stderr::Discard)
+        .is_ok_and(|out| out.success())
 }
 
 pub fn fetch_document(host: &RemoteHost) -> Result<HostAnswer, String> {
     let argv = host.list_argv();
-    let out = Command::new(&argv[0])
-        .args(&argv[1..])
-        .output()
-        .map_err(|e| format!("ssh: {e}"))?;
+    let out = run_bounded(&argv, SSH_ANSWER_MAX, Stderr::Keep).map_err(|e| format!("ssh: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     match parse_document(&stdout) {
         Some((registry, sessions)) => Ok(HostAnswer {
@@ -993,8 +1146,8 @@ pub fn fetch_document(host: &RemoteHost) -> Result<HostAnswer, String> {
             // asked twice per poll.
             panes: fetch_panes(host),
         }),
-        None if out.status.success() => Err("unreadable listing".to_string()),
-        None => Err(short_error(&String::from_utf8_lossy(&out.stderr))),
+        None if out.success() => Err("unreadable listing".to_string()),
+        None => Err(short_error(&out.stderr)),
     }
 }
 
@@ -1006,8 +1159,10 @@ pub fn fetch_document(host: &RemoteHost) -> Result<HostAnswer, String> {
 /// session offline. That is the failure this module has already shipped twice.
 pub fn fetch_panes(host: &RemoteHost) -> Option<BTreeSet<String>> {
     let argv = host.panes_argv();
-    let out = Command::new(&argv[0]).args(&argv[1..]).output().ok()?;
-    if !out.status.success() {
+    // AND AN OVER-LONG ANSWER IS `None` TOO, not the part of it that fit: this set is what
+    // `pane_gone` reads, so a name missing from a SHORT read says a live pane is gone.
+    let out = run_bounded(&argv, SSH_ANSWER_MAX, Stderr::Discard).ok()?;
+    if !out.success() {
         return None;
     }
     Some(
@@ -1082,10 +1237,12 @@ pub(super) enum Capture {
 
 fn capture(host: &RemoteHost, session: &str) -> Capture {
     let argv = host.capture_argv(session, PREVIEW_LINES);
-    let Ok(out) = Command::new(&argv[0]).args(&argv[1..]).output() else {
+    // AN OVER-LONG CAPTURE IS `Unreachable`, which changes NO answer — the honest reading of a
+    // pane we could not get a whole screen of. A truncated one would be drawn as that pane.
+    let Ok(out) = run_bounded(&argv, SSH_ANSWER_MAX, Stderr::Discard) else {
         return Capture::Unreachable;
     };
-    classify_capture(out.status.code(), &out.stdout)
+    classify_capture(out.code, &out.stdout)
 }
 
 /// Which [`Capture`] an exit code means. Pure, because the whole point of the distinction is the

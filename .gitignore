@@ -26,3 +26,6 @@ docs/superpowers/plans/
 
 # stray `script` typescripts: they capture a shell prompt, i.e. a username and host
 typescript
+
+# Workflow agent worktrees — transient, never committed.
+.claude/worktrees/
