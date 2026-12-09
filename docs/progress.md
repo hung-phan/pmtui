@@ -72,8 +72,9 @@ the state word intact.
 **What is NOT done** — fix #1 added no tests at all for its four removals, deliberately: a test for
 an impossible input documents a falsehood. Review checked each removal's surviving invariant is
 pinned elsewhere and agreed. The probe in the tail fix still scans an all-empty log in full, which
-the decision entry states rather than hides. pmtui's own parser keeps the exit-code inconsistency
-pmd's just lost — outside this change's brief, and now a backlog row.
+the decision entry states rather than hides. Review also reported the same exit-code split in pmtui's own
+parser; that one is MEASURED FALSE — all four of its usage errors already exit 2 and print the
+usage document — so there is no row for it.
 
 **Follow-ups** — 7 rows, every one found AFTER the review it closes: two tests that race wall-clock
 state they do not control, the missing TIME bound on an ssh read, the hard floor's ASCII-only

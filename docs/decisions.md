@@ -2343,9 +2343,10 @@ which stands as written — this entry bounds WHEN the keeping applies.
   claiming "usage errors exit 2" sat in a Doctor-scoped sentence, so the EXTERNAL contract was
   ambiguous and the internal inconsistency is what justified the change — not the help text, which
   was widened to match rather than cited as the reason.
-- **Consequence** — the same inconsistency still exists in pmtui's own parser, where a missing
-  `--registry`/`--socket` value exits 1 and an unknown argument exits 2. Recorded in
-  `docs/review-backlog.md`; it was outside this change's brief.
+- **Consequence** — review reported the same inconsistency in pmtui's own parser. MEASURED FALSE:
+  `pmtui --registry`, `pmtui --socket`, `pmtui --bogus` and `pmtui spawn --nope` all exit 2 and all
+  print the usage document, because `parse_dashboard_args`' `anyhow` error is wrapped into a
+  `spawn_cli::UsageError` before it reaches `main`. Only pmd had the split.
 
 ---
 
