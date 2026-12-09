@@ -26,6 +26,131 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 ---
 
+## 2026-12-09 — the open review findings now live in the repo, not in a transcript
+
+**What changed** — `docs/review-backlog.md` holds all 24 confirmed findings from the 2026-12-08
+whole-repo review with their claim, their "why it survives" evidence and their proposed fix, the
+five fixed ones ticked, plus the 5 the skeptic REJECTED so nobody re-derives them. `AGENTS.md`'s
+documentation table names the file.
+
+**Why** — two journal entries said the other 19 were "still open and listed in its own output",
+and that output was the workflow's return value: it does not survive a session. I went looking for
+the backlog to start on it and could not enumerate it from my own context — the follow-up existed
+as a claim and not as a thing. The data was recoverable this time from
+`subagents/workflows/wf_*/journal.jsonl`, which is luck rather than a plan.
+
+**Evidence** — 24 rows in the file, counted; the section counts (5 bug, 12 risk, 4 quality, 3 nit)
+add up and match the review's own totals.
+
+## 2026-12-09 — the coverage gate caught a fixture that counted half of what it asserted
+
+**What changed** — `remote_gates`' stub audit document carries one decision-kind
+`AutopilotEvent` beside its decider run, and the test asserts `2 audit rows` rather than `1`.
+
+**Why** — CI's `tests` job (the per-file coverage gate) failed on
+`bin/pmtui/app/decisions.rs` at `functions=66.7%`: three functions, one never called. The missing
+one was the closure counting far DECISION EVENTS toward the status, and it was never called because
+the fixture's `autopilot_events` was empty. So the old assertion (`1 audit row`) would have passed
+whether the remote arm counted far events or dropped them — the gate found a test asserting half of
+what it claimed, which is the whole point of a function-level bar.
+
+**Evidence** — 1492 bin tests, fmt. `real-tmux` passed on CI this run, so the live-agent flake did
+not recur there. The local gate CANNOT run on this laptop (`failed to find llvm-tools-preview`),
+which is why CI is the only authority for this number here.
+
+## 2026-12-08 — the second review: my own fix had kept the wrong end of the list
+
+**What changed** — `parse_remote_audit` now refuses an answer over 512 KiB before parsing it and
+cuts each list with `keep_newest` instead of `Vec::truncate`. The "gone" header's second line is
+drawn only for a far row (a local row's lists are empty by construction, so it sat above nothing),
+both arms clip, the Turns tab reports a cut EVENT list because it draws events too, `--audit`'s
+arm names its root honestly, and four tests were added for fixes that had none.
+
+**Why** — a second reviewer checked the eight fixes from the first round. Seven were complete; the
+reader-side bound I added for finding 5 was not. `Vec::truncate` keeps the HEAD, these lists are
+oldest-first and the overlay tail-follows, so a far answer over the bound would have shown the
+OLDEST decisions under a title saying "older not shown" — the opposite of what it displayed, and
+the one defect here that could mislead a human about real data. It shipped past a green suite
+because `parse_remote_audit` had no test at all.
+
+**Evidence** — `a_far_audit_over_the_bound_keeps_its_newest_entries` fails on "the OLDEST 50 went"
+with `truncate` restored. 1309 lib + 1492 bin tests, clippy `-D warnings`, fmt, repo contract. Six
+doc claims corrected, including two of my own from the previous entry: the event cap EQUALS
+`AUDIT_MAX` rather than sitting below it, and the Decisions tab reports a cut as a NOTE rather than
+the `N of M` that entry promised.
+
+**What is still a shortcut** — far-authored audit text reaches `Line::raw` unsanitized, as the
+local ledger's own text does; the reach is what widened. Said so in source rather than left
+implied.
+
+## 2026-12-08 — the audit review: eight findings, all real, and one the review missed
+
+**What changed** — `AuditSource` carries the host the MODE captured and both titles use it;
+`decisions_seen` is keyed on `RowKey`; `--audit` moved into `session_ops::audit`, behind
+`require_session`, so it refuses a job row; `parse_remote_audit` truncates every list it reads;
+`fetch_remote_audit` says "or could not be reached" again; the Decisions tab reports a cut instead
+of a ratio of two different populations; the queue names its real total; `remote_audit` is dropped
+when the overlay closes; and the Turns tab got the same "no longer lists this session" header.
+
+**Why** — an independent reviewer read the branch before I committed it and found eight defects.
+Two were the `(host, id)` family the rule file exists to stop, in a window a human is READING:
+`AuditSource.view` is `None` as soon as the row leaves the listing, so the title lost `@devbox`
+while the body kept drawing devbox's decisions, and the watermark cache was keyed by id alone.
+
+**What I found while fixing it** — the ledger ALREADY caps every one of these lists (50 runs, 8
+queued, 64 turns, 100 events), so `AUDIT_MAX = 100` can never cut on the writer side. The writer's
+bound is a ceiling; the one that does work is the reader's, because the answer comes from another
+machine's `pmtui`. Documented as such rather than left reading like a routine truncation.
+
+**Evidence** — 1487 bin tests, 38 view tests, clippy `-D warnings`, fmt, repo contract. The
+host-naming test COUNTS the chip and is red on revert (`Audit · alpha` over devbox's rows). The
+projection fixture now gives every list a DIFFERENT length, because a field reading another list's
+source compiled and passed the whole suite while they all matched. And the finding-1 state was
+reproduced on screen: with the overlay open, the stub host was made to list nothing, and the title
+held `@devbox` while the header explained itself.
+
+**Follow-ups** — the real-tmux suite and the coverage gate, then a second review pass over these
+fixes before the PR.
+
+## 2026-12-08 — `v` works on a remote row: the far host answers with its own audit
+
+**What changed** — a second published projection, `view::SessionAudit` (`src/view/audit.rs`), read
+off the ledger by one constructor, carrying the newest 100 of each list plus `AuditTotals` — the
+real per-list lengths. `pmtui session --audit` is a new READ verb that carries it — the only verb on that surface
+that writes nothing and takes no lease. `App::fetch_remote_audit` runs it over the existing
+`session_argv`, on the `v` keypress rather than on the 2s poll, and stashes the answer in
+`App::remote_audit` keyed on `(host, id)`. `UiMode::Decisions` now carries its host, and a new
+`render::AuditSource` is the one resolver both overlay tabs read for their lists AND their header.
+`v`'s keybar chip moved from `Applies::LocalAutopilot` to `Applies::Autopilot`, and both audit
+titles now name the host through `overlay_title`.
+
+**Why** — the user: *"also when i try to audit, it doesn't work as well"*. The ledger is on the
+owning machine, so the key could only refuse.
+
+**What the live render caught, and the unit suite did not** — a scratch tmux server, a scratch
+registry and a stub `ssh` wired in through `pmtui.json`'s own `ssh_bin`, so the real binary fetched
+a real document over a real keypress. Two defects: a document-wide `truncated` flag made the Turns
+tab read `0 (newest only)` when only the decisions were cut (now per-list `AuditTotals`, with each
+title saying `2 of 212`), and `audit_header` read THIS machine's view, so a far row's header said
+`unknown/(default) · idle` and `disposed 0` above two real far decisions (the header now reads
+`AuditSource`, and the decider engine, model and digest cross with the audit). A third was my own
+fixture: hand-written JSON whose enum shapes did not match, which the product correctly read as
+"this host has no audit verb" — the fixture is now serialized from the published type.
+
+**Evidence** — full suite green (1308 lib + 1482 bin), clippy `-D warnings`, fmt. Two new
+remote-gate tests drive the real key handler against a stub ssh; the keyed-stash test is red when
+the key is dropped from `AuditSource` ("the local namesake must read its OWN (empty) ledger"). Six
+projection tests cover the bound, the newest-end-kept rule, a JSON round trip and reading a
+document with a list missing. Three CLI tests cover the document, the bound end to end through
+`job::save`, and that two verbs is still a usage error. NOT yet run: the real-tmux suite, the
+coverage gate, and a live check against the devbox — the far host needs this build to answer
+`--audit`.
+
+**Follow-ups** — the live two-machine check; an independent review before the PR. The projection
+deliberately does not carry `advice_inflight`: a parked consult is a fact about THIS machine's pmd,
+so a far row shows none. Everything the header needs — the configured decider engine and model,
+and the ledger's `digest` — does cross.
+
 ## 2026-12-08 — the review of the review: two of the four fixes were half fixes
 
 **What changed** — `spawn::fit_receipt` now sheds `touched` until the SERIALIZED receipt fits

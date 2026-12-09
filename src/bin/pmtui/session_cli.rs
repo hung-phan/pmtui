@@ -40,6 +40,10 @@ pub(crate) enum Verb {
     /// Branch this session's conversation into a NEW Standard session on this host. The only verb
     /// that creates a row, so its document carries the child's id.
     Fork,
+    /// THE ONE READ VERB: this session's decision audit, so a dashboard on another machine can
+    /// draw `v` for it. It writes nothing and takes no lease — the far host has the ledger, and a
+    /// ledger is pmd's to write, never a reader's. Its document carries the audit itself.
+    Audit,
     /// Settle one open decision: the stop's id and the answer text, already resolved by the
     /// caller between a typed answer and a listed option.
     Answer {
@@ -61,6 +65,7 @@ impl Verb {
             Self::Remove => "remove",
             Self::Restart => "restart",
             Self::Fork => "fork",
+            Self::Audit => "audit",
             Self::Message(_) => "message",
             Self::Answer { .. } => "answer",
         }
@@ -81,6 +86,7 @@ impl Verb {
             Self::Remove => "removed".into(),
             Self::Restart => "restarted".into(),
             Self::Fork => "forked".into(),
+            Self::Audit => "read".into(),
             Self::Message(_) => "sent".into(),
             Self::Answer { stop, .. } => format!("answered on {stop}"),
         }
@@ -126,6 +132,12 @@ pub(crate) struct Output {
     pub(crate) state: &'static str,
     pub(crate) changed: bool,
     pub(crate) detail: String,
+    /// `--audit` only, and the whole point of that verb. Absent everywhere else, so every other
+    /// verb's document is byte-identical to before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// BOXED, because `Output` is returned in a `Result` on every verb and a `SessionAudit`
+    /// inline made that error variant large enough for clippy to refuse it.
+    pub(crate) audit: Option<Box<agent_manager::view::SessionAudit>>,
 }
 
 /// A usage error keeps this surface's shape, so the discriminator survives it.
@@ -137,6 +149,7 @@ pub(crate) fn usage(verb: &'static str, message: String) -> Output {
         state: "usage_error",
         changed: false,
         detail: message,
+        audit: None,
     }
 }
 
@@ -187,6 +200,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--remove",
     "--restart",
     "--fork",
+    "--audit",
 ];
 
 /// Is this session's `brief.md` missing or blank? The one question `--tier autopilot` has to ask
@@ -344,6 +358,10 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 set(Verb::Fork, &mut verb)?;
                 i += 1;
             }
+            "--audit" => {
+                set(Verb::Audit, &mut verb)?;
+                i += 1;
+            }
             "--cadence" => {
                 let raw = value("seconds, or a duration like 30m")?;
                 let secs = crate::edit::parse_cadence(&raw).map_err(|e| usage("session", e))?;
@@ -462,6 +480,8 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let mut restarted_detail: Option<session_ops::Restarted> = None;
     // Set by the fork arm: the id of the session it created.
     let mut forked_child: Option<String> = None;
+    // Set by the audit arm: the document that verb exists to print.
+    let mut read_audit: Option<Box<agent_manager::view::SessionAudit>> = None;
     let result = match (&args.verb, root.as_deref()) {
         // PAUSE NEEDS THE ROOT AND A PANE, so it sits with the root-bearing verbs rather than
         // with `--resume`: it writes both switches and ends the agent, which is what the word
@@ -606,6 +626,12 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 Err(r) => Err(Refusal::Terminal(r.message)),
             }
         }
+        // READS ONLY, through `session_ops` like every other verb — which is also what refuses a
+        // JOB row here rather than answering 0 with a document.
+        (Verb::Audit, Some(_)) => session_ops::audit(&reg_path, &args.id).map(|audit| {
+            read_audit = Some(Box::new(audit));
+            Done::AlreadyThere
+        }),
         (Verb::Remove, Some(root)) => {
             // Derived the way the dashboard derives it, so the CLI cannot end another terminal.
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
@@ -636,6 +662,26 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             if let Some(child) = &forked_child {
                 detail.push_str(&format!(" into {child}"));
             }
+            if let Some(a) = &read_audit {
+                detail = format!(
+                    "{}: {} decider run{}, {} event{}, {} queued{}",
+                    args.id,
+                    a.decider_runs.len(),
+                    if a.decider_runs.len() == 1 { "" } else { "s" },
+                    a.autopilot_events.len(),
+                    if a.autopilot_events.len() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    },
+                    a.advice_queue.len(),
+                    if a.truncated() {
+                        " (older entries not shown)"
+                    } else {
+                        ""
+                    }
+                );
+            }
             // WHO BRINGS IT BACK is the half a caller cannot infer: a driven row's launch is
             // pmd's, and saying nothing would read as "restarted and running".
             //
@@ -651,7 +697,9 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                     detail.push_str(&format!(" — but {why}"));
                 }
             }
-            out(args, verb_name, State::Done(done), detail)
+            let mut document = out(args, verb_name, State::Done(done), detail);
+            document.audit = read_audit;
+            document
         }
         Err(r) if r.is_retryable() => out(args, verb_name, State::Busy, r.message().to_string()),
         Err(r) => out(args, verb_name, State::Failed, r.message().to_string()),
@@ -672,6 +720,7 @@ fn out(args: &Args, verb: &'static str, state: State, detail: String) -> Output 
         state,
         changed,
         detail,
+        audit: None,
     }
 }
 
@@ -696,6 +745,9 @@ Verbs (exactly one):
   --fork                  branch its conversation into a NEW Standard session on this host, and
                           name the child in the outcome. The source is read under its input lock
                           and never changed; it must be idle and unattached.
+  --audit                 print its decision audit and change nothing — the one READ verb, and
+                          what a dashboard on another machine draws `v` from. Each list carries at
+                          most its newest entries, and `totals` says how many there really were.
   --message <text>        type it into the session's pane, through the same gate as `s`
   --answer <text> --stop <id>
                           settle one open decision. The id is the one `--list` reports under

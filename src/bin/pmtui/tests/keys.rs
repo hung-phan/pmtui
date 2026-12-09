@@ -112,6 +112,7 @@ fn decision_lane_navigation_clamps_and_returns_to_normal() {
             other_scroll: 0,
             since: None,
             id: "bot".into(),
+            host: None,
         },
     );
     app.scroll_max.set(25);
@@ -318,6 +319,7 @@ fn wake_decision_help_and_picker_modes_own_their_remaining_keys() {
             other_scroll: 0,
             since: None,
             id: "bot".into(),
+            host: None,
         },
     );
     handle_key(&mut decisions, KeyCode::Char('x'), KeyModifiers::NONE);

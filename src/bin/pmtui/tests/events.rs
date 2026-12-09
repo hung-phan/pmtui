@@ -520,6 +520,7 @@ fn mouse_wheel_scrolls_the_full_screen_audit_and_answer_body() {
             other_scroll: 0,
             since: None,
             id: "audit".into(),
+            host: None,
         },
     );
     audit.scroll_max.set(20);

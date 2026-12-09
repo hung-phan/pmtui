@@ -570,6 +570,9 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
                 UiMode::Normal
             };
             app.return_to_board_after_action = false;
+            // The far host's answer goes with the overlay it was fetched for: it is up to 100 of
+            // each list, and holding it for the session would make the field's own doc false.
+            app.remote_audit = None;
             app.status = "left the decision lane".into();
             return;
         }

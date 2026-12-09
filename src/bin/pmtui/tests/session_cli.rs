@@ -80,6 +80,7 @@ fn the_exit_code_families_are_fixed() {
             id: "a".into(),
             state,
             changed: false,
+            audit: None,
             detail: String::new(),
         };
         assert_eq!(exit_code(&out), code, "{state}");
@@ -112,6 +113,7 @@ fn rendering_has_two_forms() {
         state: "done",
         changed: true,
         detail: "alpha: paused".into(),
+        audit: None,
     };
     assert_eq!(render(&out, false), "alpha: paused");
     let doc: serde_json::Value = serde_json::from_str(&render(&out, true)).unwrap();
@@ -1185,4 +1187,124 @@ fn a_fork_that_worked_names_the_child_it_created() {
         "the source was left running: {:?}",
         pane.terminated()
     );
+}
+
+/// `--audit` IS THE ONE READ VERB, and it answers 0 with the document even when the session has no
+/// ledger yet: a dashboard on another machine needs "nothing to review" to be an answer rather
+/// than a failure, because that is what the overlay shows for a fresh LOCAL row.
+#[test]
+fn the_audit_verb_reads_and_changes_nothing() {
+    let (dir, reg) = fixture();
+    let before = std::fs::read_to_string(&reg).unwrap();
+
+    let out = run_verb(&reg, &["--id", "alpha", "--audit"]);
+    assert_eq!((out.state, out.changed), ("done", false), "{out:?}");
+    assert_eq!(exit_code(&out), 0);
+    let audit = out.audit.as_ref().expect("the document carries the audit");
+    assert_eq!(audit.id, "alpha");
+    assert!(audit.decider_runs.is_empty() && !audit.truncated());
+    assert!(
+        out.detail.contains("0 decider runs"),
+        "the line a human reads says what is there: {:?}",
+        out.detail
+    );
+    assert_eq!(
+        std::fs::read_to_string(&reg).unwrap(),
+        before,
+        "a READ verb must not touch the registry"
+    );
+    drop(dir);
+}
+
+/// AND IT CARRIES WHAT THE LEDGER HOLDS, bounded. Written through the ledger's own writer rather
+/// than a hand-built file, so the test cannot pass against a shape the reader would reject.
+///
+/// IT ASSIGNS `decider_runs` DIRECTLY, past `DECIDER_RUNS_MAX` (50), so it drives a ledger
+/// `job::save` cannot produce. That is deliberate — it is the only way to exercise the writer's
+/// bound — but do not read it as a reachable path: every ledger cap is at or under `AUDIT_MAX`,
+/// so the WRITER never cuts in practice and the reader's copy of the bound is the real control.
+#[test]
+fn the_audit_verb_carries_the_ledgers_runs() {
+    let (dir, reg) = fixture();
+    let root = dir.path().join("proj");
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+    let mut ledger = agent_manager::job::AgentLoopState::fresh(Engine::Claude, Some(120), 100);
+    ledger.decider_runs = (0..agent_manager::view::AUDIT_MAX as u64 + 3)
+        .map(|seq| {
+            crate::tests::decisions::audit_run(
+                seq,
+                100 + seq as i64,
+                None,
+                agent_manager::job::DeciderOutcome::Consulting,
+            )
+        })
+        .collect();
+    agent_manager::job::save(&paths, &ledger).unwrap();
+
+    let out = run_verb(&reg, &["--id", "alpha", "--audit"]);
+    let audit = out.audit.as_ref().expect("the document carries the audit");
+    assert_eq!(audit.decider_runs.len(), agent_manager::view::AUDIT_MAX);
+    assert!(audit.truncated(), "and says the oldest did not cross");
+    assert_eq!(
+        audit.decider_runs.first().map(|r| r.seq),
+        Some(3),
+        "the NEWEST end crossed"
+    );
+    assert!(
+        out.detail.contains("older entries not shown"),
+        "the human-readable line says so too: {:?}",
+        out.detail
+    );
+}
+
+/// TWO VERBS IS A USAGE ERROR, `--audit` included: a read beside a write would make the document's
+/// `verb` a lie about what happened.
+#[test]
+fn the_audit_verb_cannot_be_combined_with_a_write() {
+    let argv: Vec<String> = ["--id", "alpha", "--audit", "--pause"]
+        .iter()
+        .map(|w| w.to_string())
+        .collect();
+    let err = parse(&argv).expect_err("two verbs is a usage error");
+    assert_eq!(err.state, "usage_error");
+    assert_eq!(exit_code(&err), 2);
+}
+
+/// A JOB IS NOT A SESSION, `--audit` included. Every other verb refuses one through
+/// `require_session`; this verb read the paths straight off the registry and answered 0 with a
+/// document, against this surface's own exit table. Found by review.
+#[test]
+fn the_audit_verb_refuses_a_job_row() {
+    let (dir, reg) = fixture();
+    let mut registry = Registry::load(&reg).unwrap();
+    registry.projects[0].launch = Some(agent_manager::registry::LaunchRecord {
+        request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
+        args_hash: "hash".into(),
+        state: agent_manager::registry::LaunchState::Started,
+        outcome: None,
+        kind: agent_manager::registry::LaunchKind::Job,
+        branch: None,
+        base_commit: None,
+    });
+    registry.save(&reg).unwrap();
+
+    let out = run_verb(&reg, &["--id", "alpha", "--audit"]);
+    assert_eq!(out.state, "failed", "{out:?}");
+    assert_eq!(exit_code(&out), 1, "terminal, not ask-again");
+    assert!(out.audit.is_none(), "and no document is handed back");
+    assert!(
+        out.detail.contains("spawn --status"),
+        "the refusal names the way in: {:?}",
+        out.detail
+    );
+    drop(dir);
+}
+
+/// AND A MISSING ID IS THE SAME FAMILY, through the same guard.
+#[test]
+fn the_audit_verb_refuses_an_unknown_id() {
+    let (_dir, reg) = fixture();
+    let out = run_verb(&reg, &["--id", "nope", "--audit"]);
+    assert_eq!((out.state, exit_code(&out)), ("failed", 1), "{out:?}");
+    assert!(out.audit.is_none());
 }

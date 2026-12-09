@@ -21,10 +21,10 @@ impl TurnRow<'_> {
 
 pub(crate) fn render_turns(
     f: &mut Frame,
-    app: &App,
     scroll: usize,
     since: Option<Epoch>,
     id: &str,
+    source: &AuditSource,
     area: Rect,
 ) -> usize {
     let dim = Style::default().add_modifier(Modifier::DIM);
@@ -34,13 +34,8 @@ pub(crate) fn render_turns(
     }
 
     let [body, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
-    let project = app.projects.iter().find(|view| view.id == id);
-    let traces = project
-        .map(|view| view.turn_trace.as_slice())
-        .unwrap_or(&[]);
-    let events = project
-        .map(|view| view.autopilot_events.as_slice())
-        .unwrap_or(&[]);
+    // FROM THE SOURCE: see `render_decisions`. A far row's turns came over the wire.
+    let (traces, events) = (source.traces, source.events);
     let traced_from = traces.iter().map(|turn| turn.started_at).min();
 
     let mut rows = traces.iter().map(TurnRow::Turn).collect::<Vec<_>>();
@@ -59,9 +54,16 @@ pub(crate) fn render_turns(
 
     let block = Block::bordered()
         .border_style(attention::rule())
+        // The host, and the id truncated first — see `render_decisions`.
         .title(format!(
-            " Audit · {id} · [Turns]  Decisions · {} ",
-            traces.len()
+            " Audit · {} · [Turns]  Decisions · {}{} ",
+            overlay_title(id, source.host, 32),
+            crate::render::counted(traces.len(), source.totals.turn_trace),
+            if source.events_cut() {
+                " \u{b7} older events not shown"
+            } else {
+                ""
+            }
         ))
         .title_style(attention::pane_title())
         .padding(Padding::horizontal(2));
@@ -71,7 +73,7 @@ pub(crate) fn render_turns(
     let header_h = inner.height.min(2);
     let [header, log] =
         Layout::vertical([Constraint::Length(header_h), Constraint::Min(0)]).areas(inner);
-    if let Some(view) = project {
+    if let Some(view) = source.view {
         let current = format!(
             "{} · {}",
             view.posture.label(),
@@ -102,6 +104,20 @@ pub(crate) fn render_turns(
             ]),
             header,
         );
+    } else {
+        // THE ROW IS GONE FROM THE LIST — for a far row, its host stopped listing it while this
+        // overlay was open. A BLANK header read as "this session has no state"; the turns below
+        // are still that host's. Same wording as the Decisions tab, for the same state.
+        let gone = match source.host {
+            Some(host) => format!("{host} no longer lists this session"),
+            None => "this session is no longer in the list".to_string(),
+        };
+        let mut lines = vec![Line::styled(clipped(&gone, header.width), dim)];
+        // See `render_decisions`: only a far row has a kept answer to point at.
+        if source.host.is_some() {
+            lines.push(Line::styled("the turns below are the last answer", dim));
+        }
+        f.render_widget(Paragraph::new(lines), header);
     }
 
     let mut lines = Vec::new();

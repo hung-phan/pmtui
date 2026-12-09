@@ -333,6 +333,12 @@ pub(crate) enum UiMode {
         other_scroll: usize,
         since: Option<Epoch>,
         id: String,
+        /// The machine whose session this is, captured when the overlay OPENED. `None` is this
+        /// one. The mode carries it for the same reason `Confirming` does: `refresh` runs on every
+        /// idle tick and clamps the selection, and the local namesake sorts immediately before the
+        /// remote row — so an overlay that looked the row up again could redraw another machine's
+        /// audit under this title.
+        host: Option<String>,
     },
     /// Pick engine and/or model for a session's DECIDER (config.json) or WORKER (registry.json).
     /// Reusable two-stage list: the decider walks Engine→Model; the worker picks Model only (its

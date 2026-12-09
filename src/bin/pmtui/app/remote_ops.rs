@@ -159,7 +159,73 @@ impl Delegation {
     }
 }
 
+/// What a `(host, id)` key resolves to on this dashboard.
+enum Target {
+    /// Not a remote row: do it here.
+    Local,
+    /// A remote row nothing can be sent to right now. The status says why.
+    Refused,
+    /// The host that owns the row, ITS OWN registry path, and the row's names.
+    Remote {
+        host: agent_manager::remote::RemoteHost,
+        registry: String,
+        id: String,
+        label: String,
+    },
+}
+
 impl App {
+    /// Resolve `(host, id)` to the machine that owns it. ONE implementation, because every rule
+    /// below has already cost a bug: the key is `(host, id)` and never the id alone, a remote key
+    /// with no row is still not ours to do, and the registry path must be the FAR host's.
+    fn remote_target(&mut self, key: &RowKey) -> Target {
+        let (host_key, id) = key;
+        let Some(view) = self
+            .projects
+            .iter()
+            .find(|view| &view.host == host_key && &view.id == id)
+        else {
+            // A REMOTE KEY WITH NO ROW IS STILL NOT OURS TO DO. `Local` here means "handle this
+            // locally" to `remove_project` and `restart_agent`, and a confirmation separates the
+            // key's capture from the keypress that acts on it — so a far session closed on its own
+            // host, or one `--list` poll that omits it, sent `d` down the LOCAL path with the
+            // REMOTE id, where `session_ops::remove` found the namesake in this registry and purged
+            // it. Reproduced on the first draft of that fix. See `docs/decisions.md`.
+            if let Some(host) = host_key {
+                self.status = format!("{id} is gone from {host}'s list");
+                return Target::Refused;
+            }
+            return Target::Local;
+        };
+        let Some(host_label) = view.host.clone() else {
+            return Target::Local;
+        };
+        let (id, label) = (view.id.clone(), view.label().to_string());
+
+        let Some(host) = self
+            .remote
+            .hosts()
+            .iter()
+            .find(|h| h.display() == host_label)
+            .cloned()
+        else {
+            self.status = format!("{label}: {host_label} is no longer configured");
+            return Target::Refused;
+        };
+        // The far host's own registry path: without it, a verb would be applied to the wrong fleet.
+        let snapshot = self.remote.snapshot(&host.ssh);
+        let Some(registry) = snapshot.registry else {
+            self.status = format!("{label}: {host_label} has not answered yet");
+            return Target::Refused;
+        };
+        Target::Remote {
+            host,
+            registry,
+            id,
+            label,
+        }
+    }
+
     /// Delegate one lifecycle verb to the host that owns the row. See [`Delegation`] for what the
     /// three answers oblige the caller to do.
     ///
@@ -190,48 +256,32 @@ impl App {
     /// it was aimed at went untouched. Live where one id exists on two machines. See
     /// `docs/decisions.md`.
     pub(crate) fn delegate_for_id(&mut self, key: &RowKey, verb: &[&str]) -> Delegation {
-        let (host_key, id) = key;
-        let Some(view) = self
-            .projects
-            .iter()
-            .find(|view| &view.host == host_key && &view.id == id)
-        else {
-            // A REMOTE KEY WITH NO ROW IS STILL NOT OURS TO DO. `false` here means "handle this
-            // locally" to `remove_project` and `restart_agent`, and a confirmation separates the
-            // key's capture from the keypress that acts on it — so a far session closed on its own
-            // host, or one `--list` poll that omits it, sent `d` down the LOCAL path with the
-            // REMOTE id, where `session_ops::remove` found the namesake in this registry and purged
-            // it. Reproduced on the first draft of this very fix. See `docs/decisions.md`.
-            if let Some(host) = host_key {
-                self.status = format!("{id} is gone from {host}'s list");
-                return Delegation::Refused;
-            }
-            return Delegation::Local;
+        let (host, registry, id, label) = match self.remote_target(key) {
+            Target::Local => return Delegation::Local,
+            Target::Refused => return Delegation::Refused,
+            Target::Remote {
+                host,
+                registry,
+                id,
+                label,
+            } => (host, registry, id, label),
         };
-        let Some(host_label) = view.host.clone() else {
-            return Delegation::Local;
-        };
-        let (id, label) = (view.id.clone(), view.label().to_string());
+        let host_label = host.display().to_string();
+        self.send_session_verb(&host, &registry, &id, &label, &host_label, verb)
+    }
 
-        let Some(host) = self
-            .remote
-            .hosts()
-            .iter()
-            .find(|h| h.display() == host_label)
-            .cloned()
-        else {
-            self.status = format!("{label}: {host_label} is no longer configured");
-            return Delegation::Refused;
-        };
-        // The far host's own registry path: without it, a host on a non-default registry would
-        // have the verb applied to the wrong fleet.
-        let snapshot = self.remote.snapshot(&host.ssh);
-        let Some(registry) = snapshot.registry else {
-            self.status = format!("{label}: {host_label} has not answered yet");
-            return Delegation::Refused;
-        };
-
-        let argv = host.session_argv(&id, &registry, verb);
+    /// Run one `pmtui session` verb on `host` and turn its exit code into a [`Delegation`].
+    #[allow(clippy::too_many_arguments)]
+    fn send_session_verb(
+        &mut self,
+        host: &agent_manager::remote::RemoteHost,
+        registry: &str,
+        id: &str,
+        label: &str,
+        host_label: &str,
+        verb: &[&str],
+    ) -> Delegation {
+        let argv = host.session_argv(id, registry, verb);
         let run = std::process::Command::new(&argv[0])
             .args(&argv[1..])
             .output();
@@ -274,6 +324,118 @@ impl App {
         // that ended.
         outcome
     }
+}
+
+impl App {
+    /// Fetch one remote row's DECISION AUDIT, so `v` can draw it. `None` means nothing to show,
+    /// and the status says why.
+    ///
+    /// INLINE, like every other delegated keypress, and NOT on the poll: the audit is only wanted
+    /// while a human is looking at it, and putting it on the 2s poll would spend an ssh round trip
+    /// per host per poll on a document nobody is reading. The connection is already held open
+    /// (`host::multiplex`), so this is one short round trip.
+    ///
+    /// READ-ONLY, WHICH IS WHY THE EXIT CODE IS NOT READ HERE. `send_session_verb` states the
+    /// opposite rule loudly, and it must: for a WRITE, only exit 0 means the far side acted. A
+    /// read has no such half-state — the document either carries an audit or it does not, and
+    /// `Output.audit` is set on the exit-0 path alone, so a conforming answer implies it.
+    /// `--audit` writes nothing and takes no lease, so an unreadable answer costs the keypress.
+    pub(crate) fn fetch_remote_audit(
+        &mut self,
+        key: &RowKey,
+    ) -> Option<agent_manager::view::SessionAudit> {
+        let Target::Remote {
+            host,
+            registry,
+            id,
+            label,
+        } = self.remote_target(key)
+        else {
+            return None;
+        };
+        let host_label = host.display().to_string();
+        let argv = host.session_argv(&id, &registry, &["--audit"]);
+        let run = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output();
+        match run {
+            Err(e) => {
+                self.status = format!("{label}: could not reach {host_label} ({e})");
+                None
+            }
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                match parse_remote_audit(&stdout) {
+                    Some(audit) => Some(audit),
+                    // NO `audit` FIELD IS A BUILD WITHOUT THE VERB. Told apart by the CONTRACT,
+                    // never the wording: an older pmtui answers `unknown argument "--audit"` with
+                    // exit 2, and a new build's own usage error does too.
+                    //
+                    // AND "OR COULD NOT BE REACHED" IS NOT OPTIONAL. ssh exits 255 with empty
+                    // stdout for a host that is down, unresolvable or refusing a key, which lands
+                    // in this arm too — reporting that as "needs a pmtui update" sends a human to
+                    // Settings for a network fault. `send_session_verb` says both; this leg was
+                    // copied without that half. Found by review.
+                    None => {
+                        self.status = match parse_remote_result(&stdout) {
+                            Some(detail) => detail,
+                            None => format!(
+                                "{label}: {host_label} needs a pmtui update \
+                                 (Settings → Host updates), or could not be reached"
+                            ),
+                        };
+                        None
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The most bytes a far host's audit answer may weigh. A `SessionAudit` at every bound is ~100 KB
+/// of pretty-printed JSON; this leaves room for that and refuses a flood.
+const MAX_AUDIT_BYTES: usize = 512 * 1024;
+
+/// Drop the OLDEST entries over `max`, keeping the newest — the end the overlay shows.
+fn keep_newest<T>(list: &mut Vec<T>, max: usize) {
+    if list.len() > max {
+        list.drain(0..list.len() - max);
+    }
+}
+
+/// The `audit` document from `pmtui session --audit --json`. `None` when the output is not one,
+/// which is how a remote without the verb is recognised.
+pub(crate) fn parse_remote_audit(stdout: &str) -> Option<agent_manager::view::SessionAudit> {
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        command: String,
+        audit: Option<Box<agent_manager::view::SessionAudit>>,
+    }
+    // THE READER BOUNDS WHAT IT READS, BYTES FIRST: `Command::output` reads the far side's stdout
+    // to EOF and `serde_json` walks all of it on the UI thread, both BEFORE any list bound could
+    // apply. `AUDIT_MAX` is the writer's rule and the writer is a `pmtui` on another machine
+    // resolved off its own PATH, so a stale, broken or hostile one can answer anything. Same rule
+    // the outbox collector states: a write-time bound is not a control.
+    //
+    // shortcut: the far-authored `question`, `options` and `model` reach `Line::raw` unsanitized,
+    // as the local ledger's own text already does. Sanitize on ingest here when text from another
+    // machine is drawn anywhere a control byte could matter.
+    if stdout.len() > MAX_AUDIT_BYTES {
+        return None;
+    }
+    let doc: Doc = serde_json::from_str(stdout.trim()).ok()?;
+    let mut audit = *(doc.command == "session").then_some(doc.audit).flatten()?;
+    // AND IT KEEPS THE NEWEST END, like the writer's bound: these lists are oldest-first and the
+    // overlay tail-follows, so `truncate` — which keeps the HEAD — left the OLDEST rows under a
+    // title reading "older not shown", hiding exactly the decisions `v` was pressed for. The
+    // TOTALS are left as they came, so the overlay still reports what the far side says it has.
+    // `truncate` was the first cut of this guard; found by the second review.
+    let max = agent_manager::view::AUDIT_MAX;
+    keep_newest(&mut audit.decider_runs, max);
+    keep_newest(&mut audit.autopilot_events, max);
+    keep_newest(&mut audit.advice_queue, max);
+    keep_newest(&mut audit.turn_trace, max);
+    Some(audit)
 }
 
 /// The `detail` line from a `pmtui session --json` document. `None` when the output is not one,

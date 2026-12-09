@@ -75,6 +75,35 @@ fn require_session<'a>(
     }
 }
 
+/// `--audit` — THE ONE READ VERB. The session's decision history, for a dashboard on another
+/// machine: the ledger is here and nowhere else, so `v` over there can only ask.
+///
+/// IT GOES THROUGH `require_session` LIKE EVERY WRITE, because a JOB IS NOT A SESSION: a job
+/// reports a result and exits, `--list` omits job rows, and `spawn --status` is where a caller
+/// asks about one. Reading the paths straight off the registry answered 0 with a document for a
+/// job id, against this surface's own exit table. Found by review.
+///
+/// A missing or unreadable ledger is an EMPTY audit rather than a failure — that is what the
+/// overlay shows for a fresh LOCAL row, and the two must agree.
+pub(crate) fn audit(
+    reg_path: &Path,
+    id: &str,
+) -> Result<agent_manager::view::SessionAudit, Refusal> {
+    let reg = read(reg_path)?;
+    let entry = require_session(&reg, id)?;
+    let paths = ProjectPaths::for_session(&entry.root, id);
+    let ledger = agent_manager::job::load(&paths).ok().flatten();
+    let config =
+        agent_manager::state::read_json_opt::<agent_manager::state::Config>(&paths.config())
+            .ok()
+            .flatten();
+    Ok(agent_manager::view::SessionAudit::of(
+        id,
+        ledger.as_ref(),
+        config.as_ref(),
+    ))
+}
+
 /// Never `unwrap_or_default`: a corrupt registry would read as empty and the next write would
 /// make that permanent, losing every row rather than the one being acted on.
 fn read(path: &Path) -> Result<Registry, Refusal> {

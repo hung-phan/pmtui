@@ -12,8 +12,10 @@ use crate::registry::{Engine, Mode};
 use crate::state::{self, Tier};
 
 mod agent_loop;
+mod audit;
 mod summary;
 
+pub use audit::{AUDIT_MAX, AuditTotals, SessionAudit};
 pub use summary::SessionSummary;
 
 /// A glanceable posture for the dashboard.
@@ -198,3 +200,7 @@ mod codex_monitoring_tests;
 #[cfg(test)]
 #[path = "tests/summary.rs"]
 mod summary_tests;
+
+#[cfg(test)]
+#[path = "tests/audit.rs"]
+mod audit_tests;

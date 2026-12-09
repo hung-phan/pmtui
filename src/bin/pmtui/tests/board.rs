@@ -1218,6 +1218,7 @@ fn task_origin_confirm_edit_and_audit_actions_return_to_tasks() {
         other_scroll: 0,
         since: None,
         id: "needs".into(),
+        host: None,
     };
     audit.return_to_board_after_action = true;
     handle_key(&mut audit, KeyCode::Esc, KeyModifiers::NONE);

@@ -11,6 +11,7 @@ How to develop `agent-manager`, and what will bite you. This is not a decision l
 | `docs/SPEC.md` | the product's guarantees — the canonical design, present tense |
 | `docs/decisions.md` | every decision, its evidence, and the alternatives rejected (append-only) |
 | `docs/progress.md` | a journal: one entry per landed change, newest first (append-only) |
+| `docs/review-backlog.md` | findings a review confirmed and nobody has fixed yet; tick and delete |
 | `AGENTS.md` | how to develop this project and what will bite you |
 
 - Rationale goes in `docs/decisions.md`. Not here, and not in long code comments.
@@ -263,6 +264,9 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   time — which made `d` purge the local namesake's state. A lookup by id alone in anything
   reachable from a SELECTION, a CLICK, a KEYBAR CHIP, an OVERLAY or a CACHE KEY is that bug
   (`position/find` both). Sweep for the pattern rather than trusting any list of sites.
+  `App::decisions_seen` is the CACHE KEY instance: `v`'s "new since you last looked" watermark was
+  keyed by id, so once `v` reached a remote row a look at the local `alpha` stamped the watermark
+  the far `alpha` read, in both directions. It is keyed on `RowKey` now.
 - A DELEGATED VERB'S ANSWER IS THREE-VALUED (`Delegation`): `Local` = do it here, `Sent` = the far
   host DID it, `Refused` = a remote row and nothing done. `Sent` REQUIRES EXIT 0 — exit 3 means the
   far lease was contended and nothing was written. Collapsing `Sent` with `Refused` DESTROYS
@@ -270,7 +274,8 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   right after a removal and wrong after a refusal. `deliver_remote` states the rule in source.
   → `docs/decisions.md`, "a row is named by `(host, id)`".
 - ID-ONLY LOOKUPS SURVIVE and each must say why it is safe: `app/create.rs`, `app/forking.rs`,
-  `app/board.rs`, `render/decisions.rs`, `render/turns.rs`. The safe ones are safe because the row
+  `app/board.rs`. `render/decisions.rs` and `render/turns.rs` left this list when `v` learned to
+  open on a far row: both now read `render::AuditSource`, which resolves `(host, id)`. The safe ones are safe because the row
   is LOCAL BY CONSTRUCTION, and they say `view.host.is_none() && view.id == id` rather than resting
   on local rows sorting first. `host_of` is gone — its last callers `g` and `i` refuse a remote
   row, so it could only answer `None`. Sweep; this list is a starting point, not a guarantee.
@@ -297,7 +302,13 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   either machine. `g` sends `--goal` and `m` INTO autopilot sends the goal and then the dial, in
   that order, from one prompt — delegating the dial alone armed a far session with no direction and
   left no way to give it one. The far goal is NOT read, so that composer opens EMPTY and says so.
-  FOUR verbs refuse instead and the refusal names the host: `v` (a local ledger), `i`, `e`, `w` —
+  `v` IS DELEGATED TOO, as a READ: `pmtui session --audit` is the one verb on that surface that
+  writes nothing, and the owning host answers it with `view::SessionAudit` — the ledger is on that
+  machine, so the key could otherwise only refuse. Fetched ON THE KEYPRESS, never on the poll, and
+  stashed in `App::remote_audit` KEYED ON `(host, id)`: an unkeyed stash draws one machine's
+  decisions under another's title. `render::AuditSource` is the ONE resolver both tabs read, which
+  is also what removed the two id-only lookups in `render/decisions.rs` and `render/turns.rs`.
+  THREE verbs refuse instead and the refusal names the host: `i`, `e`, `w` —
   each resolves out of the LOCAL registry, so a namesake got ITS files written. Their chips are
   `Applies::LocalAutopilot`/`LocalAgentLoop` (and `LocalOverlay` for `^X^E` inside a far goal,
   which writes this machine's `brief.md`), because a chip for a key
@@ -450,8 +461,9 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
 - AN OVERLAY THAT ACTS ON A SESSION NAMES ITS HOST, truncating the ID FIRST and appending the chip
   after (`render::overlay_title`) — the other order mangles the host for an ordinary id and drops
   it for a long one. Covered: both confirmations, cadence, rename, goal, directive, the composer
-  band and shelf, the answer title, and each `/` switcher result (where the ROOT yields, not the
-  id). NOT the model picker: `e`/`w` refuse a remote row before it opens. A test must COUNT the
+  band and shelf, the answer title, BOTH AUDIT TABS (whose host comes from the MODE, because the
+  row can leave the listing while the overlay is open), and each `/` switcher result (where the
+  ROOT yields, not the id). NOT the model picker: `e`/`w` refuse a remote row before it opens. A test must COUNT the
   chip — a bare `contains` passes with the fix reverted.
   → `docs/decisions.md`, "a row's host chip is a ladder, and an overlay truncates the id before it".
 - THE SORT TIERS DESCRIBE ROOTS ONLY. `push_descendants` emits a root's children straight after it
@@ -674,6 +686,7 @@ own pmtui does the write under its own lease.
 pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socket <name>]
 #   --pause | --resume | --rename <name> | --tier standard|autopilot | --cadence <secs|30m>
 #   --goal <text> | --message <text> | --answer <text> --stop <id> | --remove --yes
+#   --audit
 ```
 
 | Code | Meaning |
@@ -684,6 +697,22 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
 | 2 | usage error |
 
 - Exactly one verb per invocation; two is a usage error, not last-one-wins.
+- `--audit` IS THE ONE READ VERB: it writes nothing, takes no lease, and carries
+  `view::SessionAudit` in its document. It exists so a dashboard on another machine can draw `v`,
+  which reads a ledger only the owning host has. It still goes through `session_ops`, so it
+  REFUSES A JOB ROW like every write — reading the paths straight off the registry answered 0 with
+  a document for a job id, against this surface's own exit table.
+  The projection carries the newest `view::AUDIT_MAX` of each list plus `AuditTotals`, the real
+  per-list lengths. THAT CEILING IS ABOVE EVERY LEDGER CAP (50/8/64/100), so the WRITER never cuts
+  in practice; the copy that matters is the READER's in `parse_remote_audit`, because the answer
+  comes from another machine's `pmtui` and a write-time bound is not a control. A cut is reported BY THE TAB THAT
+  DRAWS IT — per list for the turns and the queue, and as a note on the Decisions tab, which
+  merges runs with decision events and so cannot print a ratio of one list's total. A single
+  document-wide flag made the Turns tab say "0 (newest only)" when only the decisions were over.
+  THE READER'S BOUND KEEPS THE NEWEST END (`keep_newest`, not `truncate`): these lists are
+  oldest-first and the overlay tail-follows, so keeping the head hid the rows `v` was pressed for
+  under a title saying the opposite. The audit field is BOXED in `Output`, or
+  `result_large_err` refuses the verb.
 - `--registry` precedence is `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default —
   the same as `message`, so a session under another dashboard is not resolved in the wrong fleet.
 - The document ALWAYS carries `"command": "session"`, on every exit including 2. That is the
@@ -759,7 +788,9 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
   `src/attention.rs` builds every style from it.
 - `src/spawn/`: the request/receipt protocol, the job prompt, and the job result the harness writes.
 - `src/view/summary.rs`: the one readable projection of a session, for every surface outside the
-  dashboard's frame — one type, ONE constructor. `src/view/mod.rs` keeps `ProjectView`, the TUI's
+  dashboard's frame — one type, ONE constructor. `src/view/audit.rs` is the SECOND published type,
+  for the decision audit alone, with the same one-constructor rule: it is what `v` draws for a row
+  on another machine, and it is bounded because it crosses one ssh. `src/view/mod.rs` keeps `ProjectView`, the TUI's
   working set, which is never published.
 - `src/message.rs`: the agent-to-agent protocol — the hop bound, the envelope and the hop
   arithmetic, plus the skill text that documents the limit (a test holds the prose against the
