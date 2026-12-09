@@ -58,11 +58,20 @@ fn audit_document() -> String {
             },
             outcome: agent_manager::job::DeciderOutcome::Consulting,
         }],
-        autopilot_events: Vec::new(),
+        // ONE DECISION EVENT BESIDE THE RUN, because the status counts runs PLUS decision-kind
+        // events and a fixture with no events never exercised that half — the coverage gate caught
+        // it as an uncovered function, and `reviewing 1 audit row` would have passed whether the
+        // far events were counted or dropped.
+        autopilot_events: vec![agent_manager::job::AutopilotEvent {
+            at: 1_700_000_000,
+            count: 1,
+            kind: agent_manager::job::AutopilotEventKind::AutoAnswered(Some("yes".into())),
+        }],
         advice_queue: Vec::new(),
         turn_trace: Vec::new(),
         totals: agent_manager::view::AuditTotals {
             decider_runs: 1,
+            autopilot_events: 1,
             ..Default::default()
         },
         decider_engine: Some(agent_manager::registry::Engine::Claude),
@@ -1055,8 +1064,8 @@ fn the_decision_log_comes_from_the_far_host() {
     assert_eq!((h.as_deref(), i.as_str()), (Some("devbox"), "alpha"));
     assert_eq!(audit.decider_runs.len(), 1, "the far run crossed the wire");
     assert!(
-        app.status.contains("1 audit row"),
-        "the count is the far host's: {:?}",
+        app.status.contains("2 audit rows"),
+        "the count is the far host's, and it counts the far DECISION EVENT beside the run: {:?}",
         app.status
     );
 }
