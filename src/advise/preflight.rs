@@ -116,10 +116,22 @@ pub(super) const HARD_FLOOR_MARKERS: &[&str] = &[
 /// The first [`HARD_FLOOR_MARKERS`] entry present as an identifier *segment* of
 /// `text`, or `None`.
 ///
-/// Split text into identifier segments: break on any non-alphanumeric character
-/// and on camelCase humps (a lowercase/digit followed by an uppercase letter),
-/// so `refresh_auth_token`, `refreshAuthToken`, and `AUTH-token` all yield an
-/// `auth`/`token` segment, while `author`/`tokenizer` stay whole.
+/// Break on any non-alphanumeric character into TOKENS, then cut each token on a camelCase hump
+/// (lowercase/digit then uppercase) and on an ACRONYM-to-Word boundary (the last capital of a run
+/// that a lowercase follows). So `refresh_auth_token`, `refreshAuthToken`, `AUTH-token` and
+/// `AWSAuthToken` all yield an `auth`/`token` segment, while `author`/`tokenizer` stay whole.
+///
+/// A TOKEN THAT SPLIT IS ALSO EMITTED WHOLE, and that is not belt-and-braces — it is what keeps
+/// the acronym boundary from COSTING coverage. The boundary cannot tell a marker's own last letter
+/// from the first letter of a following word, so `PERMISSIONs` cut to `PERMISSIO` + `Ns` and the
+/// floor stopped seeing `permissions`; the same for every caps-spelled inflection the marker list
+/// deliberately spells out (`TOKENs`, `MERGEd`, `PUSHed`, `ADMINistrator`). Measured by review over
+/// ~70 inputs. Emitting the whole token restores all of them, and it can only ADD a hit, never
+/// remove one — the direction this floor is meant to fail in.
+///
+/// IT IS ASCII-ONLY and the marker list is ASCII English, so a non-ASCII capital glues a token
+/// (`ÖPassword` stays whole) and a homoglyph spelling can never match. That is a property, not a
+/// bug to fix here: see `docs/review-backlog.md`.
 ///
 /// Lives beside its one caller, [`hard_floor_hit`]. It used to sit in a `verify` module built for
 /// the retired per-wake job model, which was deleted once nothing else in the tree referenced any of
@@ -127,31 +139,39 @@ pub(super) const HARD_FLOOR_MARKERS: &[&str] = &[
 /// splitters that drift apart would mean two different answers to "does `author` contain `auth`".
 fn segments(text: &str) -> impl Iterator<Item = String> + '_ {
     let mut out: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut prev: Option<char> = None;
-    for c in text.chars() {
-        if c.is_alphanumeric() {
-            // camelCase / ACRONYMWord boundary: lower|digit -> Upper starts a segment.
-            if c.is_ascii_uppercase()
-                && matches!(prev, Some(p) if p.is_ascii_lowercase() || p.is_ascii_digit())
-                && !cur.is_empty()
-            {
-                out.push(std::mem::take(&mut cur));
+    for token in text.split(|c: char| !c.is_alphanumeric()) {
+        if token.is_empty() {
+            continue;
+        }
+        let chars: Vec<char> = token.chars().collect();
+        let mut pieces: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for (i, &c) in chars.iter().enumerate() {
+            let prev = i.checked_sub(1).map(|p| chars[p]);
+            let hump = matches!(prev, Some(p) if p.is_ascii_lowercase() || p.is_ascii_digit());
+            let acronym = matches!(prev, Some(p) if p.is_ascii_uppercase())
+                && chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if c.is_ascii_uppercase() && (hump || acronym) && !cur.is_empty() {
+                pieces.push(std::mem::take(&mut cur));
             }
             cur.push(c);
-        } else if !cur.is_empty() {
-            out.push(std::mem::take(&mut cur));
         }
-        prev = Some(c);
-    }
-    if !cur.is_empty() {
-        out.push(cur);
+        if !cur.is_empty() {
+            pieces.push(cur);
+        }
+        let cut = pieces.len() > 1;
+        out.append(&mut pieces);
+        // ONLY WHEN IT SPLIT, so a token that is already one segment is not emitted twice — the
+        // `api`-then-`key` pair below is positional, and a duplicate would break that adjacency.
+        if cut {
+            out.push(token.to_string());
+        }
     }
     out.into_iter()
 }
 
-/// Segment matching, not substring matching: text is split on non-alphanumerics AND
-/// camelCase humps, and a segment must EQUAL a marker (case-insensitively). That is
+/// Segment matching, not substring matching: text is split on non-alphanumerics, camelCase humps
+/// AND acronym-to-word boundaries, and a segment must EQUAL a marker (case-insensitively). That is
 /// what keeps `author` from matching `auth`, `product` from matching `prod`, and
 /// `dropdown` from matching `drop`.
 pub fn hard_floor_hit(text: &str) -> Option<&'static str> {

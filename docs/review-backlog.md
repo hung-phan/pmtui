@@ -53,7 +53,7 @@ The review's own stated gaps still apply: it ran no tests, used no real tmux, no
   - **Claim** — `send_message` gets the pane question wrong twice: `driven` is a constant `false` because the tier is never read, and EVERY `send_decision` refusal is mapped to the retryable (exit 3) family — so `pmtui session --message` gives a driven row the wrong advice and tells a caller to retry forever against a Standard row whose agent is gone.
   - **Why it survives** — Line 876 is `driven: pmd_drives_row(row.mode, None)`, and `pmd_drives_row` (daemon/row.rs:17-21) is `Mode::AgentLoop => tier == Some(Tier::Autopilot)`, so `None` can only answer false. That feeds `send_decision`'s dead-pane arm (send.rs:134-141), which then prints "no agent running — press Enter to open one" where it should print "agent not up yet — pmd starts it" — advice that is wrong twice on a remote Autopilot row, because AGENTS.md says Enter on an enabled remote row ATTACHES. Line 883-885 is `SendPlan::Refuse(why) => return Err(Refusal::Retryable(why))`, and `send_decision` produces "agent exited — nothing to type into" and "no agent running" from that same `Refuse`. The sibling surface gets both right: `message_cli::target_of` (655-658) reads the tier out of the per-session `config.json` with a comment about exactly this distinction, and message_cli.rs:1005-1013 classifies those two strings as `Status::Failed`. The function's own comment claims the refusal is retryable "except a failed submit proof", which is true of the attach/dialog/draft refusals and false of the two pane-absent ones.
   - **Fix** — Read the tier as `target_of` does (`read_json::<Config>(&ProjectPaths::for_session(&row.root, &row.id).config()).ok().map(|c| c.autonomy)`), and move message_cli's terminal/retryable predicate next to `send_decision` in send.rs so both surfaces call it instead of each keeping an opinion.
-- [ ] **src/job_engine/drive.rs:547** · `none (internal consistency of the human-present defer gate)`
+- [x] **src/job_engine/drive.rs:547** · `none (internal consistency of the human-present defer gate)`
   - **Claim** — `report_debt_backstop` is the one harness clock the human-present gate does not pause, so a human attach longer than `REPORT_DEBT_CEILING_S` produces a false "the agent has not reported in Ns" Stuck escalation on the first sweep after they detach.
   - **Why it survives** — I read both defer gates. `drive` (63-103) pauses or voids every other clock while a human is present — `window_start = Some(now)`, `busy_since = None`, `reset_idle_gate()`, `reset_no_progress()`, and it even grants `AdviseInFlight::frozen` a one-shot deadline extension for precisely this reason. `drive_marker_only` (671-688) does the same and deliberately does NOT record `last_marker_stamp`. `nudged_at` is untouched by either. The refutation I went looking for was "the marker is disposed during the attach, so a reporting agent clears the debt" — it is not: both gates return before any marker is read, so `report_generation` cannot advance and `awaiting_report()` stays true for the whole attach. `report_debt_backstop` (547-558) measures `now - base.nudged_at` and is the FIRST thing inside the `awaiting_report()` arm (391-397), ahead of the `marker_less_recheck` recovery that would otherwise nudge a targeted correction. The author's intent is visible in the four clocks that ARE paused.
   - **Fix** — Pause this clock the way `window_start` is paused — an in-memory attached-duration offset (or a `debt_opened_at` mirroring `window_start`) that both defer gates re-base and `report_debt_backstop` subtracts. Do NOT re-stamp `nudged_at`: pmd owns it, and `predates_what_we_told_it` (marker.rs:641-647) would then treat a report written during the attach as predating the nudge. Pin it with a test that attaches for `REPORT_DEBT_CEILING_S + 1` and asserts the detach tick nudges.
@@ -61,15 +61,15 @@ The review's own stated gaps still apply: it ran no tests, used no real tmux, no
   - **Claim** — The codex submit proof reads an UNREADABLE capture as proof of submission, so a send whose bytes were never submitted reports success instead of the mandated exit-1 failure.
   - **Why it survives** — Line 983 is `let capture = self.capture_tail_styled(session, 80)?;` and 984 is `if !codex_draft_visible(&capture, text, uses_paste_buffer) { return Ok(()); }`. `capture_tail_styled` (761-766) maps a nonzero tmux exit to `Ok(String::new())`; `codex_draft_visible` (46-51) does `rposition(|row| row.trim_start().starts_with('›'))` on that empty capture, finds no composer row, and returns `false` — which this reads as "the box cleared". Both callers then declare delivery: `send::write_to_pane` returns Ok, and message_cli.rs:1041 maps only `tmux::SUBMIT_UNPROVEN` to `Status::Failed`, so `message` exits 0 "delivered — it arrives as the peer's next turn". I checked whether a live codex pane can produce an empty capture: it always draws its composer, so an empty capture is never evidence the box is clear. The window is the 300 ms `CODEX_SUBMIT_RECHECK_GUARD`, during which `d`, `r`, `--restart` and the orphan reap can all end the pane without taking `input.lock`. No test reaches it — the stub's `fail=capture` mode (tests/real.rs:507) is only driven against the capture functions directly.
   - **Fix** — `if !capture.trim().is_empty() && !codex_draft_visible(...) { return Ok(()); }` — an empty capture is then "not proven", the loop retries, and the last attempt bails with `SUBMIT_UNPROVEN`, which is the family AGENTS.md specifies.
-- [ ] **src/remote/fleet.rs:613** · `AGENTS-invariant ("The COLLECTOR bounds what it reads")`
+- [x] **src/remote/fleet.rs:613** · `AGENTS-invariant ("The COLLECTOR bounds what it reads")`
   - **Claim** — `OUTBOX_ANSWER_MAX` is checked after `Command::output()` has already buffered the whole document, so the protection its own doc states — "a planted directory cannot be read into memory in full" — does not hold.
   - **Why it survives** — `fetch_outbox` (600-620) calls `.output()`, which reads all of the child's stdout into a `Vec<u8>` with no limit, and the `out.stdout.len() > OUTBOX_ANSWER_MAX` test at 613 runs after that, preventing only the serde parse. I checked for a count bound on the far side, since the comment at 609-612 claims one: `OUTBOX_MAX_ENTRIES` (16) is enforced in `write_outbox_reply` (message_cli.rs:1101-1106), which is the write path a planted file never takes; `read_outbox_dir` (message_cli.rs:526-548) bounds each file by `OUTBOX_FILE_MAX` and rejects non-regular files but caps no COUNT, and `outbox_dirs` iterates every non-job session. So N planted files become an N×file-max document crossing ssh and held whole in local memory each `POLL_INTERVAL`. The module's own rule — a write-time bound is not a control — is the argument against the comment it carries. Note `MAX_SERVE_LINE` on the push channel is enforced the right way, which is the contrast.
   - **Fix** — Spawn with `Stdio::piped()` and read the child's stdout through `Read::take(OUTBOX_ANSWER_MAX as u64 + 1)` (the shape `consume_serve_lines` already uses), discarding and killing on overflow — keeping the bound where the comment says it is. Fix the comment either way.
-- [ ] **src/bin/pmtui/render/stops.rs:148** · `api-newtype-safety (a char count and a column count are not the same quantity)`
+- [x] **src/bin/pmtui/render/stops.rs:148** · `api-newtype-safety (a char count and a column count are not the same quantity)`
   - **Claim** — `wrap_clamped` measures its row budget in CHARS while every caller passes a COLUMN budget and draws the result with no wrap, so a wrapped row containing any double-width glyph is clipped and the clipped characters appear on no row at all.
   - **Why it survives** — stops.rs:148-162 collects `rest.chars()` and tests `chars.len() <= width`, cutting at `chars[..=width]` — the comment says "Char-indexed throughout", which is true of the UTF-8 safety it was written for and false of the width. Everywhere else the dashboard measures with `display::text_cols` (UnicodeWidthStr) precisely because, per rows.rs:356, "a CJK or emoji label padded by chars overran the pane"; `truncate` (display.rs:224-240) walks graphemes and columns, so even this function's own elision line uses a different unit from its loop. The callers pass columns and never re-fit: answer.rs:125 pushes each row as `Line::raw` into a `usize::from(inner.width)` rect with a comment forbidding `.wrap()`, head.rs:336 feeds rows into `Span::raw`, stops.rs:92 into `Line::raw`. A 58-char row of CJK is 116 columns in a 58-column rect, so ratatui clips the tail and the next row resumes at char 58 — the clipped characters are drawn nowhere and scrolling cannot reach them. I checked for a panic: `chars[..=width]` is only reached when `chars.len() > width`, so it is in range.
   - **Fix** — Accumulate `text_cols` over grapheme clusters inside `wrap_clamped`, the same loop `truncate` already uses. `wrap_all`'s char-count ceiling stays a valid upper bound for scroll clamping.
-- [ ] **src/bin/pmtui/render/switcher.rs:117** · `AGENTS-invariant ("AN OVERLAY THAT ACTS ON A SESSION NAMES ITS HOST, truncating the ID FIRST")`
+- [x] **src/bin/pmtui/render/switcher.rs:117** · `AGENTS-invariant ("AN OVERLAY THAT ACTS ON A SESSION NAMES ITS HOST, truncating the ID FIRST")`
   - **Claim** — A `/` switcher result reserves the host chip's columns but never truncates its identity, so once the identity fills the row the chip — the only thing distinguishing two machines' namesakes — is what ratatui clips.
   - **Why it survives** — switcher.rs:103-125: `identity` is `format!("{label} · {id}")` with no `truncate`; `prefix = format!("{marker}{identity} · ")`; `root_budget = width.saturating_sub(prefix).saturating_sub(chip)`; only the ROOT yields. The overlay is 84 wide (line 44) so `results.width` is ~82, and `SWITCH_HOST_COLS` is 30, which leaves 52 columns for marker + identity + separator — a 25-column label with a 24-character id already exceeds it. `root_budget` then saturates to 0, `tail_truncate(root, 0)` returns `String::new()` (lines 9-17: `used = 1 > 0` → empty), and `text = prefix + "" + chip` is wider than `row_area`, so the Paragraph clips its right end, which is the chip. The comment at 108-111 states why the chip is there — "two machines can hold the same id, so a result that named only a label and a root asked the human to pick between two identical-looking lines" — which is the state this restores. AGENTS.md's rule for the switcher is that the ROOT yields, and the root yielding is not sufficient once it has nothing left to yield.
   - **Fix** — Reserve the chip first, in `overlay_title` order: `truncate(&identity, width - marker - chip_cols - 3)`, then the separator, then the root with what is left, then the chip.
@@ -85,7 +85,7 @@ The review's own stated gaps still apply: it ran no tests, used no real tmux, no
   - **Claim** — pmd applies `control.json`'s `human_cadence_s` to the ledger without clamping it to `[CADENCE_MIN_S, CADENCE_MAX_S]` — the only consumer of that value that does not — and `retime` then PINS it, so the agent can never correct it.
   - **Why it survives** — mod.rs:467-473 is `if let Some(secs) = control.human_cadence_s && (ledger.cadence_s != Some(secs) || !ledger.cadence_pinned) { ledger.retime(secs, now); }`; `retime` (job.rs:500-516) stores `secs` verbatim and sets `cadence_pinned = true`, after which `adopt_cadence` returns early so the agent's own route cannot repair it. Every other route clamps: `adopt_cadence` (nudge.rs:63), the self-proposed nap (marker.rs:432-436), and pmtui's `apply_cadence_edit` (edit.rs:225), whose doc says "Clamped in ONE place" — the consumer is the place that is not. That the out-of-range state is reachable is confirmed by the project's own diagnostic, `doctor::inspect_control`, which raises a FAIL for a `human_cadence_s` outside the bounds. `seed_agent_loop` (seed.rs:95) writes the create form's value raw, and `create_form::adjust_cadence` (228-234) floors at 60 with no ceiling (`saturating_add`), so leaning on `→` walks past `CADENCE_MAX_S` (86400) in ~1440 presses. I rejected the reviewer's second half — see `rejected`.
   - **Fix** — Clamp at the consumer, BEFORE the `ledger.cadence_s != Some(secs)` guard (clamping inside `retime` would make that guard never match and re-save on every 500 ms sweep): `let secs = secs.clamp(CADENCE_MIN_S, CADENCE_MAX_S);`. Add a ceiling to `adjust_cadence` while you are there.
-- [ ] **src/advise/preflight.rs:134** · `none (the code contradicts its own comment)`
+- [x] **src/advise/preflight.rs:134** · `none (the code contradicts its own comment)`
   - **Claim** — `segments` splits only lowercase/digit → Upper, not ACRONYM → Word, despite the inline comment claiming "ACRONYMWord boundary" — so the deterministic hard floor misses its own markers inside names like `AWSCredentials` or `PRODConfig` and hands the dialog to the LLM decider instead of the human.
   - **Why it survives** — preflight.rs:131-140 fires only when `c.is_ascii_uppercase() && matches!(prev, Some(p) if p.is_ascii_lowercase() || p.is_ascii_digit())`. I traced the three shapes by hand: in `AWSCredentials` every uppercase char has an uppercase predecessor, so there is no split and the single segment lowercases to `awscredentials`, matching neither `credential` nor `credentials`; `PRODConfig` → `prodconfig` misses `prod`; the camelCase forms `awsCredentials`/`deleteAll` DO hit, as does every non-alphanumeric form (`AUTH-token`, `PROD_CONFIG`). `hard_floor_hit_in` is the only lexical guard for native terminal dialogs (dialog_advice.rs:39, stops.rs:608, drive.rs:248), whose question text is pane-scraped and routinely carries an identifier or path, and the module doc says the floor is meant to fail toward escalating. The existing test (advise/tests/preflight.rs:88-99) builds only a camelCase probe. I weighed this down from "bug" because a miss degrades to the LLM decider rather than to silent approval.
   - **Fix** — Add the second boundary: an uppercase char followed by a lowercase char, with an uppercase predecessor, starts a new segment. Extend `every_hard_floor_marker_hits_the_floor_bare_and_inside_a_host` with an `ACRONYM<Marker>Tail` probe in the same commit.
@@ -121,6 +121,85 @@ The review's own stated gaps still apply: it ran no tests, used no real tmux, no
   - **Claim** — Two small inconsistencies worth one commit each: pmd's main parser exits 1 for a missing or unparseable value while the same parser exits 2 for an unknown argument (and `parse_doctor_args` beside it exits 2 for a missing value), and `nudge.rs` reconstructs the checkpoint path as `marker_path.with_file_name("checkpoint.json")` instead of using `ProjectPaths::checkpoint()`.
   - **Why it survives** — `next` (pmd.rs:209-217) returns `Err` on a missing value and `--tick-ms` adds `.context("--tick-ms must be a number")`; `parse_args` propagates with `?` and `main` (276-278) turns an `Err` into `ExitCode::FAILURE` = 1, while unknown arguments go `CliAction::UsageError` → `Ok(2)` (248-252) and `parse_doctor_args` (173-187) deliberately returns `UsageError` for a missing value. I weakened the reviewer's claim: the HELP line (pmd.rs:97) that "usage errors exit 2" sits in a Doctor-scoped sentence, so the contract is ambiguous — the internal inconsistency within one parser is what stands. For the second: nudge.rs:463-469 hard-codes the filename that `ProjectPaths::checkpoint()` (state/paths.rs:199-200) already owns; the two agree only because `needs_you()` is a sibling, and the firewall tests assert the rendered prose rather than the path's provenance, so a move would silently tell the agent a path `pmd checkpoint` cannot read.
   - **Fix** — Have the main loop's value and parse failures return `CliAction::UsageError(...)` as `parse_doctor_args` does. Add a `checkpoint_path: &Path` field to `LoopNudgePromptInput` and pass `self.paths.checkpoint()`, keeping the renderer pure over its arguments as the firewall test requires.
+## observed, not yet diagnosed (5)
+
+- [ ] **src/remote/host.rs:414** · `the size bound closed one axis of two`
+  - **Claim** — `run_bounded` bounds how MANY bytes a far host may send, not how LONG it may take.
+    A far side that writes fewer than the bound and never closes stdout wedges the caller exactly
+    as `Command::output()` did. Measured by review at 8.25s against a stub that prints one line and
+    sleeps.
+  - **Why it survives** — `read_to_end` over a `Take` returns at EOF *or* at the limit, so a short
+    answer that never ends blocks for ever. `batch()` carries `BatchMode`, `ConnectTimeout` and the
+    ControlMaster options but NO `ServerAliveInterval` — only `serve_argv` adds one, and its own
+    doc says why (a dropped NAT mapping or a slept laptop leaves a HALF-OPEN channel neither end
+    can tell from silence). `ConnectTimeout` covers setup only. All five one-shot forms share one
+    ControlMaster, so one half-open master affects every later call. A poll thread stuck in
+    `read_to_end` never returns: that host's rows freeze `stale` for the life of the process, its
+    outbox collection and queued acks stop, and `tend_serve_channel` — which runs after the listing
+    in the same loop body — never runs again. Pre-existing: `output()` had the same hole.
+  - **Fix** — The cheap half is one more `-o ServerAliveInterval` on `batch()`, which closes the
+    half-open case and nothing else. A connected-but-silent far command needs a real deadline, and
+    that is a design question with its own answer required: a watchdog that kills by pid cannot
+    tell a reaped child from a reused pid, and a non-blocking read loop has to decide what a
+    timeout MEANS to `pane_gone`. Do not add a deadline without answering that.
+
+- [ ] **src/advise/preflight.rs:128** · `the hard floor is ASCII-only and says so nowhere a caller reads`
+  - **Claim** — `segments` splits with `char::is_alphanumeric` but decides boundaries with
+    `is_ascii_uppercase`/`is_ascii_lowercase`, and `hard_floor_hit` folds case with
+    `to_ascii_lowercase`. So a non-ASCII capital glues a token (`ÖPassword` stays whole and misses
+    `password`), a homoglyph or full-width spelling can never match (`раssword` with Cyrillic
+    letters, `ＰＡＳＳＷＯＲＤ`), and a zero-width or soft-hyphen character INSIDE a marker splits it
+    (`pass\u{200b}word` → `pass`,`word` → no hit). All measured by review.
+  - **Why it survives** — `HARD_FLOOR_MARKERS` is ASCII English, so a marker written in another
+    script could never match whatever the splitter did; the ASCII guards are consistent with the
+    list rather than at odds with it. The real gap is the ZERO-WIDTH case, which hides an ASCII
+    marker from an ASCII list. The rustdoc now states the ASCII property, so this row is about
+    whether to CLOSE the zero-width hole, not about documenting it.
+  - **Fix** — Strip default-ignorable code points (`\u{200b}`-`\u{200d}`, `\u{00ad}`, `\u{feff}`)
+    before splitting. Decide separately whether NFKC-folding the text is wanted; it would catch the
+    homoglyph spellings and is a larger behaviour change than this floor has evidence for.
+
+- [ ] **src/tmux/dialog.rs:203** · `a marker wrapped across two pane rows is invisible by construction`
+  - **Claim** — `classify_dialog` takes the question as ONE trimmed capture line, so a marker that
+    the far pane wrapped (`del` / `ete`) can never be seen by the floor. Review calls this the
+    largest real-world miss.
+  - **Why it survives** — it is structural: the floor reads fields, and the fields are built per
+    line. Not fixable inside `segments`.
+  - **Fix** — Unknown, and possibly not worth it. Un-wrapping a pane's own soft wraps needs the
+    far pane's width, which the dashboard does not have for a remote row. Record the limit rather
+    than pretend the floor is line-independent.
+
+- [ ] **src/remote/fleet.rs:1168** · `a legitimate capture can exceed the bound (marginal)`
+  - **Claim** — `capture` passes `SSH_ANSWER_MAX` (4 MiB) for `capture-pane -p -e -S -200`. `-e`
+    emits an SGR run per attribute CHANGE, so a per-cell truecolor pane costs roughly 38 bytes a
+    cell and 200 rows by ~550 columns passes 4 MiB. Over it the row answers `Unreachable` for ever
+    while re-reading and discarding 4 MiB every `PREVIEW_TTL` for as long as it is selected.
+  - **Why it survives** — reasoned by review, not measured. It needs a very wide far pane running a
+    per-cell-truecolor renderer, and a far pane is normally fitted by its OWN dashboard.
+  - **Fix** — If it is ever seen: size the capture bound from `PREVIEW_LINES` and a per-cell worst
+    case rather than sharing the listing's number, and say on the row that the pane was too large
+    to read rather than leaving it indistinguishable from unreachable.
+
+- [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
+  - **Claim** — `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` failed once in a
+    full `cargo test --test integration -- --ignored --test-threads=1` run (72 passed, 1 failed,
+    870s). The final assertion got `last_status` = "waiting on an interactive prompt in its own
+    session: Which test layers should I run? — attach to the session and answer it there" instead
+    of the selection audit, so the row had ESCALATED by the time the ledger was read.
+  - **Why it survives** — Everything before that assertion passed, including
+    `consult_prompt.contains("[5] integration + real tmux")` and `selected_live`: the consult
+    happened and the submission landed, and only the ledger's `last_status` disagreed. So a later
+    sweep wrote the escalation over the selection audit. I did NOT diagnose which. What I
+    established: the test passes in ISOLATION on the same tree in 4.44s, and CI's `real-tmux` job
+    runs the identical command and passed on the commit this was measured against — so it is
+    order- or load-dependent rather than a plain regression. I checked it against the change in
+    flight (the `advise::preflight::segments` acronym boundary could in principle add a hard-floor
+    hit, which escalates instead of consulting): the fixture at job_scheduler.rs:890-915 contains
+    no marker and no run of two capitals, so that splitter returns identical segments for it.
+  - **Fix** — Unknown. Find which sweep overwrites `last_status` after a successful live
+    selection, and whether the pane re-presents the dialog after submission. Needs a repeat under
+    the full suite with the ledger dumped on each sweep; one observation is not a diagnosis.
+
 ## rejected by the skeptic (5) — do not re-derive
 
 - **None** — Cargo.toml has no [profile.release], so every shipped binary is built with lto=false, codegen-units=16 and no symbol stripping — users download binaries carrying "full debug symbols".

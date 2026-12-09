@@ -812,6 +812,145 @@ fn an_unparseable_outbox_answer_is_dropped() {
     }
 }
 
+/// A host whose stub is the SCRIPT BODY, for the cases that need it to do more than print.
+#[cfg(unix)]
+fn stub_script(dir: &std::path::Path, name: &str, body: &str) -> RemoteHost {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: path.display().to_string(),
+    }
+}
+
+/// AND THE BOUND IS ON THE READ, not on the answer. The check used to run AFTER
+/// `Command::output()`, which reads to EOF — so the far side chose how many bytes landed on this
+/// heap and the test above passed while bounding only the parse.
+///
+/// The stub writes past the bound and then BLOCKS FOR EVER. `run_bounded` stops at the bound and
+/// kills it, so this returns at once; the old code waits for an EOF that is not coming, which is a
+/// poll thread wedged for as long as the far side cares to hold the pipe. The elapsed assertion is
+/// what makes that a FAILURE rather than a hang.
+#[test]
+#[cfg(unix)]
+fn an_oversized_outbox_answer_is_not_read_to_the_end() {
+    let d = tempfile::tempdir().unwrap();
+    let past = crate::remote::fleet::OUTBOX_ANSWER_MAX + 1024;
+    // `exec` so the kill reaches the sleep rather than leaving it orphaned for the whole suite.
+    let h = stub_script(
+        d.path(),
+        "ssh-outbox-endless",
+        // ONE PROCESS, NOT A PIPELINE: a pipeline's exit status is the RIGHT side's, so a `yes`
+        // that fails to fork leaves `head` reading EOF — zero bytes and exit 0, which this very
+        // function reads as a short successful answer. Review measured that flake.
+        &format!(
+            "dd if=/dev/zero bs=1024 count={} 2>/dev/null\nexec sleep 30\n",
+            past / 1024 + 1
+        ),
+    );
+
+    let started = std::time::Instant::now();
+    assert!(crate::remote::fleet::fetch_outbox(&h).is_empty());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "the read stopped at the bound rather than waiting for EOF (took {:?})",
+        started.elapsed()
+    );
+}
+
+/// AN OVER-LONG LISTING KEEPS THE HOST'S ROWS. `fetch_document` answers `Err`, which
+/// `apply_listing` folds in beside the previous sessions — the same as any unreachable host. A
+/// bound that answered "zero sessions" would let one over-long reply empty a machine's section.
+#[test]
+#[cfg(unix)]
+fn an_oversized_listing_is_an_error_rather_than_an_empty_fleet() {
+    let d = tempfile::tempdir().unwrap();
+    let past = crate::remote::fleet::SSH_ANSWER_MAX + 1024;
+    let h = stub_script(
+        d.path(),
+        "ssh-list-huge",
+        &format!(
+            "dd if=/dev/zero bs=1024 count={} 2>/dev/null\n",
+            past / 1024 + 1
+        ),
+    );
+
+    let err = crate::remote::fleet::fetch_document(&h).expect_err("not an answer");
+    assert!(
+        err.contains("too large"),
+        "it says what happened, not `unreadable listing`: {err}"
+    );
+}
+
+/// AND NOTHING WAITS ON A PIPE A DESCENDANT MAY HOLD. `kill` reaches the DIRECT child only, so a
+/// backgrounded grandchild keeps the stderr write end open and EOF never comes — a `join` on the
+/// reader thread then waits for exactly as long as that grandchild lives. Measured at 20.2s by
+/// review before `Stderr::Discard` existed; this is the same stub.
+///
+/// Every command except the listing now runs with stderr as `Stdio::null()`, so there is no pipe,
+/// no reader thread and nothing to join. The elapsed assertion is what makes the regression a
+/// FAILURE rather than a hang.
+#[test]
+#[cfg(unix)]
+fn an_over_bound_answer_does_not_wait_on_a_grandchild() {
+    let d = tempfile::tempdir().unwrap();
+    let past = crate::remote::fleet::OUTBOX_ANSWER_MAX + 1024;
+    // `sleep 20 &` holds fd 2 after the direct child is killed; `exec` puts the kill on the sleep.
+    let h = stub_script(
+        d.path(),
+        "ssh-outbox-grandchild",
+        &format!(
+            "sleep 20 &\ndd if=/dev/zero bs=1024 count={} 2>/dev/null\nexec sleep 20\n",
+            past / 1024 + 1
+        ),
+    );
+
+    let started = std::time::Instant::now();
+    assert!(crate::remote::fleet::fetch_outbox(&h).is_empty());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "a held stderr pipe must not be waited on (took {:?})",
+        started.elapsed()
+    );
+}
+
+/// A LOUD HOST STILL SHOWS ITS REAL REASON. `short_error` reads the LAST non-empty line, because
+/// ssh's first lines are a banner — so the stderr bound has to keep the TAIL. A `take(STDERR_MAX)`
+/// kept the head, and review measured the host row showing `noisy-banner-lin`: a partial line from
+/// the middle of the stream, with ssh's actual reason discarded.
+///
+/// The probe must EXCEED the bound (64 KiB) or it passes either way, and it must assert the
+/// reason's own words rather than merely that the row said something.
+#[test]
+#[cfg(unix)]
+fn a_noisy_hosts_reason_survives_the_stderr_bound() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub_script(
+        d.path(),
+        "ssh-list-noisy",
+        // THE SHELL ITSELF WRITES IT, no pipeline: a pipeline's exit status is its right side's,
+        // and `printf` is a builtin, so this is one process and one deterministic answer.
+        "i=0\n\
+         while [ $i -lt 3000 ]; do \
+           printf 'banner padding padding padding padding padding\\n' >&2; i=$((i+1)); \
+         done\n\
+         printf 'the real reason is last\\n' >&2\n\
+         printf 'not a document\\n'\n\
+         exit 255\n",
+    );
+
+    let err = crate::remote::fleet::fetch_document(&h).expect_err("not an answer");
+    assert!(
+        err.contains("the real reason is last"),
+        "the tail is what a human needs, not a fragment of the banner: {err}"
+    );
+}
+
 /// THE COLLECTOR BOUNDS WHAT IT READS, and the file bound the far side applies is not that bound:
 /// `OUTBOX_MAX_ENTRIES` is enforced in `write_outbox_reply`, which a PLANTED file never goes
 /// through. Without this, N planted files became N megabytes parsed per poll and N sequential
