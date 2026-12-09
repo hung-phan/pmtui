@@ -114,10 +114,25 @@ pub(crate) fn render_switcher(
             .as_deref()
             .map(|host| crate::render::host_chip(host, SWITCH_HOST_COLS))
             .unwrap_or_default();
+        // THE CHIP IS RESERVED BEFORE THE IDENTITY, not only before the root. Reserving it out of
+        // the ROOT's budget alone left the identity untruncated, so once a long label and id
+        // filled the row the budget saturated to zero and ratatui clipped the END — which is the
+        // chip, the one field that tells two machines' namesakes apart. `overlay_title` states
+        // the same order for every overlay: truncate the id, THEN append the chip.
+        // → `docs/decisions.md`, "a row's host chip is a ladder".
+        let chip_cols = text_cols(&chip);
+        let separator = if item.root.is_empty() { 0 } else { 3 };
+        let identity = truncate(
+            &identity,
+            width
+                .saturating_sub(text_cols(marker))
+                .saturating_sub(chip_cols)
+                .saturating_sub(separator),
+        );
         let prefix = format!("{marker}{identity} \u{b7} ");
         let root_budget = width
             .saturating_sub(Line::raw(&prefix).width())
-            .saturating_sub(text_cols(&chip));
+            .saturating_sub(chip_cols);
         let text = if item.root.is_empty() {
             format!("{marker}{identity}{chip}")
         } else {

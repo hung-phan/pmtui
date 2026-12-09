@@ -123,6 +123,8 @@ fn agent_loop_state_round_trips_full_and_minimal() {
             at: 42,
         }),
         updated_at: 42,
+        human_held_for: 0,
+        credited_nudge: None,
     };
     let round: AgentLoopState =
         serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
