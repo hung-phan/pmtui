@@ -67,6 +67,8 @@ impl App {
         }
         let id = v.id.clone();
         let mode = v.mode;
+        // LOCAL BY CONSTRUCTION: a remote row returned above.
+        let name = self.shown_name(None, &id);
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
         // A row is on screen but gone from the registry (deleted out-of-band, or the
         // file changed under a view this tick has not re-read). `refresh()` is the
@@ -158,7 +160,7 @@ impl App {
             let loop_session = session_name(&id, &root);
             let loop_alive = self.agent_tmux.is_alive(&loop_session).unwrap_or(false);
             if loop_alive {
-                self.status = format!("attached {id} — Ctrl+q to detach (it keeps running)");
+                self.status = format!("attached {name} — Ctrl+q to detach (it keeps running)");
                 self.pending_attach_loop = Some((id.clone(), loop_session)); // drained in run()
                 return; // do NOT fall through to the chat/watch/first-wake routing
             }
@@ -169,7 +171,7 @@ impl App {
                 && self.daemon_live() == DaemonLive::Up
             {
                 self.status =
-                    format!("{id}: pmd is starting the agent — press Enter again in a moment");
+                    format!("{name}: pmd is starting the agent — press Enter again in a moment");
                 return;
             }
             match agent_loop_enter(live_pane.as_deref(), effective.as_deref(), run_is_running) {
@@ -220,7 +222,7 @@ impl App {
                     // human has never seen and cannot act on. Both exits are named because they do
                     // different things — Ctrl+q leaves the chat running, /exit ends it.
                     self.status =
-                        format!("chatting with {id} — Ctrl+q returns; /exit ends the chat");
+                        format!("chatting with {name} — Ctrl+q returns; /exit ends the chat");
                 }
                 EnterAction::WaitingFirstWake => {
                     // No conversation exists yet, so WHO creates it is a question about intent,
@@ -228,7 +230,7 @@ impl App {
                     // `first_enter_route` for the deadlock that removes). On AUTOPILOT the ensure
                     // is a PRECONDITION of the arm: pmd's `ensure_session` does the whole job.
                     if first_enter_route(tier) == FirstEnterRoute::EnsureDaemonThenArm {
-                        match autopilot_first_enter(&id, &self.ensure_daemon()) {
+                        match autopilot_first_enter(&name, &self.ensure_daemon()) {
                             AutopilotFirstEnter::Arm(status) => {
                                 self.pending_first_chat = Some(id.clone());
                                 // Bound the wait for claude, whose id lands in one sweep
@@ -261,7 +263,7 @@ impl App {
                     match lease::try_acquire(&lock_path) {
                         Ok(lease_opt) => {
                             let lease_free = lease_opt.is_some();
-                            match first_wake_action(engine, lease_free, &id) {
+                            match first_wake_action(engine, lease_free, &name) {
                                 FirstWakeAction::CreateAndChat => {
                                     // claude + free lease: mint the id, seed the
                                     // registry (the daemon adopts it), and queue the
@@ -273,7 +275,7 @@ impl App {
                                     match self.seed_registry_conversation_id(&id, &u) {
                                         Ok(()) => {
                                             self.status = format!(
-                                                "creating {id} — a live REPL opens now (Ctrl+q to return); the poll resumes it"
+                                                "creating {name} — a live REPL opens now (Ctrl+q to return); the poll resumes it"
                                             );
                                             // Compute the chat tmux session name
                                             // before `root` moves into the request.
@@ -310,7 +312,7 @@ impl App {
                                             // Registry seed failed → do NOT launch;
                                             // dropping `lease` lets pmd take over.
                                             self.status = format!(
-                                                "{id}: could not seed the conversation: {err}"
+                                                "{name}: could not seed the conversation: {err}"
                                             );
                                         }
                                     }
@@ -352,12 +354,12 @@ impl App {
                         }
                         Err(err) => {
                             self.status = format!(
-                                "{id}: something else may be starting it — try again ({err})"
+                                "{name}: something else may be starting it — try again ({err})"
                             );
                         }
                     }
                 }
-                EnterAction::NoWake => self.status = no_wake_status(&id, cadence_s),
+                EnterAction::NoWake => self.status = no_wake_status(&name, cadence_s),
             }
         }
     }

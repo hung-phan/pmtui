@@ -142,6 +142,7 @@ pub(crate) use pending::*;
 mod naming;
 mod naming_lifecycle;
 mod naming_remote;
+mod naming_prompts;
 mod pane_dialog_answering;
 mod path_complete;
 mod pmd;

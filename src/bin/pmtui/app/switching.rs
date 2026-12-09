@@ -106,7 +106,7 @@ impl App {
         };
         self.return_to_board_after_switch = false;
         self.select_project_index(index);
-        self.status = format!("selected {id}");
+        self.status = format!("selected {}", self.shown_name(host.as_deref(), &id));
     }
 
     pub(crate) fn choose_switch_cursor(&mut self) {

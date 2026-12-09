@@ -124,7 +124,7 @@ fn sent_argv(dir: &std::path::Path) -> String {
 }
 
 /// A dashboard whose one selected row is `alpha` on `devbox`, and whose `devbox` answers.
-fn remote_app() -> (crate::app::App, tempfile::TempDir) {
+pub(super) fn remote_app() -> (crate::app::App, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let mut v = remote_view("devbox", &summary());
     v.host = Some("devbox".into());

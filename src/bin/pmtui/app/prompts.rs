@@ -51,8 +51,8 @@ fn resolve_answer(
     }
 }
 
-fn attach_for_dialog_status(id: &str) -> String {
-    format!("{id}: press Enter to attach and finish this dialog")
+fn attach_for_dialog_status(name: &str) -> String {
+    format!("{name}: press Enter to attach and finish this dialog")
 }
 
 impl App {
@@ -86,7 +86,7 @@ impl App {
             // with "no question to answer" while the row itself displayed "needs you" — a
             // flat contradiction, and the least useful thing to say to somebody looking at
             // an agent that is visibly waiting on them.
-            Some((id, mode, tier, _, _)) if !answer_reaches_the_agent(mode, tier) => {
+            Some((id, mode, tier, _, host)) if !answer_reaches_the_agent(mode, tier) => {
                 // SHORT and front-loaded: `keybar_line` reserves at most a third of the
                 // bar and truncates the TAIL, so the verdict has to come first.
                 // Points at `m`, not Enter. `a` writes `answers.json`, which only pmd reads, so
@@ -98,7 +98,8 @@ impl App {
                 // Only reachable when the HUMAN turned autopilot off with a stop open: since m45 the
                 // harness never flips the dial itself (that was the m36 stand-down, and it made this
                 // refusal fire on a question the harness had just raised).
-                self.status = format!("{id}: autopilot off — press m, then s");
+                let name = self.shown_name(host.as_deref(), &id);
+                self.status = format!("{name}: autopilot off — press m, then s");
             }
             Some((_, _, _, None, _)) => self.status = "no question to answer".to_string(),
             // A REMOTE ROW'S LEDGER IS ON ANOTHER MACHINE, so the two reads below cannot run: the
@@ -106,9 +107,9 @@ impl App {
             // listing already carries the question and its options, which is everything the
             // overlay draws, and the submit is delegated. A PANE DIALOG still refuses: answering
             // one needs the keys pressed in the pane, and `Enter` goes there.
-            Some((id, _, _, Some(display_stop), Some(_host))) => {
+            Some((id, _, _, Some(display_stop), Some(host))) => {
                 if display_stop.needs_attach {
-                    self.status = attach_for_dialog_status(&id);
+                    self.status = attach_for_dialog_status(&self.shown_name(Some(&host), &id));
                     return;
                 }
                 self.answering_stop_id = Some(display_stop.id.clone());
@@ -127,12 +128,13 @@ impl App {
                     return;
                 };
                 if mode == Mode::AgentLoop {
+                    let name = self.shown_name(None, &id);
                     let Some(stop) = load_agent_loop_stop(entry, &display_stop.id) else {
-                        self.status = attach_for_dialog_status(&id);
+                        self.status = attach_for_dialog_status(&name);
                         return;
                     };
                     if pane_dialog_requires_attach(&stop) {
-                        self.status = attach_for_dialog_status(&id);
+                        self.status = attach_for_dialog_status(&name);
                         return;
                     }
                 }
@@ -178,12 +180,13 @@ impl App {
             self.status = "that question is already answered — nothing was sent".into();
             return;
         };
+        let name = self.shown_name(host.as_deref(), &id);
         // A REMOTE ROW'S ANSWER IS WRITTEN BY ITS OWN HOST. The two reads below want a local
         // registry entry and a local ledger, and a remote row has neither — so the resolution
         // runs here, over the options the listing carried, and only the chosen TEXT crosses.
         if host.is_some() {
             if stop.needs_attach {
-                self.status = attach_for_dialog_status(&id);
+                self.status = attach_for_dialog_status(&name);
                 return;
             }
             match resolve_answer(input, choice, stop.options.as_slice(), false) {
@@ -212,7 +215,7 @@ impl App {
                     self.return_to_board_after_answer = return_to_board;
                     self.answering_stop_id = Some(stop.id.clone());
                 }
-                AnswerResolution::RequireAttach => self.status = attach_for_dialog_status(&id),
+                AnswerResolution::RequireAttach => self.status = attach_for_dialog_status(&name),
             }
             return;
         }
@@ -224,12 +227,12 @@ impl App {
         };
         let ledger_stop = if mode == Mode::AgentLoop {
             let Some(ledger_stop) = load_agent_loop_stop(entry, &stop.id) else {
-                self.status = attach_for_dialog_status(&id);
+                self.status = attach_for_dialog_status(&name);
                 self.refresh();
                 return;
             };
             if pane_dialog_requires_attach(&ledger_stop) {
-                self.status = attach_for_dialog_status(&id);
+                self.status = attach_for_dialog_status(&name);
                 self.refresh();
                 return;
             }
@@ -270,7 +273,7 @@ impl App {
                 return;
             }
             AnswerResolution::RequireAttach => {
-                self.status = attach_for_dialog_status(&id);
+                self.status = attach_for_dialog_status(&name);
                 self.refresh();
                 return;
             }
@@ -303,7 +306,7 @@ impl App {
                 self.answering_stop_id = Some(stop_id);
                 return;
             }
-            Err(e) => self.status = format!("{id}: could not answer {stop_id}: {e}"),
+            Err(e) => self.status = format!("{name}: could not answer {stop_id}: {e}"),
         }
         self.refresh();
     }
@@ -380,9 +383,10 @@ impl App {
         let undriven = self
             .selected_view()
             .filter(|v| !agent_manager::daemon::pmd_drives_row(v.mode, v.tier))
-            .map(|v| v.id.clone());
-        if let Some(id) = undriven {
-            self.status = format!("{id}: the goal steers autopilot — press m to turn it on");
+            .map(|v| (v.host.clone(), v.id.clone()));
+        if let Some((host, id)) = undriven {
+            let name = self.shown_name(host.as_deref(), &id);
+            self.status = format!("{name}: the goal steers autopilot — press m to turn it on");
             return;
         }
         // A REMOTE ROW IS EDITED HERE AND WRITTEN THERE, which is the same split every other
@@ -448,17 +452,18 @@ impl App {
             // specific refusal with a vaguer one, and above all do not arm the dial.
             return;
         }
+        let name = self.shown_name(Some(host), id);
         if !then_autopilot {
             self.status = if typed.is_empty() {
-                format!("{id} goal kept on {host} (empty save changes nothing)")
+                format!("{name} goal kept on {host} (empty save changes nothing)")
             } else {
-                format!("{id}: goal saved on {host}")
+                format!("{name}: goal saved on {host}")
             };
             return;
         }
         if self.delegate_for_id(&key, &["--tier", "autopilot"]) == Delegation::Sent {
             let goal_half = if typed.is_empty() { "kept" } else { "saved" };
-            self.status = format!("{id}: autopilot on, goal {goal_half} ({host})");
+            self.status = format!("{name}: autopilot on, goal {goal_half} ({host})");
         }
     }
 
@@ -527,9 +532,10 @@ impl App {
         // AUTOPILOT WITH NO DIRECTION IS REFUSED, and the field STAYS OPEN — the one case where
         // this does not close. Closing on a refusal would drop the human back to a dashboard that
         // looks unchanged, having silently swallowed the only thing they were asked for.
+        let name = self.shown_name(None, &id);
         if then_autopilot && typed.is_empty() && !had_goal {
             self.status = format!(
-                "{id}: autopilot needs a goal to steer by — type one, or esc to stay on Standard"
+                "{name}: autopilot needs a goal to steer by — type one, or esc to stay on Standard"
             );
             return;
         }
@@ -545,7 +551,7 @@ impl App {
         // idempotent bookkeeping, it is the file write.
         let mut write_failed = None;
         self.status = if typed.is_empty() {
-            format!("{id} goal kept (empty save changes nothing)")
+            format!("{name} goal kept (empty save changes nothing)")
         } else {
             let outcome = apply_goal_edit(&brief, &typed);
             if let Err(e) = &outcome {
@@ -558,7 +564,7 @@ impl App {
                 // A FAILED WRITE MUST NOT FLIP. Turning autopilot on with the new goal unwritten
                 // is precisely the stale-mandate failure this prompt exists to prevent: pmd would
                 // start nudging the OLD direction, under a status that said the goal was saved.
-                Some(e) => format!("{id}: goal write failed ({e}) — autopilot NOT turned on"),
+                Some(e) => format!("{name}: goal write failed ({e}) — autopilot NOT turned on"),
                 // The flip leads: it is what the human pressed `m` for. The goal half is named
                 // exactly (`saved` vs `kept`) rather than assumed.
                 None => {
@@ -578,7 +584,8 @@ impl App {
                         .filter(|_| self.recorded_cadence(&id).is_none())
                     {
                         self.begin_autopilot_cadence(&id, &root);
-                        self.status = format!("{id}: {goal_half} — now set how often it checks in");
+                        self.status =
+                            format!("{name}: {goal_half} — now set how often it checks in");
                         return;
                     }
                     format!("{}; {goal_half}", self.turn_autopilot_on(&id))
@@ -645,19 +652,21 @@ impl App {
     /// and a parked session stays parked, which is why the blocked suffix is here at all
     /// (a goal edit is not an answer).
     pub(crate) fn goal_edit_status(&self, id: &str, outcome: Result<GoalEdit>) -> String {
+        // LOCAL BY CONSTRUCTION: a far row's goal reports through `submit_remote_goal`.
+        let name = self.shown_name(None, id);
         match outcome {
             Ok(GoalEdit::Written { .. }) => {
-                let mut s = format!("{id} goal updated — the agent sees it at its next check-in");
+                let mut s = format!("{name} goal updated — the agent sees it at its next check-in");
                 if self
                     .selected_view()
-                    .is_some_and(|v| v.id == id && !v.stops.is_empty())
+                    .is_some_and(|v| v.host.is_none() && v.id == id && !v.stops.is_empty())
                 {
                     s.push_str(" (still blocked — press s to answer)");
                 }
                 s
             }
-            Ok(GoalEdit::Unchanged) => format!("{id} goal unchanged — nothing written"),
-            Err(e) => format!("{id} goal write failed: {e}"),
+            Ok(GoalEdit::Unchanged) => format!("{name} goal unchanged — nothing written"),
+            Err(e) => format!("{name} goal write failed: {e}"),
         }
     }
 
@@ -713,10 +722,11 @@ impl App {
         let undriven = self
             .selected_view()
             .filter(|v| !agent_manager::daemon::pmd_drives_row(v.mode, v.tier))
-            .map(|v| v.id.clone());
-        if let Some(id) = undriven {
+            .map(|v| (v.host.clone(), v.id.clone()));
+        if let Some((host, id)) = undriven {
+            let name = self.shown_name(host.as_deref(), &id);
             self.status =
-                format!("{id}: the directive limits autopilot's decider — press m to turn it on");
+                format!("{name}: the directive limits autopilot's decider — press m to turn it on");
             return;
         }
         let Some((id, directive, current)) =
@@ -758,7 +768,8 @@ impl App {
         );
         self.mode = UiMode::Normal;
         self.status = if typed.is_empty() {
-            format!("{id} directive kept (empty save changes nothing — press ^X to rescind)")
+            let name = self.shown_name(None, &id);
+            format!("{name} directive kept (empty save changes nothing — press ^X to rescind)")
         } else {
             let outcome = apply_directive_edit(&directive, &typed);
             self.directive_edit_status(&id, outcome)
@@ -799,10 +810,11 @@ impl App {
         };
         let (id, directive) = (id.clone(), directive.clone());
         self.mode = UiMode::Normal;
+        let name = self.shown_name(None, &id);
         self.status = match rescind_directive(&directive) {
-            Ok(true) => format!("{id} directive rescinded — the decider no longer sees it"),
-            Ok(false) => format!("{id} had no directive — nothing to rescind"),
-            Err(e) => format!("{id} directive rescind failed: {e}"),
+            Ok(true) => format!("{name} directive rescinded — the decider no longer sees it"),
+            Ok(false) => format!("{name} had no directive — nothing to rescind"),
+            Err(e) => format!("{name} directive rescind failed: {e}"),
         };
         self.refresh();
     }
@@ -812,12 +824,14 @@ impl App {
     /// cannot report the same file write differently. SHORT and front-loaded, because the keybar
     /// reserves at most a third of the bar and truncates the TAIL.
     pub(crate) fn directive_edit_status(&self, id: &str, outcome: Result<DirectiveEdit>) -> String {
+        // LOCAL BY CONSTRUCTION: `i` refuses a remote row before the field opens.
+        let name = self.shown_name(None, id);
         match outcome {
             Ok(DirectiveEdit::Written { .. }) => {
-                format!("{id} directive set — the decider applies it at its next consult")
+                format!("{name} directive set — the decider applies it at its next consult")
             }
-            Ok(DirectiveEdit::Unchanged) => format!("{id} directive unchanged — nothing written"),
-            Err(e) => format!("{id} directive write failed: {e}"),
+            Ok(DirectiveEdit::Unchanged) => format!("{name} directive unchanged — nothing written"),
+            Err(e) => format!("{name} directive write failed: {e}"),
         }
     }
 }
