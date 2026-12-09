@@ -989,40 +989,157 @@ fn a_refused_goal_does_not_arm_far_autopilot() {
     );
 }
 
-/// `^X^E` IS NOT OFFERED ON A FAR GOAL, and refuses if reached anyway. The editor path ends in a
-/// write to THIS machine's `brief.md`, which for a far row names nothing — so the chord would
-/// create a stray local file and report a goal saved over there. `AGENTS.md`: a chip for a key
-/// that can only refuse is a lie AND IS CLICKABLE.
+/// `^X^E` WORKS ON A FAR GOAL. The editor's text goes back INTO the goal field and the field's own
+/// submit delegates `--goal`, so nothing lands in a `brief.md` on this machine. It used to refuse
+/// ("$EDITOR cannot reach devbox"), which a human hit while steering a far session.
 #[test]
-fn the_editor_chord_is_hidden_and_refused_on_a_far_goal() {
+fn the_editor_chord_is_offered_on_a_far_goal() {
     let (mut app, _d) = remote_app();
     app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
     app.projects[0].mode = Mode::AgentLoop;
     app.begin_goal_edit();
+    assert!(matches!(
+        app.mode,
+        UiMode::EditingGoal { host: Some(_), .. }
+    ));
 
     let bar = crate::tests::line_text(&crate::tests::keybar_line(&app, 200));
-    assert!(
-        !bar.contains("Editor"),
-        "`^X^E` cannot work here, so its chip must not be offered: {bar}"
-    );
+    assert!(bar.contains("Editor"), "the chip is offered: {bar}");
     let screen = draw(&app);
     assert!(
-        !screen.contains("^X^E"),
-        "nor may the overlay's own key line offer it: {screen}"
+        screen.contains("^X^E $EDITOR"),
+        "and so is the overlay's OWN key line, not only the keybar chip: {screen}"
     );
 
-    // AND THE ACTION REFUSES, because the chord is still typable whatever the bar says.
     app.escalate_goal_edit();
+    let Some(req) = &app.pending_brief_edit else {
+        panic!("the chord queued no editor: {:?}", app.status);
+    };
     assert!(
-        app.status.contains("devbox"),
-        "the refusal names the machine: {:?}",
+        matches!(&req.target, crate::mode::BriefEditTarget::RemoteSession { host, id, .. }
+            if host == "devbox" && id == "alpha"),
+        "the edit is aimed at the FAR session, never a local file"
+    );
+}
+
+/// THE EDITED TEXT CROSSES THE WIRE, and only through the field's submit. Asserted on the argv the
+/// stub ssh recorded, because the composed status line can say "saved" without anything sent.
+#[test]
+fn a_far_goal_from_the_editor_is_delegated_and_writes_nothing_here() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.begin_goal_edit();
+    if let UiMode::EditingGoal { input, .. } = &mut app.mode {
+        input.insert_str("typed first");
+    }
+    app.escalate_goal_edit();
+    let mut seeded = String::new();
+    crate::tests::pending::drain_pending_brief_edit(&mut app, |seed| {
+        seeded = seed.to_string();
+        Ok(Some("composed in vim".into()))
+    });
+    assert_eq!(seeded, "typed first", "the editor opens on what was typed");
+    let sent = sent_argv(dir.path());
+    assert!(
+        sent.contains("'--goal' 'composed in vim'"),
+        "the edited goal must be delegated; sent: {sent:?}"
+    );
+    assert!(
+        app.status.contains("goal saved on devbox"),
+        "and say where it went: {:?}",
         app.status
     );
     assert!(
-        matches!(app.mode, UiMode::EditingGoal { .. }),
-        "and the composer stays open, since the inline save still works: {:?}",
+        !matches!(app.mode, UiMode::EditingGoal { .. }),
+        "the field closes after a save: {:?}",
         app.mode
     );
+}
+
+/// AN EMPTY EDITOR SAVE SENDS NOTHING, and from `m` it does NOT arm the dial: an unchanged far goal
+/// is not the direction the human was asked for.
+#[test]
+fn an_empty_editor_save_on_a_far_goal_sends_nothing() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.cycle_tier();
+    app.escalate_goal_edit();
+    crate::tests::pending::drain_pending_brief_edit(&mut app, |_| Ok(None));
+    let sent = sent_argv(dir.path());
+    assert!(
+        sent.is_empty(),
+        "nothing may cross the wire; sent: {sent:?}"
+    );
+    assert!(
+        app.status.contains("autopilot NOT turned on"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// AN EMPTY EDITOR SAVE FROM `g` says the far goal is unchanged and sends nothing — the plain arm,
+/// with no dial involved.
+#[test]
+fn an_empty_editor_save_from_g_on_a_far_goal_keeps_it() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.begin_goal_edit();
+    app.escalate_goal_edit();
+    crate::tests::pending::drain_pending_brief_edit(&mut app, |_| Ok(None));
+    assert!(
+        sent_argv(dir.path()).is_empty(),
+        "nothing may cross the wire"
+    );
+    assert!(
+        app.status.contains("goal unchanged on devbox") && !app.status.contains("autopilot"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// A FAILED EDITOR SENDS NOTHING and says so, from `m` too: no goal was composed, so no dial arms.
+#[test]
+fn a_failed_editor_on_a_far_goal_sends_nothing() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.cycle_tier();
+    app.escalate_goal_edit();
+    crate::tests::pending::drain_pending_brief_edit(&mut app, |_| {
+        Err(anyhow::anyhow!("editor exited 1"))
+    });
+    assert!(
+        sent_argv(dir.path()).is_empty(),
+        "nothing may cross the wire"
+    );
+    assert!(
+        app.status.contains("goal editor failed: editor exited 1"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// AND FROM `m`, THE EDITOR'S GOAL GOES BEFORE THE DIAL — the same order `Enter` keeps, because
+/// it is the same submit.
+#[test]
+fn an_editor_goal_from_m_is_sent_before_the_dial() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.cycle_tier();
+    app.escalate_goal_edit();
+    crate::tests::pending::drain_pending_brief_edit(&mut app, |_| Ok(Some("steer this".into())));
+    let sent = sent_argv(dir.path());
+    let goal_at = sent
+        .find("'--goal' 'steer this'")
+        .unwrap_or_else(|| panic!("no --goal sent: {sent:?}"));
+    let tier_at = sent
+        .find("'--tier' 'autopilot'")
+        .unwrap_or_else(|| panic!("no dial sent: {sent:?}"));
+    assert!(goal_at < tier_at, "the goal must go FIRST; sent: {sent:?}");
 }
 
 /// THE CHORD IS STILL THERE FOR A LOCAL GOAL — the gate reads the MODE's host, not the selection,

@@ -561,6 +561,36 @@ fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Optio
             }
             app.finish_board_action();
         }
+        BriefEditTarget::RemoteSession {
+            id,
+            host,
+            current,
+            then_autopilot,
+        } => match edited {
+            Ok(Some(goal)) => {
+                app.mode = UiMode::EditingGoal {
+                    id,
+                    host: Some(host),
+                    brief: std::path::PathBuf::new(),
+                    current,
+                    input: Composer::seeded(goal, crate::composer::GOAL),
+                    then_autopilot,
+                };
+                app.submit_goal_edit();
+            }
+            Ok(None) => {
+                app.status = if then_autopilot {
+                    format!("{id} goal unchanged on {host} — autopilot NOT turned on")
+                } else {
+                    format!("{id} goal unchanged on {host} (empty/all-comments)")
+                };
+                app.finish_board_action();
+            }
+            Err(e) => {
+                app.status = format!("{id} goal editor failed: {e}");
+                app.finish_board_action();
+            }
+        },
     }
 }
 

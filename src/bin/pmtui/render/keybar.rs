@@ -105,13 +105,6 @@ fn binding_applies(app: &App, binding: &Binding) -> bool {
     match binding.applies {
         Applies::Always => true,
         Applies::AnyRow => !app.projects.is_empty(),
-        // THE MODE, not the selection: the overlay captured its host at open, and `refresh` can
-        // have clamped the selection onto another row since. Reading the selection here would
-        // show the chord against a far goal whenever a LOCAL row happened to be selected.
-        Applies::LocalOverlay => !matches!(
-            app.mode,
-            crate::mode::UiMode::EditingGoal { host: Some(_), .. }
-        ),
         Applies::NotNative => sel.is_some(),
         Applies::Driven => sel.is_some_and(|v| pmd_drives(v.mode)),
         Applies::AgentLoop => sel.is_some(),

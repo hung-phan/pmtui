@@ -310,9 +310,10 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   is also what removed the two id-only lookups in `render/decisions.rs` and `render/turns.rs`.
   THREE verbs refuse instead and the refusal names the host: `i`, `e`, `w` —
   each resolves out of the LOCAL registry, so a namesake got ITS files written. Their chips are
-  `Applies::LocalAutopilot`/`LocalAgentLoop` (and `LocalOverlay` for `^X^E` inside a far goal,
-  which writes this machine's `brief.md`), because a chip for a key
-  that can only refuse is a lie AND IS CLICKABLE. A decision only the PANE can take refuses too,
+  `Applies::LocalAutopilot`/`LocalAgentLoop`, because a chip for a key
+  that can only refuse is a lie AND IS CLICKABLE. `^X^E` inside a far goal WORKS: the editor's
+  text goes back INTO the field (`BriefEditTarget::RemoteSession`) and the field's submit
+  delegates, so it never writes this machine's `brief.md`. A decision only the PANE can take refuses too,
   on `Stop::needs_attach`. THE PREVIEW IS GATED (`v.host.is_none()` in `render_preview`): it needs
   no keypress, so no gate in an action can catch it. The gate is `ProjectView::host`, read in the
   ACTION and never in the key handler, because every verb is reachable by key, pointer and keybar
