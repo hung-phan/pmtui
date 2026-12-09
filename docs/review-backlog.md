@@ -77,16 +77,31 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     So tmux already has the authoritative answer, and the original row's "unfixable here, possibly
     not worth it" was wrong. My own first guess was also wrong: I assumed this needed a far pane's
     width that the dashboard lacks, but the floor runs in pmd against LOCAL panes.
-  - **Fix, and its real scope** — `-J` cannot simply be added to `capture_tail`, because its output
-    is shared. `classify_dialog` has FIVE callers (`src/bin/pmtui/send.rs:266`,
-    `src/bin/pmtui/app/spawn_phases.rs:736`, `src/tmux/activity.rs:134`, `src/tmux/real.rs:1034`,
-    `src/tmux/send_gate.rs:102`), each passing a capture it obtained itself, and some of those
-    captures also feed rendering — the PREVIEW must not be joined, since it draws pane rows and
-    `AGENTS.md` requires a remote pane be wrapped rather than truncated. Add a separate
-    `capture_tail_joined` (`-J`) and move only the classification callers onto it, deciding each
-    one: joining changes line COUNTS, which `DIALOG_TAIL_LINES`, `DIALOG_MAX_QUESTION_GAP` and the
-    option parsing all depend on. `-J` also preserves trailing spaces, so `dialog_option_text` wants
-    re-checking against it.
+  - **Fix, and its real scope — THREE corrections to what this row first said.** `-J` cannot simply
+    be added to `capture_tail`, whose output is shared, and "add `capture_tail_joined` and move the
+    classification callers" is not available either:
+    1. **The row listed five `classify_dialog` callers and MISSED the one that feeds the floor.**
+       `src/job_engine/drive.rs:237` takes its own `capture_tail(&session, 40)`, classifies at :245
+       and applies `hard_floor_hit_in` at :252. That is pmd's drive path and the whole motivation
+       for this row.
+    2. **At that site the capture is shared with the pane DISPOSITION** — `idle_observed` (:322)
+       and `busy_pane_recheck` (:326) read the same string, and the comment at :236 says "read the
+       pane ONCE" deliberately. So the caller cannot simply be moved onto a joined capture.
+    3. Of the five sites the row did name, only `src/bin/pmtui/app/spawn_phases.rs:736` and
+       `src/tmux/real.rs:1034` own their capture AND use it solely for classification.
+       `src/bin/pmtui/send.rs:266`, `src/tmux/activity.rs:134` and `src/tmux/send_gate.rs:102` are
+       PURE FUNCTIONS over text their callers also give to the structural box and draft checks
+       (`claude_draft_in_box`, `codex_draft_visible`) and to line-geometry counting, all of which
+       joining changes.
+  - **The three options, with their costs** — none is free, which is why this is not a mechanical
+    fix:
+    - A SECOND, joined capture at `drive.rs`: one extra tmux call per tick per session, and the two
+      captures can DISAGREE, since a dialog can arrive between them.
+    - Join in software inside `classify_dialog`: a wrapped line fills the pane, and tmux strips
+      trailing spaces, so a captured line whose display width EQUALS the pane width is the signal.
+      That needs the pane width (obtainable for a local pane, which is the only kind the floor
+      sees), and it falsely joins a line that merely happens to fill the width.
+    - Accept it and document the limit, which is what the row does today.
 
 - [ ] **src/remote/fleet.rs:1277** · `Unreachable cannot say "too large to read"`
   - **Claim** — an over-bound capture answers `Capture::Unreachable`, which on screen is
