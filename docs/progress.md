@@ -24,6 +24,28 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-09 — A status line names a session by the name the screen shows
+
+**What changed** — `src/bin/pmtui/app/naming.rs` adds `App::shown_name` and `lead_with_name`.
+About 110 status-line sites across `lifecycle`, `pmd`, `prompts`, `rename`, `switching`,
+`enter`, `autopilot`, `sending`, `remote_ops`, `refresh`, `spawn_phases`, `spawn_harvest` and
+`main.rs` now use them. "Gone from the list" lines, stop ids, branch names and receipt text
+that also reaches a spawn receipt's JSON keep the id. `docs/SPEC.md` (Status Log) and
+`AGENTS.md` state the rule.
+
+**Why** — selecting `Release Gate` printed `selected needs-review`. Found by using the 100x28
+gallery; the human chose "every dashboard status line, ids kept in CLI and JSON".
+
+**Evidence** — the conversion was split across four worktree agents by file, then cherry-picked.
+31 new tests in `src/bin/pmtui/tests/naming*.rs`, each on a row whose label differs from its id,
+asserting the label is present AND the id absent; each group showed red-on-revert on at least one
+site. `cargo test --locked` 0 failed (1543 bin tests), clippy and fmt clean. Real binary under
+tmux on a renamed row: the switcher said `selected Release Gate`, `p` said `Release Gate paused`,
+`p` again `Release Gate is already paused`.
+
+**Follow-ups** — `restart_agent`'s lines and `fetch_remote_audit`'s detail are converted but have
+no test of their own.
+
 ## 2026-12-09 — `^X^E` works in a far session's goal composer
 
 **What changed** — `escalate_goal_edit` queues a `BriefEditTarget::RemoteSession` for a far row

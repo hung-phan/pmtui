@@ -686,6 +686,11 @@ a pointer action MUST NOT move it.
 
 The menu at the bottom shows the newest status line, and nothing older.
 
+A status line names a session by the name the screen shows for it: its name when a person gave
+one, else its id. It MUST NOT name it by an id that the list, the titles and the overlays do not
+show. A session that is gone from the list has nothing on screen, so a line about it keeps the id.
+The command line and its JSON keep the id, because an agent addresses a session by it.
+
 The dashboard also adds each status to a log file with a time stamp. That file sits beside the registry
 that the dashboard owns, so a scratch registry gets a scratch log. Rotation keeps the size of the log
 bounded.
