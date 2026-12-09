@@ -16,7 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (11)
+## observed, not yet diagnosed (12)
 
 - [ ] **tests/integration/ui_gallery.rs:341** · `one failure, three hypotheses, three negatives`
   - **Claim** — `scripts/pmtui-dogfood.sh --sizes 100x28` once failed "the Session view after
@@ -132,6 +132,27 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Fix** — joining without a space would rebuild a mid-word wrap and break every word-boundary
     one, so it is a choice between two wrong answers unless the pane width is known. Leave it until
     a real pane is seen doing it.
+
+- [ ] **src/bin/pmtui/render/preview/head.rs:249** · `the preview head has no shedding rule and is cut mid-word`
+  - **Claim, MEASURED by using the product.** `line1` is pushed straight into `Line::from(line1)`
+    with no width budget, so ratatui clips it at the pane border wherever it lands. Rendered through
+    `scripts/pmtui-dogfood.sh` on the shipped fixture fleet:
+    - 120 columns: `… · 1 decision · claude · autopil` — the MODE is cut mid-word and the cadence
+      never appears.
+    - 100 columns: `… · ⧗ waiting 3m · 1 decisio` — cut mid-word inside "decision", and the engine,
+      the mode AND the cadence are all gone.
+    - 80 columns: the stacked tier draws no preview pane, so the line is absent entirely.
+  - **Why it matters** — the tail of that line is where the MODE lives, so at 100 columns the
+    preview cannot say whether the session is autopilot or standard. The SESSIONS row beside it
+    still shows `[A]`, because the row HAS a shedding discipline: it never sheds the state word or
+    the tier tag, and admits the age only against the room left. The head has none of that, and a
+    word chopped at a border with no `…` does not even tell the reader something was lost.
+  - **Fix** — give `line1` the row's treatment: a shed order from the least load-bearing end
+    (cadence, then engine, then the decision count, then the waiting age), keeping the glyph, the
+    state and the control owner, with `display::truncate` as the backstop so any remaining cut ends
+    in `…` rather than mid-word. Needs re-measuring at 80, 100 and 120 after, because the head also
+    reserves columns for the machine chip (`head.rs:48`) and that reservation is what makes 100 so
+    tight.
 
 - [ ] **src/remote/fleet.rs:1277** · `Unreachable cannot say "too large to read"`
   - **Claim** — an over-bound capture answers `Capture::Unreachable`, which on screen is
