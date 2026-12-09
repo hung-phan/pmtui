@@ -113,6 +113,26 @@ pub(super) const HARD_FLOOR_MARKERS: &[&str] = &[
     "production",
 ];
 
+/// A character a human cannot see in a pane, and which therefore must not break a word.
+///
+/// Zero-width spaces and joiners, the soft hyphen, the BOM/ZWNBSP, and the bidi overrides: none is
+/// alphanumeric, so each one SPLIT a token before this existed. One invisible character inside
+/// `delete` was enough to hide it from a floor whose whole job is to catch that word.
+///
+/// Deliberately a SHORT, NAMED list rather than a Unicode property test: `Default_Ignorable_Code_Point`
+/// would pull in a table this crate has no other use for, and these are the characters that
+/// survive a copy-paste into a terminal.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'          // soft hyphen
+            | '\u{200b}'..='\u{200f}' // zero-width space/joiners, LTR/RTL marks
+            | '\u{202a}'..='\u{202e}' // bidi embedding and overrides
+            | '\u{2060}'..='\u{2064}' // word joiner, invisible operators
+            | '\u{feff}' // BOM / zero-width no-break space
+    )
+}
+
 /// The first [`HARD_FLOOR_MARKERS`] entry present as an identifier *segment* of
 /// `text`, or `None`.
 ///
@@ -129,17 +149,25 @@ pub(super) const HARD_FLOOR_MARKERS: &[&str] = &[
 /// ~70 inputs. Emitting the whole token restores all of them, and it can only ADD a hit, never
 /// remove one — the direction this floor is meant to fail in.
 ///
-/// IT IS ASCII-ONLY and the marker list is ASCII English, so a non-ASCII capital glues a token
-/// (`ÖPassword` stays whole) and a homoglyph spelling can never match. That is a property, not a
-/// bug to fix here: see `docs/review-backlog.md`.
+/// INVISIBLE CHARACTERS ARE DROPPED BEFORE ANY OF THAT ([`is_invisible`]). They are not
+/// alphanumeric, so they used to SPLIT a token: a zero-width space inside `password` gave
+/// `pass` + `word` and the floor saw neither, which hides an ASCII marker from an ASCII list
+/// using a character a human cannot see in the pane. Dropping them is not case folding — see
+/// below.
+///
+/// IT IS OTHERWISE ASCII-ONLY and the marker list is ASCII English, so a non-ASCII capital glues a
+/// token (`ÖPassword` stays whole) and a homoglyph spelling (Cyrillic `раssword`, full-width
+/// `ＰＡＳＳＷＯＲＤ`) can never match. That is a property of matching an ASCII list, not a bug to fix
+/// here: see `docs/review-backlog.md`.
 ///
 /// Lives beside its one caller, [`hard_floor_hit`]. It used to sit in a `verify` module built for
 /// the retired per-wake job model, which was deleted once nothing else in the tree referenced any of
 /// it — this splitter was the single live function in the file. Keep it the ONLY one: two segment
 /// splitters that drift apart would mean two different answers to "does `author` contain `auth`".
-fn segments(text: &str) -> impl Iterator<Item = String> + '_ {
+fn segments(text: &str) -> impl Iterator<Item = String> + use<> {
     let mut out: Vec<String> = Vec::new();
-    for token in text.split(|c: char| !c.is_alphanumeric()) {
+    let visible: String = text.chars().filter(|c| !is_invisible(*c)).collect();
+    for token in visible.split(|c: char| !c.is_alphanumeric()) {
         if token.is_empty() {
             continue;
         }

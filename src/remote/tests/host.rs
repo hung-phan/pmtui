@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use crate::remote::host::{RemoteHost, remote_command};
+use crate::remote::host::{
+    RemoteHost, SERVER_ALIVE_COUNT_MAX, SERVER_ALIVE_INTERVAL_S, remote_command,
+};
 
 /// The argv with the shared-connection options dropped, so a test asserts on the part this
 /// module decides rather than on the machine's `$HOME`. Their own test is below.
@@ -14,9 +16,12 @@ fn without_multiplexing(argv: Vec<String>) -> Vec<String> {
             skip_next = false;
             continue;
         }
+        // The KEEPALIVE is a master option too — it is the master's alone — so it is stripped
+        // with them and asserted by the every-form loop instead.
         if word.starts_with("ControlMaster=")
             || word.starts_with("ControlPath=")
             || word.starts_with("ControlPersist=")
+            || word.starts_with("ServerAlive")
         {
             out.pop();
             continue;
@@ -32,6 +37,9 @@ fn host() -> RemoteHost {
 }
 
 /// A listing is unattended, so it may not prompt and may not hang.
+///
+/// The KEEPALIVE is not asserted here: it lives with the master options, which
+/// `without_multiplexing` strips. `every_ssh_form_shares_one_connection` holds it instead.
 #[test]
 fn a_listing_is_batch_mode_and_time_limited() {
     assert_eq!(
@@ -333,6 +341,24 @@ fn every_ssh_form_shares_one_connection() {
         assert!(joined.contains("ControlMaster=auto"), "{joined}");
         assert!(joined.contains("ControlPersist="), "{joined}");
         assert!(joined.contains("ControlPath="), "{joined}");
+        // AND THE KEEPALIVE, in the SAME loop rather than its own: it is the MASTER's option, so
+        // any form that can become the master needs it — including `attach_argv` and
+        // `update_argv`, which bypass `batch`. A separate list would drift from this one, and a
+        // keepalive-less master governs every later call for as long as `ControlPersist` keeps
+        // renewing it, which a 2s poll does indefinitely.
+        assert!(
+            joined.contains(&format!("ServerAliveInterval={SERVER_ALIVE_INTERVAL_S}")),
+            "{joined}"
+        );
+        assert!(
+            joined.contains(&format!("ServerAliveCountMax={SERVER_ALIVE_COUNT_MAX}")),
+            "{joined}"
+        );
+        assert_eq!(
+            joined.matches("ServerAlive").count(),
+            2,
+            "once each: {joined}"
+        );
     }
 }
 

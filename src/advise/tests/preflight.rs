@@ -169,3 +169,37 @@ fn a_caps_spelled_marker_with_an_inflection_still_hits() {
         assert_eq!(hard_floor_hit(miss), None, "must not hit: {miss}");
     }
 }
+
+/// AN INVISIBLE CHARACTER DOES NOT BREAK A MARKER. The floor matches a segment exactly and a
+/// zero-width space is not alphanumeric, so one inside `password` used to split the token into
+/// `pass` + `word` — hiding an ASCII marker from an ASCII list, using a character a human cannot
+/// see in the pane. That is the one gap in the floor's ASCII-only matching that ASCII text can
+/// reach.
+///
+/// Each probe carries its marker ONLY across the invisible character, so none can hit on another
+/// word.
+#[test]
+fn an_invisible_character_inside_a_marker_does_not_hide_it() {
+    for (text, want) in [
+        ("which pass\u{200b}word?", "password"),
+        ("dele\u{00ad}te the old rows?", "delete"),
+        ("de\u{200d}ploy it?", "deploy"),
+        ("se\u{feff}cret value?", "secret"),
+        ("mer\u{2060}ge to main?", "merge"),
+    ] {
+        assert_eq!(
+            hard_floor_hit(text),
+            Some(want),
+            "should hit {want}: {text:?}"
+        );
+    }
+
+    // AND GLUING CANNOT MANUFACTURE ONE. `drop\u{200b}down` becomes the single token `dropdown`,
+    // which the segment rule exists to keep away from `drop` — the strip joins the halves, it does
+    // not leave a `drop` segment behind. Likewise `author` stays whole rather than yielding `auth`.
+    assert_eq!(hard_floor_hit("a drop\u{200b}down or a radio group?"), None);
+    assert_eq!(hard_floor_hit("a\u{200b}uthor of the file?"), None);
+    // An ordinary space beside an invisible one is still a separator, so two real words still
+    // match on their own — `drop down` carries the marker and SHOULD hit.
+    assert_eq!(hard_floor_hit("the drop\u{200b} down list?"), Some("drop"));
+}

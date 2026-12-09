@@ -885,6 +885,66 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ## Remote fleet
 
+### The keepalive is the master's, so it goes where the master options go (2026-12-09)
+
+- **Decision** — `multiplex()` carries `ServerAliveInterval`/`ServerAliveCountMax` beside
+  `ControlMaster`/`ControlPath`/`ControlPersist`, so EVERY form has them, including the two `-t`
+  forms (`attach_argv`, `update_argv`) that bypass `batch()`. `serve_argv` loses the splice that
+  used to add them for itself alone, and the `saturating_sub(3)` index arithmetic goes with it.
+- **Evidence, and it is the whole point** — `ServerAliveInterval` is implemented in the ssh
+  CLIENT'S TRANSPORT LOOP, and a multiplexed SLAVE has no transport: it proxies file descriptors
+  over the control socket. So the option does nothing on a slave and everything on the master.
+  Before this, only `serve_argv` carried it — and the poll LISTS before it tends the channel, so
+  `serve` is essentially never the connection that becomes the master. The keepalive was dead
+  configuration. (Reasoned from OpenSSH's structure and `ssh_config(5)` on this machine, not
+  measured against a live sshd: standing one up is a listening socket, which a review does not get
+  to open.)
+- **Rejected** — putting it on `batch()`, which was the first cut of this change. `batch` covers
+  nine forms; `attach_argv` and `update_argv` carry `multiplex` WITHOUT it, so either one can
+  become the master with no keepalive, and `ControlPersist` counts time with no client connections
+  — a 2s poll renews it indefinitely. One keepalive-less master would then govern every one-shot
+  slave for the life of the dashboard: verbatim the failure this change exists to stop, through the
+  shared master rather than through a thread. "Neither is on a poll thread" was the wrong
+  criterion; the right one is "can this form create the master". Found by review.
+- **AND THE TRADE-OFF THE FIRST CUT WORRIED ABOUT WAS ILLUSORY.** Withholding the option from the
+  human's attach was meant to avoid dropping their session on a network blip — but in the normal
+  case that attach is a SLAVE on the poll's master and already dies when that master's keepalive
+  fires. The cost is paid either way; withholding it bought only the hole.
+- **It does NOT bound a far command that is alive and silent**: sshd answers the probes. Only a
+  real deadline closes that, and it needs its own answer — see `docs/review-backlog.md`.
+- **Consequence** — a wedged slave is freed when the master's keepalive fires: the master exits,
+  the control socket closes, and the slave's read returns. That is precisely the bound
+  `run_bounded` cannot provide, since it bounds SIZE and not TIME. The cost of a genuine 90s
+  outage is one cold 1.86s handshake afterwards, against an unbounded hang before.
+  `every_ssh_form_shares_one_connection` asserts the keepalive in the SAME loop as the multiplexing
+  options, over all eleven forms, so the two lists cannot drift — a separate list is what let the
+  first cut exclude two forms.
+
+---
+
+### A boot-window test drives the probe cache instead of racing it (2026-12-09)
+
+- **Decision** — `armed_drain_keeps_waiting_through_a_slow_daemon_boot` forces each fresh sample
+  with `expire_daemon_cache` and asserts every streak below `DAEMON_DOWN_DISARM_SAMPLES` keeps the
+  arm, instead of looping 20 drains and asserting the streak is 1.
+- **Evidence** — `DAEMON_PROBE_TTL` is 3s and each drain is a registry load, a config read, a
+  ledger read and a tmux probe. On a loaded machine 20 of them outrun 3 seconds, a second sample
+  lands, and the test fails — and at 4 samples it would have disarmed, so the whole test depended
+  on the timing, not just one assertion. Observed under the full suite. The test's own comment said
+  the behaviour it guards exists so an honest give-up does not "become its own false alarm on a
+  loaded machine"; the test was that false alarm.
+- **Consequence** — it now covers MORE than the loop did: every streak below the bound rather than
+  only the first. Red on revert for an edit to the COMPARISON.
+- **AND IT GUARDS ITS OWN VACUITY**, because the first cut did not. `2..DAEMON_DOWN_DISARM_SAMPLES`
+  is an EMPTY range for any bound of 2 or less, so lowering the CONSTANT skipped the entire body
+  and left one assertion standing. Review measured it: with the bound halved the whole 1507-test
+  bin suite was green, so nothing in the repo caught it — every sibling test derives its
+  expectations from the constant too. A `ran` counter makes that a failure, and
+  `the_disarm_window_is_the_nine_seconds_its_doc_promises` pins the tuned number against the
+  duration its doc names, which is the only thing that was holding it.
+
+---
+
 ### The bound on another machine's answer is on the READ (2026-12-08)
 
 - **Decision** — every one-shot ssh command in `src/remote/fleet.rs` goes through
@@ -2489,6 +2549,29 @@ which stands as written — this entry bounds WHEN the keeping applies.
 ---
 
 ## The decider boundary
+
+### An invisible character does not break a marker (2026-12-09)
+
+- **Decision** — `segments` drops invisible characters before splitting (`is_invisible`: the soft
+  hyphen, zero-width space and joiners, the LTR/RTL marks, the bidi embeddings and overrides, the
+  word joiner and invisible operators, and the BOM).
+- **Evidence** — none of them is alphanumeric, so each one SPLIT a token: a zero-width space inside
+  `password` gave `pass` + `word` and the floor, which matches a segment exactly, saw neither. That
+  hides an ASCII marker from an ASCII list using a character a human cannot see in the pane, and it
+  is the one gap in this floor's ASCII-only matching that ASCII text can reach.
+- **Rejected** — a `Default_Ignorable_Code_Point` property test. It would pull a Unicode table into
+  a crate with no other use for one; these are the characters that survive a copy-paste into a
+  terminal.
+- **Rejected, separately** — NFKC folding, which would also catch the homoglyph and full-width
+  spellings (Cyrillic `pаssword` with Cyrillic letters, or a full-width spelling). A marker written
+  in another script can never match an ASCII list whatever the splitter does, so folding is a real
+  behaviour change this floor has no evidence for. `docs/review-backlog.md` carries the open
+  question.
+- **Consequence** — stripping GLUES rather than separates, so a zero-width space inside `dropdown`
+  leaves the single token `dropdown` and still does not hit `drop`, which is what the segment rule
+  is for. An ordinary space beside an invisible one is still a separator.
+
+---
 
 ### An acronym runs into the word after it, and the hard floor matches a segment (2026-12-08)
 
