@@ -851,7 +851,9 @@ with only "the base branch policy prohibits the merge" to go on. Check with
 *signing* key — an authentication key of the same bytes does not count, and the commit then reads
 `UNKNOWN_KEY`.
 
-AFTER TAGGING A RELEASE, MERGE NOTHING TO `main` UNTIL IT PUBLISHES. `release.yml` gates on CI's
+AFTER TAGGING A RELEASE, MERGE NOTHING TO `main` WHILE THE TAGGED COMMIT'S CI IS STILL RUNNING.
+Once that run has CONCLUDED a later merge cannot disturb it, because the gate reads the check-runs
+of that SHA and a new merge creates check-runs of its own. `release.yml` gates on CI's
 `verify` check for the TAGGED commit, and `ci.yml` sets `cancel-in-progress` on a group keyed by
 `github.ref` — which is ONE group for the whole branch on a push to main. So the next merge cancels
 the tagged commit's CI run, the gate reads that cancellation as a non-success, and the release
