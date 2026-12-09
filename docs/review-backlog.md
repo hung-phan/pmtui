@@ -64,15 +64,29 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     own answer. A watchdog that kills by pid cannot tell a reaped child from a reused pid — which
     the worker protocol forbids outright — and a non-blocking read loop has to decide what a
     timeout MEANS to `pane_gone`. Do not add a deadline without answering that.
-- [ ] **src/tmux/dialog.rs:203** · `a marker wrapped across two pane rows is invisible by construction`
-  - **Claim** — `classify_dialog` takes the question as ONE trimmed capture line, so a marker that
-    the far pane wrapped (`del` / `ete`) can never be seen by the floor. Review calls this the
-    largest real-world miss.
-  - **Why it survives** — it is structural: the floor reads fields, and the fields are built per
-    line. Not fixable inside `segments`.
-  - **Fix** — Unknown, and possibly not worth it. Un-wrapping a pane's own soft wraps needs the
-    far pane's width, which the dashboard does not have for a remote row. Record the limit rather
-    than pretend the floor is line-independent.
+- [ ] **src/tmux/dialog.rs:157** · `a wrapped dialog is not seen as a dialog at all, and tmux -J fixes it`
+  - **Claim, now MEASURED and worse than first filed.** The row said a marker split across two pane
+    rows is invisible. The real failure is bigger: `classify_dialog` requires
+    `question.ends_with('?')`, and a wrapped question's first row does NOT end in `?` — so the
+    dialog is not recognised as a question at all. Worse, the CONTINUATION row does end in `?`, so
+    the scan can take that fragment as the question with the marker stranded in the discarded head.
+  - **Measured on tmux 3.8**, 40-column pane, question "Shall I run the dangerous delete of the
+    rows?":
+    - `capture-pane -p` gives `Shall I run the dangerous delete of the` plus a separate ` rows?`.
+    - `capture-pane -p -J` gives `Shall I run the dangerous delete of the rows?` whole.
+    So tmux already has the authoritative answer, and the original row's "unfixable here, possibly
+    not worth it" was wrong. My own first guess was also wrong: I assumed this needed a far pane's
+    width that the dashboard lacks, but the floor runs in pmd against LOCAL panes.
+  - **Fix, and its real scope** — `-J` cannot simply be added to `capture_tail`, because its output
+    is shared. `classify_dialog` has FIVE callers (`src/bin/pmtui/send.rs:266`,
+    `src/bin/pmtui/app/spawn_phases.rs:736`, `src/tmux/activity.rs:134`, `src/tmux/real.rs:1034`,
+    `src/tmux/send_gate.rs:102`), each passing a capture it obtained itself, and some of those
+    captures also feed rendering — the PREVIEW must not be joined, since it draws pane rows and
+    `AGENTS.md` requires a remote pane be wrapped rather than truncated. Add a separate
+    `capture_tail_joined` (`-J`) and move only the classification callers onto it, deciding each
+    one: joining changes line COUNTS, which `DIALOG_TAIL_LINES`, `DIALOG_MAX_QUESTION_GAP` and the
+    option parsing all depend on. `-J` also preserves trailing spaces, so `dialog_option_text` wants
+    re-checking against it.
 
 - [ ] **src/remote/fleet.rs:1277** · `Unreachable cannot say "too large to read"`
   - **Claim** — an over-bound capture answers `Capture::Unreachable`, which on screen is
