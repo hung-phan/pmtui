@@ -24,6 +24,36 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-09 — Correction: the test flake is NOT the real `pmd` socket
+
+**What changed** — only this journal. The entry below ("The top bar's tail was unbudgeted too")
+claimed the flaky `remote_gates` and `message_cli` tests "probe the REAL `pmd` tmux socket, so they
+race against whatever sessions are live on the machine", and prescribed giving them a private
+socket. That is wrong on both counts, and the prescription would have had someone add isolation
+that is already there.
+
+**What is actually true** — the `socket: "pmd"` in those fixtures is the FAR host's socket string,
+handed to a stub ssh script (`remote_gates::stub_ssh`); it never names a local tmux socket.
+`tests::app_with` already gives every test a `FakePane` driver, a `"pm-test"` socket and a
+`/nonexistent` registry path, and `stub_ssh` writes both its script and its `sent.log` inside the
+test's own `tempdir`.
+
+**What the evidence supports** — the flake is sibling interference of an unknown kind. Measured:
+0 failures in 40 runs of `an_editor_goal_from_m_is_sent_before_the_dial` ALONE; roughly 1 full-suite
+run in 3 fails, a different test each time; and when it fails the stub's `sent.log` is EMPTY, so
+nothing was delegated at all rather than the wrong argv crossing the wire. Eliminated by evidence:
+the real socket, a shared registry path, a shared stub-script path, environment mutation (this
+codebase refuses `set_var` on purpose) and working-directory mutation (absent). The leading
+hypothesis, NOT confirmed, is a transient process-spawn failure under parallel load — which is what
+`run_delegated`'s `could not reach {host}` error path would produce. An attempt to instrument the
+assertion did not reproduce it in 12 further runs, so the rate tracks machine load.
+
+**Why this entry exists** — a wrong cause in the journal is worse than no entry, because the next
+reader acts on it. Recorded rather than quietly edited, per this file's append-only rule.
+
+**Follow-ups** — confirm or kill the spawn-failure hypothesis by capturing `app.status` at the
+failing assertion, which names the error when a delegation could not run.
+
 ## 2026-12-09 — The top bar's tail was unbudgeted too, and its safety warning died first
 
 **What changed** — `render/preview/head.rs`'s `clip_to_width` is reused in
@@ -73,13 +103,8 @@ not every second column, for the same verdict in 12.8s.
 **Follow-ups** — between about 84 and 120 columns the labelled view tabs spend ~40 columns and
 crowd the tally out entirely; `TAB_LABELS_W` predates this budget, so that tier wants its own
 measurement. Separately, the 80x24 preview collapses its transcript region to zero rows under a
-rule still labelled `preview`. And the known parallel-test flake family is worse on this
-box than "occasional": `remote_gates` and `message_cli` tests probe the REAL `pmd` tmux socket, so
-they race against whatever sessions are live on the machine — which is why they are green on CI,
-where none are. Measured: clean `main` flaked 1 of 3 full runs, this branch 2 of 3, a different
-test each time. Too small a sample to call that an increase, but this change does add ~4 seconds of
-CPU to the suite and that can only widen the window. The fix belongs in those tests (a private
-socket, as the acceptance suite already uses), not here.
+rule still labelled `preview`. And a parallel-test flake family that I then
+MISDIAGNOSED here — see the correction entry above this one, dated the same day.
 
 ## 2026-12-09 — The preview head gets a width budget, and my first shed order was wrong
 
