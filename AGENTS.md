@@ -850,3 +850,13 @@ with only "the base branch policy prohibits the merge" to go on. Check with
 `git log --format='%h %G?'`. Signing needs the key registered on GitHub a SECOND time, as a
 *signing* key — an authentication key of the same bytes does not count, and the commit then reads
 `UNKNOWN_KEY`.
+
+AFTER TAGGING A RELEASE, MERGE NOTHING TO `main` UNTIL IT PUBLISHES. `release.yml` gates on CI's
+`verify` check for the TAGGED commit, and `ci.yml` sets `cancel-in-progress` on a group keyed by
+`github.ref` — which is ONE group for the whole branch on a push to main. So the next merge cancels
+the tagged commit's CI run, the gate reads that cancellation as a non-success, and the release
+refuses to publish with nothing wrong in the tree. v0.3.11 failed exactly this way: two docs-only
+merges killed it, and the gate waited its full 1200s first. Recovery is to re-run the CI run for the
+tagged SHA and then re-run the release workflow; no re-tag is needed, because the tag's tree was
+never the problem. → `docs/decisions.md`, "a release tag's CI gate is cancelled by the next push to
+main".
