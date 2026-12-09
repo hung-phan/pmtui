@@ -82,6 +82,35 @@ separately: those hide an ASCII marker from an ASCII list in text a human cannot
 
 ---
 
+## 2026-12-09 — the v0.3.11 release gate, broken by my own next merge
+
+**What changed** — `AGENTS.md`'s Git section and a `docs/decisions.md` entry: after tagging a
+release, merge nothing to `main` until it publishes.
+
+**Why** — v0.3.11 tagged, then its release workflow FAILED after 20m44s without publishing.
+`release.yml`'s `verify` job polls CI's `verify` check for the TAGGED commit. `ci.yml` declares
+`cancel-in-progress: true` on a group keyed by `github.event.pull_request.number || github.ref`,
+which on a push to main is ONE group for the whole branch — so merging #93 cancelled the release
+commit's in-flight CI, and #94 cancelled #93's. The gate read the cancellation as a non-success,
+waited its full 1200s, and refused. Nothing was wrong with the tagged tree.
+
+**Evidence** — the CI run on 5564062 is `cancelled` after 8m29s, not `failure`; the release log ends
+`ci verify has not concluded on 5564062... within 1200s: completed:failure`. I read the concurrency
+block rather than inferring it from the symptom.
+
+**Recovery** — re-run the CI run for the tagged SHA, then re-run the release workflow. NO re-tag:
+the tag's tree was never the problem, and a second tag for one version would leave two refs for one
+release. A PR's CI is in a different concurrency group, so pushing branches during a release is
+safe — only a merge to `main` is not.
+
+**And it corrects a note I had saved.** "A release commit is two lines, merge it at once" is
+incomplete: merging the release PR promptly is right, and continuing to merge afterwards is the part
+that breaks it.
+
+**Follow-ups** — 8 rows, plus confirming v0.3.11 publishes.
+
+---
+
 ## 2026-12-09 — Release v0.3.11
 
 **What changed** — `Cargo.toml` and `Cargo.lock` to 0.3.11. Six commits since v0.3.10, four of them
