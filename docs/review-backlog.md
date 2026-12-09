@@ -113,9 +113,14 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 - [ ] **src/remote/fleet.rs:116** · `the preview map never evicts`
   - **Claim** — `previews` has no eviction: every capture for every `(host, session)` ever selected
-    is retained for the life of the process, up to the bound each. Ten visited remote rows is ~42 MB
-    resident. `preview()` also returns `slot.text.clone()`, a full String copy on EVERY call, which
-    is every 500ms idle tick.
+    is retained for the life of the process. `preview()` also returns `slot.text.clone()`, a full
+    String copy on EVERY call, which is every 500ms idle tick.
+  - **SIZED HONESTLY, it is small.** Review's "~42 MB for ten rows" is computed at the BOUND, and
+    the same review measured realistic captures at 8-16 KB — so ten visited rows is ~160 KB, and a
+    hundred is ~1.6 MB. Stating the bound-sized figure as the harm is the exact error that sank the
+    capture-bound change in this same review, so it is corrected here rather than repeated. This
+    bites only with the per-cell-truecolor image output that also motivated the bound: a narrow
+    case.
   - **Why it survives** — found by review, which checked every use of the map (fleet.rs:351, 359,
     364, 399, 468, 481, 515) and found nothing that removes an entry. Not a leak in the unbounded
     sense — it is bounded by the number of rows ever selected — but it is retention, not the
@@ -126,8 +131,10 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 - [ ] **src/bin/pmtui/render/preview/log.rs:187** · `the render path re-parses the whole capture per frame`
   - **Claim** — `pane_window` runs `styled_lines` over the WHOLE capture, then wraps all of it, then
-    windows to `tail_h`, on the UI thread, every frame. Measured by review: 26.5 ms and ~256,000
-    spans (~10 MB of `Vec<Span>`) for a 9.3 MB capture, against 31 µs for a realistic one.
+    windows to `tail_h`, on the UI thread, every frame.
+  - **AND THE REALISTIC COST IS 31 µs.** The 26.5 ms and ~10 MB of spans review measured are for a
+    9.3 MB capture, which the same review's per-cell figures say cannot arise from realistic pane
+    content. So this is waste, not a stall: priority follows the 31 µs, not the 26.5 ms.
   - **Why it survives** — the wrap-before-window ORDER is required and correct (`AGENTS.md`: a
     remote pane is wrapped, not truncated, and wrapping after windowing counts source rows while
     the screen counts wrapped ones). The waste is parsing rows the window will discard.
