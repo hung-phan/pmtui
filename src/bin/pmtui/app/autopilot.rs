@@ -38,7 +38,7 @@ impl App {
                 return;
             }
         }
-        let Some(id) = self.selected_view().map(|v| v.id.clone()) else {
+        let Some((id, host)) = self.selected_view().map(|v| (v.id.clone(), v.host.clone())) else {
             self.status = "m switches a session's mode (nothing is selected)".into();
             return;
         };
@@ -48,6 +48,7 @@ impl App {
             self.refresh();
             return;
         };
+        let name = self.shown_name(host.as_deref(), &id);
         // A row still mid-spawn refuses every mode change, so say that before reading settings
         // whose state says nothing about why `m` cannot act here.
         if entry.is_staged_spawn() && self.refuse_unstartable(entry) {
@@ -101,7 +102,7 @@ impl App {
                     // human at a key that no longer exists — the exact anti-drift failure
                     // this message's own test guards against.
                     self.status = format!(
-                        "{id}: autopilot needs a direction — press g to set the goal, then m; mode unchanged"
+                        "{name}: autopilot needs a direction — press g to set the goal, then m; mode unchanged"
                     );
                     self.refresh();
                     return;
@@ -125,7 +126,7 @@ impl App {
                             // `App::turn_autopilot_on`, which is where the unpause and the daemon
                             // ensure live.
                             (Tier::Autopilot, true) => {
-                                format!("{id} → Autopilot; {}", self.ensure_daemon())
+                                format!("{name} → Autopilot; {}", self.ensure_daemon())
                             }
                             // `ensure_daemon` is a GLOBAL action, and pmd's sweep skips
                             // interactive rows entirely: starting a daemon "for" this
@@ -134,7 +135,7 @@ impl App {
                             // not start — or claim to have started — a daemon.
                             (Tier::Autopilot, false) => {
                                 format!(
-                                    "{id} → Autopilot (pmd does not drive interactive sessions; no daemon started)"
+                                    "{name} → Autopilot (pmd does not drive interactive sessions; no daemon started)"
                                 )
                             }
                             // The verdict FIRST, then the consequence that used not to
@@ -142,19 +143,19 @@ impl App {
                             // carried on nudging the session. Now it means it — but only
                             // where it IS true, which is this arm alone.
                             (Tier::Standard, _) if mode == Mode::AgentLoop => {
-                                format!("{id}: autopilot off — pmd won't type; you drive it")
+                                format!("{name}: autopilot off — pmd won't type; you drive it")
                             }
                             // A native `Mode::Auto` row is driven at EVERY tier
                             // (`daemon::pmd_drives_row`), so promising "pmd won't type" here
                             // was simply false — the dial is recorded and the daemon carries
                             // on nudging. Say that instead of the comfortable thing.
                             (Tier::Standard, true) => format!(
-                                "{id} → Standard, but a native session is driven at every mode — this does NOT stop pmd"
+                                "{name} → Standard, but a native session is driven at every mode — this does NOT stop pmd"
                             ),
                             // Interactive: the sweep skips the row entirely, so nothing types
                             // into it at either setting. The dial is inert, not protective.
                             (Tier::Standard, false) => format!(
-                                "{id} → Standard (pmd does not drive interactive sessions either way)"
+                                "{name} → Standard (pmd does not drive interactive sessions either way)"
                             ),
                         };
                     }
@@ -166,7 +167,7 @@ impl App {
             // daemon ensure the human was probably after.
             Err(e) => {
                 self.status =
-                    format!("{id}: settings unreadable ({e}) — mode unchanged, pmd not started");
+                    format!("{name}: settings unreadable ({e}) — mode unchanged, pmd not started");
             }
         }
         self.refresh();
@@ -238,7 +239,7 @@ impl App {
         if self.refuse_if_remote(what) {
             return;
         }
-        let Some(id) = self.selected_view().map(|v| v.id.clone()) else {
+        let Some((id, host)) = self.selected_view().map(|v| (v.id.clone(), v.host.clone())) else {
             self.status = match target {
                 PickTarget::Decider => {
                     "e picks a session's decider engine + model (nothing is selected)".into()
@@ -255,6 +256,7 @@ impl App {
             self.refresh();
             return;
         };
+        let name = self.shown_name(host.as_deref(), &id);
         match target {
             PickTarget::Decider => {
                 let paths = entry_state_paths(entry);
@@ -262,7 +264,7 @@ impl App {
                     Ok(c) => {
                         if c.autonomy != Tier::Autopilot {
                             self.status = format!(
-                                "{id}: the decider only runs on autopilot — press m to turn it on; decider unchanged"
+                                "{name}: the decider only runs on autopilot — press m to turn it on; decider unchanged"
                             );
                             self.refresh();
                             return;
@@ -283,7 +285,8 @@ impl App {
                         };
                     }
                     Err(e) => {
-                        self.status = format!("{id}: config unreadable ({e}) — decider unchanged");
+                        self.status =
+                            format!("{name}: config unreadable ({e}) — decider unchanged");
                         self.refresh();
                     }
                 }
@@ -375,6 +378,8 @@ impl App {
             self.refresh();
             return;
         };
+        // `e`/`w` refuse a remote row before the picker opens, so this id is local.
+        let name = self.shown_name(None, &id);
         match target {
             PickTarget::Decider => {
                 let cfg_path = entry_state_paths(entry).config();
@@ -385,13 +390,15 @@ impl App {
                         match state::write_json_atomic(&cfg_path, &c) {
                             Ok(()) => {
                                 self.status =
-                                    format!("{id} → decider: {} / {model_label}", engine.label())
+                                    format!("{name} → decider: {} / {model_label}", engine.label())
                             }
-                            Err(e) => self.status = format!("{id}: could not set the decider: {e}"),
+                            Err(e) => {
+                                self.status = format!("{name}: could not set the decider: {e}")
+                            }
                         }
                     }
                     Err(e) => {
-                        self.status = format!("{id}: config unreadable ({e}) — decider unchanged")
+                        self.status = format!("{name}: config unreadable ({e}) — decider unchanged")
                     }
                 }
             }
@@ -404,10 +411,10 @@ impl App {
                     }
                 });
                 self.status = match res {
-                    Err(e) => format!("{id}: could not set the worker model: {e}"),
+                    Err(e) => format!("{name}: could not set the worker model: {e}"),
                     Ok(()) if !found => format!("{id} is gone from the list"),
                     Ok(()) => {
-                        format!("{id} → worker model: {model_label}; press r to restart to apply")
+                        format!("{name} → worker model: {model_label}; press r to restart to apply")
                     }
                 };
             }
@@ -492,6 +499,8 @@ impl App {
         let Some(entry) = reg.projects.iter().find(|p| p.id == id) else {
             return format!("{id} is gone from the list — autopilot not turned on");
         };
+        // Read from THIS registry, so the row is local.
+        let name = self.shown_name(None, id);
         // Rechecked here because the goal and cadence prompts and the `^E` drain all end in this
         // flip, and the row may have changed while a prompt was open.
         if let Some(refusal) = super::forking::start_refusal(entry) {
@@ -503,16 +512,16 @@ impl App {
         let mut cfg = match state::read_json::<Config>(&cfg_path) {
             Ok(c) => c,
             Err(e) => {
-                return format!("{id}: config unreadable ({e}) — autopilot not turned on");
+                return format!("{name}: config unreadable ({e}) — autopilot not turned on");
             }
         };
         let daemon = self.ensure_daemon();
         if !daemon.is_up() {
-            return format!("{id}: {daemon}");
+            return format!("{name}: {daemon}");
         }
         cfg.autonomy = Tier::Autopilot;
         if let Err(e) = state::write_json_atomic(&cfg_path, &cfg) {
-            return format!("{id}: could not change the mode: {e}");
+            return format!("{name}: could not change the mode: {e}");
         }
         // The required Goal has now replaced any failed Standard first-launch Message as
         // the session's work instruction. A later return to Standard must not replay it.
@@ -531,10 +540,10 @@ impl App {
         let handover = self.attachment_note_for_autopilot(id, &root);
         let lifted = paused.then(|| self.set_row_enabled(id, true));
         match lifted {
-            None => format!("{id} → Autopilot{handover}; {daemon}"),
-            Some(Ok(())) => format!("{id} unpaused → Autopilot{handover}; {daemon}"),
+            None => format!("{name} → Autopilot{handover}; {daemon}"),
+            Some(Ok(())) => format!("{name} unpaused → Autopilot{handover}; {daemon}"),
             Some(Err(e)) => format!(
-                "{id} → Autopilot, but it is still PAUSED ({e}) — pmd skips it; Enter resumes"
+                "{name} → Autopilot, but it is still PAUSED ({e}) — pmd skips it; Enter resumes"
             ),
         }
     }
@@ -556,12 +565,13 @@ impl App {
             return;
         };
         let (id, mode, tier) = (v.id.clone(), v.mode, v.tier);
+        let name = self.shown_name(v.host.as_deref(), &id);
         // The tier, matching the chip (`Applies::Autopilot`). A cadence on a row pmd does not
         // drive is a number nothing reads, so this refuses rather than half-works — and it names
         // the key that makes it matter, the way `a`'s refusal names `Enter`.
         if !agent_manager::daemon::pmd_drives_row(mode, tier) {
             self.status =
-                format!("{id}: the check-in interval only applies on autopilot — press m first");
+                format!("{name}: the check-in interval only applies on autopilot — press m first");
             return;
         }
         // A REMOTE row is not in the local registry, so the read below would call it gone. Its
@@ -684,6 +694,7 @@ impl App {
             input.trim().to_string(),
             *then_autopilot,
         );
+        let name = self.shown_name(host.as_deref(), &id);
         if typed.is_empty() {
             self.mode = UiMode::Normal;
             // ON THE AUTOPILOT PATH an empty save ADOPTS THE DEFAULT EXPLICITLY rather than
@@ -695,7 +706,7 @@ impl App {
                 let paths = ProjectPaths::for_session(&root, &id);
                 let wrote = apply_cadence_edit(&paths, &self.registry_path, &id, want);
                 self.status = match wrote {
-                    Err(e) => format!("{id}: cadence unset ({e}) — autopilot NOT turned on"),
+                    Err(e) => format!("{name}: cadence unset ({e}) — autopilot NOT turned on"),
                     Ok(_) => format!(
                         "{}; every {} (default)",
                         self.turn_autopilot_on(&id),
@@ -706,7 +717,7 @@ impl App {
                 self.finish_board_action();
                 return;
             }
-            self.status = format!("{id} cadence kept (empty save changes nothing)");
+            self.status = format!("{name} cadence kept (empty save changes nothing)");
             self.finish_board_action();
             return;
         }
@@ -716,7 +727,7 @@ impl App {
         let want = match parse_cadence(&typed) {
             Ok(n) => n,
             Err(e) => {
-                self.status = format!("{id}: {e}");
+                self.status = format!("{name}: {e}");
                 return;
             }
         };
@@ -750,7 +761,7 @@ impl App {
         // never got to choose.
         if then_autopilot {
             self.status = match &outcome {
-                Err(e) => format!("{id}: cadence unchanged ({e}) — autopilot NOT turned on"),
+                Err(e) => format!("{name}: cadence unchanged ({e}) — autopilot NOT turned on"),
                 Ok(_) => format!(
                     "{}; every {}",
                     self.turn_autopilot_on(&id),
@@ -767,7 +778,7 @@ impl App {
         self.status = match outcome {
             Ok(CadenceEdit::Unchanged(secs)) => {
                 format!(
-                    "{id} already checks in every {}",
+                    "{name} already checks in every {}",
                     job_engine::human_cadence(secs)
                 )
             }
@@ -778,16 +789,16 @@ impl App {
                 let adopted = job_engine::human_cadence(secs);
                 if clamped {
                     format!(
-                        "{id} checks in every {adopted} ({} is outside {}..{})",
+                        "{name} checks in every {adopted} ({} is outside {}..{})",
                         job_engine::human_cadence(want),
                         job_engine::human_cadence(job_engine::CADENCE_MIN_S),
                         job_engine::human_cadence(job_engine::CADENCE_MAX_S)
                     )
                 } else {
-                    format!("{id} checks in every {adopted} — the timer restarted")
+                    format!("{name} checks in every {adopted} — the timer restarted")
                 }
             }
-            Err(e) => format!("{id}: cadence unchanged ({e})"),
+            Err(e) => format!("{name}: cadence unchanged ({e})"),
         };
         self.refresh();
         self.finish_board_action();

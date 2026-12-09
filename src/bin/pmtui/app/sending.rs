@@ -23,7 +23,10 @@ impl App {
         if let Some(host) = v.host.clone() {
             let engine = v.engine;
             let Some((_, root)) = self.remote_session_root(&host, &id) else {
-                self.status = format!("{id}: {host} has not answered yet");
+                self.status = format!(
+                    "{}: {host} has not answered yet",
+                    self.shown_name(Some(&host), &id)
+                );
                 return;
             };
             let root = std::path::PathBuf::from(root);
@@ -97,9 +100,9 @@ impl App {
             self.message_drafts.remove(&key);
             self.status = "message cancelled".into();
         } else {
-            let id = key.1.clone();
+            let name = self.shown_name(key.0.as_deref(), &key.1);
             self.message_drafts.insert(key, input);
-            self.status = format!("draft saved for {id}");
+            self.status = format!("draft saved for {name}");
         }
         self.mode = if self.return_to_board_after_send {
             UiMode::Board
@@ -171,7 +174,8 @@ impl App {
         // machine's — refuses a send that is perfectly deliverable. The gate that matters is the
         // far host's own, and `deliver_remote` carries its refusal back with its exit code.
         if let Some(host) = t.host.as_deref() {
-            return SendPlan::Send(format!("sent to {} on {host}", t.id));
+            let name = self.shown_name(Some(host), &t.id);
+            return SendPlan::Send(format!("sent to {name} on {host}"));
         }
         if t.agent_loop && !t.in_chat {
             let paths = ProjectPaths::for_session(&t.root, &t.id);
@@ -191,6 +195,7 @@ impl App {
         };
         let mut target = target;
         self.resolve_send_pane(&mut target);
+        let name = self.shown_name(target.host.as_deref(), &target.id);
         match self.plan_send(&target, &text) {
             SendPlan::Refuse(why) => self.status = why,
             SendPlan::Send(receipt) => match self.deliver(&target, &text) {
@@ -205,7 +210,17 @@ impl App {
                     self.return_to_board_after_send = false;
                     // The HOST'S OWN WORDS when it delivered it; `receipt` is the local gate's,
                     // and a remote send never passed through that gate.
-                    self.status = reply.unwrap_or(receipt);
+                    // Both are worded with the id where the CLI shares them; name the row instead.
+                    self.status = match reply {
+                        Some(reply) => super::naming::lead_with_name(&reply, &target.id, &name),
+                        None => match receipt.strip_prefix("sent → ") {
+                            Some(rest) => format!(
+                                "sent → {}",
+                                super::naming::lead_with_name(rest, &target.id, &name)
+                            ),
+                            None => receipt,
+                        },
+                    };
                     self.refresh();
                 }
                 // Reported VERBATIM. Every keybar status is drawn green, which would

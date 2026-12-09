@@ -143,6 +143,7 @@ mod naming;
 mod naming_lifecycle;
 mod naming_remote;
 mod naming_prompts;
+mod naming_autopilot;
 mod pane_dialog_answering;
 mod path_complete;
 mod pmd;
