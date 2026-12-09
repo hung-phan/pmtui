@@ -36,7 +36,7 @@ impl JobScheduler {
             || self.advise_health.latched
             || dialog.class != tmux::PaneDialogClass::DelegableChoice
             || dialog.selected_index.is_none()
-            || advise::hard_floor_hit_in(&dialog.question, &dialog.options).is_some()
+            || advise::hard_floor_hit_in(&dialog.authority_text(), &dialog.options).is_some()
         {
             return Ok(None);
         }
@@ -238,7 +238,7 @@ impl JobScheduler {
             return Ok(AdviseStep::Yields(JobTick::Monitoring { until: now }));
         }
         if expected.class != tmux::PaneDialogClass::DelegableChoice
-            || advise::hard_floor_hit_in(&expected.question, &expected.options).is_some()
+            || advise::hard_floor_hit_in(&expected.authority_text(), &expected.options).is_some()
             || expected.selected_index.is_none()
         {
             let audited = audited_outcome(

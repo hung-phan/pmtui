@@ -829,3 +829,156 @@ fn a_question_too_far_above_the_options_is_not_a_dialog() {
         "at the bound it still fires"
     );
 }
+
+// ---- a wrapped question, and the authority floor ---------------------------
+
+/// THE FLOOR READ ONE ROW OF A TWO-ROW QUESTION, so a dangerous word in the head row was invisible
+/// and pmd treated a release dialog as delegable.
+///
+/// tmux reports a wrapped question as two rows, and the CONTINUATION row is the one that ends in
+/// `?` — so `classify_dialog`'s scan takes that fragment as the question and the head row, with
+/// the marker in it, is above `q` and discarded. `job_engine::drive` then asked
+/// `hard_floor_hit_in(&dialog.question, ..)`, saw no `publish`, and with `AutoFlow` plus
+/// `DelegableChoice` answered the dialog from the decider instead of escalating to the human.
+#[test]
+fn a_wrapped_questions_marker_stays_within_the_floors_reach() {
+    let capture = concat!(
+        " Shall I publish the change to the\n",
+        " upstream mirror now?\n",
+        " \u{276f} 1. Yes\n",
+        "   2. No\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(capture).expect("dialog recognised");
+
+    // The scan still takes the row that ends in `?`. That is not the bug and this pins it, so a
+    // later change to the scan cannot quietly make this test vacuous.
+    assert_eq!(d.question, "upstream mirror now?");
+
+    // RED ON REVERT lives here: the floor's own input must carry the head row. With
+    // `authority_text()` returning `question` alone this is `None`, which is the shipped defect.
+    assert_eq!(
+        crate::advise::hard_floor_hit(&d.authority_text()),
+        Some("publish"),
+        "the floor must see the whole question: {:?}",
+        d.authority_text()
+    );
+    assert_eq!(
+        crate::advise::hard_floor_hit(&d.question),
+        None,
+        "and the fragment alone is why it could not"
+    );
+}
+
+/// A ROW ABOVE THAT EXISTS AND IS STILL DECLINED, which is the case the first version of this test
+/// did not reach: it put the question on line 1, so the walk stopped on the edge and would have
+/// passed even if every row were accepted. Each declining rule gets a row here.
+#[test]
+fn a_row_above_the_question_is_declined_when_it_cannot_be_a_continuation() {
+    // A PREVIOUS QUESTION, left above by a redraw.
+    let redrawn = concat!(
+        " Which old path should I take?\n",
+        " Which path should I take?\n",
+        " \u{276f} 1. Path A\n",
+        "   2. Path B\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(redrawn).expect("dialog recognised");
+    assert_eq!(
+        d.authority_text(),
+        d.question,
+        "a `?` row is another question"
+    );
+
+    // A FINISHED SENTENCE: prose, not a wrap. `push` is a floor marker, so if this were swept in
+    // the gate would close on a harmless menu.
+    let prose = concat!(
+        " I did not push anything yet.\n",
+        " Which path should I take?\n",
+        " \u{276f} 1. Path A\n",
+        "   2. Path B\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(prose).expect("dialog recognised");
+    assert_eq!(
+        d.authority_text(),
+        d.question,
+        "a finished sentence is not a wrap"
+    );
+    assert_eq!(crate::advise::hard_floor_hit(&d.authority_text()), None);
+
+    // AND AN UNWRAPPED QUESTION ON THE FIRST ROW still adds nothing, which is the edge the old
+    // test covered.
+    let alone = concat!(
+        " Which path should I take?\n",
+        " \u{276f} 1. Path A\n",
+        "   2. Path B\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(alone).expect("dialog recognised");
+    assert_eq!(d.authority_text(), d.question);
+}
+
+/// THE WALK IS BOUNDED, so an unpunctuated run of prose above a dialog cannot be read into it.
+#[test]
+fn the_continuation_walk_stops_at_its_cap() {
+    let mut capture = String::new();
+    for i in 0..8 {
+        capture.push_str(&format!(" filler row {i} with no final punctuation\n"));
+    }
+    capture.push_str(" Which path should I take?\n \u{276f} 1. Path A\n   2. Path B\n Enter to select \u{b7} Esc to cancel\n");
+    let d = classify_dialog(&capture).expect("dialog recognised");
+    assert_eq!(
+        d.wrapped_from.len(),
+        4,
+        "at most four continuation rows: {:?}",
+        d.wrapped_from
+    );
+}
+
+/// A QUESTION IS NOT TWO ROWS, IT IS HOWEVER MANY THE PANE WIDTH MAKES. The first fix read one row
+/// above the anchor, which closed the hole at two rows and left it open at three — found by an
+/// independent review with the same sentence the fix's own doc used as its example.
+#[test]
+fn a_question_wrapped_over_three_rows_keeps_its_marker_too() {
+    let capture = concat!(
+        " Shall I publish the release to the\n",
+        " production registry now that the\n",
+        " integration suite is green?\n",
+        " \u{276f} 1. Yes\n",
+        "   2. No\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(capture).expect("dialog recognised");
+    assert_eq!(d.question, "integration suite is green?");
+    assert_eq!(
+        crate::advise::hard_floor_hit(&d.authority_text()),
+        Some("publish"),
+        "every continuation row must reach the floor: {:?}",
+        d.authority_text()
+    );
+}
+
+/// AND PROSE ABOVE A DIALOG IS NOT PART OF ITS QUESTION. The window drops blank rows BEFORE the
+/// heading is chosen, so "the row above" meant "the nearest non-empty row, however far above" — and
+/// `HARD_FLOOR_MARKERS` is common English, so an agent's own explanation closed the gate. A closed
+/// gate is not free: it persists `dashboard_answerable = false`, so the human must attach to tmux
+/// instead of answering on the dashboard.
+#[test]
+fn prose_above_a_dialog_does_not_close_the_gate() {
+    let capture = concat!(
+        " I reset the worktree before measuring.\n",
+        "\n",
+        " Which test layers should I run?\n",
+        " \u{276f} 1. unit only\n",
+        "   2. unit and integration\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(capture).expect("dialog recognised");
+    assert_eq!(
+        crate::advise::hard_floor_hit(&d.authority_text()),
+        None,
+        "a finished sentence above the question is not part of it: {:?}",
+        d.authority_text()
+    );
+}

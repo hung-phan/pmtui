@@ -1212,6 +1212,15 @@ The product MAY answer a routine menu in the terminal only if it can prove all o
 - the control takes input; and
 - the product can submit the option without free text.
 
+The product reads the WHOLE question when it tests the FIRST condition above, which is the authority
+check. A terminal wraps a long question across more than one row, and the row that ends with the
+question mark is the last part. The product MUST also read every row that the question continues from.
+A test of one row is not a test of the question, and a test of two rows is not either: the number of
+rows comes from the pane width.
+
+The product MUST NOT read a row above the question that cannot be part of it. A row that ends a sentence
+is not part of the question.
+
 A menu that changed, that is about permission, that takes no input, or that the product cannot validate,
 stays with the person.
 

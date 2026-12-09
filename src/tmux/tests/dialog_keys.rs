@@ -12,6 +12,7 @@ fn single(current: Option<usize>, options: usize) -> PaneDialog {
         checked_indices: Vec::new(),
         class: PaneDialogClass::DelegableChoice,
         context_hash: 0,
+        wrapped_from: Vec::new(),
     }
 }
 

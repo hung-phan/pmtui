@@ -248,8 +248,11 @@ impl JobScheduler {
                         StopKind::Ambiguity,
                         RiskClass::Medium,
                     );
+                    // `authority_text`, NOT `question`: a wrapped question leaves its marker in
+                    // the head row the scan discarded, and asking about the fragment let an
+                    // `AutoFlow` session answer a publish dialog from the decider.
                     let authority_marker =
-                        crate::advise::hard_floor_hit_in(&dialog.question, &dialog.options);
+                        crate::advise::hard_floor_hit_in(&dialog.authority_text(), &dialog.options);
                     if policy_decision == crate::policy::Decision::AutoFlow
                         && dialog.class == tmux::PaneDialogClass::DelegableChoice
                         && authority_marker.is_none()
