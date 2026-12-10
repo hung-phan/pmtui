@@ -146,6 +146,15 @@ The cadence, rename and switcher fields stay single-line — an interval, an id 
 prose — and so do the create form's rows, where `tab` moves between fields and `^E` still opens
 `$EDITOR`.
 
+### Creating a session on another machine
+
+When `pmtui.json` lists hosts, the create form starts with a **Host** row: `←`/`→` step between this
+machine and each host. Press `n` while a session from another machine is selected and the form
+opens on that machine, in that session's folder there. That machine makes the session, so its
+folder must already exist there; the Directory row does not complete a far path, and nothing
+offers to create one. A Standard session starts on that machine at once. An Autopilot one waits for
+that machine's pmd, and the status line says when none is running.
+
 ### Typing a project directory
 
 Focus the create form's **Directory** row and it lists the directories you can go to, right away —

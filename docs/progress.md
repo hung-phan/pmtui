@@ -43,7 +43,11 @@ dashboard ones red-on-revert on the submit hook and the default host. Real binar
 --create` on a scratch registry created `proj (Far Work)`; a scratch dashboard whose host's
 `ssh_bin` ran a second scratch fleet opened `n` on `Host < fakebox >` in the far row's folder,
 and Autopilot + a goal created the far row (`autonomy: autopilot`, `brief.md` = the goal) with
-this machine's registry untouched. Not run here: coverage and the ignored suite (no `rustup`); the
+this machine's registry untouched. An independent review then found: a contended lease or
+a raced id left an orphan state dir (exit 3 claims nothing was written), "Enter starts it" on a
+far row where Enter attaches, an older far pmtui's `unknown argument "--create"` shown raw instead
+of "needs a pmtui update", a shared host label reported as "no longer configured", and gaps in
+usage text, GUIDE and gate-test placement. All fixed, each with a red-on-revert test. Not run here: coverage and the ignored suite (no `rustup`); the
 devbox session that usually runs them had no agent running.
 
 **Follow-ups** — `remote::tests::fleet::a_preview_lands_and_is_then_cached` failed once in the full

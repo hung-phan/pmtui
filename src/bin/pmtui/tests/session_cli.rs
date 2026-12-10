@@ -1524,3 +1524,27 @@ fn an_autopilot_create_with_no_goal_is_refused() {
     assert_eq!(exit_code(&out), 1, "{out:?}");
     assert!(out.detail.contains("needs a goal"), "{out:?}");
 }
+
+/// A STANDARD CREATE WHOSE AGENT DID NOT START says `r`, never Enter: on an enabled far row Enter
+/// attaches, and only a paused one may be told to press it.
+#[test]
+fn a_create_whose_agent_did_not_start_points_at_r_not_enter() {
+    let (dir, reg) = fixture();
+    let target = std::fs::canonicalize(dir.path().join("proj")).unwrap();
+    let pane = crate::tests::FakePane::default();
+    pane.arm_launch_error(
+        &agent_manager::tmux::session_name("proj", &target),
+        agent_manager::tmux::LaunchError::NotOnPath("claude".into()),
+    );
+    let out = run_verb_on(
+        &reg,
+        &["--create", &create_spec(&target, "standard", "")],
+        pane,
+    );
+    assert_eq!(exit_code(&out), 0, "the row was made: {out:?}");
+    assert!(
+        out.detail.contains("did not start") && out.detail.contains("r restarts it"),
+        "{out:?}"
+    );
+    assert!(!out.detail.contains("Enter"), "{out:?}");
+}

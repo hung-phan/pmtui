@@ -2799,3 +2799,20 @@ fn a_board_wheel_between_two_same_id_rows_reports_the_selection_changed() {
         "a tick onto another machine's row of the same id must report a changed selection"
     );
 }
+
+/// GATE: `submit_create` with a far Host returns before every LOCAL path — no `canonicalize`, no
+/// "create this directory?" offer — because this machine's disk says nothing about that path.
+#[test]
+fn a_create_aimed_at_a_far_host_never_resolves_its_path_here() {
+    let (mut app, _d) = remote_app();
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/no/such/path/on/this/laptop".to_string());
+    }
+    app.submit_create();
+    assert!(
+        !matches!(app.mode, UiMode::ConfirmCreateDir { .. }),
+        "a far path must never be offered for a LOCAL mkdir: {:?}",
+        app.mode
+    );
+}

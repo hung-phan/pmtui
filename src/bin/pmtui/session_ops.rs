@@ -1061,7 +1061,11 @@ impl CreatedSession {
                 format!("{what}; its agent is running, but {why}")
             }
             Some(crate::app::StandardStart::NotStarted(why)) => {
-                format!("{what}; its agent did not start ({why}) — Enter starts it")
+                // `r`, not Enter: on an enabled far row Enter attaches, and only a PAUSED one may be
+                // told to press it. The initial Message is not replayed by a restart.
+                format!(
+                    "{what}; its agent did not start ({why}) — r restarts it, without the Message"
+                )
             }
             None if self.pmd_ready => format!("{what}; pmd will start it"),
             None => format!("{what}; no pmd is running on this host, so nothing drives it yet"),

@@ -3954,6 +3954,13 @@ which stands as written — this entry bounds WHEN the keeping applies.
   (a CLI on somebody else's machine may probe for one, never start one — the `--restart` rule);
   a spawn request (that needs a dashboard running on the far host).
 - **Consequence** — `CreateSpec` is a wire format: `deny_unknown_fields`, so an older far host
-  refuses a field it cannot honour; an older far pmtui answers exit 2 with `"command":"session"`,
-  which the dashboard reports as "needs a pmtui update". Model choices still come from THIS
-  machine's CLI catalog.
+  refuses a field it cannot honour. A far pmtui that cannot read the request answers a
+  `"command":"session"` document with `state: "usage_error"` (no `--create` yet, or a spec field it
+  lacks); this build only sends a spec it wrote itself, so the dashboard reads THAT STATE as
+  version skew and says "needs a pmtui update" — by the contract, never by the wording. A far pmtui
+  that predates `session` entirely is told apart the usual way (no such document). Model choices
+  still come from THIS machine's CLI catalog.
+- **Consequence, from review** — a create seeds its state dir BEFORE the registry push, so a
+  contended lease (exit 3, "nothing was written") or an id another pmtui took meanwhile used to
+  leave an orphan dir; both now purge it, and the id is re-checked under the lease. A
+  not-started far agent points at `r`, never Enter, which attaches on an enabled far row.

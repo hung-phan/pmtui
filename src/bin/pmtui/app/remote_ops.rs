@@ -754,15 +754,30 @@ impl App {
 
 /// A far `--create` document's new id and outcome line. `None` when it is not a `session`
 /// document, which means that host's pmtui predates the surface.
-pub(crate) fn parse_remote_create(stdout: &str) -> Option<(String, String)> {
+pub(crate) fn parse_remote_create(stdout: &str) -> Option<RemoteCreate> {
     #[derive(serde::Deserialize)]
     struct Doc {
         command: String,
         id: String,
+        state: String,
         detail: String,
     }
     let doc: Doc = serde_json::from_str(stdout.trim()).ok()?;
-    (doc.command == "session").then_some((doc.id, doc.detail))
+    (doc.command == "session").then_some(RemoteCreate {
+        id: doc.id,
+        usage_error: doc.state == "usage_error",
+        detail: doc.detail,
+    })
+}
+
+/// A far `--create` document, as far as the dashboard reads it.
+pub(crate) struct RemoteCreate {
+    pub(crate) id: String,
+    /// The far pmtui could not read the request. This build only sends a spec it wrote itself,
+    /// so that is VERSION SKEW (no `--create`, or a spec field it lacks) — told by the document's
+    /// `state`, never by its wording.
+    pub(crate) usage_error: bool,
+    pub(crate) detail: String,
 }
 
 impl App {
@@ -782,7 +797,14 @@ impl App {
             app.status = status;
         };
         let Some(host) = self.remote.host_by_label(&label).cloned() else {
-            return keep(self, form, format!("{label} is no longer configured"));
+            // Told apart as every delegated verb tells them apart: they need different fixes.
+            let why = match self.remote.hosts_labelled(&label) {
+                0 => format!("{label} is no longer configured"),
+                n => format!(
+                    "{n} hosts are labelled {label:?} — give each a distinct label in pmtui.json"
+                ),
+            };
+            return keep(self, form, why);
         };
         let Some(registry) = self.remote.snapshot(&host.ssh).registry else {
             return keep(
@@ -800,7 +822,12 @@ impl App {
             Err(e) => return keep(self, form, format!("could not reach {label} ({e})")),
         };
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let Some((id, detail)) = parse_remote_create(&stdout) else {
+        let Some(RemoteCreate {
+            id,
+            usage_error,
+            detail,
+        }) = parse_remote_create(&stdout)
+        else {
             return keep(
                 self,
                 form,
@@ -809,6 +836,15 @@ impl App {
                 ),
             );
         };
+        if usage_error {
+            return keep(
+                self,
+                form,
+                format!(
+                    "{label} needs a pmtui update to create sessions (Settings → Host updates): {detail}"
+                ),
+            );
+        }
         if out.code != Some(0) {
             return keep(self, form, format!("{label}: {detail}"));
         }

@@ -86,3 +86,27 @@ fn the_spec_round_trips_and_refuses_an_unknown_field() {
     v["from_the_future"] = serde_json::json!(true);
     assert!(serde_json::from_value::<CreateSpec>(v).is_err());
 }
+
+/// EXIT 3 MEANS NOTHING WAS WRITTEN, and a create seeds its state dir before the registry push. So
+/// a contended lease must take that dir back out, or a retry leaves an orphan beside its new id.
+#[test]
+fn a_contended_registry_is_retryable_and_leaves_no_state_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path()).unwrap();
+    let reg = dir.join("registry.json");
+    Registry::default().save(&reg).unwrap();
+    let _held = agent_manager::lease::try_acquire(&agent_manager::lease::write_lock_path(&reg))
+        .unwrap()
+        .expect("the test holds the write lease");
+    let refused = create(&reg, &spec(&dir, Tier::Standard, ""), &dir).unwrap_err();
+    assert!(refused.is_retryable(), "{refused:?}");
+    let sessions = dir.join(".project-state").join("sessions");
+    let left: Vec<_> = std::fs::read_dir(&sessions)
+        .map(|it| it.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(
+        left.is_empty(),
+        "a refused create left state behind: {left:?}"
+    );
+    assert!(Registry::load(&reg).unwrap().projects.is_empty());
+}

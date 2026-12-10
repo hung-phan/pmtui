@@ -6,9 +6,25 @@ use crate::mode::UiMode;
 /// A far host that records each argv and answers a well-formed `--create` document. Its own stub,
 /// because `remote_gates`' echoes the argv into `detail`, and a JSON spec's quotes break that.
 fn creating_host(app: &mut crate::app::App, dir: &std::path::Path) {
+    answering_host(
+        app,
+        dir,
+        r#"{"command":"session","verb":"create","id":"proj","state":"done","changed":true,"detail":"created proj in /srv/far/proj; no pmd is running on this host, so nothing drives it yet"}"#,
+        0,
+        &["devbox"],
+    );
+}
+
+/// A far host answering `doc` with exit `code`, configured once per label in `labels`.
+fn answering_host(
+    app: &mut crate::app::App,
+    dir: &std::path::Path,
+    doc: &str,
+    code: i32,
+    labels: &[&str],
+) {
     let path = dir.join("ssh-create");
     let log = dir.join("sent.log");
-    let doc = r#"{"command":"session","verb":"create","id":"proj","state":"done","changed":true,"detail":"created proj in /srv/far/proj; no pmd is running on this host, so nothing drives it yet"}"#;
     std::fs::write(
         &path,
         format!(
@@ -19,15 +35,22 @@ fn creating_host(app: &mut crate::app::App, dir: &std::path::Path) {
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    app.remote = agent_manager::remote::fleet::RemoteFleet::idle_for_test(vec![
-        agent_manager::remote::RemoteHost {
-            ssh: "devbox.invalid".into(),
-            label: Some("devbox".into()),
+    let hosts: Vec<_> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| agent_manager::remote::RemoteHost {
+            ssh: if i == 0 {
+                "devbox.invalid".into()
+            } else {
+                format!("other{i}.invalid")
+            },
+            label: Some((*label).into()),
             socket: "pmd".into(),
             bin: "pmtui".into(),
             ssh_bin: path.display().to_string(),
-        },
-    ]);
+        })
+        .collect();
+    app.remote = agent_manager::remote::fleet::RemoteFleet::idle_for_test(hosts);
     app.remote.seed_for_test(
         "devbox.invalid",
         "/r/registry.json",
@@ -159,4 +182,51 @@ fn a_far_refusal_keeps_the_form_open() {
         "with every field intact"
     );
     assert!(app.status.starts_with("devbox:"), "{:?}", app.status);
+}
+
+/// A FAR USAGE ERROR IS VERSION SKEW: this build only sends a spec it wrote, so a far pmtui that
+/// cannot read it predates `--create`. Told by the document's `state`, not its wording.
+#[test]
+fn a_far_usage_error_says_the_host_needs_an_update_and_keeps_the_form() {
+    let (mut app, dir) = remote_app();
+    answering_host(
+        &mut app,
+        dir.path(),
+        r#"{"command":"session","verb":"session","id":"","state":"usage_error","changed":false,"detail":"unknown argument \"--create\""}"#,
+        2,
+        &["devbox"],
+    );
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/srv/far/proj".to_string());
+    }
+    app.submit_create();
+    assert!(matches!(app.mode, UiMode::Creating(_)), "{:?}", app.mode);
+    assert!(
+        app.status.contains("needs a pmtui update"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// TWO HOSTS SHARING A LABEL ARE NAMED AS SUCH, as every other delegated verb names them, and
+/// nothing is sent to either.
+#[test]
+fn a_label_two_hosts_share_is_refused_by_name() {
+    let (mut app, dir) = remote_app();
+    creating_host(&mut app, dir.path());
+    answering_host(&mut app, dir.path(), "{}", 0, &["devbox", "devbox"]);
+    let _ = std::fs::remove_file(dir.path().join("sent.log"));
+    let mut form = crate::create_form::CreateForm::new();
+    form.hosts = vec!["devbox".into()];
+    form.host = Some("devbox".into());
+    form.dir = crate::input::Field::from("/srv/far/proj".to_string());
+    app.mode = UiMode::Creating(form);
+    app.submit_create();
+    assert!(
+        app.status.contains("2 hosts are labelled"),
+        "{:?}",
+        app.status
+    );
+    assert!(sent(dir.path()).is_empty(), "nothing may be sent to either");
 }

@@ -256,7 +256,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 return Err(usage(
                     "session",
                     "give exactly one of --pause/--resume/--restart/--fork/--rename/--tier/\
-                     --cadence/--message/--answer/--remove"
+                     --cadence/--message/--answer/--remove/--create"
                         .into(),
                 ));
             }
@@ -382,7 +382,8 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
 
     let Some(verb) = verb else {
         return bad(
-            "give one of --pause/--resume/--rename/--tier/--cadence/--remove/--message".into(),
+            "give one of --pause/--resume/--rename/--tier/--cadence/--remove/--message/--create"
+                .into(),
         );
     };
     // CREATE NAMES NO SESSION: there is none yet, and the core assigns its id.
@@ -466,6 +467,15 @@ fn managed_pmtui_bin(deps: &SessionDeps<'_>) -> PathBuf {
         .unwrap_or(PathBuf::from("pmtui"))
 }
 
+/// Whether a pmd holds this registry's daemon lease on `socket`. A PROBE only: a pmd on another
+/// machine is that machine's to start.
+fn pmd_holds_lease(reg_path: &Path, socket: &str) -> bool {
+    matches!(
+        agent_manager::lease::is_held(&agent_manager::lease::daemon_lock_path(reg_path, socket)),
+        Ok(Some(true))
+    )
+}
+
 /// Perform the verb.
 pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let reg_path = registry_path(args, deps);
@@ -504,13 +514,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             let driver = (deps.driver)(&args.socket);
             let pmtui_bin = managed_pmtui_bin(deps);
             // THE CLI ONLY PROBES: a pmd on another machine is that machine's to start.
-            let pmd_ready = matches!(
-                agent_manager::lease::is_held(&agent_manager::lease::daemon_lock_path(
-                    &reg_path,
-                    &args.socket
-                )),
-                Ok(Some(true))
-            );
+            let pmd_ready = pmd_holds_lease(&reg_path, &args.socket);
             session_ops::create(session_ops::CreateRequest {
                 reg_path: &reg_path,
                 spec,
@@ -552,13 +556,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             let driver = (deps.driver)(&args.socket);
             let pmtui_bin = managed_pmtui_bin(deps);
             // THE CLI ONLY PROBES: a pmd on another machine is that machine's to start.
-            let pmd_ready = matches!(
-                agent_manager::lease::is_held(&agent_manager::lease::daemon_lock_path(
-                    &reg_path,
-                    &args.socket
-                )),
-                Ok(Some(true))
-            );
+            let pmd_ready = pmd_holds_lease(&reg_path, &args.socket);
             session_ops::resume(session_ops::ResumeRequest {
                 reg_path: &reg_path,
                 root: std::path::Path::new(root),
@@ -612,13 +610,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             let pmtui_bin = managed_pmtui_bin(deps);
             // THE CLI ONLY PROBES. A pmd on another machine is that machine's to start, so this
             // reports what is there rather than arranging it.
-            let pmd_ready = matches!(
-                agent_manager::lease::is_held(&agent_manager::lease::daemon_lock_path(
-                    &reg_path,
-                    &args.socket
-                )),
-                Ok(Some(true))
-            );
+            let pmd_ready = pmd_holds_lease(&reg_path, &args.socket);
             session_ops::restart(session_ops::RestartRequest {
                 reg_path: &reg_path,
                 root: std::path::Path::new(root),

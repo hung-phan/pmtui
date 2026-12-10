@@ -153,15 +153,35 @@ pub(crate) fn create(
         conversation_id: None,
         cadence_s,
     };
-    // Re-read corrupt-safe under the write lease; contention is the retryable family.
-    Registry::try_update(registry_path, |r| r.projects.push(entry)).map_err(|e| {
-        let message = format!("could not save the session list: {e}");
-        if e.is_retryable() {
-            Refusal::Retryable(message)
-        } else {
-            Refusal::Terminal(message)
+    // UNDER THE LEASE: the id was chosen from a read taken without it, and another pmtui (a far
+    // `--create`, this host's own `n`) can have pushed the same id since. A taken id is not pushed.
+    let mut taken = false;
+    let written = Registry::try_update(registry_path, |r| {
+        taken = r.projects.iter().any(|p| p.id == entry.id);
+        if !taken {
+            r.projects.push(entry);
         }
-    })?;
+    });
+    let refused = match written {
+        Ok(()) if !taken => None,
+        Ok(()) => Some(Refusal::Retryable(format!(
+            "another session took the id {id} at the same moment — try again"
+        ))),
+        Err(e) if e.is_retryable() => Some(Refusal::Retryable(format!(
+            "could not save the session list: {e}"
+        ))),
+        Err(e) => Some(Refusal::Terminal(format!(
+            "could not save the session list: {e}"
+        ))),
+    };
+    if let Some(refused) = refused {
+        // NOTHING LEFT BEHIND: the seeded state dir has no row, and exit 3 promises nothing was
+        // written. The purge guard refuses anything that is not a session subtree.
+        let _ = agent_manager::state::purge_session_state(
+            &agent_manager::state::ProjectPaths::for_session(dir, &id),
+        );
+        return Err(refused);
+    }
     Ok(Created {
         id,
         name,
