@@ -209,11 +209,34 @@ pub(crate) fn category_glyph(cat: u8) -> (&'static str, Color) {
     attention::bucket_glyph(cat)
 }
 
-/// The glyph+color for one project: purely its [`status_category`] bucket. The `Stuck`
-/// recolour that used to live here is a bucket of its own now, so there is no longer a
+/// A PAUSED row's own shape. Paused buckets as IDLE on purpose — it adds to no call to action, and
+/// [`status_category`] says why — but that gave it the idle `○` in the idle hue, so the only things
+/// separating "switched off" from "quiet but alive" were the row's dim and the word `paused` on its
+/// SECOND line. User, scanning the list: *"the color is not that good to know whether it is active
+/// or pause when you look fast"*. A fast look is line ONE, which is the glyph and the name, and
+/// line one said the same thing for both.
+///
+/// The slash is the point: it reads as DISABLED rather than merely quiet, where a dotted `◌` would
+/// have been one more subtle shape and subtlety is the complaint. It stays inside the `●`/`○`/`◐`
+/// circle family so a row still reads as one system, and it is one column — the same width class
+/// as those three, so no row's arithmetic moves.
+pub(crate) const PAUSED_GLYPH: &str = "\u{2298}";
+
+/// The glyph+color for one project: its [`status_category`] bucket, except that a paused row gets
+/// [`PAUSED_GLYPH`] — see there for the shape the idle bucket could not give it.
+///
+/// THE HEADER TALLIES DO NOT COME THROUGH HERE. They call [`category_glyph`] with a bucket directly,
+/// so `○ N idle` and its count are untouched and a paused row still adds to no call to action. This
+/// is the ROW's glyph: the SESSIONS list, the Task board's cards, and the preview head.
+///
+/// The `Stuck` recolour that used to live here is a bucket of its own now, so there is no longer a
 /// way for a row to render something the header did not count.
 pub(crate) fn status_glyph(v: &ProjectView) -> (&'static str, Color) {
-    category_glyph(status_category(v))
+    let (glyph, color) = category_glyph(status_category(v));
+    if v.enabled {
+        return (glyph, color);
+    }
+    (PAUSED_GLYPH, color)
 }
 
 /// `s` cut to at most `n` terminal columns, ending in `…` when anything was dropped. A wide
