@@ -526,7 +526,7 @@ fn a_step_transcript_is_tailed_and_a_zero_row_window_is_not_an_empty_log() {
     let dir = tempfile::tempdir().unwrap();
     let entry = step_log_entry(dir.path(), 20);
 
-    let (lines, max) = preview_log_lines(&PreviewLog::Step(0), Some(&entry), 40, 3, 0, false);
+    let (lines, max) = preview_log_lines(&PreviewLog::Step(0), Some(&entry), 40, 3, 0, false, true);
     assert_eq!(max, 0, "this arm never scrolls");
     assert_eq!(
         rows(&lines[1..]),
@@ -534,10 +534,10 @@ fn a_step_transcript_is_tailed_and_a_zero_row_window_is_not_an_empty_log() {
         "the newest rows, and only as many as fit"
     );
 
-    let (none, _) = preview_log_lines(&PreviewLog::Step(0), Some(&entry), 40, 0, 0, false);
+    let (none, _) = preview_log_lines(&PreviewLog::Step(0), Some(&entry), 40, 0, 0, false, true);
     assert_eq!(rows(&none[1..]), Vec::<String>::new(), "{:?}", rows(&none));
 
     let empty = step_log_entry(dir.path(), 0);
-    let (dash, _) = preview_log_lines(&PreviewLog::Step(0), Some(&empty), 40, 3, 0, false);
+    let (dash, _) = preview_log_lines(&PreviewLog::Step(0), Some(&empty), 40, 3, 0, false, true);
     assert_eq!(rows(&dash[1..]), vec!["  \u{2014}"]);
 }

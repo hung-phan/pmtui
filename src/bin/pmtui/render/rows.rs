@@ -566,9 +566,35 @@ pub(crate) fn sessions_full_height(projects: &[ProjectView]) -> u16 {
     u16::try_from(items).unwrap_or(u16::MAX).saturating_add(2)
 }
 
+/// Rows the PREVIEW keeps in the stacked tier, however long the session list is.
+///
+/// SEVEN OF THESE ARE ITS FRAME AND ITS LABELS — two borders, the head, `current`, the `preview`
+/// rule, the stops rule and one stop — so the floor of seven this used to be left the transcript
+/// ZERO rows and drew a rule labelling an empty region. The list is greedy up to its full height
+/// and only the leftovers reach the preview, so the floor IS what a long list gets you: measured
+/// through `scripts/pmtui-dogfood.sh` on a twelve-session fleet, the preview got eight rows and no
+/// transcript at 80x24 and the SAME eight rows and still no transcript at 80x40 — sixteen extra
+/// terminal rows bought the pane nothing. Only at 80x60, tall enough for the whole list, did it
+/// reach twenty rows and show the agent at all.
+///
+/// Four content rows is the smallest floor that shows the agent doing something, and it is paid for
+/// out of the list — one session fewer in this width band. A JUDGEMENT, not a measurement: the
+/// pane's own code calls the log "the point of the pane", and a list of eleven sessions beside no
+/// evidence of what any of them is doing is the wrong half to spend the rows on.
+const STACKED_PREVIEW_ROWS: u16 = 11;
+
+/// Rows the LIST keeps whatever the preview wants: its two borders, one group header and the two
+/// lines of one session. Below this the list shows half a session — no state line, no header — and
+/// an independent review measured exactly that at terminal heights 13 to 16 when the reserve above
+/// went up: the list fell to three rows where it used to hold four to seven. The preview's floor
+/// yields here, because a list that cannot show one whole row is not a list.
+const STACKED_LIST_MIN_ROWS: u16 = 5;
+
 pub(crate) fn stacked_sessions_height(projects: &[ProjectView], body_h: u16) -> u16 {
     let want = sessions_full_height(projects);
-    let cap = body_h.saturating_sub(7).max(3);
+    let cap = body_h
+        .saturating_sub(STACKED_PREVIEW_ROWS)
+        .max(STACKED_LIST_MIN_ROWS);
     want.clamp(3, cap).min(body_h)
 }
 
