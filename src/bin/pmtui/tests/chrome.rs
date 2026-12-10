@@ -125,6 +125,42 @@ fn stuck_has_its_own_glyph_not_just_its_own_colour() {
 }
 
 #[test]
+fn a_paused_row_has_its_own_glyph_not_just_the_idle_one_dimmed() {
+    // A FAST LOOK IS LINE ONE — the glyph and the name. Paused buckets as IDLE on purpose (it adds
+    // to no call to action), so it drew the idle `○` in the idle hue, and the only things telling
+    // "switched off" from "quiet but alive" were the row's dim and the word `paused` on the SECOND
+    // line. User: *"the color is not that good to know whether it is active or pause when you look
+    // fast"*. Same rule as `stuck_has_its_own_glyph_not_just_its_own_colour`: the SHAPE has to
+    // differ, because hue alone is no distinction for a colour-blind reader or a flat theme.
+    let mut paused = view("switched-off", Posture::Working, vec![]);
+    paused.enabled = false;
+    let alive = view("quiet", Posture::Fresh, vec![]);
+
+    let (pg, _) = status_glyph(&paused);
+    let (ag, _) = status_glyph(&alive);
+    assert_eq!(pg, PAUSED_GLYPH);
+    assert_ne!(
+        pg, ag,
+        "paused and a quiet-but-alive row must not share a glyph"
+    );
+    assert!(
+        project_row_text(&paused).contains(PAUSED_GLYPH),
+        "the row must draw it: {}",
+        project_row_text(&paused)
+    );
+
+    // THE BUCKET IS UNCHANGED, which is the whole reason this lives in `status_glyph` and not in
+    // `category_glyph`: a paused row still counts as idle and still adds to no call to action, so
+    // the header's `○ N idle` tally and its glyph do not move.
+    assert_eq!(status_category(&paused), 2, "paused still buckets as idle");
+    assert_eq!(
+        category_glyph(2).0,
+        "○",
+        "the header's idle glyph is intact"
+    );
+}
+
+#[test]
 fn header_counts_and_row_glyphs_partition_every_row_exactly_once() {
     // THE HEADER/ROWS INVARIANT: one partition feeds both surfaces. Every row lands
     // in exactly one bucket (so the tallies sum to the row count), and every row

@@ -522,6 +522,13 @@ if the line is too narrow for all of them. It gives the heartbeat only for a ses
 supervisor drives, because a heartbeat on a session that nothing drives promises a wake that nothing
 sends.
 
+A session that a person paused MUST be told apart from a live one at a glance, and that means on the
+FIRST line, where the mark and the name are. A paused session therefore carries its own MARK, not
+only a dimmer colour and the word on its second line: colour alone is no distinction for a reader
+who cannot see it, and a word on the second line is not a glance. The mark says switched off rather
+than merely quiet, and a session whose terminal is gone but which the supervisor would still resume
+keeps the quiet mark, because it is still in play.
+
 The first line of the preview answers, for the selected session, whether it is healthy, which machine
 it is on, and who owns its input. The state, the machine and the owner of the input MUST stay visible
 at every width, and so MUST the mode, because the mode is what says whether the supervisor may answer
