@@ -50,6 +50,10 @@ pub(crate) enum Verb {
         stop: String,
         text: String,
     },
+    /// Make a NEW session on this host from one JSON spec. The only verb with no `--id`: the row
+    /// does not exist yet, and its new id is the document's `id`. How a dashboard's `n` creates a
+    /// session on another machine.
+    Create(Box<crate::create_core::CreateSpec>),
 }
 
 impl Verb {
@@ -68,6 +72,7 @@ impl Verb {
             Self::Audit => "audit",
             Self::Message(_) => "message",
             Self::Answer { .. } => "answer",
+            Self::Create(_) => "create",
         }
     }
 
@@ -89,6 +94,7 @@ impl Verb {
             Self::Audit => "read".into(),
             Self::Message(_) => "sent".into(),
             Self::Answer { stop, .. } => format!("answered on {stop}"),
+            Self::Create(_) => "created".into(),
         }
     }
 }
@@ -201,6 +207,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--restart",
     "--fork",
     "--audit",
+    "--create",
 ];
 
 /// Is this session's `brief.md` missing or blank? The one question `--tier autopilot` has to ask
@@ -362,6 +369,13 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 set(Verb::SetCadence(secs), &mut verb)?;
                 i += 2;
             }
+            "--create" => {
+                let raw = value("a JSON session spec")?;
+                let spec: crate::create_core::CreateSpec = serde_json::from_str(&raw)
+                    .map_err(|e| usage("session", format!("--create: not a session spec ({e})")))?;
+                set(Verb::Create(Box::new(spec)), &mut verb)?;
+                i += 2;
+            }
             other => return bad(format!("unknown argument {other:?}")),
         }
     }
@@ -371,8 +385,14 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             "give one of --pause/--resume/--rename/--tier/--cadence/--remove/--message".into(),
         );
     };
-    let Some(id) = id else {
-        return bad("--id names the session to act on".into());
+    // CREATE NAMES NO SESSION: there is none yet, and the core assigns its id.
+    let id = match (&verb, id) {
+        (Verb::Create(_), Some(_)) => {
+            return bad("--create makes a new session; it takes no --id".into());
+        }
+        (Verb::Create(_), None) => String::new(),
+        (_, Some(id)) => id,
+        (_, None) => return bad("--id names the session to act on".into()),
     };
     // The stop is filled in AFTER the loop so `--stop` and `--answer` may appear in either order.
     let verb = match verb {
@@ -476,7 +496,33 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let mut forked_child: Option<String> = None;
     // Set by the audit arm: the document that verb exists to print.
     let mut read_audit: Option<Box<agent_manager::view::SessionAudit>> = None;
+    // Set by the create arm: the new row, whose id the document carries instead of `--id`'s.
+    let mut created: Option<session_ops::CreatedSession> = None;
     let result = match (&args.verb, root.as_deref()) {
+        // NO ROW YET, so this is the one arm that ignores the root lookup.
+        (Verb::Create(spec), _) => {
+            let driver = (deps.driver)(&args.socket);
+            let pmtui_bin = managed_pmtui_bin(deps);
+            // THE CLI ONLY PROBES: a pmd on another machine is that machine's to start.
+            let pmd_ready = matches!(
+                agent_manager::lease::is_held(&agent_manager::lease::daemon_lock_path(
+                    &reg_path,
+                    &args.socket
+                )),
+                Ok(Some(true))
+            );
+            session_ops::create(session_ops::CreateRequest {
+                reg_path: &reg_path,
+                spec,
+                driver: driver.as_ref(),
+                pmtui_bin: &pmtui_bin,
+                pmd_ready,
+            })
+            .map(|made| {
+                created = Some(made);
+                Done::Changed
+            })
+        }
         // PAUSE NEEDS THE ROOT AND A PANE, so it sits with the root-bearing verbs rather than
         // with `--resume`: it writes both switches and ends the agent, which is what the word
         // means on the dashboard. Writing only the registry half reported "paused" over a far
@@ -691,8 +737,14 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                     detail.push_str(&format!(" — but {why}"));
                 }
             }
+            if let Some(c) = &created {
+                detail = c.describe();
+            }
             let mut document = out(args, verb_name, State::Done(done), detail);
             document.audit = read_audit;
+            if let Some(c) = created {
+                document.id = c.created.id;
+            }
             document
         }
         Err(r) if r.is_retryable() => out(args, verb_name, State::Busy, r.message().to_string()),
@@ -724,6 +776,7 @@ pub(crate) fn help() -> String {
 pmtui session — one lifecycle action on one session, performed by the host that owns it
 
 Usage: pmtui session --id <session-id> <one verb> [--json] [--registry <path>]
+       pmtui session --create <spec JSON> [--json] [--registry <path>]
 
 Verbs (exactly one):
   --pause                 stop driving it (the registry switch pmd reads)
@@ -739,6 +792,9 @@ Verbs (exactly one):
   --fork                  branch its conversation into a NEW Standard session on this host, and
                           name the child in the outcome. The source is read under its input lock
                           and never changed; it must be idle and unattached.
+  --create <spec JSON>    make a NEW session on this host, in a directory that already exists
+                          here. Takes no --id; the new id is the document's `id`. A Standard
+                          session is started here; an Autopilot one waits for this host's pmd.
   --audit                 print its decision audit and change nothing — the one READ verb, and
                           what a dashboard on another machine draws `v` from. Each list carries at
                           most its newest entries, and `totals` says how many there really were.

@@ -984,3 +984,87 @@ pub(crate) fn parent_requests_dir(
         &crate::seed::entry_state_paths(entry).state_dir(),
     ))
 }
+
+/// What [`create`] asks for: the spec, and how a Standard row is started on this host.
+pub(crate) struct CreateRequest<'a> {
+    pub(crate) reg_path: &'a Path,
+    pub(crate) spec: &'a crate::create_core::CreateSpec,
+    pub(crate) driver: &'a dyn agent_manager::tmux::Driver,
+    pub(crate) pmtui_bin: &'a Path,
+    /// Whether a pmd holds this registry's daemon lease. The CALLER's answer: a CLI on somebody
+    /// else's machine may PROBE for one, never start one.
+    pub(crate) pmd_ready: bool,
+}
+
+/// A row [`create`] registered, and what became of its agent.
+pub(crate) struct CreatedSession {
+    pub(crate) created: crate::create_core::Created,
+    /// `None` on Autopilot, whose launch is pmd's.
+    pub(crate) started: Option<crate::app::StandardStart>,
+    pub(crate) pmd_ready: bool,
+}
+
+/// Create one session on THIS host: the directory must already exist here, because over ssh
+/// there is nobody to ask before making one. Shares `create_core` with the dashboard's `n`.
+pub(crate) fn create(req: CreateRequest<'_>) -> Result<CreatedSession, Refusal> {
+    let dir = std::fs::canonicalize(&req.spec.dir).map_err(|e| {
+        Refusal::Terminal(format!(
+            "no usable directory {} on this host ({e}) — create it there first",
+            req.spec.dir.display()
+        ))
+    })?;
+    if !dir.is_dir() {
+        return Err(Refusal::Terminal(format!(
+            "{} is not a directory on this host",
+            dir.display()
+        )));
+    }
+    let created = crate::create_core::create(req.reg_path, req.spec, &dir)?;
+    let started = (req.spec.tier == Tier::Standard).then(|| {
+        let paths = agent_manager::state::ProjectPaths::for_session(&dir, &created.id);
+        let deps = crate::launch::UndrivenLaunch {
+            driver: req.driver,
+            env: agent_manager::tmux::ManagedEnv {
+                session_id: created.id.clone(),
+                state_dir: paths.state_dir(),
+                pmtui_bin: Some(req.pmtui_bin.to_path_buf()),
+                registry: Some(req.reg_path.to_path_buf()),
+            },
+            claude_home: None,
+            registry: req.reg_path,
+        };
+        crate::launch::start_undriven(
+            &deps,
+            &created.id,
+            &dir,
+            req.spec.engine,
+            None,
+            req.spec.worker_model.as_deref(),
+            created.initial_prompt.as_deref(),
+        )
+    });
+    Ok(CreatedSession {
+        created,
+        started,
+        pmd_ready: req.pmd_ready,
+    })
+}
+
+impl CreatedSession {
+    /// The outcome line, shared by the CLI's `detail` and anything that reports it.
+    pub(crate) fn describe(&self) -> String {
+        let c = &self.created;
+        let what = format!("created {} in {}", c.id, c.dir.display());
+        match &self.started {
+            Some(crate::app::StandardStart::Running) => format!("{what}; its agent is running"),
+            Some(crate::app::StandardStart::RunningWithWarning(why)) => {
+                format!("{what}; its agent is running, but {why}")
+            }
+            Some(crate::app::StandardStart::NotStarted(why)) => {
+                format!("{what}; its agent did not start ({why}) — Enter starts it")
+            }
+            None if self.pmd_ready => format!("{what}; pmd will start it"),
+            None => format!("{what}; no pmd is running on this host, so nothing drives it yet"),
+        }
+    }
+}
