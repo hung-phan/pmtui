@@ -110,3 +110,99 @@ fn a_contended_registry_is_retryable_and_leaves_no_state_behind() {
     );
     assert!(Registry::load(&reg).unwrap().projects.is_empty());
 }
+
+#[test]
+fn a_name_the_list_cannot_hold_is_refused_before_anything_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path()).unwrap();
+    let reg = dir.join("registry.json");
+    let mut s = spec(&dir, Tier::Standard, "");
+    s.name = "bad\nname".into();
+    let refused = create(&reg, &s, &dir).unwrap_err();
+    assert!(
+        refused.message().contains("control characters"),
+        "{refused:?}"
+    );
+    assert!(!dir.join(".project-state").exists());
+}
+
+/// A Message no launch command can carry is refused HERE, before an id is reserved, because the
+/// far CLI has no form to keep open.
+#[test]
+fn a_message_too_long_to_launch_is_refused_before_anything_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path()).unwrap();
+    let reg = dir.join("registry.json");
+    let huge = "x".repeat(agent_manager::tmux::LAUNCH_COMMAND_MAX_BYTES + 1);
+    let refused = create(&reg, &spec(&dir, Tier::Standard, &huge), &dir).unwrap_err();
+    assert!(
+        refused.message().contains("initial message too long"),
+        "{refused:?}"
+    );
+    assert!(!dir.join(".project-state").exists());
+}
+
+/// A folder this user cannot write fails at the SEED, with nothing registered.
+#[test]
+fn a_folder_that_cannot_be_seeded_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let dir = base.join("ro");
+    std::fs::create_dir(&dir).unwrap();
+    let reg = base.join("registry.json");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = create(&reg, &spec(&dir, Tier::Standard, ""), &dir);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.message().contains("could not set up the session"),
+        "{refused:?}"
+    );
+    assert!(!reg.exists() || Registry::load(&reg).unwrap().projects.is_empty());
+}
+
+/// AN ID TAKEN SINCE THE UNLEASED READ is not pushed twice: the registry may already hold it by
+/// the time the lease is ours, and two rows with one id is the bug `RowKey` exists to prevent.
+#[test]
+fn register_refuses_an_id_already_in_the_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path()).unwrap();
+    let reg = dir.join("registry.json");
+    let made = create(&reg, &spec(&dir, Tier::Standard, ""), &dir).unwrap();
+    let again = Registry::load(&reg).unwrap().projects[0].clone();
+    let refused = crate::create_core::register(&reg, again).unwrap_err();
+    assert!(refused.is_retryable(), "{refused:?}");
+    assert!(refused.message().contains(&made.id), "{refused:?}");
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "never two rows"
+    );
+}
+
+/// An unwritable registry is the TERMINAL family: retrying cannot help.
+#[test]
+fn register_on_an_unwritable_registry_is_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let regdir = base.join("regdir");
+    std::fs::create_dir(&regdir).unwrap();
+    let reg = regdir.join("registry.json");
+    Registry::default().save(&reg).unwrap();
+    let made = create(&reg, &spec(&base, Tier::Standard, ""), &base).unwrap();
+    let mut entry = Registry::load(&reg).unwrap().projects[0].clone();
+    entry.id = format!("{}-other", made.id);
+    std::fs::set_permissions(&regdir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = crate::create_core::register(&reg, entry);
+    std::fs::set_permissions(&regdir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let refused = refused.unwrap_err();
+    assert!(!refused.is_retryable(), "{refused:?}");
+    assert!(
+        refused
+            .message()
+            .contains("could not save the session list"),
+        "{refused:?}"
+    );
+}

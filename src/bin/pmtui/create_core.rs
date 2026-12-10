@@ -107,8 +107,8 @@ pub(crate) fn create(
             )));
         }
     }
-    let display_name = agent_manager::registry::normalize_display_name(&spec.name)
-        .map_err(|e| Refusal::Terminal(e.into()))?;
+    // `precheck` above already refused a name this rejects.
+    let display_name = agent_manager::registry::normalize_display_name(&spec.name).unwrap_or(None);
     let initial_prompt = spec.initial_message().map(str::to_string);
     let brief = if spec.tier == Tier::Autopilot {
         spec.goal.trim()
@@ -153,27 +153,7 @@ pub(crate) fn create(
         conversation_id: None,
         cadence_s,
     };
-    // UNDER THE LEASE: the id was chosen from a read taken without it, and another pmtui (a far
-    // `--create`, this host's own `n`) can have pushed the same id since. A taken id is not pushed.
-    let mut taken = false;
-    let written = Registry::try_update(registry_path, |r| {
-        taken = r.projects.iter().any(|p| p.id == entry.id);
-        if !taken {
-            r.projects.push(entry);
-        }
-    });
-    let refused = match written {
-        Ok(()) if !taken => None,
-        Ok(()) => Some(Refusal::Retryable(format!(
-            "another session took the id {id} at the same moment — try again"
-        ))),
-        Err(e) if e.is_retryable() => Some(Refusal::Retryable(format!(
-            "could not save the session list: {e}"
-        ))),
-        Err(e) => Some(Refusal::Terminal(format!(
-            "could not save the session list: {e}"
-        ))),
-    };
+    let refused = register(registry_path, entry).err();
     if let Some(refused) = refused {
         // NOTHING LEFT BEHIND: the seeded state dir has no row, and exit 3 promises nothing was
         // written. The purge guard refuses anything that is not a session subtree.
@@ -188,4 +168,30 @@ pub(crate) fn create(
         dir: dir.to_path_buf(),
         initial_prompt,
     })
+}
+
+/// Push `entry` under the write lease, unless its id is TAKEN by then: it was chosen from a read
+/// taken WITHOUT the lease, and another pmtui (a far `--create`, this host's own `n`) can have
+/// pushed the same id since. Contention and a taken id are both the retryable family.
+pub(crate) fn register(registry_path: &Path, entry: ProjectEntry) -> Result<(), Refusal> {
+    let id = entry.id.clone();
+    let mut taken = false;
+    let written = Registry::try_update(registry_path, |r| {
+        taken = r.projects.iter().any(|p| p.id == entry.id);
+        if !taken {
+            r.projects.push(entry);
+        }
+    });
+    match written {
+        Ok(()) if taken => Err(Refusal::Retryable(format!(
+            "another session took the id {id} at the same moment — try again"
+        ))),
+        Ok(()) => Ok(()),
+        Err(e) if e.is_retryable() => Err(Refusal::Retryable(format!(
+            "could not save the session list: {e}"
+        ))),
+        Err(e) => Err(Refusal::Terminal(format!(
+            "could not save the session list: {e}"
+        ))),
+    }
 }

@@ -47,7 +47,10 @@ this machine's registry untouched. An independent review then found: a contended
 a raced id left an orphan state dir (exit 3 claims nothing was written), "Enter starts it" on a
 far row where Enter attaches, an older far pmtui's `unknown argument "--create"` shown raw instead
 of "needs a pmtui update", a shared host label reported as "no longer configured", and gaps in
-usage text, GUIDE and gate-test placement. All fixed, each with a red-on-revert test. Not run here: coverage and the ignored suite (no `rustup`); the
+usage text, GUIDE and gate-test placement. All fixed, each with a red-on-revert test. CI's coverage gate then failed `create_core.rs`
+(92.2/90.0/93.9): its refusal paths had no test, and a second name check after `precheck` was
+unreachable. That check is gone, the leased push is `register` so a taken id is testable, and
+six more tests cover each refusal. Not run here: coverage and the ignored suite (no `rustup`); the
 devbox session that usually runs them had no agent running.
 
 **Follow-ups** — `remote::tests::fleet::a_preview_lands_and_is_then_cached` failed once in the full
