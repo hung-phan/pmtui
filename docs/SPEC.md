@@ -856,8 +856,9 @@ These controls work on a remote row:
 - a new session is made there. The person picks the host in the create form, which opens on the
   machine of the selected session and in that session's folder there. That host makes the
   session, in a folder that must already exist there, because nobody on that machine can be asked
-  before one is made. A session on Autopilot waits for that host's pmd, and the dashboard says
-  when none is running;
+  before one is made. The folder is completed from that host's disk, and never from this one.
+  Asking that host MUST NOT hold up a keystroke. A host that cannot answer offers no completion.
+  A session on Autopilot waits for that host's pmd, and the dashboard says when none is running;
 - pause, resume, rename, the autonomy dial, the check-in interval, restart, fork and remove are
   each performed by the host that owns the row. A restart and a removal are confirmed HERE,
   because the person decides, and performed THERE. A fork reads the terminal of the source, so

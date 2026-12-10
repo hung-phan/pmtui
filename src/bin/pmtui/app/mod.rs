@@ -39,7 +39,7 @@ pub(crate) use forking::cleanup_unstaged_fork;
 pub(crate) use forking::{fork_refusal, start_refusal, start_refused};
 #[cfg(test)]
 pub(crate) use refresh::session_work_summary;
-pub(crate) use remote_ops::Delegation;
+pub(crate) use remote_ops::{Delegation, FarDirCompletion};
 #[cfg(test)]
 pub(crate) use spawning::tmux_program;
 pub(crate) use spawning::{SpawnBroker, job_worktree};
@@ -353,6 +353,10 @@ pub(crate) struct App {
     /// two machines can hold the same id, and an unkeyed stash would draw one machine's decisions
     /// under the other's title. Fetched on the KEYPRESS, never on the poll.
     pub(crate) remote_audit: Option<(RowKey, agent_manager::view::SessionAudit)>,
+    /// The ONE far directory completion in flight: `(host label, text, answer)`. One at a time, so
+    /// fast typing costs one ssh per answer rather than one per key; a stale answer is dropped by
+    /// `CreateForm::apply_far_completion` and the current text is asked next.
+    pub(crate) far_dir_completion: Option<FarDirCompletion>,
     /// CLICK-to-select map for the SESSIONS list: each entry is `(absolute terminal row, index into
     /// projects)` for a row the LAST frame drew. Rebuilt by [`render_sessions`] every frame from the
     /// list's own scroll offset (so it survives scrolling), and interior-mutable for the same reason
@@ -526,6 +530,7 @@ impl App {
             pmtui_bin: tmux::pmtui_bin_for_current_process(),
             decisions_seen: std::collections::HashMap::new(),
             remote_audit: None,
+            far_dir_completion: None,
             row_hits: std::cell::RefCell::new(Vec::new()),
             settings_hits: std::cell::RefCell::new(Vec::new()),
             create_hits: std::cell::RefCell::new(Vec::new()),

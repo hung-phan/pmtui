@@ -151,6 +151,7 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
 #   --goal <text> | --message <text> | --answer <text> --stop <id> | --remove --yes
 #   --audit
 pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket <name>]
+pmtui session --complete-dir <path> [--json]
 ```
 
 | Code | Meaning |
@@ -161,7 +162,7 @@ pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket 
 | 2 | usage error |
 
 - Exactly one verb per invocation; two is a usage error, not last-one-wins.
-- `--audit` IS THE ONE READ VERB: it writes nothing, takes no lease, and carries
+- `--audit` IS A READ VERB (`--complete-dir` is the other): it writes nothing, takes no lease, and carries
   `view::SessionAudit` in its document. It exists so a dashboard on another machine can draw `v`,
   which reads a ledger only the owning host has. It still goes through `session_ops`, so it
   REFUSES A JOB ROW like every write — reading the paths straight off the registry answered 0 with
@@ -202,6 +203,14 @@ pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket 
   already verbs. The directory must ALREADY EXIST on that host — over ssh nobody can confirm a
   `mkdir`. A Standard row is started there by `launch::start_undriven`; an Autopilot row is NOT
   given a pmd (a CLI may probe for one, never start one), and `detail` says whether one runs.
+- `--complete-dir` IS a READ of the host's own disk, for the create form's Directory row when `n`
+  aims at that host. It names no session, so it takes no `--id`, and it writes nothing. It answers
+  `path_complete::DirCompletion` with the far host's own rules and its own `~`. The READER bounds
+  it (`parse_far_completion`): options are capped, and a name holding `/` or a control byte is
+  dropped, because the answer is another machine's. An older far build answers exit 2, and the
+  form then offers nothing for that text. It still reads the registry like every verb, so a
+  corrupt one answers exit 1. The base must be absolute, and a name that draws differently from
+  what it holds (a bidi or zero-width character) is dropped too.
 - `--fork` IS here too (`fork_core::fork`), and it belongs on THIS surface rather than on `spawn`:
   a spawn request is claimed by a dashboard's broker, so a fork through it would need a dashboard
   on the far host. Its `ForkRefusal::retryable` is the 3-vs-1 split — a contended input lock, an

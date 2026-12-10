@@ -323,6 +323,7 @@ fn every_ssh_form_shares_one_connection() {
         h.attach_argv("pm-a-1"),
         h.session_argv("a", "/r", &["--pause"]),
         h.create_argv("/r", "{}"),
+        h.complete_dir_argv("~/pro"),
         h.send_argv("a", "hi"),
         // `update_argv` BELONGS IN THIS LOOP. It was the one form with no multiplexing, and
         // leaving it out let the claim "every ssh form shares one connection" pass its own test

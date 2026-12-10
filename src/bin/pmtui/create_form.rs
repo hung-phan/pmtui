@@ -308,8 +308,15 @@ impl CreateForm {
     /// the form OPENS, so the candidate list is there to read before any key — a click can focus
     /// the row too.
     pub(crate) fn refresh_dir_completion(&mut self) {
-        // A far directory cannot be completed from here.
+        // A FAR DIRECTORY IS COMPLETED BY ITS HOST, asked off the keystroke path by
+        // `App::tend_far_dir_completion`. The old answer goes at once: its tail was computed for
+        // other text, and appending it here would build a path nobody typed.
         if self.host.is_some() {
+            if self.dir.as_str() != self.dir_completion_for {
+                self.dir_completion = path_complete::DirCompletion::default();
+                self.dir_completion_for = "\0".into();
+                self.dir_pick = None;
+            }
             return;
         }
         if self.dir.as_str() == self.dir_completion_for {
@@ -384,6 +391,29 @@ impl CreateForm {
         // The accepted path ends in a separator, so the refresh below lists what is inside it: one
         // `Tab` descends a level, the same way accepting a ghost does.
         self.refresh_dir_completion();
+        true
+    }
+
+    /// The far completion this form waits for, as `(host label, text)`: a host is set and nothing
+    /// has answered for the text in the field.
+    pub(crate) fn far_completion_wanted(&self) -> Option<(&str, &str)> {
+        let host = self.host.as_deref()?;
+        (self.dir.as_str() != self.dir_completion_for).then_some((host, self.dir.as_str()))
+    }
+
+    /// Take a far host's answer, ONLY if it is for the host and the text the form shows now.
+    pub(crate) fn apply_far_completion(
+        &mut self,
+        host: &str,
+        text: &str,
+        completion: path_complete::DirCompletion,
+    ) -> bool {
+        if self.host.as_deref() != Some(host) || self.dir.as_str() != text {
+            return false;
+        }
+        self.dir_completion_for = text.to_string();
+        self.dir_completion = completion;
+        self.dir_pick = None;
         true
     }
 

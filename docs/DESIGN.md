@@ -197,15 +197,18 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   the human was typing in was left unlocked for pmd.
 - A REMOTE ROW'S WRITES BELONG TO ITS HOST. `n` aimed at a host (the create form's Host row,
   `CreateForm::HOST`, appended at index 9 but drawn first; it defaults to the selected row's
-  machine and that row's far folder) DELEGATES `session --create` and never completes or `mkdir`s
-  a far path on this disk. `p`, `d`, `R`, `m`, `c`, `s` (message AND answer),
+  machine and that row's far folder) DELEGATES `session --create`, never `mkdir`s a far path, and
+  completes one only through that host's `session --complete-dir`. That is asked on a thread by
+  `App::tend_far_dir_completion`, with ONE ask in flight for at most `FAR_ASK_MAX`. An answer
+  for text since changed is dropped (`CreateForm::apply_far_completion`), because its tail would
+  build a path nobody typed. `p`, `d`, `R`, `m`, `c`, `s` (message AND answer),
   `r`, `f` and `g` are DELEGATED to that host's own `pmtui session`, and `Enter` on a paused remote
   row resumes it. `r`'s confirmation is LOCAL, and `f`'s view-level refusal runs locally first for
   either machine. `g` sends `--goal` and `m` INTO autopilot sends the goal and then the dial, in
   that order, from one prompt — delegating the dial alone armed a far session with no direction and
   left no way to give it one. The far goal is NOT read, so that composer opens EMPTY and says so.
-  `v` IS DELEGATED TOO, as a READ: `pmtui session --audit` is the one verb on that surface that
-  writes nothing, and the owning host answers it with `view::SessionAudit` — the ledger is on that
+  `v` IS DELEGATED TOO, as a READ: `pmtui session --audit` writes nothing (the surface's other
+  read is `--complete-dir`), and the owning host answers it with `view::SessionAudit` — the ledger is on that
   machine, so the key could otherwise only refuse. Fetched ON THE KEYPRESS, never on the poll, and
   stashed in `App::remote_audit` KEYED ON `(host, id)`: an unkeyed stash draws one machine's
   decisions under another's title. `render::AuditSource` is the ONE resolver both tabs read, which

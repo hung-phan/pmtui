@@ -140,6 +140,7 @@ mod overlays;
 pub(crate) mod pending;
 pub(crate) use pending::*;
 mod create_core;
+mod far_dir_complete;
 mod naming;
 mod naming_autopilot;
 mod naming_lifecycle;
@@ -798,6 +799,7 @@ pub(crate) fn app_with_driver(
         notifier: Box::new(CaptureNotifier::default()),
         decisions_seen: std::collections::HashMap::new(),
         remote_audit: None,
+        far_dir_completion: None,
         row_hits: std::cell::RefCell::new(Vec::new()),
         settings_hits: std::cell::RefCell::new(Vec::new()),
         create_hits: std::cell::RefCell::new(Vec::new()),
@@ -1247,6 +1249,7 @@ fn creating_loop_app(
         notifier: Box::new(CaptureNotifier::default()),
         decisions_seen: std::collections::HashMap::new(),
         remote_audit: None,
+        far_dir_completion: None,
         row_hits: std::cell::RefCell::new(Vec::new()),
         settings_hits: std::cell::RefCell::new(Vec::new()),
         create_hits: std::cell::RefCell::new(Vec::new()),

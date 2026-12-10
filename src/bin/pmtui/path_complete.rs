@@ -22,10 +22,12 @@ const MAX_ENTRIES: usize = 2_048;
 
 /// How many candidates are KEPT for the list — past this the answer is "keep typing". The ghost is
 /// unaffected: it comes from the fragment, not from this list.
-const MAX_OPTIONS: usize = 64;
+pub(crate) const MAX_OPTIONS: usize = 64;
 
 /// What the typed text could become: the one completion to append, and every candidate to show.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// SERIALIZED because `pmtui session --complete-dir` answers with one: a far host's directories are
+/// completed by that host's own copy of these rules.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DirCompletion {
     /// The text to append. `None`, not an empty string, so the key handler can fall through to the
     /// next field when there is nothing to accept.
