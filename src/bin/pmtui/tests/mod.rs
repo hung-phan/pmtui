@@ -139,6 +139,7 @@ mod needy_notify;
 mod overlays;
 pub(crate) mod pending;
 pub(crate) use pending::*;
+mod create_core;
 mod naming;
 mod naming_autopilot;
 mod naming_lifecycle;

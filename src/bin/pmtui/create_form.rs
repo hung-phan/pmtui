@@ -107,6 +107,23 @@ pub(crate) fn step_model(
 }
 
 impl CreateForm {
+    /// This form as the [`CreateSpec`](crate::create_core::CreateSpec) the shared core takes, for a
+    /// session in the resolved `dir`.
+    pub(crate) fn spec(&self, dir: &std::path::Path) -> crate::create_core::CreateSpec {
+        crate::create_core::CreateSpec {
+            dir: dir.to_path_buf(),
+            name: self.name.as_str().to_string(),
+            tier: self.tier,
+            engine: self.engine,
+            worker_model: self.worker_model.clone(),
+            decider_engine: self.decider_engine,
+            decider_model: self.decider_model.clone(),
+            goal: self.goal.as_str().to_string(),
+            cadence_s: self.shows_cadence().then_some(self.cadence_s),
+            task_mode: self.task_mode,
+        }
+    }
+
     pub(crate) const FIELDS: usize = 9;
     pub(crate) const ENGINE: usize = 0;
     /// Field index of the Worker Model toggle (right after Engine — a worker always launches).

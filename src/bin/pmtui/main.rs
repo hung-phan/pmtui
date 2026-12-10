@@ -69,6 +69,7 @@ mod app;
 mod bindings;
 mod collect;
 mod composer;
+mod create_core;
 mod create_form;
 mod daemonctl;
 mod decide;

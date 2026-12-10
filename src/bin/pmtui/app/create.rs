@@ -208,110 +208,22 @@ impl App {
     }
 
     fn finish_create(&mut self, form: CreateForm, dir: PathBuf) -> bool {
-        // Corrupt-safe read: an ABSENT registry is fine (a first session is legitimate), but a
-        // PRESENT-but-unreadable one must NOT proceed — seeding the session and then saving a
-        // default-empty registry would erase every other project. Refuse and say so.
-        let reg = match Registry::load(&self.registry_path) {
-            Ok(r) => r,
-            Err(e) => {
-                self.status = format!("could not read the session list ({e}) — not overwriting it");
+        // Validated, reserved, seeded and registered by the ONE core `pmtui session --create`
+        // shares, so a session made on another host is laid out exactly like this one.
+        let spec = form.spec(&dir);
+        let created = match crate::create_core::create(&self.registry_path, &spec, &dir) {
+            Ok(created) => created,
+            Err(refusal) => {
+                self.status = refusal.message().to_string();
                 return false;
             }
         };
-
-        // One-tree invariant: agent-loop sessions stack freely in a folder — each keeps
-        // its state under its own `sessions/<id>/` subtree with a per-session lease — so
-        // there is no conflicting session-kind to refuse here.
-        let display_name = match agent_manager::registry::normalize_display_name(form.name.as_str())
-        {
-            Ok(name) => name,
-            Err(error) => {
-                self.status = error.into();
-                return false;
-            }
-        };
-
-        // The Autonomy dial the form carries at submit IS the seeded tier — the one
-        // control the engine reads (`policy::decide_kind`).
-        let tier = form.tier;
-        // This path only ever creates an agent-loop session. Naming the mode once lets
-        // the registry entry and the daemon ensure below agree by construction, and lets
-        // that ensure route through the same `pmd_drives` predicate `cycle_tier` uses
-        // instead of hardcoding the answer.
+        let tier = spec.tier;
         let mode = Mode::AgentLoop;
-
-        // Seed PER-SESSION state under `sessions/<id>/` (config + brief + a fresh
-        // Idle ledger), then register a Mode::AgentLoop entry so pmd's JobScheduler
-        // re-invokes it on its heartbeat. The scheduler treats a missing ledger as
-        // WaitingForIntake, so the session must exist on disk first — this create is
-        // what bootstraps it. conversation_id stays None: the first wake pins (claude)
-        // or captures (codex) it.
-        let now = SystemClock.now();
-        let initial_prompt = (tier == Tier::Standard)
-            .then(|| form.goal.trim().to_string())
-            .filter(|message| !message.is_empty());
-        let brief = if tier == Tier::Autopilot {
-            form.goal.trim()
-        } else {
-            ""
-        };
-        // UNSET on Standard, because the form did not ask (`shows_cadence`) and a number nobody
-        // chose should not look like one they did. `m`'s prompt asks for it when autopilot turns
-        // the heartbeat on; until then `job_engine`'s own default applies.
-        let cadence = form.shows_cadence().then_some(form.cadence_s);
-        let setup = reserve_new_session(
-            &reg,
-            &dir,
-            NewSession {
-                tier,
-                engine: form.engine,
-                decider_engine: form.decider_engine,
-                decider_model: form.decider_model.clone(),
-                brief,
-                cadence_s: cadence,
-            },
-            now,
-        );
-        let id = match setup {
-            Ok(setup) => setup,
-            Err(error) => {
-                self.status = format!("could not set up the session: {error}");
-                return false;
-            }
-        };
-        let entry = ProjectEntry {
-            id: id.clone(),
-            display_name,
-            root: dir.clone(),
-            enabled: true,
-            mode,
-            engine: Some(form.engine),
-            worker_model: form.worker_model.clone(),
-            initial_prompt: initial_prompt.clone(),
-            task_title: form
-                .task_mode
-                .then(|| intent_title(form.goal.as_str()))
-                .flatten(),
-            forked_from: None,
-            spawned_by: None,
-            launch: None,
-            conversation_id: None,
-            cadence_s: cadence,
-        };
-        // Captured before the entry moves into the registry write below, so the Standard
-        // launch (`start_standard_now`) can thread it. Read from the entry — the SAME source
-        // `engine` comes from — so the launch model always matches what was seeded (the create
-        // form's Worker Model field now sets it; `None` = the engine default).
-        let worker_model = entry.worker_model.clone();
-        let name = entry.display_name.clone().unwrap_or_else(|| id.clone());
-        // Append through `Registry::update`, which re-reads corrupt-safe and refuses to write on an
-        // unreadable file — so the push can never turn a registry that went bad between the read
-        // above and now into an empty list. (Single-threaded pmtui: the re-read matches the read
-        // that computed `id`, so it stays unique.)
-        if let Err(e) = Registry::update(&self.registry_path, |r| r.projects.push(entry)) {
-            self.status = format!("could not save the session list: {e}");
-            return false;
-        }
+        let cadence = spec.cadence_s.filter(|_| tier == Tier::Autopilot);
+        let worker_model = spec.worker_model.clone();
+        let initial_prompt = created.initial_prompt.clone();
+        let (id, name) = (created.id.clone(), created.name.clone());
         // No attach: agent-loop sessions run on their heartbeat, not human-attached.
         // Names the cadence only when there IS one: "created x (standard, 300s)" claimed a
         // heartbeat that neither exists nor is recorded.
