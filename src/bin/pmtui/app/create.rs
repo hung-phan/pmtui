@@ -47,6 +47,31 @@ impl App {
     }
 
     fn open_create_form(&mut self, mut form: CreateForm) {
+        form.hosts = self
+            .remote
+            .hosts()
+            .iter()
+            .map(|h| h.display().to_string())
+            .collect();
+        // THE MACHINE YOU ARE LOOKING AT: a far row selected means a far create, in that row's
+        // folder over there. A label two hosts share is left to this machine, because a delegated
+        // create could otherwise land on the wrong one.
+        if let Some(view) = self.selected_view()
+            && let Some(host) = &view.host
+            && self.remote.hosts_labelled(host) == 1
+        {
+            let far_root = self.remote.host_by_label(host).and_then(|h| {
+                self.remote
+                    .snapshot(&h.ssh)
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == view.id)
+                    .map(|s| s.root.clone())
+            });
+            form.host = Some(host.clone());
+            // This machine's working directory names nothing over there.
+            form.dir = Field::from(far_root.unwrap_or_default());
+        }
         // Fill the Worker Model catalog NOW, not at render time: the render and the Worker Model
         // toggle read `form.model_choices` directly, and `models_for` does the one-per-engine
         // discovery I/O (cached). The engine-toggle path in `handle_create_key` refreshes it.
@@ -100,6 +125,12 @@ impl App {
             // Keep the form OPEN (like the goal miss above) so the human can type a directory,
             // rather than dropping them back to the dashboard having lost the whole form.
             self.status = "create needs a directory".into();
+            return;
+        }
+        // ANOTHER HOST'S PATH is resolved over there: this machine's disk says nothing about it,
+        // and its `mkdir` offer would make the folder in the wrong place.
+        if form.host.is_some() {
+            self.submit_remote_create(form, raw);
             return;
         }
         // Resolve to an absolute, symlink-free path (so tmux resolves it correctly on the shared
@@ -193,7 +224,7 @@ impl App {
     /// Autopilot. Reached from `submit_create` (the directory already existed) and from
     /// `confirm_create_dir` (the human just created it) — ONE finish path, so a session made
     /// either way is identical.
-    fn finish_create_destination(&mut self, created: bool, retry: CreateForm) {
+    pub(super) fn finish_create_destination(&mut self, created: bool, retry: CreateForm) {
         if self.return_to_board_after_create {
             if created {
                 self.mode = UiMode::Board;

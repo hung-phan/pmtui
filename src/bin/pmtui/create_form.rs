@@ -73,6 +73,11 @@ pub(crate) struct CreateForm {
     /// Decider Model toggle read the catalog with no render-time discovery I/O. The `(default)` row
     /// is implicit (cursor 0).
     pub(crate) decider_model_choices: Vec<ModelInfo>,
+    /// WHICH MACHINE the session is made on: `None` is this one, else a configured host's label.
+    pub(crate) host: Option<String>,
+    /// The configured hosts' labels, in `pmtui.json` order. Empty hides the Host row, so a
+    /// dashboard with no hosts draws the form it always did.
+    pub(crate) hosts: Vec<String>,
 }
 
 /// Step a model field's stored value over the implicit list `[(default)] ++ choices`: index 0 is
@@ -124,7 +129,7 @@ impl CreateForm {
         }
     }
 
-    pub(crate) const FIELDS: usize = 9;
+    pub(crate) const FIELDS: usize = 10;
     pub(crate) const ENGINE: usize = 0;
     /// Field index of the Worker Model toggle (right after Engine — a worker always launches).
     pub(crate) const WORKER_MODEL: usize = 1;
@@ -141,6 +146,9 @@ impl CreateForm {
     /// Field index of the Decider Model toggle — APPENDED after Decider, so no existing index moved.
     /// Autopilot-only, exactly like [`CreateForm::DECIDER`].
     pub(crate) const DECIDER_MODEL: usize = 8;
+    /// Field index of the Host stepper — APPENDED, so no existing index moved, though it is DRAWN
+    /// first. Shown only when `pmtui.json` names a host.
+    pub(crate) const HOST: usize = 9;
     pub(crate) fn new() -> Self {
         CreateForm {
             task_mode: false,
@@ -165,6 +173,8 @@ impl CreateForm {
             decider_engine: Engine::Claude,
             decider_model: None,
             decider_model_choices: Vec::new(),
+            host: None,
+            hosts: Vec::new(),
         }
     }
     /// Is the Cadence field part of this form right now?
@@ -192,6 +202,7 @@ impl CreateForm {
             // The Decider Model rides with the Decider engine: autopilot-only, since a decider model
             // on a Standard row configures a consult that never runs.
             Self::DECIDER | Self::DECIDER_MODEL => self.shows_decider(),
+            Self::HOST => !self.hosts.is_empty(),
             _ => true,
         }
     }
@@ -218,6 +229,27 @@ impl CreateForm {
             }
         }
     }
+    /// Step the Host over `[this machine] ++ hosts`, wrapping.
+    pub(crate) fn cycle_host(&mut self, forward: bool) {
+        let n = self.hosts.len() + 1;
+        let at = self
+            .host
+            .as_ref()
+            .and_then(|h| self.hosts.iter().position(|x| x == h))
+            .map_or(0, |i| i + 1);
+        let next = if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        };
+        self.host = (next > 0).then(|| self.hosts[next - 1].clone());
+        // Completion reads THIS machine's disk, which says nothing about a path over there.
+        // A key no path equals, so coming back to this machine recomputes the completion.
+        self.dir_completion = path_complete::DirCompletion::default();
+        self.dir_completion_for = "\0".into();
+        self.dir_pick = None;
+    }
+
     pub(crate) fn toggle_engine(&mut self) {
         self.engine = match self.engine {
             Engine::Claude => Engine::Codex,
@@ -276,6 +308,10 @@ impl CreateForm {
     /// the form OPENS, so the candidate list is there to read before any key — a click can focus
     /// the row too.
     pub(crate) fn refresh_dir_completion(&mut self) {
+        // A far directory cannot be completed from here.
+        if self.host.is_some() {
+            return;
+        }
         if self.dir.as_str() == self.dir_completion_for {
             return;
         }
@@ -437,6 +473,7 @@ impl CreateForm {
             }
             Self::CADENCE => self.adjust_cadence(forward),
             Self::DECIDER => self.toggle_decider_engine(),
+            Self::HOST => self.cycle_host(forward),
             Self::DECIDER_MODEL => {
                 self.decider_model = step_model(
                     self.decider_model.as_deref(),

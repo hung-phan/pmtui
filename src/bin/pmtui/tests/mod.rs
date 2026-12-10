@@ -149,6 +149,7 @@ mod pane_dialog_answering;
 mod path_complete;
 mod pmd;
 mod preview;
+mod remote_create;
 mod remote_gates;
 mod rename;
 mod rows;

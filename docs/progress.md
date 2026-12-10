@@ -24,6 +24,33 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-10 — `n` can create a session on another host
+
+**What changed** — `src/bin/pmtui/create_core.rs` holds the one create (`CreateSpec`, `create`),
+extracted from `finish_create` with no behaviour change. `pmtui session --create <spec JSON>`
+(`session_ops::create`) runs it on the owning host and starts a Standard row there. The create
+form gained a Host row (`CreateForm::HOST`, appended at 9, drawn first, hidden with no hosts),
+defaulting to the selected row's machine and folder; `submit_remote_create` delegates and keeps
+the form open on any refusal. `host::create_argv` joins the every-form multiplex test. SPEC,
+AGENTS.md (Session Command Surface, remote writes) and decisions updated.
+
+**Why** — a human pressed `n` while looking at a devbox session and got a local one.
+
+**Evidence** — 5 core tests, 5 `session_cli` tests (no `--id`, a bad spec keeps
+`"command":"session"`, the new id in the document, a Standard create launches once with the
+right `ManagedEnv`, a missing directory is exit 1 and writes nothing), 5 dashboard tests; the
+dashboard ones red-on-revert on the submit hook and the default host. Real binary: `session
+--create` on a scratch registry created `proj (Far Work)`; a scratch dashboard whose host's
+`ssh_bin` ran a second scratch fleet opened `n` on `Host < fakebox >` in the far row's folder,
+and Autopilot + a goal created the far row (`autonomy: autopilot`, `brief.md` = the goal) with
+this machine's registry untouched. Not run here: coverage and the ignored suite (no `rustup`); the
+devbox session that usually runs them had no agent running.
+
+**Follow-ups** — `remote::tests::fleet::a_preview_lands_and_is_then_cached` failed once in the full
+suite at load ~25 (a 2s window on a background stub capture) and passed 5/5 alone; it is untouched
+here. A real two-machine run over ssh; the new row is not auto-selected (it appears on
+the next poll), unlike a local create.
+
 ## 2026-12-10 — A paused row gets its own glyph
 
 **What changed** — `status_glyph` returns `PAUSED_GLYPH` (`⊘`) for a disabled row;
