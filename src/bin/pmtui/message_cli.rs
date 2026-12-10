@@ -359,7 +359,7 @@ pub(crate) fn render_outbox_plain(
 /// EVERY control byte goes, not just the newline. This text was written by another machine's agent
 /// into a file this host does not own, and it is printed straight to a terminal — so ESC (and the
 /// OSC and CSI sequences it opens), CR, and BEL would be executed by the terminal rather than
-/// shown. AGENTS.md requires escaping agent-authored text that reaches a control sequence; this is
+/// shown. DESIGN.md requires escaping agent-authored text that reaches a control sequence; this is
 /// the broader case of the same rule, done locally rather than through `advise::sanitize_control_
 /// bytes`, which is for harness-quoted worker text.
 fn one_line(text: &str) -> String {

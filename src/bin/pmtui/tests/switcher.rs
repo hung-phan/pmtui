@@ -374,7 +374,7 @@ fn a_long_identity_yields_to_the_host_chip_rather_than_clipping_it() {
         .find(|line| line.contains("An equally long"))
         .expect("the result draws");
 
-    // COUNTED, not merely contained, as `AGENTS.md` requires of every host-chip site.
+    // COUNTED, not merely contained, as `docs/DESIGN.md` requires of every host-chip site.
     assert_eq!(
         row.matches("@devbox").count(),
         1,

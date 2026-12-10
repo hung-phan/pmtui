@@ -217,7 +217,7 @@ impl ReplyInvite {
 
 /// A REPLY WAITING TO BE COLLECTED, written by the far agent under its own state directory.
 ///
-/// Cross-host only, and the cost is stated where it is paid: this is a MAILBOX, which `AGENTS.md`
+/// Cross-host only, and the cost is stated where it is paid: this is a MAILBOX, which `DESIGN.md`
 /// forbids within one fleet because there a reply is just a send back. Across hosts it cannot be —
 /// the side that can open the connection does all the work. So a cross-host reply arrives only
 /// while the sender's dashboard is running, and `message` otherwise needs none.

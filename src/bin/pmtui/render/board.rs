@@ -232,7 +232,7 @@ fn render_board_card(f: &mut Frame, view: &ProjectView, selected: bool, area: Re
     // ITS BUDGET IS WHAT IS LEFT AFTER THE ENGINE, not a constant. A fixed 18 columns re-created the
     // bug one level up: against the real UNLABELLED devbox target, `@…me-1a-0b1c2d3e` took 18 of a
     // 24-column line and the engine went with the dial, so a codex session was indistinguishable
-    // from a claude one. The ladder exists to shorten a long target (see AGENTS.md); handing it the
+    // from a claude one. The ladder exists to shorten a long target (see DESIGN.md); handing it the
     // room that is actually free is what makes it do that instead. Below `HOST_CHIP_MIN` it returns
     // empty and the admission drops it.
     //

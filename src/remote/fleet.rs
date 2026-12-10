@@ -703,7 +703,7 @@ impl Answer {
 /// Same bound as the poll's, for a worse-placed instance of the same defect: these run on the
 /// KEYPRESS rather than on a poll thread, so an unbounded read lets the far side choose how much
 /// of the UI thread's heap to take — and the dashboard, not one host's rows, is what stops.
-/// `--audit` is the one `AGENTS.md` names as keypress-driven.
+/// `--audit` is the one `docs/DESIGN.md` names as keypress-driven.
 ///
 /// Stderr is discarded because all three callers report the spawn error and never the far side's
 /// text; `Err` therefore also carries "answer too large".
@@ -806,7 +806,7 @@ pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
     // so `collect::plan` acts on them and the ack DOES delete them — over-long reported as
     // `DROP_TOO_LONG`, empty dropped silently. Filtering them here strands the far file instead,
     // and silences the one drop a human sees.
-    // `--outbox` still LISTS every parseable file, which `AGENTS.md` pins.
+    // `--outbox` still LISTS every parseable file, which `docs/INTERFACES.md` pins.
     // → `docs/decisions.md`, "an outbox is attacker-writable".
     replies.retain(|r| crate::message::ReplyToken::parse(&r.token).is_some());
     replies.truncate(OUTBOX_COLLECT_MAX);

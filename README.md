@@ -328,7 +328,10 @@ loop around them.
   and what does not, goals, directives, the session list, the registry, and the FAQ.
 - [**docs/SPEC.md**](docs/SPEC.md) — the living specification: exact, normative behavior and
   guarantees.
-- [**AGENTS.md**](AGENTS.md) — contributing: invariants, source layout, and the full test matrix.
+- [**AGENTS.md**](AGENTS.md) — contributing: the invariants that bite and the full test matrix.
+- [**docs/DESIGN.md**](docs/DESIGN.md) — the design rules and the source layout.
+- [**docs/INTERFACES.md**](docs/INTERFACES.md) — the `spawn`, `message` and `session` command
+  surfaces.
 
 ## Build & test (contributing)
 
