@@ -1425,3 +1425,126 @@ fn the_audit_verb_refuses_an_unknown_id() {
     assert_eq!((out.state, exit_code(&out)), ("failed", 1), "{out:?}");
     assert!(out.audit.is_none());
 }
+
+fn create_spec(dir: &std::path::Path, tier: &str, goal: &str) -> String {
+    serde_json::json!({
+        "dir": dir, "name": "Release Gate", "tier": tier, "engine": "claude",
+        "decider_engine": "claude", "goal": goal, "cadence_s": 600
+    })
+    .to_string()
+}
+
+#[test]
+fn create_parses_with_no_id_and_refuses_one() {
+    let args = parsed(&[
+        "--create",
+        &create_spec(std::path::Path::new("/p"), "standard", ""),
+    ]);
+    assert!(matches!(args.verb, Verb::Create(_)));
+    assert_eq!(args.id, "");
+    let with_id = rejected(&[
+        "--id",
+        "a",
+        "--create",
+        &create_spec(std::path::Path::new("/p"), "standard", ""),
+    ]);
+    assert!(with_id.detail.contains("takes no --id"), "{with_id:?}");
+    let bad = rejected(&["--create", "{\"dir\":1}"]);
+    assert_eq!(
+        bad.command, "session",
+        "a bad spec keeps the skew discriminator"
+    );
+    assert!(bad.detail.contains("not a session spec"), "{bad:?}");
+}
+
+/// THE NEW ID IS THE DOCUMENT'S `id`, because the dashboard that asked has no other way to learn
+/// which row it made. An Autopilot create starts nothing here: its launch is pmd's.
+#[test]
+fn an_autopilot_create_registers_the_row_and_names_it_in_the_document() {
+    let (dir, reg) = fixture();
+    let target = std::fs::canonicalize(dir.path().join("proj")).unwrap();
+    let out = run_verb(
+        &reg,
+        &["--create", &create_spec(&target, "autopilot", "ship it")],
+    );
+    assert_eq!(exit_code(&out), 0, "{out:?}");
+    assert_eq!(out.verb, "create");
+    let rows = Registry::load(&reg).unwrap().projects;
+    let made = rows
+        .iter()
+        .find(|p| p.id == out.id)
+        .expect("the document names the new row");
+    assert_ne!(made.id, "alpha");
+    assert_eq!(made.display_name.as_deref(), Some("Release Gate"));
+    assert!(
+        out.detail.contains("no pmd is running on this host"),
+        "with no pmd the caller must be told nothing drives it: {out:?}"
+    );
+}
+
+/// A Standard create starts its agent HERE, carrying the Message as its first turn.
+#[test]
+fn a_standard_create_starts_its_agent_with_the_message() {
+    let (dir, reg) = fixture();
+    let target = std::fs::canonicalize(dir.path().join("proj")).unwrap();
+    let pane = crate::tests::FakePane::default();
+    let out = run_verb_on(
+        &reg,
+        &["--create", &create_spec(&target, "standard", "hello there")],
+        pane.clone(),
+    );
+    assert_eq!(exit_code(&out), 0, "{out:?}");
+    let launched = pane.launched_env();
+    assert_eq!(launched.len(), 1, "exactly one agent started: {out:?}");
+    assert_eq!(launched[0].1.session_id, out.id);
+    assert_eq!(launched[0].1.registry.as_deref(), Some(reg.as_path()));
+}
+
+/// OVER SSH THERE IS NOBODY TO ASK before making a folder, so a missing one is refused, named,
+/// and nothing is written.
+#[test]
+fn a_create_in_a_missing_directory_is_refused_and_writes_nothing() {
+    let (dir, reg) = fixture();
+    let before = std::fs::read_to_string(&reg).unwrap();
+    let missing = dir.path().join("nope");
+    let out = run_verb(&reg, &["--create", &create_spec(&missing, "standard", "")]);
+    assert_eq!(exit_code(&out), 1, "{out:?}");
+    assert!(
+        out.detail.contains("nope") && out.detail.contains("create it there first"),
+        "{out:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&reg).unwrap(), before);
+}
+
+#[test]
+fn an_autopilot_create_with_no_goal_is_refused() {
+    let (dir, reg) = fixture();
+    let target = std::fs::canonicalize(dir.path().join("proj")).unwrap();
+    let out = run_verb(&reg, &["--create", &create_spec(&target, "autopilot", "")]);
+    assert_eq!(exit_code(&out), 1, "{out:?}");
+    assert!(out.detail.contains("needs a goal"), "{out:?}");
+}
+
+/// A STANDARD CREATE WHOSE AGENT DID NOT START says `r`, never Enter: on an enabled far row Enter
+/// attaches, and only a paused one may be told to press it.
+#[test]
+fn a_create_whose_agent_did_not_start_points_at_r_not_enter() {
+    let (dir, reg) = fixture();
+    let target = std::fs::canonicalize(dir.path().join("proj")).unwrap();
+    let pane = crate::tests::FakePane::default();
+    pane.arm_launch_error(
+        &agent_manager::tmux::session_name("proj", &target),
+        agent_manager::tmux::LaunchError::NotOnPath("claude".into()),
+    );
+    let out = run_verb_on(
+        &reg,
+        &["--create", &create_spec(&target, "standard", "")],
+        pane,
+    );
+    assert_eq!(exit_code(&out), 0, "the row was made: {out:?}");
+    assert!(
+        out.detail.contains("did not start") && out.detail.contains("r restarts it"),
+        "{out:?}"
+    );
+    assert!(!out.detail.contains("Enter"), "{out:?}");
+}

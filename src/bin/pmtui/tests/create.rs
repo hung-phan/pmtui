@@ -868,11 +868,13 @@ fn create_reports_registry_save_failure_after_seeding() {
         app.status
     );
     assert!(Registry::load(&reg_path).unwrap().projects.is_empty());
+    // The failure happens AFTER the state is seeded, so the create takes it back out: a row-less
+    // state dir is an orphan the next create steps around.
     assert!(
-        ProjectPaths::for_session(&project, "project")
+        !ProjectPaths::for_session(&project, "project")
             .config()
             .exists(),
-        "the failure happens after the session state is seeded"
+        "a failed save must not leave the seeded state behind"
     );
 }
 

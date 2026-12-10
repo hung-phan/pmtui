@@ -751,3 +751,112 @@ impl App {
         })
     }
 }
+
+/// A far `--create` document's new id and outcome line. `None` when it is not a `session`
+/// document, which means that host's pmtui predates the surface.
+pub(crate) fn parse_remote_create(stdout: &str) -> Option<RemoteCreate> {
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        command: String,
+        id: String,
+        state: String,
+        detail: String,
+    }
+    let doc: Doc = serde_json::from_str(stdout.trim()).ok()?;
+    (doc.command == "session").then_some(RemoteCreate {
+        id: doc.id,
+        usage_error: doc.state == "usage_error",
+        detail: doc.detail,
+    })
+}
+
+/// A far `--create` document, as far as the dashboard reads it.
+pub(crate) struct RemoteCreate {
+    pub(crate) id: String,
+    /// The far pmtui could not read the request. This build only sends a spec it wrote itself,
+    /// so that is VERSION SKEW (no `--create`, or a spec field it lacks) — told by the document's
+    /// `state`, never by its wording.
+    pub(crate) usage_error: bool,
+    pub(crate) detail: String,
+}
+
+impl App {
+    /// `n` aimed at ANOTHER host: that host's own pmtui creates the row (`session --create`),
+    /// because one pmtui owns a registry. The form stays open on any refusal, as a local one does,
+    /// so a far path is one edit from fixed.
+    pub(crate) fn submit_remote_create(
+        &mut self,
+        form: crate::create_form::CreateForm,
+        dir: String,
+    ) {
+        let Some(label) = form.host.clone() else {
+            return;
+        };
+        let keep = |app: &mut App, form, status: String| {
+            app.mode = UiMode::Creating(form);
+            app.status = status;
+        };
+        let Some(host) = self.remote.host_by_label(&label).cloned() else {
+            // Told apart as every delegated verb tells them apart: they need different fixes.
+            let why = match self.remote.hosts_labelled(&label) {
+                0 => format!("{label} is no longer configured"),
+                n => format!(
+                    "{n} hosts are labelled {label:?} — give each a distinct label in pmtui.json"
+                ),
+            };
+            return keep(self, form, why);
+        };
+        let Some(registry) = self.remote.snapshot(&host.ssh).registry else {
+            return keep(
+                self,
+                form,
+                format!("{label} has not answered yet — try again"),
+            );
+        };
+        let spec = form.spec(std::path::Path::new(&dir));
+        // A struct of strings, numbers and enums: serialising it cannot fail.
+        let json = serde_json::to_string(&spec).expect("a CreateSpec always serialises");
+        let run = agent_manager::remote::fleet::run_delegated(&host.create_argv(&registry, &json));
+        let out = match run {
+            Ok(out) => out,
+            Err(e) => return keep(self, form, format!("could not reach {label} ({e})")),
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let Some(RemoteCreate {
+            id,
+            usage_error,
+            detail,
+        }) = parse_remote_create(&stdout)
+        else {
+            return keep(
+                self,
+                form,
+                format!(
+                    "{label} needs a pmtui update (Settings → Host updates), or could not be reached"
+                ),
+            );
+        };
+        if usage_error {
+            return keep(
+                self,
+                form,
+                format!(
+                    "{label} needs a pmtui update to create sessions (Settings → Host updates): {detail}"
+                ),
+            );
+        }
+        if out.code != Some(0) {
+            return keep(self, form, format!("{label}: {detail}"));
+        }
+        // NAMED AS THE SCREEN WILL DRAW IT once the next poll lists it.
+        let name = (!spec.name.trim().is_empty()).then(|| spec.name.trim().to_string());
+        let shown = name.unwrap_or_else(|| id.clone());
+        self.mode = UiMode::Normal;
+        self.status = format!(
+            "{label}: {}",
+            detail.replacen(&format!("created {id}"), &format!("created {shown}"), 1)
+        );
+        self.finish_create_destination(true, form);
+        self.refresh();
+    }
+}

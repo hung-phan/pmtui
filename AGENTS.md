@@ -296,7 +296,10 @@ paragraph to state, the paragraph belongs in `docs/decisions.md` and the rule be
   re-deriving the row from the selection made an attach take a DIFFERENT session's `input.lock`
   and write its attach-intent marker while handing the terminal to the queued pane — so the pane
   the human was typing in was left unlocked for pmd.
-- A REMOTE ROW'S WRITES BELONG TO ITS HOST. `p`, `d`, `R`, `m`, `c`, `s` (message AND answer),
+- A REMOTE ROW'S WRITES BELONG TO ITS HOST. `n` aimed at a host (the create form's Host row,
+  `CreateForm::HOST`, appended at index 9 but drawn first; it defaults to the selected row's
+  machine and that row's far folder) DELEGATES `session --create` and never completes or `mkdir`s
+  a far path on this disk. `p`, `d`, `R`, `m`, `c`, `s` (message AND answer),
   `r`, `f` and `g` are DELEGATED to that host's own `pmtui session`, and `Enter` on a paused remote
   row resumes it. `r`'s confirmation is LOCAL, and `f`'s view-level refusal runs locally first for
   either machine. `g` sends `--goal` and `m` INTO autopilot sends the goal and then the dial, in
@@ -695,6 +698,7 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
 #   --pause | --resume | --rename <name> | --tier standard|autopilot | --cadence <secs|30m>
 #   --goal <text> | --message <text> | --answer <text> --stop <id> | --remove --yes
 #   --audit
+pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket <name>]
 ```
 
 | Code | Meaning |
@@ -740,6 +744,12 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
 - A RESTART'S FAMILY COMES FROM `Restarted::outcome`, never from "the call returned": the pane is
   ended first, so a failed relaunch is a failure that arrives half-way. A contended per-session
   `driver.lock` is the 3 family; a dead pane with nothing started is 1.
+- `--create` IS here too (`create_core::create`, shared with `n`), and it is the one verb with NO
+  `--id`: the row does not exist yet, so the document's `id` is the NEW row's. Its argument is ONE
+  `CreateSpec` JSON (`deny_unknown_fields`), because `--goal`, `--message` and `--tier` are
+  already verbs. The directory must ALREADY EXIST on that host — over ssh nobody can confirm a
+  `mkdir`. A Standard row is started there by `launch::start_undriven`; an Autopilot row is NOT
+  given a pmd (a CLI may probe for one, never start one), and `detail` says whether one runs.
 - `--fork` IS here too (`fork_core::fork`), and it belongs on THIS surface rather than on `spawn`:
   a spawn request is claimed by a dashboard's broker, so a fork through it would need a dashboard
   on the far host. Its `ForkRefusal::retryable` is the 3-vs-1 split — a contended input lock, an

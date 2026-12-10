@@ -46,6 +46,7 @@ fn render_create_inner(
     // never resizes as you navigate. Each field counts as ONE row here (the list lives in the
     // reserve, not added on top).
     let base_fields = 4 // Engine, Model, Directory, Autonomy (always shown)
+        + usize::from(form.shows_field(CreateForm::HOST))
         + 1 // the shared Message/Goal intent row (always shown; its label follows the tier)
         + usize::from(form.shows_cadence())
         + if form.shows_decider() { 2 } else { 0 }; // Decider engine + Decider Model
@@ -273,6 +274,12 @@ fn render_create_inner(
             "─".repeat(usize::from(inner.width)),
             Style::default().add_modifier(Modifier::DIM),
         )));
+    }
+    // FIRST, because every row below it is answered on that machine.
+    if form.shows_field(CreateForm::HOST) {
+        field_rows.push((CreateForm::HOST, rows.len()));
+        let on = form.host.as_deref().unwrap_or("this machine");
+        rows.push(field_row(CreateForm::HOST, "Host", format!("< {on} >")));
     }
     field_rows.push((CreateForm::ENGINE, rows.len()));
     rows.push(field_row(

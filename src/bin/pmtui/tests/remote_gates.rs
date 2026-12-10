@@ -18,7 +18,7 @@ const LISTING: &str = r#"{"registry":"/r/registry.json","sessions":[
    "enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,
    "next_action":"","working_confirmed":false,"attached":false,"live":false,"self":false}]}"#;
 
-fn summary() -> SessionSummary {
+pub(super) fn summary() -> SessionSummary {
     parse_listing(LISTING).unwrap().remove(0)
 }
 
@@ -150,7 +150,7 @@ pub(super) fn remote_app() -> (crate::app::App, tempfile::TempDir) {
 /// A stub ssh that answers a WELL-FORMED `session` document and exits 3 — the far registry write
 /// lease was contended, so nothing was removed over there. Exit 3's own contract is "ask again
 /// under the SAME arguments; nothing was written".
-fn stub_ssh_refusing(dir: &std::path::Path) -> String {
+pub(super) fn stub_ssh_refusing(dir: &std::path::Path) -> String {
     let path = dir.join("ssh-busy");
     let doc = r#"{"command":"session","verb":"remove","id":"alpha","state":"busy","changed":false,"detail":"alpha: the registry is busy \u2014 try again"}"#;
     std::fs::write(
@@ -1989,7 +1989,7 @@ fn a_remote_row_says_loading_until_its_capture_answers() {
 }
 
 /// One frame of the dashboard, as text.
-fn draw(app: &crate::app::App) -> String {
+pub(super) fn draw(app: &crate::app::App) -> String {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
     terminal.draw(|f| crate::render::render(f, app)).unwrap();
     crate::tests::screen_text(&terminal)
@@ -2797,5 +2797,22 @@ fn a_board_wheel_between_two_same_id_rows_reports_the_selection_changed() {
     assert!(
         changed,
         "a tick onto another machine's row of the same id must report a changed selection"
+    );
+}
+
+/// GATE: `submit_create` with a far Host returns before every LOCAL path — no `canonicalize`, no
+/// "create this directory?" offer — because this machine's disk says nothing about that path.
+#[test]
+fn a_create_aimed_at_a_far_host_never_resolves_its_path_here() {
+    let (mut app, _d) = remote_app();
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/no/such/path/on/this/laptop".to_string());
+    }
+    app.submit_create();
+    assert!(
+        !matches!(app.mode, UiMode::ConfirmCreateDir { .. }),
+        "a far path must never be offered for a LOCAL mkdir: {:?}",
+        app.mode
     );
 }

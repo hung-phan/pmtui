@@ -340,6 +340,23 @@ impl RemoteHost {
         self.batch(&words)
     }
 
+    /// Create a NEW session on this host from one `CreateSpec` JSON. No `--id`: the far core
+    /// assigns it and answers with it as the document's `id`. `--socket` for the reason
+    /// [`RemoteHost::session_argv`] carries it: a Standard create starts its agent there.
+    pub fn create_argv(&self, registry: &str, spec_json: &str) -> Vec<String> {
+        self.batch(&[
+            &self.bin,
+            "session",
+            "--create",
+            spec_json,
+            "--registry",
+            registry,
+            "--socket",
+            &self.socket,
+            "--json",
+        ])
+    }
+
     /// Update this host's pmtui by running the PUBLISHED installer there.
     ///
     /// The host resolves its own latest release: a version chosen here would be a second answer

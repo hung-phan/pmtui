@@ -29,7 +29,9 @@ pub(crate) mod updates;
 use crate::*;
 
 pub(crate) use board::{board_column, board_lane_message_applies};
-pub(crate) use create::{StandardStart, with_initial_prompt};
+pub(crate) use create::{
+    NewSession, StandardStart, fresh_launch_bytes, reserve_new_session, with_initial_prompt,
+};
 #[cfg(test)]
 pub(crate) use create::{initial_launch_bytes, project_id_base};
 #[cfg(test)]
