@@ -1539,3 +1539,86 @@ fn the_top_bars_tally_separators_stay_dim() {
         );
     }
 }
+
+/// THE STACKED TIER MUST NEVER LABEL A SECTION IT CANNOT SHOW, at any height or head shape.
+///
+/// Seven rows is exactly the preview's chrome, so the old floor left the transcript ZERO rows and
+/// drew a `preview` rule over an empty region. Raising the floor was NOT enough on its own: an
+/// independent review built an ordinary session — forked, human-attached, with a status long enough
+/// to wrap — whose head is FOUR rows instead of two, and the defect came back at 80x14 and 80x15.
+/// So the rule yields to the content when there is room for only one of them, and this sweeps the
+/// heights where that is decided rather than sampling two of them.
+#[test]
+fn the_stacked_preview_never_rules_off_an_empty_region() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _sp) = app_with_wake_fixture(
+        dir.path(),
+        // Long enough to wrap `current` wherever the pane allows wrapping.
+        Some(
+            r#"{ "state": "blocked", "seq": 1, "status": "the stall backstop measurement is inconclusive because the capture window and the nudge cadence disagree about which turn is in progress" }"#,
+        ),
+    );
+    app.projects[0].posture = Posture::NeedsYou;
+    app.projects[0].tier = Some(Tier::Autopilot);
+    app.projects[0].stops = vec![stop("s1", "ambiguity", RiskClass::Medium)];
+    // THE TALL HEAD: `fork` adds a fact line, and an attached human puts the `next` row back on a
+    // needs-you row, which otherwise drops it.
+    app.projects[0].forked_from = Some("the-parent-session-name".into());
+    app.projects[0].human_attached = true;
+    // A list long enough that it would eat the pane if the floor let it.
+    for i in 0..11 {
+        app.projects
+            .push(view(&format!("filler{i}"), Posture::Working, vec![]));
+    }
+
+    // 80 columns is the STACKED tier (`NARROW_W..WIDE_W`), where the preview sits under the list.
+    for height in 13u16..=46 {
+        let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+        terminal
+            .draw(|f| render(f, &app))
+            .unwrap_or_else(|e| panic!("render 80x{height}: {e}"));
+        let rows: Vec<String> = screen_rows_styled(&terminal)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        // The rule is OPTIONAL now, so its absence is fine; what must never happen is the rule
+        // standing immediately above the stops rule, or above the pane's own bottom border.
+        if let Some(rule) = rows.iter().position(|r| r.contains(" preview ")) {
+            let next = rows
+                .get(rule + 1)
+                .unwrap_or_else(|| panic!("at 80x{height} the preview rule is the last row"));
+            assert!(
+                !next.contains(" stops "),
+                "at 80x{height} the preview rule labels an empty region: {next}"
+            );
+            assert!(
+                !next.trim_start().starts_with('\u{2514}'),
+                "at 80x{height} the preview rule sits on the bottom border: {next}"
+            );
+        }
+    }
+}
+
+/// AND THE LIST KEEPS ONE WHOLE SESSION, however much the preview wants.
+///
+/// Raising the preview's reserve on its own took the list down to three rows at terminal heights 13
+/// to 16 — one inner row, so no state line and no group header, which is half a session. Measured
+/// by the same review. `STACKED_LIST_MIN_ROWS` is what stops it.
+#[test]
+fn the_stacked_list_keeps_one_whole_session_at_every_height() {
+    let many: Vec<ProjectView> = (0..12)
+        .map(|i| view(&format!("s{i}"), Posture::Working, vec![]))
+        .collect();
+    for body in 6u16..=46 {
+        let list = stacked_sessions_height(&many, body);
+        assert!(
+            list >= 5 || list == body,
+            "a {body}-row body gave the list {list} rows: under five it cannot show a header \
+             and both lines of one session"
+        );
+        assert!(
+            list <= body,
+            "the list cannot exceed the body: {list} > {body}"
+        );
+    }
+}

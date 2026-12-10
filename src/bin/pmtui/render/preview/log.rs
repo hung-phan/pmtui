@@ -259,12 +259,22 @@ pub(crate) fn preview_log_lines<'a>(
     tail_h: usize,
     back: usize,
     wrap: bool,
+    with_rule: bool,
 ) -> (Vec<Line<'a>>, usize) {
     let dim = Style::default().add_modifier(Modifier::DIM);
     // How many transcript lines sit ABOVE the window — 0 for every source that is not a live pane,
     // because those are short and there is nothing to scroll past.
     let mut max = 0usize;
-    let mut log: Vec<Line> = vec![section_line("preview", inner_w)];
+    // THE RULE IS DROPPED WHEN IT WOULD LABEL NOTHING. A one-row region spent its only row on the
+    // word `preview` and left the transcript none, so the pane announced a section it could not
+    // show — measured at 80x24 on a long list, and again at 80x14 with a tall head even after the
+    // floor below was raised. No floor can promise content at EVERY height and head shape, so the
+    // row goes to the content and the label is what yields.
+    let mut log: Vec<Line> = if with_rule {
+        vec![section_line("preview", inner_w)]
+    } else {
+        Vec::new()
+    };
     match log_src {
         // ONE arm for both live panes: the rendering is identical and only the TITLE differs. A second
         // copy of this loop is where a future colour or gutter fix lands in one pane and not the other.

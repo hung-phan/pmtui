@@ -314,7 +314,12 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(Text::from(head)), head_a);
 
     // ---- log: the point of the pane ----------------------------------------
-    let tail_h = usize::from(log_a.height.saturating_sub(1)); // minus the section rule
+    // THE REGION'S ROWS, split between its rule and its content. A region of one row keeps the
+    // CONTENT and drops the rule: a label with nothing under it says less than one line of the
+    // agent's own output. See `preview_log_lines`.
+    let rows = usize::from(log_a.height);
+    let with_rule = rows > 1;
+    let tail_h = if with_rule { rows - 1 } else { rows };
     let (log, detail_max) = preview_log_lines(
         &log_src,
         loop_entry.as_ref(),
@@ -325,6 +330,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
         // (`fit_agent_pane`); another machine's belongs to that machine's dashboard, so its rows
         // arrive at ITS width and truncating them lost the right-hand side of every one.
         v.host.is_some(),
+        with_rule,
     );
     // Recorded for `handle_key` to clamp against, the same arrangement `render_wake_view` uses.
     app.detail_max.set(detail_max);

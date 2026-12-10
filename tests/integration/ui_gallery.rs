@@ -69,8 +69,9 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         // carrying the id, then the state line under it).
         //
         // ONLY ROWS THE VIEWPORT DRAWS CAN BE READ, so this is weaker still at 80x24, where the
-        // list shows four of twelve rows and `monitoring` and `autopilot-docs` — both launched,
-        // both `[A]` — are below the fold. What it proves at every width is that no DRAWN driven
+        // list shows THREE of twelve rows and `monitoring` and `autopilot-docs` — both launched,
+        // both `[A]` — are below the fold. (Four, until the stacked tier began reserving the
+        // preview eleven rows instead of seven; this gate got weaker with it, measured.) What it proves at every width is that no DRAWN driven
         // row is dead, which is enough to catch the seeding bug and not enough to call the fleet
         // settled. Hence the name.
         g.await_pane("no drawn driven row is dead", |pane| {
