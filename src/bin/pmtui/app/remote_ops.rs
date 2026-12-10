@@ -860,3 +860,113 @@ impl App {
         self.refresh();
     }
 }
+
+/// One far directory completion in flight: the host label and text it was asked for, when, and
+/// where the answer arrives. `None` on the channel is "no usable answer".
+pub(crate) struct FarDirCompletion {
+    pub(crate) host: String,
+    pub(crate) text: String,
+    pub(crate) asked: std::time::Instant,
+    pub(crate) answer: std::sync::mpsc::Receiver<Option<crate::path_complete::DirCompletion>>,
+}
+
+/// How long one far ask may hold the ONLY slot. A connected ssh has no time bound of its own
+/// (`run_bounded`), and a far `read_dir` on a hung mount never returns; without this, completion
+/// would stop for every host until the dashboard restarts.
+pub(crate) const FAR_ASK_MAX: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl App {
+    /// Collect a far directory completion, then ask for the next one the open form wants.
+    ///
+    /// ON A THREAD, because it is one ssh round trip and the frame must not wait for it. A failed
+    /// or older far build answers with nothing, which settles that text: the form stops asking
+    /// until the text changes, so an unreachable host is not asked every frame. An ask older than
+    /// [`FAR_ASK_MAX`] settles its text the same way and frees the slot.
+    ///
+    /// shortcut: the timed-out ssh is abandoned, not killed (one per hung text), until
+    /// `run_bounded` gains a time bound.
+    pub(crate) fn tend_far_dir_completion(&mut self) {
+        if let Some(ask) = &self.far_dir_completion {
+            let answer = match ask.answer.try_recv() {
+                Ok(answer) => answer,
+                Err(std::sync::mpsc::TryRecvError::Empty) if ask.asked.elapsed() < FAR_ASK_MAX => {
+                    return;
+                }
+                // Timed out, or the thread is gone: either way, no answer for this text.
+                Err(_) => None,
+            };
+            if let UiMode::Creating(form) = &mut self.mode {
+                form.apply_far_completion(&ask.host, &ask.text, answer.unwrap_or_default());
+            }
+            self.far_dir_completion = None;
+        }
+        let UiMode::Creating(form) = &self.mode else {
+            return;
+        };
+        let Some((label, text)) = form.far_completion_wanted() else {
+            return;
+        };
+        // A shared or removed label is refused when the form submits; here it just offers nothing.
+        let Some(host) = self.remote.host_by_label(label) else {
+            return;
+        };
+        let argv = host.complete_dir_argv(text);
+        let (label, text) = (label.to_string(), text.to_string());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let answer = agent_manager::remote::fleet::run_delegated(&argv)
+                .ok()
+                .and_then(|out| parse_far_completion(&String::from_utf8_lossy(&out.stdout)));
+            let _ = tx.send(answer);
+        });
+        self.far_dir_completion = Some(FarDirCompletion {
+            host: label,
+            text,
+            asked: std::time::Instant::now(),
+            answer: rx,
+        });
+    }
+}
+
+/// The `completion` from `pmtui session --complete-dir --json`, bounded HERE: the answer is
+/// another machine's, and a write-time bound is not a control. A name that could not be one
+/// directory entry, or that would draw differently from what it holds, is dropped rather than
+/// drawn; a base that is not absolute, or that would draw falsely, refuses the whole answer.
+pub(crate) fn parse_far_completion(stdout: &str) -> Option<crate::path_complete::DirCompletion> {
+    let doc: serde_json::Value = serde_json::from_str(stdout).ok()?;
+    if doc.get("command")?.as_str()? != "session" {
+        return None;
+    }
+    let mut c: crate::path_complete::DirCompletion =
+        serde_json::from_value(doc.get("completion")?.clone()).ok()?;
+    let clean = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 255
+            && s != "."
+            && s != ".."
+            && !s.contains('/')
+            && s.chars().all(draws_as_itself)
+    };
+    if !c.base.is_absolute() || !c.base.to_string_lossy().chars().all(draws_as_itself) {
+        return None;
+    }
+    c.options.retain(|name| clean(name));
+    c.options.truncate(crate::path_complete::MAX_OPTIONS);
+    // A tail may end in the one separator a unique match earns, and nowhere else.
+    if let Some(t) = &c.tail
+        && !clean(t.strip_suffix('/').unwrap_or(t))
+    {
+        c.tail = None;
+    }
+    Some(c)
+}
+
+/// False for a character that draws as something else or as nothing: a control, or a bidi or
+/// zero-width format character, which could show one path while the field holds another.
+fn draws_as_itself(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+        )
+}

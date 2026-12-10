@@ -81,6 +81,7 @@ fn the_exit_code_families_are_fixed() {
             state,
             changed: false,
             audit: None,
+            completion: None,
             detail: String::new(),
         };
         assert_eq!(exit_code(&out), code, "{state}");
@@ -114,6 +115,7 @@ fn rendering_has_two_forms() {
         changed: true,
         detail: "alpha: paused".into(),
         audit: None,
+        completion: None,
     };
     assert_eq!(render(&out, false), "alpha: paused");
     let doc: serde_json::Value = serde_json::from_str(&render(&out, true)).unwrap();
@@ -1306,7 +1308,7 @@ fn a_fork_that_worked_names_the_child_it_created() {
     );
 }
 
-/// `--audit` IS THE ONE READ VERB, and it answers 0 with the document even when the session has no
+/// `--audit` IS A READ VERB, and it answers 0 with the document even when the session has no
 /// ledger yet: a dashboard on another machine needs "nothing to review" to be an answer rather
 /// than a failure, because that is what the overlay shows for a fresh LOCAL row.
 #[test]
@@ -1547,4 +1549,40 @@ fn a_create_whose_agent_did_not_start_points_at_r_not_enter() {
         "{out:?}"
     );
     assert!(!out.detail.contains("Enter"), "{out:?}");
+}
+
+/// A READ OF THIS HOST'S DISK for a far dashboard's create form. No row, so no `--id`.
+#[test]
+fn complete_dir_answers_this_hosts_directories_and_takes_no_id() {
+    let (d, reg) = fixture();
+    std::fs::create_dir_all(d.path().join("far/projects")).unwrap();
+    let text = format!("{}/far/pro", d.path().display());
+    let out = run_verb(&reg, &["--complete-dir", &text]);
+    assert_eq!(exit_code(&out), 0, "{}", out.detail);
+    assert_eq!(out.detail, "1 directory");
+    let c = out.completion.expect("the verb's answer");
+    assert_eq!(c.options, vec!["projects".to_string()]);
+    assert_eq!(c.tail.as_deref(), Some("jects/"));
+    std::fs::create_dir_all(d.path().join("far/prose")).unwrap();
+    assert_eq!(
+        run_verb(&reg, &["--complete-dir", &text]).detail,
+        "2 directories"
+    );
+    let refused = rejected(&["--complete-dir", "/x", "--id", "alpha"]);
+    assert_eq!(exit_code(&refused), 2);
+    assert!(
+        refused.detail.contains("takes no --id"),
+        "{}",
+        refused.detail
+    );
+}
+
+#[test]
+fn complete_dir_needs_a_path() {
+    let refused = rejected(&["--complete-dir"]);
+    assert!(
+        refused.detail.contains("needs a directory path"),
+        "{}",
+        refused.detail
+    );
 }

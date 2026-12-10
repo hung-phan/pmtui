@@ -75,7 +75,7 @@ fn require_session<'a>(
     }
 }
 
-/// `--audit` — THE ONE READ VERB. The session's decision history, for a dashboard on another
+/// `--audit` — a READ verb. The session's decision history, for a dashboard on another
 /// machine: the ledger is here and nowhere else, so `v` over there can only ask.
 ///
 /// IT GOES THROUGH `require_session` LIKE EVERY WRITE, because a JOB IS NOT A SESSION: a job

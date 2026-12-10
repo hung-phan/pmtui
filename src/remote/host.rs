@@ -357,6 +357,12 @@ impl RemoteHost {
         ])
     }
 
+    /// Complete a directory path on this host, for the create form's Directory row. A READ: it
+    /// names no session and no registry, so it carries neither.
+    pub fn complete_dir_argv(&self, text: &str) -> Vec<String> {
+        self.batch(&[&self.bin, "session", "--complete-dir", text, "--json"])
+    }
+
     /// Update this host's pmtui by running the PUBLISHED installer there.
     ///
     /// The host resolves its own latest release: a version chosen here would be a second answer

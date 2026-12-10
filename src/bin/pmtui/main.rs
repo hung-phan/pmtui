@@ -675,6 +675,7 @@ fn finish_pending_send(app: &mut App, req: SendReq, edited: Result<Option<String
 fn finish_frame(app: &mut App, handled_key: bool, last_refresh: &mut std::time::Instant) {
     // Before the status is logged below, so a spawn this frame finished is recorded with it.
     app.step_spawns();
+    app.tend_far_dir_completion();
     if handled_key {
         app.after_input(true);
     } else if last_refresh.elapsed().as_millis() >= REFRESH_MS {

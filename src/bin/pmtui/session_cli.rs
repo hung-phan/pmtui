@@ -40,7 +40,7 @@ pub(crate) enum Verb {
     /// Branch this session's conversation into a NEW Standard session on this host. The only verb
     /// that creates a row, so its document carries the child's id.
     Fork,
-    /// THE ONE READ VERB: this session's decision audit, so a dashboard on another machine can
+    /// A READ VERB: this session's decision audit, so a dashboard on another machine can
     /// draw `v` for it. It writes nothing and takes no lease — the far host has the ledger, and a
     /// ledger is pmd's to write, never a reader's. Its document carries the audit itself.
     Audit,
@@ -54,6 +54,10 @@ pub(crate) enum Verb {
     /// does not exist yet, and its new id is the document's `id`. How a dashboard's `n` creates a
     /// session on another machine.
     Create(Box<crate::create_core::CreateSpec>),
+    /// Complete a directory path on THIS host: what the create form's Directory row offers when
+    /// `n` aims at another machine. Names no session and writes nothing; it fails, like every verb,
+    /// on a registry that cannot be read.
+    CompleteDir(String),
 }
 
 impl Verb {
@@ -73,6 +77,7 @@ impl Verb {
             Self::Message(_) => "message",
             Self::Answer { .. } => "answer",
             Self::Create(_) => "create",
+            Self::CompleteDir(_) => "complete_dir",
         }
     }
 
@@ -95,6 +100,7 @@ impl Verb {
             Self::Message(_) => "sent".into(),
             Self::Answer { stop, .. } => format!("answered on {stop}"),
             Self::Create(_) => "created".into(),
+            Self::CompleteDir(_) => "completed".into(),
         }
     }
 }
@@ -144,6 +150,9 @@ pub(crate) struct Output {
     /// BOXED, because `Output` is returned in a `Result` on every verb and a `SessionAudit`
     /// inline made that error variant large enough for clippy to refuse it.
     pub(crate) audit: Option<Box<agent_manager::view::SessionAudit>>,
+    /// `--complete-dir` only; absent everywhere else, and boxed, for the reasons `audit` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) completion: Option<Box<crate::path_complete::DirCompletion>>,
 }
 
 /// A usage error keeps this surface's shape, so the discriminator survives it.
@@ -156,6 +165,7 @@ pub(crate) fn usage(verb: &'static str, message: String) -> Output {
         changed: false,
         detail: message,
         audit: None,
+        completion: None,
     }
 }
 
@@ -176,8 +186,9 @@ pub(crate) fn render(out: &Output, json: bool) -> String {
     }
     match serde_json::to_string_pretty(out) {
         Ok(text) => text,
-        // `Output` is owned strings and bools, so this arm cannot be taken. It still answers with
-        // the discriminator, because a caller that asked for JSON parses stdout.
+        // Taken only for a `--complete-dir` base that is not UTF-8 (serde refuses such a path).
+        // It still answers with the discriminator, because a caller that asked for JSON parses
+        // stdout, and the far reader then offers nothing.
         Err(e) => format!("{{\"command\": \"session\", \"detail\": \"{e}\"}}"),
     }
 }
@@ -208,6 +219,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--fork",
     "--audit",
     "--create",
+    "--complete-dir",
 ];
 
 /// Is this session's `brief.md` missing or blank? The one question `--tier autopilot` has to ask
@@ -256,7 +268,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 return Err(usage(
                     "session",
                     "give exactly one of --pause/--resume/--restart/--fork/--rename/--tier/\
-                     --cadence/--message/--answer/--remove/--create"
+                     --cadence/--goal/--message/--answer/--remove/--audit/--create/--complete-dir"
                         .into(),
                 ));
             }
@@ -376,6 +388,11 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 set(Verb::Create(Box::new(spec)), &mut verb)?;
                 i += 2;
             }
+            "--complete-dir" => {
+                let text = value("a directory path")?;
+                set(Verb::CompleteDir(text), &mut verb)?;
+                i += 2;
+            }
             other => return bad(format!("unknown argument {other:?}")),
         }
     }
@@ -392,6 +409,10 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             return bad("--create makes a new session; it takes no --id".into());
         }
         (Verb::Create(_), None) => String::new(),
+        (Verb::CompleteDir(_), Some(_)) => {
+            return bad("--complete-dir names a path, not a session; it takes no --id".into());
+        }
+        (Verb::CompleteDir(_), None) => String::new(),
         (_, Some(id)) => id,
         (_, None) => return bad("--id names the session to act on".into()),
     };
@@ -508,7 +529,15 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let mut read_audit: Option<Box<agent_manager::view::SessionAudit>> = None;
     // Set by the create arm: the new row, whose id the document carries instead of `--id`'s.
     let mut created: Option<session_ops::CreatedSession> = None;
+    // Set by the complete-dir arm: the answer that verb exists to print.
+    let mut completion: Option<crate::path_complete::DirCompletion> = None;
     let result = match (&args.verb, root.as_deref()) {
+        // A READ OF THIS HOST'S DISK, so it needs no row. (A registry that cannot be read refused
+        // above; that host cannot create a session either, so offering paths there would mislead.)
+        (Verb::CompleteDir(text), _) => {
+            completion = Some(crate::path_complete::complete_dir(text));
+            Ok(Done::AlreadyThere)
+        }
         // NO ROW YET, so this is the one arm that ignores the root lookup.
         (Verb::Create(spec), _) => {
             let driver = (deps.driver)(&args.socket);
@@ -732,8 +761,13 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             if let Some(c) = &created {
                 detail = c.describe();
             }
+            if let Some(c) = &completion {
+                let n = c.options.len();
+                detail = format!("{n} director{}", if n == 1 { "y" } else { "ies" });
+            }
             let mut document = out(args, verb_name, State::Done(done), detail);
             document.audit = read_audit;
+            document.completion = completion.map(Box::new);
             if let Some(c) = created {
                 document.id = c.created.id;
             }
@@ -759,6 +793,7 @@ fn out(args: &Args, verb: &'static str, state: State, detail: String) -> Output 
         changed,
         detail,
         audit: None,
+        completion: None,
     }
 }
 
@@ -769,6 +804,7 @@ pmtui session — one lifecycle action on one session, performed by the host tha
 
 Usage: pmtui session --id <session-id> <one verb> [--json] [--registry <path>]
        pmtui session --create <spec JSON> [--json] [--registry <path>]
+       pmtui session --complete-dir <path> [--json]
 
 Verbs (exactly one):
   --pause                 stop driving it (the registry switch pmd reads)
@@ -787,7 +823,10 @@ Verbs (exactly one):
   --create <spec JSON>    make a NEW session on this host, in a directory that already exists
                           here. Takes no --id; the new id is the document's `id`. A Standard
                           session is started here; an Autopilot one waits for this host's pmd.
-  --audit                 print its decision audit and change nothing — the one READ verb, and
+  --complete-dir <path>   list the directories on this host that <path> could become, and the
+                          text that completes it. Takes no --id and changes nothing; it is what
+                          the create form offers when `n` makes a session on another machine.
+  --audit                 print its decision audit and change nothing — a READ verb, and
                           what a dashboard on another machine draws `v` from. Each list carries at
                           most its newest entries, and `totals` says how many there really were.
   --message <text>        type it into the session's pane, through the same gate as `s`

@@ -703,10 +703,10 @@ impl Answer {
 /// Same bound as the poll's, for a worse-placed instance of the same defect: these run on the
 /// KEYPRESS rather than on a poll thread, so an unbounded read lets the far side choose how much
 /// of the UI thread's heap to take — and the dashboard, not one host's rows, is what stops.
-/// `--audit` is the one `docs/DESIGN.md` names as keypress-driven.
+/// The far directory completion is the one caller that runs it on a thread of its own.
 ///
-/// Stderr is discarded because all three callers report the spawn error and never the far side's
-/// text; `Err` therefore also carries "answer too large".
+/// Stderr is discarded because no caller reports the far side's text, only the spawn error;
+/// `Err` therefore also carries "answer too large".
 pub fn run_delegated(argv: &[String]) -> Result<Answer, String> {
     run_bounded(argv, SSH_ANSWER_MAX, Stderr::Discard)
 }

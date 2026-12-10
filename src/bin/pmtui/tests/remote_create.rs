@@ -16,7 +16,7 @@ fn creating_host(app: &mut crate::app::App, dir: &std::path::Path) {
 }
 
 /// A far host answering `doc` with exit `code`, configured once per label in `labels`.
-fn answering_host(
+pub(super) fn answering_host(
     app: &mut crate::app::App,
     dir: &std::path::Path,
     doc: &str,
