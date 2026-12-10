@@ -580,6 +580,35 @@ fn active_composer_is_titled_with_the_label_its_row_and_shelf_show() {
 }
 
 #[test]
+fn the_active_composer_border_takes_the_accent_and_the_dormant_shelf_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _, _, _) = send_app(dir.path(), IDLE_CLAUDE_PANE);
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    // The border cell just left of the title: the composer's top edge, not its text.
+    let border_fg = |terminal: &Terminal<TestBackend>| {
+        let buf = terminal.backend().buffer();
+        let area = buf.area;
+        for y in 0..area.height {
+            let row: String = (0..area.width).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(byte) = row.find(" Message \u{b7}") {
+                let x = row[..byte].chars().count() as u16;
+                let cell = &buf[(x - 1, y)];
+                assert!(matches!(cell.symbol(), "\u{2500}" | "\u{250c}"), "{row}");
+                return cell.fg;
+            }
+        }
+        panic!("no Message band on screen");
+    };
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    assert_eq!(border_fg(&terminal), agent_manager::theme::rule());
+
+    handle_key(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    assert_eq!(border_fg(&terminal), agent_manager::theme::accent());
+    assert_ne!(agent_manager::theme::accent(), agent_manager::theme::rule());
+}
+
+#[test]
 fn composer_is_inline_and_keeps_the_dashboard_visible() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _, _, _) = send_app(dir.path(), IDLE_CLAUDE_PANE);
