@@ -426,13 +426,20 @@ fn responsive_and_expanded_controls_publish_only_current_hit_regions() {
     let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
     terminal.draw(|frame| render(frame, &app)).unwrap();
     let hits = app.create_hits.borrow();
-    assert_eq!(hits.len(), CreateForm::FIELDS);
+    // Every field the form SHOWS: the Host row needs a configured host, and this app has none.
+    let UiMode::Creating(shown) = &app.mode else {
+        unreachable!()
+    };
+    let showing = (0..CreateForm::FIELDS)
+        .filter(|i| shown.shows_field(*i))
+        .count();
+    assert_eq!(hits.len(), showing);
     let mut rows: Vec<u16> = hits.iter().map(|(area, _)| area.y).collect();
     rows.sort_unstable();
     rows.dedup();
     assert_eq!(
         rows.len(),
-        CreateForm::FIELDS,
+        showing,
         "expanded model rows must not overlap fields"
     );
 }

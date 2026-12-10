@@ -28,7 +28,7 @@ fn answering_host(
     std::fs::write(
         &path,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '%s\\n' '{doc}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '%s\\n' '{doc}'\nexit {code}\n",
             log.display()
         ),
     )
