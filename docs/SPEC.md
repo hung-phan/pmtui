@@ -655,6 +655,9 @@ person can select Autopilot later. A fork MUST NOT make a git branch, a worktree
 The composer is a band inside the dashboard, not a separate window. It uses the normal input path, which
 includes the last check that the terminal is live. It MUST NOT write state that the worker owns.
 
+An open composer draws its border in the theme's accent. The closed shelf draws
+it in the rule colour, so the colour alone shows where typed keys go.
+
 If a stop is open on a session that the supervisor drives, the same key opens the Answer surface.
 
 On a session that nothing drives, an open stop changes nothing. The product does not offer the stop, and

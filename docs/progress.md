@@ -24,6 +24,20 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-10 — the open Message composer is outlined in the accent
+
+**What changed** — `src/bin/pmtui/render/sending.rs`: the open composer's border is
+`theme::accent()`, and the dormant shelf stays `theme::rule()`. There is a test in `tests/send.rs`,
+and SPEC "Messages and Prose Fields" has the new rule.
+
+**Why** — the human could not see that the band had focus while typing.
+
+**Evidence** — the new test fails with the change reverted. fmt, clippy and `cargo test` pass. A
+real pmtui under tmux showed the border going from grey to the accent on `s`. NOT run here: the
+coverage and ignored real-tmux suites; CI runs them.
+
+**Follow-ups** — none.
+
 ## 2026-12-10 — AGENTS.md split into DESIGN.md and INTERFACES.md
 
 **What changed** — the invariant sections and Code Organization moved word for word to

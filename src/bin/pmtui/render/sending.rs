@@ -72,7 +72,8 @@ pub(crate) fn render_send_field(
 ) {
     let block = Block::bordered()
         .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(agent_manager::theme::rule()))
+        // FOCUS IS THE BORDER: the dormant shelf is drawn in `rule`; the accent marks focus.
+        .border_style(Style::default().fg(agent_manager::theme::accent()))
         .title(Line::styled(
             format!(" Message \u{b7} {} ", overlay_title(label, host, 28)),
             Style::default()
