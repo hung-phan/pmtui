@@ -2675,7 +2675,7 @@ fn looking_at_a_local_row_does_not_stamp_the_far_rows_watermark() {
 /// ONE resolver, and this test drives the pause path AND the send path. `RemoteHost::display` is the match key and nothing stops
 /// two configured hosts sharing a label, so resolving with `find` sent every verb aimed at the
 /// SECOND host's rows to the FIRST — and `d` on a remote row is `session --remove --yes` over
-/// there, so the collision closed a session on a machine the human never pointed at. `AGENTS.md`
+/// there, so the collision closed a session on a machine the human never pointed at. `DESIGN.md`
 /// states the hazard and nothing enforced it. Found by a repo-wide review.
 #[test]
 fn a_duplicate_host_label_refuses_the_verb_instead_of_guessing() {

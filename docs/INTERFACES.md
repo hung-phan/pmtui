@@ -1,0 +1,218 @@
+# agent-manager - Command Interfaces
+
+**Purpose:** the concrete command surfaces an agent or a far dashboard calls: `pmtui spawn`,
+`pmtui message` and `pmtui session` — their commands, flags, exit-code tables and rules.
+
+| For this information | Read this document |
+|---|---|
+| The product's guarantees | [`SPEC.md`](SPEC.md) |
+| The design rules these surfaces keep | [`DESIGN.md`](DESIGN.md) |
+| Why a rule exists, and its evidence | [`decisions.md`](decisions.md) |
+
+---
+
+## Table of Contents
+
+1. [Spawn command surface](#1-spawn-command-surface)
+2. [Message command surface](#2-message-command-surface)
+3. [Session command surface](#3-session-command-surface)
+
+---
+
+## 1. Spawn command surface
+
+`docs/SPEC.md` owns the guarantees; the concrete surface lives here, because the spec's charter
+keeps commands, arguments and exit codes out of it.
+
+```bash
+pmtui spawn [--message M] [--session] [--title T] [--name N] [--dir D] [--agent A] [--model M] \
+            [--request-id ID] [--wait SECONDS] [--json]
+pmtui spawn --status                      # every child this session asked for, one line each
+pmtui spawn --cancel --request-id ID      # ask once; asking twice is asking once
+```
+
+- `--session` asks for a TEAMMATE rather than a task: launched interactively with a `ManagedEnv`,
+  carrying the Message as its first turn with no job preamble, messageable at once, retired by
+  nobody. A row's `launch.kind` comes from `args.kind`, and a request naming no kind asked for a JOB
+  (deliberately the opposite of `LaunchKind`'s own default). `SpawnArgs` must keep SKIPPING the
+  field on the wire for a job so existing requests hash byte-identically — the hash is fixed at
+  staging and matched on recovery. The receipt carries the kind too; it outlives the request file
+  and is what `--cancel` reads.
+- A SESSION CANNOT BE CANCELLED, and that refusal is in the 1 family: the harvest only considers job
+  rows, so a marker for a session would be acted on by nobody and polled at 3 forever. Closing a
+  session is the human's `d`.
+- `--cancel` names its child through `--request-id`; it takes no value of its own. The agent flag is
+  `--agent`, not `--engine`.
+
+Exit codes are the contract an agent branches on. `--json` still prints a result document on a
+nonzero exit, so read the document rather than trusting the code alone. ONE TABLE PER FORM: dispatch
+and `--cancel` report an OUTCOME, `--status` reports a LISTING, and the two do not share a
+vocabulary.
+
+Dispatch (`--message`) and `--cancel`:
+
+| Code | States |
+|---|---|
+| 0 | `done` — the child ran and reported; under `--session`, `ready` — the session is up |
+| 3 | `queued`, `in_progress`, `cancel_requested`, `needs_attention`, `needs_human`, and a receipt still `claimed`/`staged`/`launching` — ask again under the SAME request id |
+| 1 | `failed`, `ended_without_result`, `cancelled` — read `error.code` |
+| 2 | usage error |
+
+`--status`: always 0 whenever it could read its own directory, because a listing is not an outcome.
+Its `state` field carries any `ReceiptState`, and `ready` there means the job is STILL RUNNING.
+
+`ready` means OPPOSITE things to the two forms, which is why `answered` takes the launch kind: exit 0
+for a session (no result is coming, so the launch IS the answer), the 3 family for a job (a launch is
+not an answer). `outcome_unknown` answers neither and stays out of the tables, though `exit_code`
+keeps its arm; one test pins that predicate and the help text together. `needs_human` sits in the 3
+family for the same reason as `needs_attention`: the receipt names the next action. Every form reads
+only `PMTUI_SESSION`/`PMTUI_STATE_DIR`/`PMTUI_BIN` plus its own state directory, so it works where
+`$HOME` is read-only. A FAILED LISTING STILL PRINTS ITS DOCUMENT.
+
+## 2. Message command surface
+
+A peer is not a child. `spawn` hands away work that proceeds without you; `message` asks a session
+that has its own goal, its own human and its own turn in flight.
+
+```bash
+pmtui message --to <session-id> --message <text> [--json] [--registry <path>]
+pmtui message --reply <token> --message <text> [--json]
+pmtui message --list [--json] [--registry <path>]
+pmtui message --outbox [--json] [--registry <path>]      # replies waiting on THIS host
+pmtui message --ack <token> [--json] [--registry <path>] # drop one collected reply
+```
+
+The five forms are EXCLUSIVE and each refusal names the argument to drop, not all five forms.
+`--reply`, `--outbox` and `--ack` are the cross-host reply leg: see [`DESIGN.md`, "Children and
+messaging"](DESIGN.md#3-children-and-messaging) for why a cross-host reply is PULLED, and
+`docs/decisions.md` for the two defects that leg has already shipped.
+
+- A REPLY TOKEN'S ID IS ONE PATH COMPONENT (`ReplyToken::parse`), and `--ack` COMPARES the token
+  inside each file rather than joining the argument onto a path. Checking only the nonce left the
+  id unconstrained, so `/tmp/x.<16 hex>` parsed and `Path::join` DISCARDED the outbox prefix — an
+  arbitrary delete through `--ack` and, because `write_atomic` does `create_dir_all`, an arbitrary
+  write through `--reply`. A test for this guard MUST carry an input only the id check can refuse
+  (ending `.<16 hex>`); the first one was refused entirely by the nonce check and passed against
+  the vulnerable build.
+- AN OUTBOX IS ATTACKER-WRITABLE, so a write-time bound is not a control. The COLLECTOR bounds what
+  it reads (`OUTBOX_FILE_MAX`, regular files only — a FIFO hangs `read_to_string` forever) and
+  strips control bytes before any of it reaches a terminal. `OutboxReply::from` is self-declared.
+- `--outbox` LISTS EVERY PARSEABLE FILE, forgeries included — the nonce is checked by the
+  COLLECTOR, on the sender's machine (`src/bin/pmtui/collect.rs`), because that is where the
+  invitation is. A reply is typed into a pane only against an OPEN invitation naming that token AND
+  that host; anything else is ACKED WITHOUT DELIVERY so the far side stops offering it. The replier
+  is named from the invitation's `peer`, never from the reply's self-declared `from`.
+  → `docs/decisions.md`, "an outbox is attacker-writable".
+- THE ACK COMES AFTER THE PANE. The far side re-offers until acked, so a refused gate or a failed
+  send keeps the reply; acking first would lose it. The delivered-set is keyed on
+  `(host, token, at, body)`, NEVER the token alone: the far outbox names its file after the token,
+  so a second reply under one token overwrites the first and a token-keyed set would lose it.
+  `App::deliver_remote_replies` runs once per refresh and does NO ssh — the poll thread collects
+  and sends the queued acks, and both legs are switched off while no invitation is open.
+
+| Code | Meaning |
+|---|---|
+| 0 | delivered — it arrives as the peer's next turn |
+| 3 | the pane cannot take it right now (a human is attached, a dialog is up, an unsent draft, another input mid-delivery) — ask again under the SAME arguments |
+| 1 | no such session, A CHILD JOB RATHER THAN A PEER, no agent that anything will start, the hop limit, or a SEND THAT STUCK |
+| 2 | usage error |
+
+- `message` creates no state that outlives the send, so there is NO broker: it delivers through the
+  same `send_decision` gate and the same `input.lock` as the dashboard's `s`, with no dashboard
+  running. `--list` exits 0 whenever the registry could be read, and prints its JSON document on a
+  nonzero exit too.
+- Add a `--list` field to `view::SessionSummary` through its ONE constructor, never to the CLI. A
+  line answers two questions kept apart: the state says what the peer is doing, the tags say whether
+  its pane can take a message. `working` is a TRI-STATE read from the engine hook's turn-end signal
+  FILE — `null` means NOT KNOWN, never idle — with pane confirmation reported separately as
+  `working_confirmed`. `ProjectView` is never serialized.
+- A JOB IS NOT A PEER: `--list` omits job rows and `--to <job-id>` answers 1, never 3. That guard
+  runs BEFORE the hop ledger, so a refused job send costs no budget. Ask about a job with
+  `spawn --status`. (A stuck send is also 1 — see
+  [`DESIGN.md`, Pane input](DESIGN.md#2-pane-input).)
+- `PMTUI_SESSION` is the sender, `PMTUI_STATE_DIR` houses the hop ledger, `$TMUX` names the socket,
+  and `PMTUI_REGISTRY` names the session list its own dashboard owns. Both pmtui and pmd must put
+  `PMTUI_REGISTRY` in every managed terminal (`Daemon::with_registry_path` →
+  `JobScheduler::set_registry_path`), or a session resolves peers in the wrong fleet depending on
+  who launched it last. Precedence: `--registry`, then the environment, then the default; a RELATIVE
+  value in the environment is ignored. `Registry::load` reads a missing registry as empty, so an
+  empty answer names the file it read.
+
+## 3. Session command surface
+
+A third surface beside `spawn` and `message`. It performs ONE lifecycle action on one session,
+and it is how a dashboard changes a session on ANOTHER host: those actions write
+`registry.json`/`config.json`/`control.json`, and one pmtui owns a registry, so the owning host's
+own pmtui does the write under its own lease.
+
+```bash
+pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socket <name>]
+#   --pause | --resume | --rename <name> | --tier standard|autopilot | --cadence <secs|30m>
+#   --goal <text> | --message <text> | --answer <text> --stop <id> | --remove --yes
+#   --audit
+pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket <name>]
+```
+
+| Code | Meaning |
+|---|---|
+| 0 | done — INCLUDING already-in-that-state, so a retry is not an error |
+| 3 | ask again under the SAME arguments (the registry write lease was contended; nothing was written) |
+| 1 | will not work by retrying: no such id, a job row, a corrupt config |
+| 2 | usage error |
+
+- Exactly one verb per invocation; two is a usage error, not last-one-wins.
+- `--audit` IS THE ONE READ VERB: it writes nothing, takes no lease, and carries
+  `view::SessionAudit` in its document. It exists so a dashboard on another machine can draw `v`,
+  which reads a ledger only the owning host has. It still goes through `session_ops`, so it
+  REFUSES A JOB ROW like every write — reading the paths straight off the registry answered 0 with
+  a document for a job id, against this surface's own exit table.
+  The projection carries the newest `view::AUDIT_MAX` of each list plus `AuditTotals`, the real
+  per-list lengths. THAT CEILING IS ABOVE EVERY LEDGER CAP (50/8/64/100), so the WRITER never cuts
+  in practice; the copy that matters is the READER's in `parse_remote_audit`, because the answer
+  comes from another machine's `pmtui` and a write-time bound is not a control. A cut is reported BY THE TAB THAT
+  DRAWS IT — per list for the turns and the queue, and as a note on the Decisions tab, which
+  merges runs with decision events and so cannot print a ratio of one list's total. A single
+  document-wide flag made the Turns tab say "0 (newest only)" when only the decisions were over.
+  THE READER'S BOUND KEEPS THE NEWEST END (`keep_newest`, not `truncate`): these lists are
+  oldest-first and the overlay tail-follows, so keeping the head hid the rows `v` was pressed for
+  under a title saying the opposite. The audit field is BOXED in `Output`, or
+  `result_large_err` refuses the verb.
+- `--registry` precedence is `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default —
+  the same as `message`, so a session under another dashboard is not resolved in the wrong fleet.
+- The document ALWAYS carries `"command": "session"`, on every exit including 2. That is the
+  version-skew discriminator: an older pmtui answers `unknown argument "session"` with exit 2 and
+  a new build's own usage error does too, so never tell them apart by error wording. See
+  `docs/decisions.md`.
+- `src/bin/pmtui/session_ops.rs` is the shared core and owns the WORDING, so a status line and a
+  JSON `detail` cannot drift. Add a verb there, not in both surfaces.
+- `--restart` IS here (`session_ops::restart`): a driven row's pane is ended and pmd is WOKEN
+  through `control.json`, because that launch is pmd's; any other row is launched by
+  `launch::start_undriven`, on the conversation `launch::effective_conversation_id` resolves. On
+  codex it REFUSES rather than restart a conversation it cannot identify. It also refuses BEFORE
+  ending the pane when nothing would bring the agent back — a driven row that is paused, or whose
+  host has no pmd holding the daemon lease. `App::restart_agent` is folded onto it: the dashboard
+  keeps only the pmd cycle (it may START one; a CLI on somebody else's machine may not, so
+  `pmd_ready` is the CALLER's answer) and the status line.
+- A RESTART'S FAMILY COMES FROM `Restarted::outcome`, never from "the call returned": the pane is
+  ended first, so a failed relaunch is a failure that arrives half-way. A contended per-session
+  `driver.lock` is the 3 family; a dead pane with nothing started is 1.
+- `--create` IS here too (`create_core::create`, shared with `n`), and it is the one verb with NO
+  `--id`: the row does not exist yet, so the document's `id` is the NEW row's. Its argument is ONE
+  `CreateSpec` JSON (`deny_unknown_fields`), because `--goal`, `--message` and `--tier` are
+  already verbs. The directory must ALREADY EXIST on that host — over ssh nobody can confirm a
+  `mkdir`. A Standard row is started there by `launch::start_undriven`; an Autopilot row is NOT
+  given a pmd (a CLI may probe for one, never start one), and `detail` says whether one runs.
+- `--fork` IS here too (`fork_core::fork`), and it belongs on THIS surface rather than on `spawn`:
+  a spawn request is claimed by a dashboard's broker, so a fork through it would need a dashboard
+  on the far host. Its `ForkRefusal::retryable` is the 3-vs-1 split — a contended input lock, an
+  attached human and a source mid-turn are ask-again. The outcome names the child.
+- `--remove` is DESTRUCTIVE and needs `--yes`: over ssh there is nobody to ask. It reports
+  `changed: false` when a dirty worktree kept the session's state — the row still went.
+- `--answer` takes the stop id as `--stop`, which is not a verb of its own and may be given on
+  either side of it. The TEXT arrives already resolved: only the caller knows whether the human
+  meant what they typed or the option they highlighted, so `resolve_answer` runs there and this
+  side only checks the stop is still open in the ledger.
+- EVERY PANE-TOUCHING VERB (`--message`, `--remove`, `--pause`, `--restart`, `--resume`) takes
+  its driver from
+  `SessionDeps::driver`, built from `--socket`. Never construct a `TmuxDriver` in the arm: that
+  makes the arm reachable only with a real tmux server, which the coverage gate cannot see.

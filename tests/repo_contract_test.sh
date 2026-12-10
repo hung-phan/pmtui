@@ -136,7 +136,7 @@ fi
 # between -- an atomic replace stops a torn file and does nothing about a lost update. Four such
 # sites had accumulated (a cadence seed, a child's branch, a codex thread id, a finished job's
 # pause) and a repo-wide review found them, so the rule gets a guard instead of a list of sites.
-# `Registry::try_update` is the only legitimate caller. -> AGENTS.md, "Ownership and writes".
+# `Registry::try_update` is the only legitimate caller. -> docs/DESIGN.md, "Ownership and writes".
 if grep -R -n --include='*.rs' '\.save(' src \
   | grep -v '^src/registry' \
   | grep -v '/tests/'; then

@@ -9,7 +9,9 @@ the product is built.
 |---|---|
 | How to install and start | [`README.md`](../README.md) |
 | How to use the product each day | [`GUIDE.md`](GUIDE.md) |
-| Commands, file formats, provider arguments, schemas, code structure, test limits | [`AGENTS.md`](../AGENTS.md) |
+| Commands, arguments and exit codes | [`INTERFACES.md`](INTERFACES.md) |
+| Design rules, file ownership, file formats, schemas, code structure | [`DESIGN.md`](DESIGN.md) |
+| How to develop, verify and test | [`AGENTS.md`](../AGENTS.md) |
 
 > **Language of this document.** This document uses ASD-STE100, Simplified Technical English.
 >
@@ -284,7 +286,7 @@ Each outcome is one line of text, or one JSON document. The exit status separate
 that continues, a failure, and a bad command line. A command that prints JSON prints it on a nonzero exit too. An agent MUST read that document. An agent
 MUST NOT use the code alone.
 
-`AGENTS.md` gives the names of the commands, their arguments, their output and their exit codes.
+`docs/INTERFACES.md` gives the names of the commands, their arguments, their output and their exit codes.
 
 ### A Child That Stays
 
@@ -572,7 +574,7 @@ The selection, the position in the terminal, and the drafts in the composer all 
 The dashboard shows emphasis as coloured bold text. The dashboard MUST NOT use an animation. It draws
 again only because the state changed.
 
-`AGENTS.md` gives the layout rules and the order in which elements yield.
+`docs/DESIGN.md` gives the layout rules and the order in which elements yield.
 
 ### To Make and Name Sessions
 
@@ -695,7 +697,7 @@ a box that holds only the hint is idle, and a box that holds a draft or sits und
 An open composer stays with its session. While the composer is open, a key MUST NOT move the selection, and
 a pointer action MUST NOT move it.
 
-`AGENTS.md` gives the keys of the editors.
+`docs/DESIGN.md` gives the keys of the editors.
 
 ### Status Log
 
@@ -799,7 +801,7 @@ over the preferences of the person. The product gives each field a default, so a
 still loads. The product reports a file that it cannot read, and MUST NOT replace it without a message.
 The product applies the saved theme before the first frame.
 
-`AGENTS.md` gives the colour roles and where RGB values enter the frame.
+`docs/DESIGN.md` gives the colour roles and where RGB values enter the frame.
 
 ### Sessions on Another Host
 
@@ -841,7 +843,7 @@ because that list reports a terminal as absent whenever it is read from another 
 
 ONE DASHBOARD OWNS ONE SESSION LIST. The product therefore MUST NOT write the files of another
 host. It asks the product on that host to make the change, and that host writes under its own
-lease. The command surface for one change is in `AGENTS.md`.
+lease. The command surface for one change is in `docs/INTERFACES.md`.
 
 These controls work on a remote row:
 
@@ -1523,5 +1525,5 @@ These are future changes to the product. They are not missing foundations.
 ---
 
 *Keep this document the same as the behaviour that a person can observe. Put source maps, commands, file
-formats, provider flags, schemas, test limits and runbooks in `AGENTS.md`, `README.md` or
-`docs/GUIDE.md`.*
+formats, provider flags, schemas, test limits and runbooks in `AGENTS.md`, `docs/DESIGN.md`,
+`docs/INTERFACES.md`, `README.md` or `docs/GUIDE.md`.*

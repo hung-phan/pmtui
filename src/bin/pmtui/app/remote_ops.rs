@@ -204,7 +204,7 @@ impl App {
         // ONE LABEL, ONE MACHINE, OR NOTHING IS SENT. `display()` is the match key and nothing
         // stops two configured hosts carrying the same label, so a `find` sent every verb on the
         // SECOND host's rows to the FIRST — including `d`, which is `--remove --yes` over there.
-        // `AGENTS.md` states the hazard ("two targets can share a short name, and a collision
+        // `docs/DESIGN.md` states the hazard ("two targets can share a short name, and a collision
         // routes a delegated verb to the wrong machine") and nothing enforced it. Refusing is the
         // only safe answer: the dashboard cannot know which machine the human meant, and picking
         // is how a session on the wrong host gets closed. Found by a repo-wide review.

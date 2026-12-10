@@ -24,6 +24,24 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-10 — AGENTS.md split into DESIGN.md and INTERFACES.md
+
+**What changed** — the invariant sections and Code Organization moved word for word to
+`docs/DESIGN.md`, the three command surfaces to `docs/INTERFACES.md`. `AGENTS.md` keeps the
+development guide and a short linked "Invariants That Bite" list. All three have a Table of
+Contents. Pointers in `docs/SPEC.md`, `README.md`, `tests/repo_contract_test.sh` and eight source
+comments now name the new files.
+
+**Why** — the human found `AGENTS.md` more complicated than necessary and asked for design and
+interface material to live under `docs/`, linked from it.
+
+**Evidence** — a throwaway lost-rule script (backticked identifiers, ALL-CAPS phrases, every old
+line verbatim) reported nothing missing beyond the intended heading and pointer edits. A fresh
+reviewer found no lost rule; five short-list bullets were tightened on its findings.
+`bash tests/repo_contract_test.sh` and `cargo test --lib skills` pass. The full verification list
+was not run: no code changed beyond comments.
+
+**Follow-ups** — none.
 ## 2026-12-10 — `n` can create a session on another host
 
 **What changed** — `src/bin/pmtui/create_core.rs` holds the one create (`CreateSpec`, `create`),
