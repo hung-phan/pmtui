@@ -230,3 +230,81 @@ fn a_label_two_hosts_share_is_refused_by_name() {
     );
     assert!(sent(dir.path()).is_empty(), "nothing may be sent to either");
 }
+
+/// Submit a far create the stub answers as `proj`, from a form on the far row.
+fn create_far_proj(app: &mut crate::app::App, dir: &std::path::Path) {
+    creating_host(app, dir);
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/srv/far/proj".to_string());
+    }
+    app.submit_create();
+}
+
+/// The poll listing `proj` with the existing far row, as the next poll would.
+fn list_proj(app: &mut crate::app::App) {
+    let mut made = super::remote_gates::summary();
+    made.id = "proj".into();
+    made.root = "/srv/far/proj".into();
+    app.remote.seed_for_test(
+        "devbox.invalid",
+        "/r/registry.json",
+        vec![super::remote_gates::summary(), made],
+    );
+    app.refresh();
+}
+
+fn selected_key(app: &crate::app::App) -> Option<(Option<String>, String)> {
+    app.selected_view().map(|v| (v.host.clone(), v.id.clone()))
+}
+
+/// A FAR CREATE LANDS ON THE NEW ROW, once a poll lists it: the row is not there when the
+/// create answers, so the selection waits for it.
+#[test]
+fn a_far_created_row_is_selected_once_a_poll_lists_it() {
+    let (mut app, dir) = remote_app();
+    create_far_proj(&mut app, dir.path());
+    assert!(matches!(app.mode, UiMode::Normal), "{:?}", app.status);
+    app.refresh();
+    assert_ne!(
+        selected_key(&app).map(|k| k.1),
+        Some("proj".into()),
+        "not listed yet"
+    );
+    list_proj(&mut app);
+    assert_eq!(
+        selected_key(&app),
+        Some((Some("devbox".into()), "proj".into()))
+    );
+    assert!(
+        app.select_when_listed.is_none(),
+        "selected once, then forgotten"
+    );
+}
+
+/// A human who picked a row before the poll keeps it.
+#[test]
+fn a_selection_made_before_the_poll_is_not_taken_away() {
+    let (mut app, dir) = remote_app();
+    create_far_proj(&mut app, dir.path());
+    app.select_project_index(0);
+    let chosen = selected_key(&app);
+    list_proj(&mut app);
+    assert_eq!(selected_key(&app), chosen);
+}
+
+/// AN OPEN PROMPT KEEPS ITS ROW. `submit_answer` reads the selection, so a jump under the answer
+/// overlay would send the human's text against the new row's (absent) question. The selection
+/// waits until the prompt closes.
+#[test]
+fn an_open_prompt_holds_the_jump_until_it_closes() {
+    let (mut app, dir) = remote_app();
+    create_far_proj(&mut app, dir.path());
+    let before = selected_key(&app);
+    app.mode = UiMode::Help { scroll: 0 };
+    list_proj(&mut app);
+    assert_eq!(selected_key(&app), before, "not under an open prompt");
+    app.mode = UiMode::Normal;
+    app.refresh();
+    assert_eq!(selected_key(&app), Some((Some("devbox".into()), "proj".into())));
+}

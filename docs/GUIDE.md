@@ -153,7 +153,11 @@ machine and each host. Press `n` while a session from another machine is selecte
 opens on that machine, in that session's folder there. That machine makes the session, so its
 folder must already exist there, and nothing offers to create one. The Directory row completes
 from that machine's folders. Each list is asked over ssh as you type, so it can arrive a moment
-after the key. That machine needs pmtui 0.3.18 or later, and an older one offers no completion. A Standard session starts on that machine at once. An Autopilot one waits for
+after the key. That machine needs pmtui 0.3.18 or later, and an older one offers no completion.
+
+The new session is selected once that machine lists it, usually within a few seconds. If you
+move the selection first, your choice stays, and an open prompt is never moved under you. A
+Standard session starts on that machine at once. An Autopilot one waits for
 that machine's pmd, and the status line says when none is running.
 
 ### Typing a project directory
