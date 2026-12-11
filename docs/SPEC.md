@@ -1231,6 +1231,7 @@ The decider:
 - is read-only, and has a bound;
 - MAY look at the project to check the claim of the worker;
 - MAY select only from the options that the product gives, or give one bounded answer;
+- sees every row of a wrapped dialog question that the authority floor reads;
 - MUST NOT make the fixed boundary wider;
 - treats unknown evidence as something to examine, and not as permission;
 - gets the last accepted result and next step of the worker as progress context that it does not trust,

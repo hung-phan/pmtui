@@ -69,8 +69,8 @@ impl PaneDialog {
     /// was read, so the gate looked closed while it was passing on where the words happened to
     /// land. Measured by an independent review with this function's own example sentence.
     ///
-    /// A person reads [`PaneDialog::display_question`] instead. The DECIDER still receives the
-    /// fragment, which is a safety residual recorded in `docs/review-backlog.md`.
+    /// The decider's consult reads this too (`dialog_advice`); a person reads
+    /// [`PaneDialog::display_question`] instead.
     pub fn authority_text(&self) -> String {
         if self.wrapped_from.is_empty() {
             return self.question.clone();
