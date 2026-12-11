@@ -357,6 +357,9 @@ pub(crate) struct App {
     /// fast typing costs one ssh per answer rather than one per key; a stale answer is dropped by
     /// `CreateForm::apply_far_completion` and the current text is asked next.
     pub(crate) far_dir_completion: Option<FarDirCompletion>,
+    /// A row `n` created on ANOTHER host, selected by `refresh` once a poll lists it. Dropped when
+    /// the human selects a row first, so a slow poll never pulls the cursor away from their pick.
+    pub(crate) select_when_listed: Option<RowKey>,
     /// CLICK-to-select map for the SESSIONS list: each entry is `(absolute terminal row, index into
     /// projects)` for a row the LAST frame drew. Rebuilt by [`render_sessions`] every frame from the
     /// list's own scroll offset (so it survives scrolling), and interior-mutable for the same reason
@@ -531,6 +534,7 @@ impl App {
             decisions_seen: std::collections::HashMap::new(),
             remote_audit: None,
             far_dir_completion: None,
+            select_when_listed: None,
             row_hits: std::cell::RefCell::new(Vec::new()),
             settings_hits: std::cell::RefCell::new(Vec::new()),
             create_hits: std::cell::RefCell::new(Vec::new()),

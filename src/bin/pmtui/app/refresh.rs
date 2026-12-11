@@ -342,12 +342,28 @@ impl App {
         // Follow the id if it is still here; otherwise fall back to clamping the old index, which
         // keeps the cursor near where the removed row was rather than jumping to the top. A missing
         // old id means the selected SESSION changed even if its numeric index did not.
-        let next = keep
+        // ONLY ON A BARE LIST: an open prompt reads the selection (`submit_answer` does), so a jump
+        // under it would answer or draw another row. The wait goes on until the prompt closes.
+        let bare = matches!(self.mode, UiMode::Normal | UiMode::Board);
+        let listed = self
+            .select_when_listed
             .as_ref()
+            .filter(|_| bare)
             .and_then(|(host, id)| {
                 self.projects
                     .iter()
                     .position(|view| view.id == *id && view.host == *host)
+            });
+        if listed.is_some() {
+            self.select_when_listed = None;
+        }
+        let next = listed
+            .or_else(|| {
+                keep.as_ref().and_then(|(host, id)| {
+                    self.projects
+                        .iter()
+                        .position(|view| view.id == *id && view.host == *host)
+                })
             })
             .unwrap_or_else(|| self.selected.min(self.projects.len().saturating_sub(1)));
         let changed = keep
@@ -517,6 +533,8 @@ impl App {
     }
 
     pub(crate) fn select_project_index(&mut self, next: usize) {
+        // The human chose: a far row still waiting for its poll no longer gets the cursor.
+        self.select_when_listed = None;
         if self.projects.is_empty() {
             return;
         }

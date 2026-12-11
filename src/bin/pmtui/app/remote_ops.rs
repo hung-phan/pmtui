@@ -852,6 +852,7 @@ impl App {
         let name = (!spec.name.trim().is_empty()).then(|| spec.name.trim().to_string());
         let shown = name.unwrap_or_else(|| id.clone());
         self.mode = UiMode::Normal;
+        self.select_when_listed = Some((Some(host.display().to_string()), id.clone()));
         self.status = format!(
             "{label}: {}",
             detail.replacen(&format!("created {id}"), &format!("created {shown}"), 1)
