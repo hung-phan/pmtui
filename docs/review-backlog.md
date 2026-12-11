@@ -54,18 +54,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     load. That both names live in `src/remote/tests/fleet.rs`, which drives stub ssh child
     processes, is the strongest hint available.
 
-- [ ] **src/job_engine/drive.rs:255** · `an authority marker now outranks the real escalation reason`
-  - **Claim** — `authority_marker` is computed for EVERY dialog, including `HumanOnly` ones, and its
-    branch precedes the class branch in the reason chain. Now that `authority_text()` can include a
-    heading row, a codex approval dialog drawn under the path `/workplace/me/prod-service` yields
-    `Some("prod")`, so the human-visible reason reads ``terminal authority guard matched `prod` ``
-    instead of "terminal dialog classification requires human ownership".
-  - **Why it is low** — no behaviour changes, because `human_owned_surface` was already true. Only
-    the stop's stated cause and the decider audit label are wrong, which is the same misdirection
-    this file is full of elsewhere.
-  - **Fix** — test the class branch before the marker branch when both hold, or compute the marker
-    only where it can change the outcome. Found by an independent review of the floor fix.
-
 - [ ] **src/tmux/dialog.rs** · `a mid-column wrap still hides a marker, and nothing records it`
   - **Claim** — `authority_text()` joins continuation rows with a space, which rebuilds a
     WORD-boundary wrap and never a mid-word one: ` Shall I pub` / ` lish the change now?` joins to

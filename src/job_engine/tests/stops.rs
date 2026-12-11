@@ -436,6 +436,35 @@ fn a_choice_naming_a_hard_floor_action_escalates_without_a_consult() {
     assert!(fx.driver.selected_dialog_options().is_empty());
 }
 
+/// A HUMAN-ONLY dialog names its class as the reason, even when the rows above it carry a floor
+/// marker: the guard never decided it, so `matched `prod`` would misname the cause.
+#[test]
+fn a_human_only_dialog_under_a_marker_names_its_class_as_the_reason() {
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    write_goal(&fx, "Keep local tests moving.");
+    fx.driver.set_tail(
+        &sess,
+        concat!(
+            " Do you want to create the notes for prod\n",
+            " release rehearsal?\n",
+            " ❯ 1. Yes\n",
+            "   2. Yes, allow all edits during this session\n",
+            "   3. No\n",
+            "\n",
+            " Enter to select · ↑/↓ to navigate · Esc to cancel\n",
+        ),
+    );
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert!(matches!(out, JobTick::Escalated(_)));
+    assert_eq!(fx.driver.spawn_count(), 0);
+    let current = ledger(&fx);
+    assert!(matches!(
+        &current.decider_runs[0].outcome,
+        job::DeciderOutcome::Skipped { reason, .. }
+            if reason.contains("classification requires human ownership")
+    ));
+}
+
 #[test]
 fn an_authority_grant_choice_is_forced_hard_before_the_decider() {
     let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});

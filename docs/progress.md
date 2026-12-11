@@ -24,6 +24,18 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-10 — a human-only dialog's skip reason names its class
+
+**What changed** — `src/job_engine/drive.rs` tests the dialog class before the authority marker
+when it words the decider-skip reason. The backlog row is deleted.
+
+**Why** — a permission dialog with `prod` in a wrapped head row was audited as "terminal authority
+guard matched `prod`", which misnames why it went to a person.
+
+**Evidence** — one new test, red on revert. Gates listed in the PR.
+
+**Follow-ups** — none.
+
 ## 2026-12-10 — the decider judges a wrapped dialog's whole question
 
 **What changed**

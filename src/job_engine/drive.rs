@@ -269,14 +269,16 @@ impl JobScheduler {
                     }
                     let reason = if policy_decision != crate::policy::Decision::AutoFlow {
                         "tier policy requires human ownership; no decider was called".into()
+                    } else if dialog.class != tmux::PaneDialogClass::DelegableChoice {
+                        // Before the marker: a HumanOnly dialog never reached the guard, and a
+                        // marker from a heading row (a path, a tool name) would misname the cause.
+                        "terminal dialog classification requires human ownership; no decider was \
+                         called"
+                            .into()
                     } else if let Some(marker) = authority_marker {
                         format!(
                             "terminal authority guard matched `{marker}`; no decider was called"
                         )
-                    } else if dialog.class != tmux::PaneDialogClass::DelegableChoice {
-                        "terminal dialog classification requires human ownership; no decider was \
-                         called"
-                            .into()
                     } else if dialog.selected_index.is_none() {
                         "terminal dialog has no stable selected option; no decider was called"
                             .into()
