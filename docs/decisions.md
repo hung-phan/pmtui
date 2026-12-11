@@ -4295,3 +4295,17 @@ which stands as written — this entry bounds WHEN the keeping applies.
 - **Evidence** — `the_tasks_tab_keeps_the_label_on_n_when_switch_has_to_go` fails on a revert.
   `scripts/pmtui-dogfood.sh --sizes 80x24,100x28,120x32` keeps both labels at 80 and 120 on both
   tabs, and the middle tier at 100 on the Tasks tab only.
+
+---
+
+## 2026-12-11 — the create form's Directory row keeps its tail
+
+- **Decision** — an unfocused Directory value that does not fit is cut from the LEFT
+  (`truncate_left`), so the row reads `…/T/.tmpQ3isQs/proj` rather than
+  `/private/var/folders/n5/8gxjmw055rz39xj0q06k6nbm…`. A focused one is unchanged: it windows on
+  the caret. Other rows still cut from the right.
+- **Why** — found in the gallery's `task-create` at 80 and 100 columns: the cut hid the folder
+  name, which is the part that says where the session will run. The switcher and `truncate_left`'s
+  own note already make the same call for a path.
+- **Evidence** — `an_unfocused_long_directory_shows_its_folder_name` fails on a revert; the gallery
+  draws the folder name at both sizes.
