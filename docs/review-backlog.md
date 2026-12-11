@@ -16,7 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (12)
+## observed, not yet diagnosed (11)
 
 - [ ] **tests/integration/ui_gallery.rs:341** · `one failure, three hypotheses, three negatives`
   - **Claim** — `scripts/pmtui-dogfood.sh --sizes 100x28` once failed "the Session view after
@@ -38,32 +38,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     scroll" rather than "did it render". The test is `#[ignore]` and part of the mandatory suite, so
     a real failure shows in CI's `real-tmux` job.
 
-- [ ] **src/remote/host.rs:414** · `the size bound closed one axis of two`
-  - **Claim** — `run_bounded` bounds how MANY bytes a far host may send, not how LONG it may take.
-    A far side that writes fewer than the bound and never closes stdout wedges the caller exactly
-    as `Command::output()` did. Measured by review at 8.25s against a stub that prints one line and
-    sleeps.
-  - **Why it survives** — `read_to_end` over a `Take` returns at EOF *or* at the limit, so a short
-    answer that never ends blocks for ever. `batch()` carries `BatchMode`, `ConnectTimeout` and the
-    ControlMaster options but NO `ServerAliveInterval` — only `serve_argv` adds one, and its own
-    doc says why (a dropped NAT mapping or a slept laptop leaves a HALF-OPEN channel neither end
-    can tell from silence). `ConnectTimeout` covers setup only. All five one-shot forms share one
-    ControlMaster, so one half-open master affects every later call. A poll thread stuck in
-    `read_to_end` never returns: that host's rows freeze `stale` for the life of the process, its
-    outbox collection and queued acks stop, and `tend_serve_channel` — which runs after the listing
-    in the same loop body — never runs again. Pre-existing: `output()` had the same hole.
-  - **Half done.** `multiplex()` carries `ServerAliveInterval`/`ServerAliveCountMax`, so every one
-    of the eleven forms is bounded against a HALF-OPEN channel, and `serve_argv` lost the splice
-    that used to add them for itself alone. They go with the MASTER options because the option is
-    the master's alone — a multiplexed slave has no transport to probe — which also means the pair
-    on `serve_argv` was dead configuration, since `serve` is essentially never the connection that
-    becomes the master. `every_ssh_form_shares_one_connection` asserts them in the same loop as the
-    multiplexing options so the two lists cannot drift.
-  - **Fix (what is left)** — a connected-but-silent far command is still unbounded: sshd answers
-    the keepalives, so only a real deadline closes it, and that is a design question needing its
-    own answer. A watchdog that kills by pid cannot tell a reaped child from a reused pid — which
-    the worker protocol forbids outright — and a non-blocking read loop has to decide what a
-    timeout MEANS to `pane_gone`. Do not add a deadline without answering that.
 - [ ] **src/tmux/dialog.rs** · `a wrapped question reads as a fragment to the human`
   - **What landed, and what did not.** The SAFETY half of the old `dialog.rs:157` row is fixed: the
     authority floor now reads `PaneDialog::authority_text()`, which joins the `heading` row to the

@@ -360,7 +360,7 @@ impl App {
         };
         let host_label = host.display().to_string();
         let argv = host.session_argv(&id, &registry, &["--audit"]);
-        let run = agent_manager::remote::fleet::run_delegated(&argv);
+        let run = agent_manager::remote::fleet::run_delegated_read(&argv);
         match run {
             Err(e) => {
                 self.status = format!("{label}: could not reach {host_label} ({e})");
@@ -871,9 +871,8 @@ pub(crate) struct FarDirCompletion {
     pub(crate) answer: std::sync::mpsc::Receiver<Option<crate::path_complete::DirCompletion>>,
 }
 
-/// How long one far ask may hold the ONLY slot. A connected ssh has no time bound of its own
-/// (`run_bounded`), and a far `read_dir` on a hung mount never returns; without this, completion
-/// would stop for every host until the dashboard restarts.
+/// How long one far ask may hold the ONLY slot. Its ssh stops being waited on at
+/// `fleet::READ_DEADLINE`, but typing waits on this slot, so it lets go sooner.
 pub(crate) const FAR_ASK_MAX: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl App {
@@ -883,9 +882,7 @@ impl App {
     /// or older far build answers with nothing, which settles that text: the form stops asking
     /// until the text changes, so an unreachable host is not asked every frame. An ask older than
     /// [`FAR_ASK_MAX`] settles its text the same way and frees the slot.
-    ///
-    /// shortcut: the timed-out ssh is abandoned, not killed (one per hung text), until
-    /// `run_bounded` gains a time bound.
+    /// Its ssh is a read under `fleet::READ_DEADLINE`, which stops waiting on it too.
     pub(crate) fn tend_far_dir_completion(&mut self) {
         if let Some(ask) = &self.far_dir_completion {
             let answer = match ask.answer.try_recv() {
@@ -915,7 +912,7 @@ impl App {
         let (label, text) = (label.to_string(), text.to_string());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let answer = agent_manager::remote::fleet::run_delegated(&argv)
+            let answer = agent_manager::remote::fleet::run_delegated_read(&argv)
                 .ok()
                 .and_then(|out| parse_far_completion(&String::from_utf8_lossy(&out.stdout)));
             let _ = tx.send(answer);

@@ -501,7 +501,12 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   that guard EXISTS and never the silent case — prove that one on real machines.
 - `src/remote/`: ANOTHER dashboard's fleet, over ssh. `host.rs` owns every command line and the
   quoting; `fleet.rs` polls; `view.rs` turns a listing into a row. Reads only, plus one real `ssh -t`
-  attach and a delegated send. One poll thread per host and a frame reads only the last answer —
+  attach and a delegated send. Every READ over ssh stops waiting at `fleet::READ_DEADLINE` and
+  reads as "could not be asked". The late ssh is NOT killed, and the same argv is refused until it
+  ends (`fleet::OVERDUE`): a kill does not end the far command, so retrying would pile up stuck far
+  sessions. The ack is a write that takes the deadline too, because it is idempotent and its
+  failure is silent. A delegated WRITE has no deadline (`run_delegated`), because a timeout does
+  not undo the far write. One poll thread per host and a frame reads only the last answer —
   never put ssh on the render path, and an unreachable host KEEPS its last rows. Never build an
   ssh-prefixed `TmuxDriver`. `hosts` in `pmtui.json` is hand-edited; the target belongs in
   `~/.ssh/config`.

@@ -644,7 +644,7 @@ const STDERR_WAIT: Duration = Duration::from_millis(500);
 /// that thread can only end at EOF, and EOF is not ours to guarantee. Null has no reader, so it
 /// has none of that.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Stderr {
+pub(crate) enum Stderr {
     Discard,
     Keep,
 }
@@ -708,7 +708,47 @@ impl Answer {
 /// Stderr is discarded because no caller reports the far side's text, only the spawn error;
 /// `Err` therefore also carries "answer too large".
 pub fn run_delegated(argv: &[String]) -> Result<Answer, String> {
+    run_within(argv, SSH_ANSWER_MAX, Stderr::Discard, None)
+}
+
+/// [`run_delegated`] for a delegated READ (`--audit`, `--complete-dir`), which gets
+/// [`READ_DEADLINE`] like every poll does. A write never does: a timeout does not undo the far
+/// write, and "could not reach" for a write that happened invites a duplicate.
+pub fn run_delegated_read(argv: &[String]) -> Result<Answer, String> {
     run_bounded(argv, SSH_ANSWER_MAX, Stderr::Discard)
+}
+
+/// How long one READ over ssh may take. `ConnectTimeout` covers setup and the keepalives cover a
+/// half-open channel, but a far command that is connected and silent (a `read_dir` on a hung
+/// mount) answers neither. Past this the caller stops waiting and gets `Err`, which every caller
+/// already reads as "could not be asked": an unreachable host changes no answer
+/// (`Capture::Unreachable`), a listing `Err` keeps the host's rows (here and in `message_cli`),
+/// and a failed outbox read clears only the replies collected from it, which the far outbox still
+/// holds.
+pub const READ_DEADLINE: Duration = Duration::from_secs(30);
+
+/// The reads that are past their deadline and STILL RUNNING, by key: the argv, except that a
+/// host's acks share one ([`ack_outbox`]). Such a read is not asked again until its ssh ends.
+/// Killing the local ssh does not end the far command, and sshd keeps a session that still has a
+/// live child, so asking again every poll would pile up one stuck far session per retry until that
+/// host's `MaxSessions` locks out every form, attach included. Its ssh is left running and reaped
+/// by its own thread, so its pid is never reused under us. A capture is keyed per session and a
+/// completion per text, so each of those can still leave one stuck far process per key.
+///
+/// shortcut: process-wide, because the forms are free functions over a cloned `RemoteHost`; move
+/// it onto the fleet if a second owner ever needs its own.
+static OVERDUE: std::sync::Mutex<BTreeSet<Vec<String>>> = std::sync::Mutex::new(BTreeSet::new());
+
+fn overdue() -> std::sync::MutexGuard<'static, BTreeSet<Vec<String>>> {
+    // A panic while holding it cannot leave the set half-edited: each use is one insert or remove.
+    OVERDUE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A READ: [`run_within`] under [`READ_DEADLINE`].
+fn run_bounded(argv: &[String], max: usize, want: Stderr) -> Result<Answer, String> {
+    run_within(argv, max, want, Some(READ_DEADLINE))
 }
 
 /// Run `argv` and read AT MOST `max` bytes of its stdout.
@@ -722,14 +762,32 @@ pub fn run_delegated(argv: &[String]) -> Result<Answer, String> {
 /// pane set with a name missing says that session's pane is gone, which blanks a live preview — so
 /// the bound returns `Err` and each caller maps it onto the "could not be asked" it already has.
 ///
-/// IT BOUNDS THE SIZE AND NOT THE TIME. A far side that writes UNDER the bound and then holds the
-/// pipe open wedges this call exactly as `output()` did — measured at 8.25s against a stub that
-/// prints one line and sleeps. That wedge is older than this function and is not fixed here; see
-/// `docs/review-backlog.md`. What is fixed is the heap.
-///
 /// STDIN IS NULL, which `output()` did for us and `spawn()` does not: an ssh that inherited the
 /// dashboard's stdin would read the human's keystrokes.
-fn run_bounded(argv: &[String], max: usize, want: Stderr) -> Result<Answer, String> {
+///
+/// AND A READ IS BOUNDED IN TIME by `deadline`. The read runs on a thread so this one can stop
+/// waiting. A read past it is NOT killed (see [`OVERDUE`]): the same argv is refused until it
+/// ends.
+pub(crate) fn run_within(
+    argv: &[String],
+    max: usize,
+    want: Stderr,
+    deadline: Option<Duration>,
+) -> Result<Answer, String> {
+    run_keyed(argv, argv, max, want, deadline)
+}
+
+/// [`run_within`] with its own [`OVERDUE`] key.
+pub(crate) fn run_keyed(
+    argv: &[String],
+    key: &[String],
+    max: usize,
+    want: Stderr,
+    deadline: Option<Duration>,
+) -> Result<Answer, String> {
+    if deadline.is_some() && overdue().contains(key) {
+        return Err("still waiting on the last answer".to_string());
+    }
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
         .stdin(std::process::Stdio::null())
@@ -744,26 +802,37 @@ fn run_bounded(argv: &[String], max: usize, want: Stderr) -> Result<Answer, Stri
     // child mid-stdout — and this thread would be waiting on a stdout that can no longer come.
     // `output()` reads both at once for the same reason.
     let errors = child.stderr.take().map(spawn_stderr_tail);
-    let mut stdout = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .ok_or_else(|| "no stdout".to_string())
-        .and_then(|out| {
-            out.take(max as u64 + 1)
-                .read_to_end(&mut stdout)
-                .map_err(|e| e.to_string())
-        });
-    if read.is_err() || stdout.len() > max {
-        // IT IS KILLED, not waited on: it still holds a pipe we have stopped reading, so leaving
-        // it runs a blocked ssh per poll for as long as the dashboard is up.
-        let _ = child.kill();
-        let _ = child.wait();
-        // AND ITS STDERR IS DROPPED UNREAD. Nothing shows the reason for an over-long answer — the
-        // bound is the reason — and waiting on that thread is the unbounded wait above.
-        drop(errors);
-        return Err(read.err().unwrap_or_else(|| "answer too large".to_string()));
-    }
+    let out = child.stdout.take().expect("stdout is piped above");
+    let stdout = match read_stdout(out, max, deadline) {
+        Ok(bytes) if bytes.len() <= max => bytes,
+        Err(Unread::Late(deadline)) => {
+            overdue().insert(key.to_vec());
+            let owned = key.to_vec();
+            let waiter = std::thread::Builder::new().spawn(move || {
+                let _ = child.wait();
+                overdue().remove(&owned);
+            });
+            // No thread, no one to clear the key: refusing that read for good is worse than
+            // risking one more stuck far session.
+            if waiter.is_err() {
+                overdue().remove(key);
+            }
+            return Err(format!("no answer within {deadline:?}"));
+        }
+        over => {
+            // KILLED, not waited on: it holds a pipe we stopped reading, and leaving it runs a
+            // blocked ssh per poll for the dashboard's life.
+            let _ = child.kill();
+            let _ = child.wait();
+            // AND ITS STDERR IS DROPPED UNREAD. The bound is the reason, and waiting on that
+            // thread is the unbounded wait above.
+            drop(errors);
+            return Err(match over {
+                Err(Unread::Io(e)) => e,
+                _ => "answer too large".to_string(),
+            });
+        }
+    };
     let code = child.wait().map_err(|e| e.to_string())?.code();
     let stderr = errors
         .and_then(|rx| rx.recv_timeout(STDERR_WAIT).ok())
@@ -774,6 +843,38 @@ fn run_bounded(argv: &[String], max: usize, want: Stderr) -> Result<Answer, Stri
         stdout,
         stderr,
     })
+}
+
+/// Why stdout was not read: an I/O error, or no answer within the deadline.
+enum Unread {
+    Io(String),
+    Late(Duration),
+}
+
+/// At most `max + 1` bytes of `out` — one over, so the caller can tell "exactly the bound" from
+/// "past it" — within `deadline` when there is one.
+fn read_stdout(
+    out: std::process::ChildStdout,
+    max: usize,
+    deadline: Option<Duration>,
+) -> Result<Vec<u8>, Unread> {
+    let read = move |out: std::process::ChildStdout| {
+        let mut bytes = Vec::new();
+        out.take(max as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
+            .map_err(|e| Unread::Io(e.to_string()))
+    };
+    let Some(deadline) = deadline else {
+        return read(out);
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read(out));
+    });
+    // A reader that died without sending is late too: nothing more is coming from it.
+    rx.recv_timeout(deadline)
+        .unwrap_or(Err(Unread::Late(deadline)))
 }
 
 pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
@@ -1130,8 +1231,16 @@ pub(crate) fn drain_reply_mail(host: &RemoteHost, mail: &ReplyMail) {
 /// acked: the next poll sees the reply again, and the caller's delivered-set turns it into another
 /// ack rather than a second delivery into a human's pane.
 pub fn ack_outbox(host: &RemoteHost, token: &str) -> bool {
-    run_bounded(&host.ack_argv(token), SSH_ANSWER_MAX, Stderr::Discard)
-        .is_ok_and(|out| out.success())
+    // ONE OVERDUE KEY FOR ALL OF A HOST'S ACKS: each carries its own token, so a per-argv guard
+    // would let one poll leave `ACKS_PER_POLL` stuck far sessions behind a hung outbox.
+    run_keyed(
+        &host.ack_argv(token),
+        &host.ack_argv(""),
+        SSH_ANSWER_MAX,
+        Stderr::Discard,
+        Some(READ_DEADLINE),
+    )
+    .is_ok_and(|out| out.success())
 }
 
 pub fn fetch_document(host: &RemoteHost) -> Result<HostAnswer, String> {

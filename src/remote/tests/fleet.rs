@@ -1812,3 +1812,127 @@ fn starting_a_channel_keeps_the_guard_for_a_host_that_refused() {
     );
     assert!(!channel.load(std::sync::atomic::Ordering::SeqCst));
 }
+
+/// A CONNECTED BUT SILENT FAR COMMAND IS A READ PAST ITS DEADLINE. `ConnectTimeout` and the
+/// keepalives cannot see it: the stub answers one line and then holds the pipe, as a far `read_dir`
+/// on a hung mount does. Without the deadline the first call blocks for the stub's whole sleep.
+///
+/// AND IT IS NOT ASKED AGAIN WHILE IT RUNS: killing the local ssh would not end the far command,
+/// so every retry would leave one more stuck far session. The second call is refused without
+/// running the stub, and once the late one ends the same read is asked again.
+#[test]
+#[cfg(unix)]
+fn a_late_read_is_not_waited_on_and_not_asked_again_until_it_ends() {
+    let d = tempfile::tempdir().unwrap();
+    let runs = d.path().join("runs");
+    let h = stub_script(
+        d.path(),
+        "ssh-silent",
+        &format!(
+            "echo run >> '{}'\n[ -e '{}.done' ] && {{ echo fast; exit 0; }}\ntouch '{}.done'\necho one\nexec sleep 2\n",
+            runs.display(),
+            runs.display(),
+            runs.display()
+        ),
+    );
+    let ask = || {
+        crate::remote::fleet::run_within(
+            &h.list_argv(),
+            1024,
+            crate::remote::fleet::Stderr::Discard,
+            Some(std::time::Duration::from_millis(200)),
+        )
+    };
+    let started = std::time::Instant::now();
+    let late = ask().err().expect("no answer in time");
+    assert!(late.contains("no answer within"), "{late}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+
+    let refused = ask().err().expect("still running");
+    assert!(refused.contains("still waiting"), "{refused}");
+    let count = || {
+        std::fs::read_to_string(&runs)
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
+    };
+    // The stub may start after the deadline under a loaded suite; wait for its first line.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while count() == 0 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(count(), 1, "the refused ask ran nothing");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let answered = loop {
+        match ask() {
+            Ok(out) => break out,
+            Err(e) if e.contains("still waiting") && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => panic!("the late read never ended: {e}"),
+        }
+    };
+    assert_eq!(answered.stdout, b"fast\n");
+    assert_eq!(count(), 2);
+}
+
+/// An answer inside the deadline is read whole, through the reader thread.
+#[test]
+#[cfg(unix)]
+fn a_read_inside_its_deadline_answers() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub_script(d.path(), "ssh-prompt", "echo one\n");
+    let out = crate::remote::fleet::run_within(
+        &h.list_argv(),
+        1024,
+        crate::remote::fleet::Stderr::Discard,
+        Some(std::time::Duration::from_secs(10)),
+    )
+    .expect("answered");
+    assert_eq!(out.stdout, b"one\n");
+    assert_eq!(out.code, Some(0));
+}
+
+/// A HOST'S ACKS SHARE ONE OVERDUE KEY. Each ack carries its own token, so a per-argv key let one
+/// poll leave a stuck far `--ack` session per token behind a hung outbox. After one late ack, the
+/// next one for another token is refused without running.
+#[test]
+#[cfg(unix)]
+fn one_late_ack_holds_back_the_hosts_other_acks() {
+    let d = tempfile::tempdir().unwrap();
+    let runs = d.path().join("acks");
+    let h = stub_script(
+        d.path(),
+        "ssh-ack-hung",
+        &format!("echo run >> '{}'\nexec sleep 60\n", runs.display()),
+    );
+    // The first ack, late under a short deadline but on the key `ack_outbox` uses.
+    let late = crate::remote::fleet::run_keyed(
+        &h.ack_argv("a.aaaaaaaaaaaaaaaa"),
+        &h.ack_argv(""),
+        1024,
+        crate::remote::fleet::Stderr::Discard,
+        Some(std::time::Duration::from_millis(200)),
+    );
+    assert!(late.is_err());
+    let count = || {
+        std::fs::read_to_string(&runs)
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while count() == 0 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let again = std::time::Instant::now();
+    assert!(!crate::remote::fleet::ack_outbox(&h, "b.bbbbbbbbbbbbbbbb"));
+    assert!(
+        again.elapsed() < std::time::Duration::from_secs(1),
+        "refused at once"
+    );
+    assert_eq!(count(), 1, "the second ack ran nothing");
+}
