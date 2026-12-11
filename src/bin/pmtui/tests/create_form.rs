@@ -1355,3 +1355,27 @@ fn submit_create_names_the_session_it_created() {
         app.status
     );
 }
+
+/// AN UNFOCUSED DIRECTORY KEEPS ITS TAIL. The folder name is what says where the session runs, and
+/// cutting the end of a long path hid exactly that (`/private/var/folders/…/8gxjmw055rz39xj0q06k6nbm…`).
+#[test]
+fn an_unfocused_long_directory_shows_its_folder_name() {
+    let mut form = CreateForm::new();
+    form.dir = Field::from(
+        "/Users/someone/Desktop/workarea/projects/clients/acme/very-long-service-name/the-leaf-folder",
+    );
+    form.field = CreateForm::ENGINE;
+    let app = app_with(vec![], UiMode::Creating(form));
+    let mut t = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    t.draw(|f| render(f, &app)).expect("render");
+    let screen = screen_text(&t);
+    assert!(
+        screen.contains("the-leaf-folder"),
+        "the folder name is shown: {screen}"
+    );
+    assert!(screen.contains("…"), "and the cut is marked: {screen}");
+    assert!(
+        !screen.contains("/Users/someone"),
+        "the head is what yields: {screen}"
+    );
+}

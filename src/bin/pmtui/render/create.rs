@@ -166,8 +166,14 @@ fn render_create_inner(
                 }
             }
         } else {
-            // Truncate into the value budget so a long path is one line (no wrap).
-            spans.push(Span::styled(truncate(field.as_str(), value_cols), style));
+            // Truncate into the value budget so a long path is one line (no wrap). A PATH keeps its
+            // tail: the folder name is the part that says where the session runs.
+            let shown = if idx == CreateForm::DIRECTORY {
+                truncate_left(field.as_str(), value_cols)
+            } else {
+                truncate(field.as_str(), value_cols)
+            };
+            spans.push(Span::styled(shown, style));
         }
         Line::from(spans)
     };

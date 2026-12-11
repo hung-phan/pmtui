@@ -24,6 +24,18 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-11 — the create form shows a long directory's folder name
+
+**What changed** — `render/create.rs`: an unfocused Directory value is cut from the left.
+
+**Why** — the gallery's New task form cut `/private/var/folders/…` at its end, hiding the folder.
+
+**Evidence** — a new create-form test, red on revert; the gallery at 80x24 and 100x28. An
+independent review found nothing serious; its suggestion to drop `truncate_left`'s `…` at a zero
+budget was declined, because `tests/display.rs` pins that marker on purpose.
+
+**Follow-ups** — none.
+
 ## 2026-12-11 — the top bar keeps `n`'s label when `Switch` has to go
 
 **What changed** — `render/status.rs`: a middle tier in `top_controls`, so `Switch` sheds before
