@@ -95,6 +95,9 @@ pub(super) struct PreviewSlot {
     /// unreachable host must not look like a fresh answer, or it outranks a pane set that did
     /// answer. See the match in [`RemoteFleet::preview`].
     pub(super) answered_at: Option<Instant>,
+    /// The last capture ran past [`SSH_ANSWER_MAX`]: the host answered, the pane is too big to
+    /// read, and saying "loading" or keeping the older text would hide that.
+    pub(super) too_large: bool,
 }
 
 /// How long a remote pane's capture is reused before the next draw re-fetches it.
@@ -212,13 +215,16 @@ impl RemoteFleet {
             Capture::Text(text) => {
                 slot.text = Some(text.clone());
                 slot.gone = false;
+                slot.too_large = false;
                 slot.answered_at = Some(asked);
             }
             Capture::NoPane => {
                 slot.gone = true;
+                slot.too_large = false;
                 slot.answered_at = Some(asked);
             }
-            // SAYS NOTHING ABOUT THE PANE, so it changes no answer — only the retry clock below.
+            // SAYS NOTHING ABOUT WHETHER THE PANE EXISTS, so `gone` and both clocks are untouched.
+            Capture::TooLarge => slot.too_large = true,
             Capture::Unreachable => {}
         }
         slot.at = Some(Instant::now());
@@ -371,6 +377,15 @@ impl RemoteFleet {
         slot.text.clone()
     }
 
+    /// Did this pane's last capture run past the size bound? → `docs/decisions.md`, "a pane too
+    /// large to read says so".
+    pub fn preview_too_large(&self, host: &RemoteHost, session: &str) -> bool {
+        let key = format!("{}\0{session}", host.ssh);
+        self.previews
+            .lock()
+            .is_ok_and(|map| map.get(&key).is_some_and(|slot| slot.too_large))
+    }
+
     /// Has the far tmux told us this pane does not exist?
     ///
     /// Read ONLY to choose what an empty preview says, and deliberately not from the listing's own
@@ -470,6 +485,15 @@ impl RemoteFleet {
             slot.gone = true;
             slot.at = Some(Instant::now());
             slot.answered_at = Some(Instant::now());
+        }
+    }
+
+    /// Seed one pane's last capture as too large to read.
+    #[cfg(any(test, debug_assertions))]
+    pub fn seed_preview_too_large_for_test(&self, ssh: &str, session: &str) {
+        if let Ok(mut map) = self.previews.lock() {
+            let slot = map.entry(format!("{ssh}\0{session}")).or_default();
+            Self::apply_capture(slot, &Capture::TooLarge, Instant::now());
         }
     }
 
@@ -829,7 +853,7 @@ pub(crate) fn run_keyed(
             drop(errors);
             return Err(match over {
                 Err(Unread::Io(e)) => e,
-                _ => "answer too large".to_string(),
+                _ => ANSWER_TOO_LARGE.to_string(),
             });
         }
     };
@@ -844,6 +868,9 @@ pub(crate) fn run_keyed(
         stderr,
     })
 }
+
+/// [`run_keyed`]'s error for an answer past its bound, which [`capture`] tells apart.
+const ANSWER_TOO_LARGE: &str = "answer too large";
 
 /// Why stdout was not read: an I/O error, or no answer within the deadline.
 enum Unread {
@@ -1340,18 +1367,20 @@ pub(super) enum Capture {
     /// The far tmux RAN and refused: no such session. `ssh` reports its own failures as 255, and a
     /// remote command's exit code otherwise, so a non-255 failure is the far end's answer.
     NoPane,
+    /// The pane's rows ran past [`SSH_ANSWER_MAX`], so none of them are drawn.
+    TooLarge,
     /// Nothing was established: ssh could not connect, authenticate or spawn.
     Unreachable,
 }
 
-fn capture(host: &RemoteHost, session: &str) -> Capture {
+pub(super) fn capture(host: &RemoteHost, session: &str) -> Capture {
     let argv = host.capture_argv(session, PREVIEW_LINES);
-    // AN OVER-LONG CAPTURE IS `Unreachable`, which changes NO answer — the honest reading of a
-    // pane we could not get a whole screen of. A truncated one would be drawn as that pane.
-    let Ok(out) = run_bounded(&argv, SSH_ANSWER_MAX, Stderr::Discard) else {
-        return Capture::Unreachable;
-    };
-    classify_capture(out.code, &out.stdout)
+    // AN OVER-LONG CAPTURE IS NOT DRAWN: a truncated one would be drawn as that pane.
+    match run_bounded(&argv, SSH_ANSWER_MAX, Stderr::Discard) {
+        Ok(out) => classify_capture(out.code, &out.stdout),
+        Err(e) if e == ANSWER_TOO_LARGE => Capture::TooLarge,
+        Err(_) => Capture::Unreachable,
+    }
 }
 
 /// Which [`Capture`] an exit code means. Pure, because the whole point of the distinction is the

@@ -1936,3 +1936,43 @@ fn one_late_ack_holds_back_the_hosts_other_acks() {
     );
     assert_eq!(count(), 1, "the second ack ran nothing");
 }
+
+/// TOO LARGE IS NOT AN ANSWER ABOUT THE PANE: `gone`, the kept text and the answer clock stay, so
+/// `pane_gone` still weighs the pane set. A later capture that fits clears it.
+#[test]
+fn a_capture_too_large_marks_the_slot_and_changes_no_answer() {
+    let mut slot = PreviewSlot::default();
+    let first = Instant::now();
+    RemoteFleet::apply_capture(&mut slot, &Capture::Text("● working".into()), first);
+    RemoteFleet::apply_capture(&mut slot, &Capture::TooLarge, Instant::now());
+    assert!(slot.too_large);
+    assert!(!slot.gone);
+    assert_eq!(slot.answered_at, Some(first));
+    assert_eq!(slot.text.as_deref(), Some("● working"));
+    RemoteFleet::apply_capture(&mut slot, &Capture::Text("● fits".into()), Instant::now());
+    assert!(!slot.too_large);
+    RemoteFleet::apply_capture(&mut slot, &Capture::TooLarge, Instant::now());
+    RemoteFleet::apply_capture(&mut slot, &Capture::NoPane, Instant::now());
+    assert!(!slot.too_large, "a refusal is an answer, and clears it too");
+}
+
+/// AND A REAL OVER-BOUND CAPTURE IS `TooLarge`, not `Unreachable`: the bound's error is told apart
+/// from an ssh that never connected.
+#[test]
+#[cfg(unix)]
+fn an_oversized_capture_is_too_large_rather_than_unreachable() {
+    let d = tempfile::tempdir().unwrap();
+    let past = crate::remote::fleet::SSH_ANSWER_MAX + 1024;
+    let h = stub_script(
+        d.path(),
+        "ssh-capture-huge",
+        &format!(
+            "dd if=/dev/zero bs=1024 count={} 2>/dev/null\n",
+            past / 1024 + 1
+        ),
+    );
+    assert!(matches!(
+        crate::remote::fleet::capture(&h, "pm-alpha-1234"),
+        Capture::TooLarge
+    ));
+}

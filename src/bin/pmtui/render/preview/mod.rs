@@ -63,6 +63,7 @@ pub(crate) struct PreviewCapture {
     /// row's pane can be declared gone between two frames, and a cached "loading…" would outlive
     /// the fact that produced it.
     pub(crate) gone: bool,
+    pub(crate) too_large: bool,
     pub(crate) at: std::time::Instant,
     pub(crate) log: PreviewLog,
 }
@@ -158,6 +159,8 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
         usize::from(area.height.saturating_sub(2)) + app.detail_scroll + PREVIEW_SCROLLBACK;
     let driven = agent_manager::daemon::pmd_drives_row(v.mode, v.tier);
     let gone = remote_pane_gone(app, v);
+    let too_large = remote_pane(app, v)
+        .is_some_and(|(host, session)| app.remote.preview_too_large(&host, &session));
     let fresh = {
         let c = app.preview_capture.borrow();
         c.as_ref()
@@ -167,6 +170,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                     && pc.depth == capture_depth
                     && pc.driven == driven
                     && pc.gone == gone
+                    && pc.too_large == too_large
                     && pc.at.elapsed() < PREVIEW_CAPTURE_TTL
             })
             .map(|pc| pc.log.clone())
@@ -214,6 +218,11 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                     } else {
                         "no agent running there — press Enter to resume it"
                     }),
+                    // Before the kept text: that text is from before the pane outgrew the bound,
+                    // and drawing it reads as a live pane.
+                    _ if too_large => {
+                        PreviewLog::Empty("the pane is too large to read from its host")
+                    }
                     Some(text) => PreviewLog::Pane(text),
                     None => PreviewLog::Empty("loading from the host…"),
                 },
@@ -225,6 +234,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                 depth: capture_depth,
                 driven,
                 gone,
+                too_large,
                 at: std::time::Instant::now(),
                 log: log.clone(),
             });

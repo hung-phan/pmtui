@@ -67,21 +67,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     one, so it is a choice between two wrong answers unless the pane width is known. Leave it until
     a real pane is seen doing it.
 
-- [ ] **src/remote/fleet.rs:1277** · `Unreachable cannot say "too large to read"`
-  - **Claim** — an over-bound capture answers `Capture::Unreachable`, which on screen is
-    indistinguishable from a host that is down, while the read is retried and discarded every
-    `PREVIEW_TTL` for as long as the row is selected.
-  - **Why it survives** — this is the SECOND clause of the old capture-bound row, and it was never
-    done: a previous attempt addressed only the size and the row was deleted anyway. The size half
-    is now settled and REJECTED (see `docs/decisions.md`, "a pane capture keeps the listing's
-    bound"): real panes cost 0.28-1.55 bytes a cell — htop 1.08, nvim 0.82, pmtui 1.55 — so a
-    realistic 1024-column, 50-row pane is ~397 KB, under 10% of the 4 MiB bound. The content that
-    does reach ~36 bytes a cell is per-cell-truecolor IMAGE output (chafa-style half-block), which
-    is the real motivating case and is NOT "a wide monitor".
-  - **Fix** — a distinct state, not a bigger number: a `Capture::TooLarge` arm whose preview says
-    the pane was too large to read, so a human can tell it from an unreachable host and from a dead
-    pane. `apply_capture` must keep treating it like `Unreachable` for `gone` and the two clocks.
-
 - [ ] **src/remote/fleet.rs:116** · `the preview map never evicts`
   - **Claim** — `previews` has no eviction: every capture for every `(host, session)` ever selected
     is retained for the life of the process. `preview()` also returns `slot.text.clone()`, a full
