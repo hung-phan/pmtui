@@ -305,7 +305,7 @@ impl JobScheduler {
                             engine: config.decider_engine,
                             model: config.decider_model.as_deref(),
                             target: job::DeciderTarget::Dialog,
-                            question: &dialog.question,
+                            question: &dialog.display_question(),
                             options: &dialog.options,
                             policy: job::DeciderPolicy {
                                 kind: audit_kind,

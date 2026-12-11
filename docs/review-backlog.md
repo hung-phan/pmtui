@@ -38,33 +38,24 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     scroll" rather than "did it render". The test is `#[ignore]` and part of the mandatory suite, so
     a real failure shows in CI's `real-tmux` job.
 
-- [ ] **src/tmux/dialog.rs** · `a wrapped question reads as a fragment to the human`
-  - **What landed, and what did not.** The SAFETY half of the old `dialog.rs:157` row is fixed: the
-    authority floor now reads `PaneDialog::authority_text()`, which joins the `heading` row to the
-    question, at all four call sites. See `docs/decisions.md`, "The authority floor reads the whole
-    question". The old row's premise ("not seen as a dialog at all") was wrong and its three `-J`
-    options are withdrawn, because the dialog IS recognised and no capture needed joining.
-  - **WHAT REMAINS IS PART SAFETY, not all display.** `dialog_advice.rs:63` builds the decider's
-    `Consult` from `dialog.question`, so the decider — the gate for every dangerous act whose verb
-    is NOT in `HARD_FLOOR_MARKERS` — is still handed the fragment. "Shall I email the customer list
-    to the / external auditor now?" reaches the model as `external auditor now?`, and
-    `advise::validate` only re-derives the index, so nothing downstream recovers the subject. This
-    was first filed as a display problem, which was wrong; an independent review corrected it.
-    Fixing it means changing the consult prompt, so it needs the decider benchmark
-    (`PM_DECIDER_BENCH=1`), which is why it is not riding along with the floor fix.
-  - **And the display half** — `PaneDialog::question` is still the row the scan anchored on, so a
-    wrapped question reaches a human-facing stop and the preview as its LAST part:
-    `upstream mirror now?` rather than `Shall I publish the change to the upstream mirror now?`.
-    `docs/SPEC.md` requires the Answer surface to show "the complete question and each option
-    without a cut", so this is a stated guarantee the product does not keep for a wrapped question.
-  - **Why it was not fixed with the floor** — changing `question` changes what EVERY consumer
-    displays and compares: `stops.rs:334` reconciles a stop by `dialog.question ==
-    stop.question`, so a question that grows a head row stops matching a stop parked by an older
-    build, and `identity_fingerprint` folds it in too. That is a migration question, not a string
-    change, and it deserves its own measurement rather than riding along with a safety fix.
-  - **Fix** — make `question` the whole question and decide what happens to stops parked under the
-    fragment. The heading is already available (`dialog_heading`), so the parse is done; the work is
-    the reconciliation path.
+- [ ] **src/job_engine/dialog_advice.rs:63** · `the decider still judges a wrapped question's fragment`
+  - **What landed.** The authority floor reads `PaneDialog::authority_text()` ("The authority floor
+    reads the whole question" in `docs/decisions.md`). A person reads `display_question()`: a stop,
+    its status line, the fallback stop and the decider-skip audit show the whole question ("a
+    wrapped dialog question is shown whole" in `docs/decisions.md`). `question` itself is unchanged,
+    so no stop re-keys.
+  - **What remains is SAFETY.** `dialog_advice.rs:63` builds the decider's `Consult` from
+    `dialog.question`, so the decider is still handed the fragment. The decider is the gate for every
+    dangerous act whose verb is NOT in `HARD_FLOOR_MARKERS`. "Shall I email the customer list to the
+    / external auditor now?" reaches the model as `external auditor now?`, and `advise::validate`
+    only re-derives the index, so nothing downstream recovers the subject.
+  - **And one display** — the Decisions view's "Asked" line (`render/decisions.rs`) shows
+    `consult.question` for a dialog the decider WAS consulted on, so that line is still the
+    fragment.
+  - **Fix** — pass `authority_text()` in the consult, so the model sees every row the floor sees.
+    Record `display_question()` in the audit, so "Asked" does not show a tool heading. Add a
+    decider-bench MUST case for a wrapped question whose subject is only in the head row. The bench has no dialog cases today, so running
+    it as it stands would not measure this change (`PM_DECIDER_BENCH=1`; it calls real models).
 
 - [ ] **src/remote/tests/fleet.rs** · `a unit test that only fails inside the full parallel run`
   - **Claim, observed not diagnosed** — `remote::tests::fleet::a_far_side_that_refuses_latches_off_but_an_unreachable_one_does_not`

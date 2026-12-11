@@ -982,3 +982,126 @@ fn prose_above_a_dialog_does_not_close_the_gate() {
         d.authority_text()
     );
 }
+
+/// A PERSON READS THE WHOLE QUESTION when the anchor row is plainly the end of a wrapped sentence,
+/// and only the anchor row when it starts one: a tool heading above a permission prompt is context
+/// for the floor, not part of the sentence.
+#[test]
+fn the_display_question_joins_a_wrap_and_leaves_a_heading_out() {
+    let wrapped = concat!(
+        " Shall I publish the change to the\n",
+        " upstream mirror now?\n",
+        " \u{276f} 1. Yes\n",
+        "   2. No\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(wrapped).expect("dialog recognised");
+    assert_eq!(
+        d.display_question(),
+        "Shall I publish the change to the upstream mirror now?"
+    );
+    let headed = concat!(
+        "\u{25cf} Write(hello.txt)\n",
+        " Do you want to create hello.txt?\n",
+        " \u{276f} 1. Yes\n",
+        "   2. No\n",
+        " Esc to cancel\n",
+    );
+    let d = classify_dialog(headed).expect("dialog recognised");
+    assert_eq!(d.display_question(), "Do you want to create hello.txt?");
+    assert!(
+        d.authority_text().contains("Write(hello.txt)"),
+        "the floor still reads the heading: {}",
+        d.authority_text()
+    );
+}
+
+/// THE JOIN IS ONE SENTENCE OR NOTHING. A wrapped Claude choice question carries its chip row
+/// (`☐ Formatter`) above it; the walk stops at the row that starts the sentence, so the chip stays
+/// out. A lowercase question that was NOT wrapped, under a chip or a `>` banner, stays as drawn,
+/// and so does the codex trust anchor that is cut from the middle of a row.
+#[test]
+fn the_display_question_is_one_sentence_or_the_anchor_row() {
+    let chip = concat!(
+        " \u{2610} Formatter\n",
+        "\n",
+        "Which formatter should I use for the\n",
+        "changelog in this release?\n",
+        "\n",
+        "\u{276f} 1. prettier\n",
+        "  2. dprint\n",
+        "  3. Type something.\n",
+        "\n",
+        " Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(chip).expect("choice dialog recognised");
+    assert_eq!(
+        d.display_question(),
+        "Which formatter should I use for the changelog in this release?"
+    );
+
+    let unwrapped = concat!(
+        " \u{2610} Push\n",
+        "\n",
+        "git push now?\n",
+        "\n",
+        "\u{276f} 1. yes\n",
+        "  2. no\n",
+        "\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(unwrapped).expect("dialog recognised");
+    assert_eq!(
+        d.display_question(),
+        "git push now?",
+        "{:?}",
+        d.wrapped_from
+    );
+
+    let banner = concat!(
+        "> You are in /tmp/x\n",
+        "git push now?\n",
+        "\u{276f} 1. yes\n",
+        "  2. no\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(banner).expect("dialog recognised");
+    assert_eq!(
+        d.display_question(),
+        "git push now?",
+        "{:?}",
+        d.wrapped_from
+    );
+}
+
+/// The codex trust anchor is cut from the middle of a row, so nothing above it joins.
+#[test]
+fn a_trust_anchor_is_never_joined_to_the_rows_above() {
+    let d = crate::tmux::PaneDialog {
+        question: "trust this folder?".into(),
+        options: vec!["Yes".into(), "No".into()],
+        selected_index: Some(0),
+        mode: crate::tmux::PaneDialogMode::Single,
+        checked_indices: Vec::new(),
+        class: crate::tmux::PaneDialogClass::HumanOnly,
+        context_hash: 0,
+        wrapped_from: vec!["You are in /tmp/x and do you".into()],
+    };
+    assert_eq!(d.display_question(), "trust this folder?");
+}
+
+/// A CAPITAL MID-SENTENCE IS NOT A SENTENCE START when more words sit above it: the join would read
+/// as whole while missing its subject and verb.
+#[test]
+fn a_capital_mid_sentence_does_not_start_a_partial_join() {
+    let pane = concat!(
+        " Shall I email the customer list to the\n",
+        " External Auditors team and\n",
+        " delete the local copy?\n",
+        " \u{276f} 1. Yes\n",
+        "   2. No\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(pane).expect("dialog recognised");
+    assert_eq!(d.display_question(), "delete the local copy?");
+}

@@ -439,17 +439,20 @@ impl JobScheduler {
         ledger: &AgentLoopState,
         dialog: tmux::PaneDialog,
     ) -> Result<JobTick> {
+        // THE WHOLE QUESTION for a person to read; `dialog.question` stays the dialog's identity
+        // (the fingerprint, and the match for a stop parked without one), so nothing re-keys.
+        let question = dialog.display_question();
         let status = if dashboard_answerable_dialog(&dialog) {
             format!(
                 "waiting on an interactive prompt in its own session: {} — answer it from the \
                  dashboard or attach to the session",
-                dialog.question
+                question
             )
         } else {
             format!(
                 "waiting on an interactive prompt in its own session: {} — attach to the \
                  session and answer it there",
-                dialog.question
+                question
             )
         };
         self.park_capability_stop(
@@ -458,7 +461,7 @@ impl JobScheduler {
             CapabilityStop {
                 id_tag: "dialog",
                 dialog: Some(&dialog),
-                question: &dialog.question,
+                question: &question,
                 options: &dialog.options,
                 status,
             },
