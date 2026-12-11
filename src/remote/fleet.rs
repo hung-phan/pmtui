@@ -155,6 +155,7 @@ impl RemoteFleet {
         for host in hosts {
             Self::poll(
                 Arc::clone(&fleet.snapshots),
+                Arc::clone(&fleet.previews),
                 ReplyMail {
                     replies: Arc::clone(&fleet.replies),
                     collect: Arc::clone(&fleet.collect),
@@ -233,6 +234,7 @@ impl RemoteFleet {
     /// Detached, so the dashboard can exit while a poll waits out an unreachable host.
     fn poll(
         snapshots: Arc<Mutex<BTreeMap<String, HostSnapshot>>>,
+        previews: Arc<Mutex<BTreeMap<String, PreviewSlot>>>,
         mail: ReplyMail,
         host: RemoteHost,
     ) {
@@ -250,8 +252,13 @@ impl RemoteFleet {
                 // BEFORE a pane existed outrank a capture that had already seen the agent.
                 let asked = Instant::now();
                 let outcome = fetch_document(&host);
+                // Only an ANSWER lists the sessions; a failed poll keeps them, and their previews.
+                let listed = outcome.as_ref().ok().map(|a| a.sessions.clone());
                 if let Ok(mut map) = snapshots.lock() {
                     apply_listing(map.entry(host.ssh.clone()).or_default(), outcome, asked);
+                }
+                if let (Some(listed), Ok(mut map)) = (listed, previews.lock()) {
+                    evict_previews(&mut map, &host.ssh, &listed);
                 }
                 // THE REPLY LEGS, after the listing and on the SAME held-open connection.
                 drain_reply_mail(&host, &mail);
@@ -281,6 +288,7 @@ impl RemoteFleet {
         Self::ensure_control_dir();
         Self::poll(
             Arc::clone(&self.snapshots),
+            Arc::clone(&self.previews),
             ReplyMail {
                 replies: Arc::clone(&self.replies),
                 collect: Arc::clone(&self.collect),
@@ -303,6 +311,9 @@ impl RemoteFleet {
         self.hosts.retain(|h| h.ssh != ssh);
         if let Ok(mut map) = self.snapshots.lock() {
             map.remove(ssh);
+        }
+        if let Ok(mut map) = self.previews.lock() {
+            evict_previews(&mut map, ssh, &[]);
         }
     }
 
@@ -970,6 +981,24 @@ pub(crate) fn apply_listing(
         }
         Err(e) => slot.error = Some(e),
     }
+}
+
+/// Drop `ssh`'s preview slots for every session its listing no longer names, so the map holds
+/// only rows that can still be selected rather than every row ever selected.
+pub(super) fn evict_previews(
+    map: &mut BTreeMap<String, PreviewSlot>,
+    ssh: &str,
+    listed: &[SessionSummary],
+) {
+    let prefix = format!("{ssh}\0");
+    let keep: std::collections::BTreeSet<String> = listed
+        .iter()
+        .map(|s| {
+            let session = crate::tmux::session_name(&s.id, std::path::Path::new(&s.root));
+            format!("{prefix}{session}")
+        })
+        .collect();
+    map.retain(|key, _| !key.starts_with(&prefix) || keep.contains(key));
 }
 
 /// Hold `serve --stdio` open on `host` and merge in every reply it pushes.

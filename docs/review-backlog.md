@@ -45,6 +45,8 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     competing for the machine.
   - **Why it matters** — it is a UNIT test with no real tmux, so CI's `tests` job can hit it, and a
     red `tests` job blocks a release gate the way v0.3.11's did.
+  - **A THIRD**, `a_preview_lands_and_is_then_cached`, failed once on a cold `cargo test --lib fleet`
+    (its capture wait is 2s) and passed 5/5 alone. Seen by the review of the preview-eviction change.
   - **A SECOND test in the same module** then failed the same way while a heavy gate ran in another
     worktree: `a_channel_keeps_the_far_sides_stdin_open`. Four observations now, two test names, all
     of them while this machine was loaded, none reproducible when it was quiet.
@@ -66,24 +68,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Fix** — joining without a space would rebuild a mid-word wrap and break every word-boundary
     one, so it is a choice between two wrong answers unless the pane width is known. Leave it until
     a real pane is seen doing it.
-
-- [ ] **src/remote/fleet.rs:116** · `the preview map never evicts`
-  - **Claim** — `previews` has no eviction: every capture for every `(host, session)` ever selected
-    is retained for the life of the process. `preview()` also returns `slot.text.clone()`, a full
-    String copy on EVERY call, which is every 500ms idle tick.
-  - **SIZED HONESTLY, it is small.** Review's "~42 MB for ten rows" is computed at the BOUND, and
-    the same review measured realistic captures at 8-16 KB — so ten visited rows is ~160 KB, and a
-    hundred is ~1.6 MB. Stating the bound-sized figure as the harm is the exact error that sank the
-    capture-bound change in this same review, so it is corrected here rather than repeated. This
-    bites only with the per-cell-truecolor image output that also motivated the bound: a narrow
-    case.
-  - **Why it survives** — found by review, which checked every use of the map (fleet.rs:351, 359,
-    364, 399, 468, 481, 515) and found nothing that removes an entry. Not a leak in the unbounded
-    sense — it is bounded by the number of rows ever selected — but it is retention, not the
-    transient cost the bound's own reasoning assumes.
-  - **Fix** — evict a slot when its row leaves the listing, or keep only the selected row's text
-    and let the rest fall back to a fresh fetch. Hand out `&str` rather than a clone where the
-    caller only reads.
 
 - [ ] **src/bin/pmtui/render/preview/log.rs:187** · `the render path re-parses the whole capture per frame`
   - **Claim** — `pane_window` runs `styled_lines` over the WHOLE capture, then wraps all of it, then
