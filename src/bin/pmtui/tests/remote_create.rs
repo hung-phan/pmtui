@@ -306,5 +306,8 @@ fn an_open_prompt_holds_the_jump_until_it_closes() {
     assert_eq!(selected_key(&app), before, "not under an open prompt");
     app.mode = UiMode::Normal;
     app.refresh();
-    assert_eq!(selected_key(&app), Some((Some("devbox".into()), "proj".into())));
+    assert_eq!(
+        selected_key(&app),
+        Some((Some("devbox".into()), "proj".into()))
+    );
 }
