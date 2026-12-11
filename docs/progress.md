@@ -24,6 +24,21 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-10 — backlog: the preview head row was already fixed
+
+**What changed** — deleted the review-backlog row "the preview head has no shedding rule and is
+cut mid-word". #109 fixed it ("The preview head has a width budget, and the mode is offered
+first" in `docs/decisions.md`), and the row was left behind.
+
+**Evidence** — `scripts/pmtui-dogfood.sh --sizes 80x24,100x28,120x32`:
+- 80: `◐ needs you · control pmd · ⧗ waiting 3m · 1 decision · claude · autopilot`
+- 100: `◐ needs you · control pmd · ⧗ waiting 3m · autopilot`
+- 120: `◐ needs you · control pmd · ⧗ waiting 3m · 1 decision · autopilot`
+
+The mode shows at every size, and nothing is cut mid-word.
+
+**Follow-ups** — none.
+
 ## 2026-12-10 — a read over ssh stops waiting at a deadline
 
 **What changed**
