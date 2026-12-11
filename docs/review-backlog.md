@@ -89,6 +89,13 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     and a second (`goal-multiline`) failed at once; that is how the scope was established. Do not
     start this as a mechanical fix.
 
+- [ ] **src/bin/pmtui/tests/takeover.rs:268** · `a lock claim that returned None once under load`
+  - **Observed** — `takeover_files_report_path_and_cleanup_errors_without_weakening_the_lock`
+    panicked at its `.expect("dashboard owns the cleanup-test lock")` in one full `cargo test`
+    (1601 passed, 1 failed), then passed 3/3 run alone. Not diagnosed.
+  - **Fix** — unknown. Check whether `takeover::claim` reads a lock that another test in the same
+    process can hold, since its socket name is fixed.
+
 - [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
   - **Claim** — `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` failed once in a
     full `cargo test --test integration -- --ignored --test-threads=1` run (72 passed, 1 failed,

@@ -1658,3 +1658,37 @@ fn the_stacked_list_keeps_one_whole_session_at_every_height() {
         );
     }
 }
+
+/// `Switch` SHEDS BEFORE `n`'s LABEL. At 100 columns the Tasks tab's controls missed by one
+/// column and both labels went, leaving `/  ·  n`, where a bare `n` does not say it makes a task.
+#[test]
+fn the_tasks_tab_keeps_the_label_on_n_when_switch_has_to_go() {
+    let needy = || {
+        vec![
+            view("ask-one", Posture::NeedsYou, vec![]),
+            view("ask-two", Posture::NeedsYou, vec![]),
+        ]
+    };
+    let top_of = |mode: UiMode| {
+        let app = app_with(needy(), mode);
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal.draw(|frame| render(frame, &app)).unwrap();
+        let top = screen_rows(&terminal)[0].0.clone();
+        let hits: Vec<KeyCode> = app.top_hits.borrow().iter().map(|h| h.code).collect();
+        (top, hits)
+    };
+    let (board, hits) = top_of(UiMode::Board);
+    let actions = &board[board.rfind('│').expect("actions rule")..];
+    assert!(actions.contains("n  + Task"), "n keeps its label: {board}");
+    assert!(!actions.contains("Switch"), "Switch is what sheds: {board}");
+    assert!(actions.contains(" / "), "and `/` stays as a badge: {board}");
+    assert!(
+        hits.contains(&KeyCode::Char('/')) && hits.contains(&KeyCode::Char('n')),
+        "both are still clickable: {hits:?}"
+    );
+    let (sessions, _) = top_of(UiMode::Normal);
+    assert!(
+        sessions.contains("Switch") && sessions.contains("New"),
+        "where both fit, both stay: {sessions}"
+    );
+}
