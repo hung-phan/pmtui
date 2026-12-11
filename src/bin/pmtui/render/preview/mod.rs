@@ -59,6 +59,7 @@ pub(crate) struct PreviewCapture {
     pub(crate) id: String,
     pub(crate) depth: usize,
     pub(crate) driven: bool,
+    pub(crate) drive: log::Drive,
     /// Part of the key for the same reason `driven` is: it decides the Empty message. A remote
     /// row's pane can be declared gone between two frames, and a cached "loading…" would outlive
     /// the fact that produced it.
@@ -158,6 +159,19 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
     let capture_depth =
         usize::from(area.height.saturating_sub(2)) + app.detail_scroll + PREVIEW_SCROLLBACK;
     let driven = agent_manager::daemon::pmd_drives_row(v.mode, v.tier);
+    // ONE DOWN SAMPLE IS NOT DOWN: right after `m` or `r` the probe can read the lock before the new
+    // pmd takes it, so this waits for the run the auto-disarm waits for. `Unknown` is never down.
+    let drive = if !driven {
+        log::Drive::Undriven
+    } else if !v.enabled {
+        log::Drive::Paused
+    } else if app.daemon_live() == crate::daemonctl::DaemonLive::Down
+        && app.daemon_down_streak.get() >= crate::daemonctl::DAEMON_DOWN_DISARM_SAMPLES
+    {
+        log::Drive::PmdDown
+    } else {
+        log::Drive::Starting
+    };
     let gone = remote_pane_gone(app, v);
     let too_large = remote_pane(app, v)
         .is_some_and(|(host, session)| app.remote.preview_too_large(&host, &session));
@@ -169,6 +183,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                     && pc.id == v.id
                     && pc.depth == capture_depth
                     && pc.driven == driven
+                    && pc.drive == drive
                     && pc.gone == gone
                     && pc.too_large == too_large
                     && pc.at.elapsed() < PREVIEW_CAPTURE_TTL
@@ -185,7 +200,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                     chat,
                     paths,
                     capture_depth,
-                    driven,
+                    drive,
                     v.job,
                 ),
                 // A REMOTE ROW HAS NO LOCAL ENTRY, so it landed on the message below and read
@@ -233,6 +248,7 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                 id: v.id.clone(),
                 depth: capture_depth,
                 driven,
+                drive,
                 gone,
                 too_large,
                 at: std::time::Instant::now(),

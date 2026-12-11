@@ -1169,9 +1169,11 @@ fn the_empty_log_placeholder_does_not_tell_an_autopilot_row_to_press_m() {
     // on, and `render` reads it off the row it is drawing.
     let (reg_path, _session) = loop_pane_fixture(dir.path(), false);
 
-    // DRIVEN: nothing alive, autopilot on.
+    // DRIVEN: nothing alive, autopilot on, pmd up.
     let mut app = pane_app(&reg_path, FakePane::default());
     app.projects[0].tier = Some(Tier::Autopilot);
+    app.daemon_live
+        .set(Some((std::time::Instant::now(), DaemonLive::Up)));
     let mut t = Terminal::new(TestBackend::new(120, 30)).unwrap();
     t.draw(|f| render(f, &app)).expect("render driven");
     let driven = screen_text(&t);
@@ -1179,10 +1181,45 @@ fn the_empty_log_placeholder_does_not_tell_an_autopilot_row_to_press_m() {
         driven.contains("pmd is starting the agent"),
         "a driven row must say pmd is starting it: {driven}"
     );
+
+    // ONE DOWN SAMPLE IS NOT DOWN: the window just after `m` or `r`, before the new pmd holds its
+    // lock, keeps the "starting" text rather than telling the human to press `r` again.
+    let at = std::time::Instant::now();
+    app.daemon_live.set(Some((at, DaemonLive::Down)));
+    app.daemon_down_streak.set(1);
+    let draw = |app: &App| {
+        let mut t = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        t.draw(|f| render(f, app)).expect("render");
+        screen_text(&t)
+    };
+    let booting = draw(&app);
     assert!(
-        !driven.contains("m switches autopilot"),
-        "…and must not point at the dial already turned: {driven}"
+        booting.contains("pmd is starting the agent"),
+        "one DOWN sample must not read as a dead pmd: {booting}"
     );
+
+    // DOWN FOR THE WHOLE RUN the auto-disarm waits for: nothing will start it. No cache reset
+    // here, so the preview's cache key is what has to notice.
+    app.daemon_down_streak
+        .set(crate::daemonctl::DAEMON_DOWN_DISARM_SAMPLES);
+    let down = draw(&app);
+    assert!(
+        down.contains("pmd is not running") && down.contains("r restarts it"),
+        "pmd down: say so, and name the key that starts it: {down}"
+    );
+    assert!(
+        !down.contains("pmd is starting the agent"),
+        "and promise no launch nobody performs: {down}"
+    );
+
+    // PAUSED: pmd skips the row and `r` refuses it, so neither message fits; Enter resumes it.
+    app.projects[0].enabled = false;
+    let paused = draw(&app);
+    assert!(
+        paused.contains("paused — Enter resumes it"),
+        "a paused driven row names Enter: {paused}"
+    );
+    app.projects[0].enabled = true;
 
     // UNDRIVEN: the original message is the right one — `m` really is the way to make it run.
     app.projects[0].tier = Some(Tier::Standard);

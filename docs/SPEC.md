@@ -539,6 +539,13 @@ decisions, then the age of the oldest one. A cut that is still needed after all 
 ellipsis, so that a person can see something was dropped. The product MUST NOT end this line in the
 middle of a word.
 
+When the supervisor drives a session that has no terminal yet, the preview says that the supervisor
+is starting it. It MUST NOT say that once the supervisor has stayed down for as long as the dashboard
+waits before it gives up on an arm, because nothing would start it; it then says the supervisor is
+not running and names the key that starts it. A single reading of "down" is not enough, because a
+supervisor the person just started can be read before it holds its lock. A paused session says that
+it is paused and names the key that resumes it, because the supervisor skips it.
+
 The selection covers the two lines of text of one session. It MUST NOT cover the blank line, because
 the selection would then touch the next session.
 
