@@ -2816,3 +2816,26 @@ fn a_create_aimed_at_a_far_host_never_resolves_its_path_here() {
         app.mode
     );
 }
+
+/// A PANE TOO LARGE TO READ SAYS SO. It used to read as a host that never answered ("loading"), or
+/// to keep drawing the text from before it outgrew the bound as if it were live.
+#[test]
+fn a_remote_pane_too_large_to_read_says_so_over_its_older_text() {
+    let (app, _d) = remote_app();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    app.remote
+        .seed_preview_for_test(&host.ssh, &session, "● an older screen");
+    app.remote
+        .seed_preview_too_large_for_test(&host.ssh, &session);
+
+    let screen = draw(&app);
+    assert!(
+        screen.contains("too large to read"),
+        "the reason is on screen: {screen}"
+    );
+    assert!(
+        !screen.contains("an older screen") && !screen.contains("loading from the host"),
+        "neither the stale text nor a load that never comes: {screen}"
+    );
+}

@@ -880,7 +880,9 @@ These controls work on a remote row:
   it is loading, because the read is in the background. If the terminal of that session is gone,
   the preview says that instead. It MUST NOT say that it is loading, because that read never
   completes. A paused row is told that `Enter` resumes it. A row that is not paused is told that
-  its host has not started it, because an attach cannot start one.
+  its host has not started it, because an attach cannot start one. A pane whose screen is larger
+  than the read bound is never drawn cut short: the preview says it is too large to read, and does
+  not draw an older screen in its place.
 
 An attach gives the window to the terminal of the person. The product MUST set the size of the
 window before it attaches, because the dashboard on that host makes the window the size of its own

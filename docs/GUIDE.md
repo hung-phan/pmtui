@@ -394,7 +394,9 @@ leaves the shared connection open behind it.
 
 Remote rows join the one SESSIONS list, tagged with their host. `j`/`k`, the groups, the selection
 band and the mouse all work on them unchanged, and the preview shows that agent's own pane — the
-first frame says `loading from the host…`, because the read happens off the render path.
+first frame says `loading from the host…`, because the read happens off the render path. A pane
+whose screen is larger than the 4 MiB read bound says `the pane is too large to read from its host`
+until it fits again.
 
 What works on a remote row:
 
