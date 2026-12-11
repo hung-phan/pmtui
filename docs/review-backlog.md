@@ -69,19 +69,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     one, so it is a choice between two wrong answers unless the pane width is known. Leave it until
     a real pane is seen doing it.
 
-- [ ] **src/bin/pmtui/render/preview/log.rs:187** · `the render path re-parses the whole capture per frame`
-  - **Claim** — `pane_window` runs `styled_lines` over the WHOLE capture, then wraps all of it, then
-    windows to `tail_h`, on the UI thread, every frame.
-  - **AND THE REALISTIC COST IS 31 µs.** The 26.5 ms and ~10 MB of spans review measured are for a
-    9.3 MB capture, which the same review's per-cell figures say cannot arise from realistic pane
-    content. So this is waste, not a stall: priority follows the 31 µs, not the 26.5 ms.
-  - **Why it survives** — the wrap-before-window ORDER is required and correct (`AGENTS.md`: a
-    remote pane is wrapped, not truncated, and wrapping after windowing counts source rows while
-    the screen counts wrapped ones). The waste is parsing rows the window will discard.
-  - **Fix** — the cheap half is sizing `-S` from `tail_h` plus scroll headroom rather than a fixed
-    `PREVIEW_LINES`, which cuts the transfer AND the parse. Windowing before the wrap is NOT the
-    fix and would reintroduce the bug the order exists to prevent.
-
 - [ ] **tests/integration/ui_gallery.rs:107** · `the gallery needs 78 columns, and now says so`
   - **Half done.** The skill no longer names sizes the harness cannot run: `pmtui-ui-testing` states
     the 78-column floor, keeps only the boundary sizes at or above it (89/90/97/98), and points at
