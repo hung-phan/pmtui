@@ -60,7 +60,9 @@ impl JobScheduler {
         let consult = Consult {
             nonce: mint_uuid_v4(),
             goal,
-            question: dialog.question.clone(),
+            // EVERY ROW THE FLOOR READS: the decider gates acts whose verb is not a floor marker,
+            // and a wrapped question's subject can sit in a row above the anchor.
+            question: dialog.authority_text(),
             options: option_sets
                 .iter()
                 .map(|indices| {

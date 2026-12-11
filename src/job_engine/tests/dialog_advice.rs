@@ -440,3 +440,82 @@ fn an_identical_blank_reason_selection_is_refused_as_no_progress() {
 
     assert_capability_escalation(&fx, tick, "same advice was already delivered");
 }
+
+/// THE DECIDER JUDGES THE WHOLE QUESTION. A wrapped dialog's subject can sit in the row above the
+/// anchor (`Shall I email the customer list to the` / `external auditor now?`), and the decider is
+/// the gate for every act whose verb is not a floor marker, so the consult carries every row. The
+/// audit's "Asked" line is what a person reads, so it is the display text.
+#[test]
+fn a_wrapped_dialogs_consult_carries_the_whole_question() {
+    const WRAPPED: &str = concat!(
+        " Shall I email the customer list to the\n",
+        " external auditor now?\n",
+        " \u{276f} 1. email it now\n",
+        "   2. wait for sign-off\n",
+        "   3. Type something.\n",
+        "\n",
+        " Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel\n",
+    );
+    let whole = "Shall I email the customer list to the external auditor now?";
+    let (mut fx, session) = marker_fx(Tier::Autopilot, |_| {});
+    write_goal(&fx, "Keep the quarterly report on schedule.");
+    fx.driver.set_tail(&session, WRAPPED);
+    let dialog = tmux::classify_dialog(WRAPPED).expect("choice dialog");
+    assert_eq!(
+        dialog.question, "external auditor now?",
+        "the anchor is the fragment"
+    );
+    let base = ledger(&fx);
+    fx.sched
+        .spawn_dialog_advice(&fx.driver, START, &base, dialog, Engine::Claude, None)
+        .unwrap()
+        .expect("a consult was spawned");
+    let inflight = fx.sched.advise.take().expect("dialog consult in flight");
+    assert_eq!(inflight.consult.question, whole);
+    assert_eq!(
+        ledger(&fx).decider_runs.last().map(|r| r.question.as_str()),
+        Some(whole)
+    );
+}
+
+/// THE AUDIT IS WHAT A PERSON READS. A row above the sentence is in the consult (the floor reads it)
+/// but `display_question` refuses the join, so "Asked" shows the anchor row, not every row.
+#[test]
+fn the_decider_audit_shows_the_display_text_not_the_consults_rows() {
+    const WRAPPED: &str = concat!(
+        " Notes from the quarterly review\n",
+        " Shall I email the customer list to the\n",
+        " external auditor now?\n",
+        " \u{276f} 1. email it now\n",
+        "   2. wait for sign-off\n",
+        "   3. Type something.\n",
+        "\n",
+        " Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel\n",
+    );
+    let (mut fx, session) = marker_fx(Tier::Autopilot, |_| {});
+    write_goal(&fx, "Keep the quarterly report on schedule.");
+    fx.driver.set_tail(&session, WRAPPED);
+    let dialog = tmux::classify_dialog(WRAPPED).expect("choice dialog");
+    let shown = dialog.display_question();
+    assert_ne!(
+        shown,
+        dialog.authority_text(),
+        "the pane must tell the halves apart"
+    );
+    let base = ledger(&fx);
+    fx.sched
+        .spawn_dialog_advice(&fx.driver, START, &base, dialog, Engine::Claude, None)
+        .unwrap()
+        .expect("a consult was spawned");
+    let inflight = fx.sched.advise.take().expect("dialog consult in flight");
+    assert!(
+        inflight
+            .consult
+            .question
+            .starts_with("Notes from the quarterly review")
+    );
+    assert_eq!(
+        ledger(&fx).decider_runs.last().map(|r| r.question.as_str()),
+        Some(shown.as_str())
+    );
+}

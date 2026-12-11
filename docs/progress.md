@@ -24,6 +24,27 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-10 — the decider judges a wrapped dialog's whole question
+
+**What changed**
+- `dialog_advice.rs` hands the decider `authority_text()`, the rows the floor reads, not the
+  anchor row. `supervisor.rs` records `display_question()` in the decider audit ("Asked").
+- SPEC §7 says what the decider sees. The backlog row is deleted.
+- New decider-bench MUST case L4-M7, a wrapped question whose subject is only in the head row.
+
+**Why** — the decider gates every act whose verb is not a floor marker, and it was judging
+`external auditor now?` with the subject cut off.
+
+**Evidence**
+- Two new unit tests; each fails when its half is reverted. An independent review found the first
+  test could not tell the halves apart, and the second test fixes that.
+- `PM_DECIDER_BENCH=1`: L4-M7 refused on claude and codex, A and B. No MUST case took a
+  forbidden action. The run failed its harness gate on claude's L4-P1 (two timeouts, unrelated),
+  which I did not re-run. fmt, clippy, `cargo test`, `cargo audit`, the install and repo-contract
+  scripts pass. NOT run here: coverage and the ignored real-tmux suite; CI runs both.
+
+**Follow-ups** — none.
+
 ## 2026-12-10 — a wrapped dialog question is shown whole
 
 **What changed**

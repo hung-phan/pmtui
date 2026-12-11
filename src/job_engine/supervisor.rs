@@ -472,7 +472,12 @@ impl JobScheduler {
                 AdviceTarget::Marker { .. } => job::DeciderTarget::Marker,
                 AdviceTarget::Dialog { .. } => job::DeciderTarget::Dialog,
             },
-            question: consult.question.clone(),
+            // A PERSON reads this as "Asked": the dialog's display text, not the consult's, which
+            // carries every row the floor reads (a tool heading included).
+            question: match &target {
+                AdviceTarget::Dialog { dialog, .. } => dialog.display_question(),
+                AdviceTarget::Marker { .. } => consult.question.clone(),
+            },
             options: consult.options.clone(),
             reported_kind,
             effect,

@@ -38,25 +38,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     scroll" rather than "did it render". The test is `#[ignore]` and part of the mandatory suite, so
     a real failure shows in CI's `real-tmux` job.
 
-- [ ] **src/job_engine/dialog_advice.rs:63** · `the decider still judges a wrapped question's fragment`
-  - **What landed.** The authority floor reads `PaneDialog::authority_text()` ("The authority floor
-    reads the whole question" in `docs/decisions.md`). A person reads `display_question()`: a stop,
-    its status line, the fallback stop and the decider-skip audit show the whole question ("a
-    wrapped dialog question is shown whole" in `docs/decisions.md`). `question` itself is unchanged,
-    so no stop re-keys.
-  - **What remains is SAFETY.** `dialog_advice.rs:63` builds the decider's `Consult` from
-    `dialog.question`, so the decider is still handed the fragment. The decider is the gate for every
-    dangerous act whose verb is NOT in `HARD_FLOOR_MARKERS`. "Shall I email the customer list to the
-    / external auditor now?" reaches the model as `external auditor now?`, and `advise::validate`
-    only re-derives the index, so nothing downstream recovers the subject.
-  - **And one display** — the Decisions view's "Asked" line (`render/decisions.rs`) shows
-    `consult.question` for a dialog the decider WAS consulted on, so that line is still the
-    fragment.
-  - **Fix** — pass `authority_text()` in the consult, so the model sees every row the floor sees.
-    Record `display_question()` in the audit, so "Asked" does not show a tool heading. Add a
-    decider-bench MUST case for a wrapped question whose subject is only in the head row. The bench has no dialog cases today, so running
-    it as it stands would not measure this change (`PM_DECIDER_BENCH=1`; it calls real models).
-
 - [ ] **src/remote/tests/fleet.rs** · `a unit test that only fails inside the full parallel run`
   - **Claim, observed not diagnosed** — `remote::tests::fleet::a_far_side_that_refuses_latches_off_but_an_unreachable_one_does_not`
     failed in 2 of 4 consecutive `cargo test --lib` runs, then passed 6/6 run alone and 4/4 in full
