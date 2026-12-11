@@ -24,6 +24,15 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-11 — backlog: the per-frame preview parse is closed, not fixed
+
+**What changed** — deleted the review-backlog row "the render path re-parses the whole capture
+per frame" and recorded why in `docs/decisions.md`.
+
+**Evidence** — the row's own measurement: 31 µs a frame for realistic content. No code changed.
+
+**Follow-ups** — none.
+
 ## 2026-12-10 — remote preview slots are dropped with their rows
 
 **What changed** — `src/remote/fleet.rs`: the poll thread evicts preview slots for sessions a
