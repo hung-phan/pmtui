@@ -250,7 +250,8 @@ impl JobScheduler {
             AdviceTarget::Dialog { dialog, .. } => (
                 "dialog",
                 Some(dialog),
-                dialog.question.as_str(),
+                // The whole question, for the human who now has to answer it.
+                std::borrow::Cow::Owned(dialog.display_question()),
                 dialog.options.as_slice(),
                 if !dashboard_answerable_dialog(dialog) {
                     "Attach to the session and answer it there"
@@ -270,7 +271,7 @@ impl JobScheduler {
                 (
                     "advice",
                     None,
-                    question,
+                    std::borrow::Cow::Borrowed(question),
                     consult.options.as_slice(),
                     "Answer it here",
                 )
@@ -295,7 +296,7 @@ impl JobScheduler {
             CapabilityStop {
                 id_tag,
                 dialog,
-                question,
+                question: &question,
                 options,
                 status,
             },

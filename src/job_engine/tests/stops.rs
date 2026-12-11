@@ -1316,3 +1316,97 @@ fn a_wrapped_marker_keeps_a_dialog_off_the_dashboards_answer_path() {
     let fine = tmux::classify_dialog(harmless).expect("dialog recognised");
     assert!(crate::job_engine::stops::dashboard_answerable_dialog(&fine));
 }
+
+/// A WRAPPED QUESTION IS PARKED WHOLE. tmux wraps a long question over two rows, and the row the
+/// scan anchors on is the LAST part, so the stop used to read `changelog in this release?`. The
+/// human now sees the whole question, in the stop and in the status line.
+///
+/// AND NOTHING RE-KEYS: the stop is matched by the dialog's fingerprint, which still hashes the
+/// anchor row, so the next tick on the same pane keeps the same stop open rather than clearing it.
+#[test]
+fn a_wrapped_dialog_is_parked_with_its_whole_question_and_still_matches() {
+    const WRAPPED: &str = concat!(
+        " Which formatter should I use for the\n",
+        " changelog in this release?\n",
+        " \u{276f} 1. prettier\n",
+        "   2. dprint\n",
+        "\n",
+        " Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel\n",
+    );
+    let whole = "Which formatter should I use for the changelog in this release?";
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    fx.sched.set_supervisor_enabled(false);
+    fx.driver.set_tail(&sess, WRAPPED);
+    assert_eq!(
+        tmux::classify_dialog(WRAPPED).unwrap().question,
+        "changelog in this release?",
+        "the anchor row is the fragment"
+    );
+    assert!(matches!(
+        fx.sched.tick(&fx.driver, &fx.clock).unwrap(),
+        JobTick::Escalated(_)
+    ));
+    let l = ledger(&fx);
+    assert_eq!(l.open_stops[0].question.as_deref(), Some(whole));
+    assert!(
+        l.last_status.as_deref().is_some_and(|s| s.contains(whole)),
+        "{:?}",
+        l.last_status
+    );
+    let id = parked_dialog_id(&fx);
+
+    fx.clock.set(START + 1);
+    assert!(matches!(
+        fx.sched.tick(&fx.driver, &fx.clock).unwrap(),
+        JobTick::Escalated(_)
+    ));
+    assert_eq!(parked_dialog_id(&fx), id, "the same stop, still open");
+}
+
+/// AN OLDER BUILD'S STOP STILL MATCHES. It was parked with the FRAGMENT as its question and no
+/// fingerprint, so it is matched by `dialog.question`, which this change leaves as the anchor row.
+/// Had `question` become the whole text, this stop would read as a different dialog and be
+/// cleared on the first tick after an upgrade.
+#[test]
+fn a_stop_parked_by_an_older_build_still_matches_a_wrapped_dialog() {
+    const WRAPPED: &str = concat!(
+        " Which formatter should I use for the\n",
+        " changelog in this release?\n",
+        " \u{276f} 1. prettier\n",
+        "   2. dprint\n",
+        "\n",
+        " Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel\n",
+    );
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    fx.driver.set_tail(&sess, WRAPPED);
+    let dialog = tmux::classify_dialog(WRAPPED).unwrap();
+    // The legacy id shape, no fingerprint, and the fragment: what an older build parked.
+    let id = format!("stop-{SESSION_ID}-dialog-{START}");
+    let stop = open_stop(
+        id.clone(),
+        StopKind::Capability,
+        None,
+        "changelog in this release?",
+        &dialog.options,
+        START,
+    );
+    let mut current = ledger(&fx);
+    current.open_stops = vec![stop];
+    current.run = JobRun::Blocked {
+        stop_ids: vec![id.clone()],
+        since: START,
+    };
+    job::save(&fx.paths, &current).unwrap();
+    fx.sched.run = current.run;
+
+    assert_eq!(
+        fx.sched.tick(&fx.driver, &fx.clock).unwrap(),
+        JobTick::Escalated(vec![id])
+    );
+    let l = ledger(&fx);
+    assert!(l.open_stops[0].pane_dialog.is_none());
+    assert!(
+        l.open_stops[0].is_pane_dialog(),
+        "the legacy id must still route through the dialog match"
+    );
+}

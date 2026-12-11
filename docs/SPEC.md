@@ -1277,6 +1277,17 @@ stays with the person.
 In the Answer surface the product MUST show the complete question and each option without a cut. If the
 text is too long, it MUST scroll, and the answer field MUST stay visible.
 
+A question that a terminal wrapped over several rows is shown whole when its rows read as one
+sentence: the last row and every row above it start in lowercase, up to a row that starts in
+uppercase, and the row above that one is not more words. A row that starts with a symbol, such as a
+choice chip, a tool heading or a banner, is never joined. When the rows do not read as one sentence
+the product shows the row the question ends on, and never a partial join. That row is the exception
+to the complete question above. It applies to a wrap before a word that starts in uppercase, a
+digit or punctuation, and to a script with no letter case.
+
+The rule reads only the first character of each row. So a line of words that starts in uppercase,
+directly above a question that starts in lowercase and was not wrapped, is joined to it.
+
 ## 8. What the Person Can See and Control
 
 The dashboard MUST make the work and the automation easy to read.

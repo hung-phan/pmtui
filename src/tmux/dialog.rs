@@ -69,9 +69,8 @@ impl PaneDialog {
     /// was read, so the gate looked closed while it was passing on where the words happened to
     /// land. Measured by an independent review with this function's own example sentence.
     ///
-    /// The HUMAN-FACING `question` is deliberately left alone: a stop and the preview still show
-    /// what the pane drew. The DECIDER also still receives the fragment, which is a safety residual
-    /// rather than a display one; both are recorded in `docs/review-backlog.md`.
+    /// A person reads [`PaneDialog::display_question`] instead. The DECIDER still receives the
+    /// fragment, which is a safety residual recorded in `docs/review-backlog.md`.
     pub fn authority_text(&self) -> String {
         if self.wrapped_from.is_empty() {
             return self.question.clone();
@@ -80,6 +79,45 @@ impl PaneDialog {
         text.push(' ');
         text.push_str(&self.question);
         text
+    }
+
+    /// The question as a PERSON should read it: the anchor row joined to the rows it continues,
+    /// ONLY when they read as one sentence, else the anchor row alone.
+    ///
+    /// One sentence means: walking up from the anchor, every row starts in lowercase (it continues
+    /// the sentence) until one starts in uppercase (it starts it). Any other row aborts the join: a
+    /// chip row (`☐ Formatter`), a tool heading (`● Write(hello.txt)`), a `>` banner or a rule. So
+    /// does a lowercase anchor with nothing above it that starts a sentence, such as a bare
+    /// `git push now?`, and an uppercase "start" with more words above it. NARROWER THAN [`PaneDialog::authority_text`], which must over-read for the
+    /// floor, and which would otherwise put rows above the dialog into a stop other agents read.
+    pub fn display_question(&self) -> String {
+        let starts = |row: &str, case: fn(char) -> bool| row.chars().next().is_some_and(case);
+        // The trust recognisers cut their anchor out of the MIDDLE of a row, so the rows above
+        // it were never part of that sentence.
+        let trust = [CODEX_TRUST_QUESTION, CODEX_TRUST_FOLDER_QUESTION]
+            .contains(&self.question.to_ascii_lowercase().as_str());
+        if trust || !starts(&self.question, char::is_lowercase) {
+            return self.question.clone();
+        }
+        for (taken, row) in self.wrapped_from.iter().rev().enumerate() {
+            if starts(row, char::is_uppercase) {
+                let from = self.wrapped_from.len() - taken - 1;
+                // MORE WORDS ABOVE THE "START" means a capital mid-sentence stopped the walk early
+                // (`… to the` / `External Auditors and` / `delete it?`). A partial join reads as
+                // whole while missing its subject, which is worse than the plain fragment.
+                if from > 0 && starts(&self.wrapped_from[from - 1], char::is_alphabetic) {
+                    break;
+                }
+                let mut text = self.wrapped_from[from..].join(" ");
+                text.push(' ');
+                text.push_str(&self.question);
+                return text;
+            }
+            if !starts(row, char::is_lowercase) {
+                break;
+            }
+        }
+        self.question.clone()
     }
 
     pub fn identity_fingerprint(&self) -> u64 {
