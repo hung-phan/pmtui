@@ -519,6 +519,8 @@ impl App {
         if !daemon.is_up() {
             return format!("{name}: {daemon}");
         }
+        // A fresh window, so a DOWN streak from before the ensure is not read as the new pmd's.
+        self.restart_daemon_watch();
         cfg.autonomy = Tier::Autopilot;
         if let Err(e) = state::write_json_atomic(&cfg_path, &cfg) {
             return format!("{name}: could not change the mode: {e}");

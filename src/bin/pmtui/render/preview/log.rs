@@ -48,13 +48,26 @@ pub(crate) enum PreviewLog {
 ///
 /// `want` is the capture DEPTH in rows; tmux returns that much scrollback PLUS the visible pane, so
 /// the caller still takes the window that actually fits (see [`pane_window`]).
+/// What pmd will do for this row, as far as its empty preview has to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drive {
+    /// pmd does not drive it: Standard, or not an agent loop.
+    Undriven,
+    /// Driven and enabled, and pmd is up or not yet known to be down.
+    Starting,
+    /// Driven and enabled, and pmd has been down for `DAEMON_DOWN_DISARM_SAMPLES` probes.
+    PmdDown,
+    /// Driven but paused, which pmd skips.
+    Paused,
+}
+
 pub(crate) fn preview_log_source(
     driver: &dyn Driver,
     session: &str,
     chat_session: &str,
     paths: &ProjectPaths,
     want: usize,
-    driven: bool,
+    drive: Drive,
     job: bool,
 ) -> PreviewLog {
     // (a0) A JOB first: its pane holds the raw event stream, the tee'd `job.log` the same bytes rendered.
@@ -110,7 +123,14 @@ pub(crate) fn preview_log_source(
         // A blank chat pane is its own case: the REPL is up, so telling the human to press `m`
         // would point them at the wrong thing entirely.
         "chat is open — nothing on its pane yet"
-    } else if driven {
+    } else if drive == Drive::Paused {
+        // pmd skips a paused row, and `r` refuses one; Enter resumes it and starts pmd.
+        "paused — Enter resumes it"
+    } else if drive == Drive::PmdDown {
+        // Nothing will start it, and Enter on a row with a conversation opens a chat rather than
+        // starting pmd; `r` is the key that brings pmd up for a driven row.
+        "pmd is not running — r restarts it"
+    } else if drive == Drive::Starting {
         // AUTOPILOT IS ALREADY ON and pmd is between launching and nudging — the window after `m`, `r`,
         // and Enter-on-a-paused-row. "Press m" would point at the dial they just turned.
         "pmd is starting the agent"
