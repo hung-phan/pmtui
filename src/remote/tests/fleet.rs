@@ -1976,3 +1976,72 @@ fn an_oversized_capture_is_too_large_rather_than_unreachable() {
         Capture::TooLarge
     ));
 }
+
+/// THE PREVIEW MAP HOLDS ONLY ROWS THAT CAN STILL BE SELECTED. A listing that no longer names a
+/// session drops that session's slot; other hosts' slots, and a listed session's, stay.
+#[test]
+fn a_listing_drops_the_previews_of_sessions_it_no_longer_names() {
+    let doc = r#"{"registry":"/r","sessions":[
+      {"id":"alpha","root":"/w/alpha","engine":"claude","job":false,"enabled":true,
+       "mode":"agent_loop","state":"fresh","needs_you":false,"next_action":"",
+       "working_confirmed":false,"attached":false,"live":false,"self":false}]}"#;
+    let (_, listed) = crate::remote::fleet::parse_document(doc).expect("a listing");
+    let alpha = crate::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    let beta = crate::tmux::session_name("beta", std::path::Path::new("/w/beta"));
+    let mut map = std::collections::BTreeMap::new();
+    for key in [
+        format!("devbox\0{alpha}"),
+        format!("devbox\0{beta}"),
+        format!("other\0{beta}"),
+    ] {
+        map.insert(key, PreviewSlot::default());
+    }
+    crate::remote::fleet::evict_previews(&mut map, "devbox", &listed);
+    let kept: Vec<&String> = map.keys().collect();
+    assert_eq!(
+        kept,
+        [&format!("devbox\0{alpha}"), &format!("other\0{beta}")]
+    );
+    crate::remote::fleet::evict_previews(&mut map, "devbox", &[]);
+    assert_eq!(map.keys().collect::<Vec<_>>(), [&format!("other\0{beta}")]);
+}
+
+/// AND THE POLL IS WHAT RUNS IT: a real poll thread, against a stub ssh that lists only `alpha`,
+/// drops a `beta` preview seeded after the first answer. `forget` drops the host's rest.
+#[test]
+#[cfg(unix)]
+fn a_poll_evicts_an_unlisted_preview_and_forget_evicts_the_rest() {
+    let d = tempfile::tempdir().unwrap();
+    let h = stub_script(
+        d.path(),
+        "ssh-list-alpha",
+        r#"for a; do line="$a"; done
+case "$line" in
+  *list-sessions*) exit 1;;
+  *) printf '%s' '{"registry":"/r","sessions":[{"id":"alpha","root":"/w/alpha","engine":"claude","job":false,"enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,"next_action":"","working_confirmed":false,"attached":false,"live":false,"self":false}]}';;
+esac"#,
+    );
+    let mut fleet = RemoteFleet::spawn(vec![h.clone()]);
+    let wait = |what: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !what() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        what()
+    };
+    assert!(
+        wait(&|| fleet.snapshot(&h.ssh).sessions.len() == 1),
+        "the stub answered"
+    );
+    let alpha = crate::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    let beta = crate::tmux::session_name("beta", std::path::Path::new("/w/beta"));
+    fleet.seed_preview_for_test(&h.ssh, &alpha, "a");
+    fleet.seed_preview_for_test(&h.ssh, &beta, "b");
+    assert!(
+        wait(&|| !fleet.preview_answered_for_test(&h.ssh, &beta)),
+        "the next poll drops the unlisted row's preview"
+    );
+    assert!(fleet.preview_answered_for_test(&h.ssh, &alpha));
+    fleet.forget(&h.ssh);
+    assert!(!fleet.preview_answered_for_test(&h.ssh, &alpha));
+}

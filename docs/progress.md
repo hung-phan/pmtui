@@ -24,6 +24,18 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-10 — remote preview slots are dropped with their rows
+
+**What changed** — `src/remote/fleet.rs`: the poll thread evicts preview slots for sessions a
+successful listing no longer names, and `forget` evicts a host's slots. The backlog row is deleted.
+
+**Why** — the map kept every capture ever selected for the life of the dashboard.
+
+**Evidence** — two new tests, one through a real poll thread and a stub ssh, red with either call
+removed. A real pmtui against a stub `ssh` kept the selected preview across three polls.
+
+**Follow-ups** — none.
+
 ## 2026-12-10 — a remote pane too large to read says so
 
 **What changed** — `src/remote/fleet.rs` adds `Capture::TooLarge` and a slot flag; the preview
