@@ -414,27 +414,35 @@ type TopControl = (&'static str, &'static str, KeyCode);
 /// The `/` and `n` controls at `width` beside a lead `daemon_end` columns wide, or `None` when this
 /// mode has none or they yield. ACTIONS only — the views are tabs in the lead. Labelled from 72
 /// columns and only while the labels leave the daemon chip whole, since the lead includes the tab
-/// strip; otherwise key-only badges, and only then do they yield together.
+/// strip; `Switch` sheds first, then `n`'s label, and only then do they yield together.
 fn top_controls(app: &App, width: u16, daemon_end: usize) -> Option<[TopControl; 2]> {
     let new_label = match &app.mode {
         UiMode::Normal => "New",
         UiMode::Board => "+ Task",
         _ => return None,
     };
-    let tier = |labelled: bool| {
+    let tier = |switch: bool, new: bool| {
         [
-            (" / ", "Switch", KeyCode::Char('/')),
-            (" n ", new_label, KeyCode::Char('n')),
+            (
+                " / ",
+                if switch { "Switch" } else { "" },
+                KeyCode::Char('/'),
+            ),
+            (" n ", if new { new_label } else { "" }, KeyCode::Char('n')),
         ]
-        .map(|(key, label, code)| (key, if labelled { label } else { "" }, code))
     };
     let fits =
         |controls: &[TopControl; 2]| daemon_end + controls_cols(controls) <= usize::from(width);
-    let labelled = tier(true);
-    if width >= 72 && fits(&labelled) {
-        return Some(labelled);
+    // `Switch` sheds before `n`'s label: `/` is the same in every view, while `n` makes a session
+    // in one and a task in the other, so a bare `n` is the badge that says the least.
+    if width >= 72 {
+        for controls in [tier(true, true), tier(false, true)] {
+            if fits(&controls) {
+                return Some(controls);
+            }
+        }
     }
-    let keys_only = tier(false);
+    let keys_only = tier(false, false);
     fits(&keys_only).then_some(keys_only)
 }
 
