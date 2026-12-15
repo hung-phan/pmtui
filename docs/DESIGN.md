@@ -213,7 +213,8 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   stashed in `App::remote_audit` KEYED ON `(host, id)`: an unkeyed stash draws one machine's
   decisions under another's title. `render::AuditSource` is the ONE resolver both tabs read, which
   is also what removed the two id-only lookups in `render/decisions.rs` and `render/turns.rs`.
-  THREE verbs refuse instead and the refusal names the host: `i`, `e`, `w` —
+  `g` and `i` are delegated too, and open on the far text, read on the keypress through
+  `session --steering`. TWO verbs refuse instead and the refusal names the host: `e`, `w` —
   each resolves out of the LOCAL registry, so a namesake got ITS files written. Their chips are
   `Applies::LocalAutopilot`/`LocalAgentLoop`, because a chip for a key
   that can only refuse is a lie AND IS CLICKABLE. `^X^E` inside a far goal WORKS: the editor's

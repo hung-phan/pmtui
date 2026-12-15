@@ -285,6 +285,7 @@ fn i_opens_the_field_and_the_editor_chord_hands_the_directive_to_the_editor() {
     match &app.mode {
         UiMode::EditingDirective {
             id,
+            host: _,
             directive,
             input,
         } => {
@@ -413,6 +414,7 @@ fn nonempty_directive_saves_report_unchanged_and_write_failure() {
     let mut failed = loop_app(&reg_path);
     failed.mode = UiMode::EditingDirective {
         id: "bot".into(),
+        host: None,
         directive: invalid_path.clone(),
         input: directive_buf("new rule"),
     };
@@ -507,6 +509,7 @@ fn directive_rescind_reports_absent_files_and_remove_failures() {
     let mut failed = loop_app(&reg_path);
     failed.mode = UiMode::EditingDirective {
         id: "bot".into(),
+        host: None,
         directive: directory.clone(),
         input: directive_buf(""),
     };
@@ -649,6 +652,7 @@ fn inline_directive_field_renders_at_every_size_without_panicking() {
             vec![v.clone()],
             UiMode::EditingDirective {
                 id: v.id.clone(),
+                host: None,
                 directive: PathBuf::from("/nonexistent/directive.md"),
                 input: directive_buf(buffer),
             },
@@ -679,6 +683,7 @@ fn inline_directive_field_shows_the_directive_it_is_editing_and_its_keys() {
         vec![agent_loop_view("bot")],
         UiMode::EditingDirective {
             id: "bot".into(),
+            host: None,
             directive: PathBuf::from("/nonexistent/directive.md"),
             input: directive_buf("no destructive ops without asking"),
         },

@@ -231,6 +231,9 @@ pub(crate) enum UiMode {
     /// an emptied buffer (which would make rescinding ambiguous with "I just cleared the text").
     EditingDirective {
         id: String,
+        /// `Some` for a row on another machine: `directive` is then unused, and the save is
+        /// delegated through `--directive`.
+        host: Option<String>,
         /// The `directive.md` this edit lands on — resolved ONCE at open (via
         /// [`App::selected_directive`]), so a selection change or a registry rewrite while the
         /// overlay is up cannot re-target the write.
@@ -438,6 +441,8 @@ pub(crate) enum BriefEditTarget {
 /// no target enum, and no `then_autopilot` (setting a directive never flips the autonomy dial).
 pub(crate) struct DirectiveEditReq {
     pub(crate) id: String,
+    /// `Some` for a remote row: the edit returns to the field, whose submit delegates it.
+    pub(crate) host: Option<String>,
     /// Where the saved text lands (resolved once at open, via [`App::selected_directive`]).
     pub(crate) directive: PathBuf,
     /// The seed the editor buffer opens on — the directive as it stands on disk, or what was

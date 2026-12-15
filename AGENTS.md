@@ -165,7 +165,7 @@ lives in `docs/decisions.md`. Read the linked section before you change code it 
 - A prompt carries its host in the mode (`submit_answer` excepted), and a queued action carries its
   row, because `refresh` moves the selection in between. → [Lifecycle](docs/DESIGN.md#4-lifecycle)
 - A remote row's writes belong to its host: delegated to that host's `pmtui session`, or refused
-  naming the host (`i`, `e`, `w`); never written locally — `n` on a host included, through
+  naming the host (`e`, `w`); never written locally — `n` on a host included, through
   `session --create`. Every local gate sits below the remote arm. → [Lifecycle](docs/DESIGN.md#4-lifecycle)
 - Silence is not death: only a zero exit of the separate `panes_argv` invocation is an answer about
   which remote panes exist, and a pane set alone never declares absence.

@@ -607,22 +607,34 @@ fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Optio
     }
 }
 
-fn finish_pending_directive_edit(
+pub(crate) fn finish_pending_directive_edit(
     app: &mut App,
     req: DirectiveEditReq,
     edited: Result<Option<String>>,
 ) {
+    // A FAR ROW'S EDIT RETURNS TO THE FIELD, as a far goal's does: its submit is what delegates.
+    if let (Some(host), Ok(Some(text))) = (&req.host, &edited) {
+        app.mode = UiMode::EditingDirective {
+            id: req.id.clone(),
+            host: Some(host.clone()),
+            directive: std::path::PathBuf::new(),
+            input: Composer::seeded(text.clone(), crate::composer::DIRECTIVE),
+        };
+        app.submit_directive_edit();
+        return;
+    }
+    let host = req.host.as_deref();
     app.status = match edited {
         Ok(Some(text)) => {
             app.directive_edit_status(&req.id, apply_directive_edit(&req.directive, &text))
         }
         Ok(None) => format!(
             "{} directive unchanged (empty save keeps it — press ^X to rescind)",
-            app.shown_name(None, &req.id)
+            app.shown_name(host, &req.id)
         ),
         Err(e) => format!(
             "{} directive editor failed: {e}",
-            app.shown_name(None, &req.id)
+            app.shown_name(host, &req.id)
         ),
     };
 }

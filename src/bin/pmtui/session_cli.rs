@@ -58,6 +58,13 @@ pub(crate) enum Verb {
     /// `n` aims at another machine. Names no session and writes nothing; it fails, like every verb,
     /// on a registry that cannot be read.
     CompleteDir(String),
+    /// A READ VERB: the session's goal and directive, so a dashboard on another machine can open
+    /// `g` and `i` on what is there rather than on an empty field.
+    Steering,
+    /// Replace the session's DIRECTIVE (`directive.md`), as `i` does locally.
+    SetDirective(String),
+    /// Remove the directive, as `^X^R` does locally.
+    RescindDirective,
 }
 
 impl Verb {
@@ -78,6 +85,9 @@ impl Verb {
             Self::Answer { .. } => "answer",
             Self::Create(_) => "create",
             Self::CompleteDir(_) => "complete_dir",
+            Self::Steering => "steering",
+            Self::SetDirective(_) => "directive",
+            Self::RescindDirective => "rescind_directive",
         }
     }
 
@@ -101,6 +111,10 @@ impl Verb {
             Self::Answer { stop, .. } => format!("answered on {stop}"),
             Self::Create(_) => "created".into(),
             Self::CompleteDir(_) => "completed".into(),
+            Self::Steering => "read".into(),
+            // Not echoed, for the reason the goal is not.
+            Self::SetDirective(_) => "given a directive".into(),
+            Self::RescindDirective => "without a directive".into(),
         }
     }
 }
@@ -153,6 +167,9 @@ pub(crate) struct Output {
     /// `--complete-dir` only; absent everywhere else, and boxed, for the reasons `audit` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) completion: Option<Box<crate::path_complete::DirCompletion>>,
+    /// `--steering` only; absent everywhere else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) steering: Option<Box<session_ops::Steering>>,
 }
 
 /// A usage error keeps this surface's shape, so the discriminator survives it.
@@ -166,6 +183,7 @@ pub(crate) fn usage(verb: &'static str, message: String) -> Output {
         detail: message,
         audit: None,
         completion: None,
+        steering: None,
     }
 }
 
@@ -220,6 +238,9 @@ const KNOWN_FLAGS: &[&str] = &[
     "--audit",
     "--create",
     "--complete-dir",
+    "--steering",
+    "--directive",
+    "--rescind-directive",
 ];
 
 /// Is this session's `brief.md` missing or blank? The one question `--tier autopilot` has to ask
@@ -231,6 +252,8 @@ fn goal_is_empty(root: &Path, id: &str) -> bool {
 
 /// Hand-rolled like the other two surfaces. A repeated or conflicting verb is a usage error,
 /// never last-one-wins.
+// The usage error IS the result document, and this runs once per process, so its size is free.
+#[allow(clippy::result_large_err)]
 pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     let mut id: Option<String> = None;
     let mut registry: Option<PathBuf> = None;
@@ -268,7 +291,8 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 return Err(usage(
                     "session",
                     "give exactly one of --pause/--resume/--restart/--fork/--rename/--tier/\
-                     --cadence/--goal/--message/--answer/--remove/--audit/--create/--complete-dir"
+                     --cadence/--goal/--directive/--rescind-directive/--message/--answer/--remove/\
+                     --audit/--steering/--create/--complete-dir"
                         .into(),
                 ));
             }
@@ -373,6 +397,23 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             }
             "--audit" => {
                 set(Verb::Audit, &mut verb)?;
+                i += 1;
+            }
+            "--steering" => {
+                set(Verb::Steering, &mut verb)?;
+                i += 1;
+            }
+            "--directive" => {
+                let d = value("the directive text")?;
+                // Refused empty for `--goal`'s reason; clearing is `--rescind-directive`.
+                if d.trim().is_empty() {
+                    return bad("--directive needs text; --rescind-directive removes one".into());
+                }
+                set(Verb::SetDirective(d), &mut verb)?;
+                i += 2;
+            }
+            "--rescind-directive" => {
+                set(Verb::RescindDirective, &mut verb)?;
                 i += 1;
             }
             "--cadence" => {
@@ -531,6 +572,8 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let mut created: Option<session_ops::CreatedSession> = None;
     // Set by the complete-dir arm: the answer that verb exists to print.
     let mut completion: Option<crate::path_complete::DirCompletion> = None;
+    // Set by the steering arm: the goal and directive that verb exists to print.
+    let mut read_steering: Option<session_ops::Steering> = None;
     let result = match (&args.verb, root.as_deref()) {
         // A READ OF THIS HOST'S DISK, so it needs no row. (A registry that cannot be read refused
         // above; that host cannot create a session either, so offering paths there would mislead.)
@@ -619,6 +662,12 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
         }
         (Verb::SetTier(t), Some(root)) => session_ops::set_tier(root, &reg_path, &args.id, *t),
         (Verb::SetGoal(g), Some(root)) => session_ops::set_goal(root, &args.id, g),
+        (Verb::SetDirective(d), Some(root)) => session_ops::set_directive(root, &args.id, d),
+        (Verb::RescindDirective, Some(root)) => session_ops::rescind_directive(root, &args.id),
+        (Verb::Steering, Some(_)) => session_ops::steering(&reg_path, &args.id).map(|s| {
+            read_steering = Some(s);
+            Done::AlreadyThere
+        }),
         (Verb::SetCadence(s), Some(root)) => {
             session_ops::set_cadence(root, &reg_path, &args.id, *s)
         }
@@ -768,6 +817,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             let mut document = out(args, verb_name, State::Done(done), detail);
             document.audit = read_audit;
             document.completion = completion.map(Box::new);
+            document.steering = read_steering.map(Box::new);
             if let Some(c) = created {
                 document.id = c.created.id;
             }
@@ -794,6 +844,7 @@ fn out(args: &Args, verb: &'static str, state: State, detail: String) -> Output 
         detail,
         audit: None,
         completion: None,
+        steering: None,
     }
 }
 
@@ -811,6 +862,10 @@ Verbs (exactly one):
   --resume                start driving it again
   --rename <name>         set the row's label; an empty name clears it
   --goal <text>           replace the goal autopilot steers by (brief.md)
+  --directive <text>      replace the directive that limits autopilot's decider (directive.md)
+  --rescind-directive     remove the directive
+  --steering              print the goal and the directive and change nothing — a READ verb, and
+                          what a dashboard on another machine opens `g` and `i` on
   --tier standard|autopilot   the autonomy dial, in the session's own config.json
   --cadence <secs|30m>    the human heartbeat, in the session's own control.json
   --restart               restart its agent in place, keeping the tier, the conversation and the

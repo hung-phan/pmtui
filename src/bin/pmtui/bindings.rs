@@ -300,14 +300,15 @@ pub(crate) const BINDINGS: &[Binding] = &[
     },
     // The RESTRICTIVE counterpart to `g`: `g` says what the session is FOR, `i` sets the one rule its
     // decider may only ever FORBID by. Same AUTOPILOT gate as `g`/`c`, because `directive.md` is read
-    // only by the decider consult, which never runs on a row pmd does not drive.
+    // only by the decider consult, which never runs on a row pmd does not drive. Not local-only: a
+    // remote row's directive is delegated through `--directive`, as `g`'s goal is.
     Binding {
         key: "i",
         label: "Directive",
         help: "Set an autopilot session's standing directive (^E $EDITOR, ^X rescinds)",
         group: KeyGroup::Session,
         scope: Scope::Normal,
-        applies: Applies::LocalAutopilot,
+        applies: Applies::Autopilot,
         rank: 9,
     },
     // WHAT the session is for (`g`) and HOW OFTEN it is asked (`c`) are the two halves of a

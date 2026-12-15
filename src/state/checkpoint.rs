@@ -271,7 +271,8 @@ fn validate_text(label: &str, value: &str, max_bytes: usize) -> Result<()> {
     Ok(())
 }
 
-fn is_invisible_or_directional(ch: char) -> bool {
+/// A format character that draws as nothing or reorders the text around it (bidi, zero-width).
+pub fn is_invisible_or_directional(ch: char) -> bool {
     UNSAFE_FORMAT_RANGES
         .iter()
         .any(|(start, end)| (*start..=*end).contains(&ch))

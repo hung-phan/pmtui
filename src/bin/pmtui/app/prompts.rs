@@ -455,7 +455,7 @@ impl App {
         let name = self.shown_name(Some(host), id);
         if !then_autopilot {
             self.status = if typed.is_empty() {
-                format!("{name} goal kept on {host} (empty save changes nothing)")
+                format!("{name} goal unchanged on {host} — nothing sent")
             } else {
                 format!("{name}: goal saved on {host}")
             };
@@ -473,20 +473,23 @@ impl App {
             .and_then(|v| v.host.clone().map(|h| (v.id.clone(), h)))
     }
 
-    /// Open the goal composer for a row on `host`, EMPTY.
-    ///
-    /// THE FAR GOAL IS NOT READ, and that is the one honest limitation of this path: `brief.md` is
-    /// on the other machine and the listing does not carry it, so there is nothing to seed with.
-    /// An empty save still KEEPS whatever is there — the composer simply cannot show it — so the
-    /// risk is replacing a goal you cannot see, not blanking one. The band says so.
+    /// Open the goal composer for a row on `host`, seeded with the goal READ FROM THAT HOST
+    /// (`--steering`), so the human edits what is there rather than retyping it blind. A failed
+    /// read still opens the field, EMPTY, with the status saying why: an empty save keeps the far
+    /// goal, so the hazard is replacing a goal you cannot see, never blanking one.
     pub(crate) fn open_remote_goal(&mut self, id: String, host: String, then_autopilot: bool) {
+        let key = (Some(host.clone()), id.clone());
+        let current = self
+            .fetch_remote_steering(&key)
+            .map(|s| s.goal.trim().to_string())
+            .unwrap_or_default();
         self.mode = UiMode::EditingGoal {
             id,
             host: Some(host),
             // Never read or written on this path; the far host resolves its own.
             brief: PathBuf::new(),
-            current: String::new(),
-            input: Composer::seeded(String::new(), composer::GOAL),
+            input: Composer::seeded(current.clone(), composer::GOAL),
+            current,
             then_autopilot,
         };
     }
@@ -526,6 +529,13 @@ impl App {
         // same reason the local path orders them that way: a pmd sweep between the two must never
         // nudge with the mandate the human was replacing.
         if let Some(host) = host {
+            // AN UNEDITED SAVE SENDS NO `--goal`: the field was seeded from that host, so the same
+            // text is no change, and only the dial (if `m` asked) still needs to cross.
+            let typed = if typed == current.trim() {
+                String::new()
+            } else {
+                typed
+            };
             self.submit_remote_goal(&id, &host, &typed, then_autopilot);
             return;
         }
@@ -729,6 +739,23 @@ impl App {
                 format!("{name}: the directive limits autopilot's decider — press m to turn it on");
             return;
         }
+        // A REMOTE ROW IS EDITED HERE AND WRITTEN THERE, as `g` is: seeded from `--steering`, saved
+        // through `--directive`. A failed read opens the field empty, and an empty save keeps it.
+        if let Some((id, host)) = self.remote_goal_target() {
+            let key = (Some(host.clone()), id.clone());
+            let current = self
+                .fetch_remote_steering(&key)
+                .map(|s| s.directive.trim().to_string())
+                .unwrap_or_default();
+            self.mode = UiMode::EditingDirective {
+                id,
+                host: Some(host),
+                // Never read or written on this path; the far host resolves its own.
+                directive: PathBuf::new(),
+                input: Composer::seeded(current, composer::DIRECTIVE),
+            };
+            return;
+        }
         let Some((id, directive, current)) =
             self.selected_directive("i sets a session's directive")
         else {
@@ -740,6 +767,7 @@ impl App {
         // question, answered against the file itself.
         self.mode = UiMode::EditingDirective {
             id,
+            host: None,
             directive,
             input,
         };
@@ -754,19 +782,24 @@ impl App {
     pub(crate) fn submit_directive_edit(&mut self) {
         let UiMode::EditingDirective {
             id,
+            host,
             directive,
             input,
-            ..
         } = &self.mode
         else {
             return;
         };
-        let (id, directive, typed) = (
+        let (id, host, directive, typed) = (
             id.clone(),
+            host.clone(),
             directive.clone(),
             input.text().trim().to_string(),
         );
         self.mode = UiMode::Normal;
+        if let Some(host) = host {
+            self.submit_remote_directive(&id, &host, &typed);
+            return;
+        }
         self.status = if typed.is_empty() {
             let name = self.shown_name(None, &id);
             format!("{name} directive kept (empty save changes nothing — press ^X to rescind)")
@@ -783,19 +816,20 @@ impl App {
     pub(crate) fn escalate_directive_edit(&mut self) {
         let UiMode::EditingDirective {
             id,
+            host,
             directive,
             input,
-            ..
         } = &self.mode
         else {
             return;
         };
         // The buffer is the seed — see [`App::escalate_goal_edit`].
         let seed = input.text();
-        let (id, directive) = (id.clone(), directive.clone());
+        let (id, host, directive) = (id.clone(), host.clone(), directive.clone());
         self.mode = UiMode::Normal;
         self.pending_directive_edit = Some(DirectiveEditReq {
             id,
+            host,
             directive,
             current: seed,
         });
@@ -805,11 +839,25 @@ impl App {
     /// explicit clear (never an empty save). Removes `directive.md` via [`rescind_directive`] so
     /// the decider's next consult sees no directive, closes the field, and says which happened.
     pub(crate) fn rescind_directive_from_field(&mut self) {
-        let UiMode::EditingDirective { id, directive, .. } = &self.mode else {
+        let UiMode::EditingDirective {
+            id,
+            host,
+            directive,
+            ..
+        } = &self.mode
+        else {
             return;
         };
-        let (id, directive) = (id.clone(), directive.clone());
+        let (id, host, directive) = (id.clone(), host.clone(), directive.clone());
         self.mode = UiMode::Normal;
+        if let Some(host) = host {
+            let key = (Some(host.clone()), id.clone());
+            if self.delegate_for_id(&key, &["--rescind-directive"]) == Delegation::Sent {
+                let name = self.shown_name(Some(&host), &id);
+                self.status = format!("{name} directive rescinded on {host}");
+            }
+            return;
+        }
         let name = self.shown_name(None, &id);
         self.status = match rescind_directive(&directive) {
             Ok(true) => format!("{name} directive rescinded — the decider no longer sees it"),
@@ -817,6 +865,23 @@ impl App {
             Err(e) => format!("{name} directive rescind failed: {e}"),
         };
         self.refresh();
+    }
+
+    /// Save a directive that belongs to another machine through `--directive`. An empty save sends
+    /// nothing and keeps it, as locally; `--directive` refuses empty text for `--goal`'s reason.
+    pub(crate) fn submit_remote_directive(&mut self, id: &str, host: &str, typed: &str) {
+        let name = self.shown_name(Some(host), id);
+        if typed.is_empty() {
+            self.status = format!(
+                "{name} directive kept on {host} (empty save changes nothing — press ^X to rescind)"
+            );
+            return;
+        }
+        let key = (Some(host.to_string()), id.to_string());
+        // A refusal has already put its reason on the status line.
+        if self.delegate_for_id(&key, &["--directive", typed]) == Delegation::Sent {
+            self.status = format!("{name}: directive set on {host}");
+        }
     }
 
     /// The status line for an applied directive edit, shared by BOTH halves (`i` inline via

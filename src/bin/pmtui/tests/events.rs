@@ -987,6 +987,7 @@ fn directive_edits_report_saved_empty_and_failed_results() {
 
     app.pending_directive_edit = Some(DirectiveEditReq {
         id: "bot".into(),
+        host: None,
         directive: directive.clone(),
         current: "old".into(),
     });
@@ -999,6 +1000,7 @@ fn directive_edits_report_saved_empty_and_failed_results() {
 
     app.pending_directive_edit = Some(DirectiveEditReq {
         id: "bot".into(),
+        host: None,
         directive: directive.clone(),
         current: "new direction".into(),
     });
@@ -1010,6 +1012,7 @@ fn directive_edits_report_saved_empty_and_failed_results() {
 
     app.pending_directive_edit = Some(DirectiveEditReq {
         id: "bot".into(),
+        host: None,
         directive,
         current: "new direction".into(),
     });
