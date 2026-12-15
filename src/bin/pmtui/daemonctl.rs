@@ -192,12 +192,24 @@ pub(crate) fn pmd_command(
 /// one runs. The spawned child is not waited on: this process exits right after, and pmd is
 /// reparented to init.
 pub(crate) fn start_pmd_here(registry: &Path, socket: &str) -> DaemonEnsure {
-    let owner = lease::socket_owner_lock_path(socket);
-    ensure_pmd_with(registry, socket, &owner, || {
-        let Some(pmd) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| App::pmd_path_for_executable(&exe))
-        else {
+    start_pmd_beside(
+        registry,
+        socket,
+        &lease::socket_owner_lock_path(socket),
+        std::env::current_exe(),
+    )
+}
+
+/// [`start_pmd_here`] with the owner lock and the running executable given, so a test can point
+/// it at a stub `pmd`.
+pub(crate) fn start_pmd_beside(
+    registry: &Path,
+    socket: &str,
+    owner: &Path,
+    exe: std::io::Result<PathBuf>,
+) -> DaemonEnsure {
+    ensure_pmd_with(registry, socket, owner, || {
+        let Some(pmd) = exe.ok().and_then(|exe| App::pmd_path_for_executable(&exe)) else {
             return DaemonEnsure::Failed("could not locate pmd".into());
         };
         match pmd_command(&pmd, registry, socket).map(|mut cmd| cmd.spawn()) {

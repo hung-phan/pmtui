@@ -3115,3 +3115,38 @@ fn an_older_far_host_gets_the_verb_again_without_start_pmd() {
         app.status
     );
 }
+
+/// A FAR STEERING READ THAT CANNOT RUN, or that answers more than the bound, opens the field
+/// empty with the reason on the status line.
+#[test]
+fn a_far_steering_read_that_fails_or_floods_opens_the_field_empty() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    std::fs::write(dir.path().join("steering.json"), "x".repeat(300 * 1024)).unwrap();
+    app.begin_goal_edit();
+    assert!(app.status.contains("could not show it"), "{:?}", app.status);
+
+    let (mut gone, _d) = remote_app();
+    gone.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    gone.projects[0].mode = Mode::AgentLoop;
+    let mut host = gone.remote.hosts()[0].clone();
+    host.ssh_bin = "/nonexistent/ssh".into();
+    gone.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
+    gone.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
+    gone.begin_directive_edit();
+    assert!(
+        gone.status.contains("could not read it on devbox"),
+        "{:?}",
+        gone.status
+    );
+    let UiMode::EditingDirective { input, .. } = &gone.mode else {
+        panic!("{:?}", gone.mode);
+    };
+    assert!(input.text().is_empty());
+    assert!(
+        gone.fetch_remote_steering(&(None, "alpha".into()))
+            .is_none()
+    );
+}

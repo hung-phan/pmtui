@@ -336,3 +336,52 @@ fn a_far_autopilot_create_asks_that_host_to_start_its_pmd() {
         .unwrap_or_else(|| panic!("no --create crossed: {log:?}; status {:?}", app.status));
     assert!(line.contains("'--start-pmd'"), "{line}");
 }
+
+/// AN OLDER FAR PMTUI REFUSES `--start-pmd` on an Autopilot create; the create is sent once more
+/// without it, so `n` still works there.
+#[test]
+fn an_older_far_host_gets_the_create_again_without_start_pmd() {
+    let (mut app, dir) = remote_app();
+    let path = dir.path().join("ssh-old-create");
+    let log = dir.path().join("old.log");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n*--start-pmd*)\nprintf '%s\\n' '{{\"command\":\"session\",\"verb\":\"session\",\"id\":\"\",\"state\":\"usage_error\",\"changed\":false,\"detail\":\"unknown argument\"}}'\nexit 2\n;;\n*)\nprintf '%s\\n' '{{\"command\":\"session\",\"verb\":\"create\",\"id\":\"proj\",\"state\":\"done\",\"changed\":true,\"detail\":\"created proj\"}}'\n;;\nesac\n",
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    app.remote = agent_manager::remote::fleet::RemoteFleet::idle_for_test(vec![
+        agent_manager::remote::RemoteHost {
+            ssh: "devbox.invalid".into(),
+            label: Some("devbox".into()),
+            socket: "pmd".into(),
+            bin: "pmtui".into(),
+            ssh_bin: path.display().to_string(),
+        },
+    ]);
+    app.remote.seed_for_test(
+        "devbox.invalid",
+        "/r/registry.json",
+        vec![super::remote_gates::summary()],
+    );
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/srv/far/proj".to_string());
+        form.tier = agent_manager::state::Tier::Autopilot;
+        form.goal = crate::input::Field::from("ship it".to_string());
+    }
+    app.submit_create();
+    let sent = std::fs::read_to_string(&log).unwrap();
+    let creates: Vec<&str> = sent.lines().filter(|l| l.contains("'--create'")).collect();
+    assert_eq!(creates.len(), 2, "{sent}");
+    assert!(!creates[1].contains("--start-pmd"), "{sent}");
+    assert!(
+        !matches!(app.mode, UiMode::Creating(_)),
+        "the retried create succeeded: {:?}",
+        app.status
+    );
+}
