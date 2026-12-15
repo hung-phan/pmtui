@@ -418,6 +418,7 @@ fn dispatch(
                 env: &|k| std::env::var(k).ok(),
                 default_registry: &session_cli::default_registry,
                 driver: &session_cli::real_driver,
+                start_pmd: &daemonctl::start_pmd_here,
             };
             let output = session_cli::run(&args, &deps);
             emit(

@@ -865,7 +865,10 @@ These controls work on a remote row:
   session, in a folder that must already exist there, because nobody on that machine can be asked
   before one is made. The folder is completed from that host's disk, and never from this one.
   Asking that host MUST NOT hold up a keystroke. A host that cannot answer offers no completion.
-  A session on Autopilot waits for that host's pmd, and the dashboard says when none is running.
+  A session made on Autopilot asks that host to start its pmd when none is running, because
+  nothing drives it until one does; the dashboard says if the start failed. Turning a session on
+  that host to Autopilot, and restarting one that pmd drives there, ask the same. A command run on
+  that host without the dashboard only checks for a pmd and never starts one.
   The new session is selected when that host first lists it, unless the person moved the
   selection first. It is never selected while a prompt is open, because a prompt acts on the
   selected session;

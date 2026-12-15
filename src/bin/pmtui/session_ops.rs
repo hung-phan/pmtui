@@ -133,6 +133,21 @@ pub(crate) fn steering(reg_path: &Path, id: &str) -> Result<Steering, Refusal> {
     })
 }
 
+/// Whether pmd drives this row now: enabled, and on a tier pmd drives. What `--start-pmd` asks
+/// before it starts one for a restart, so a Standard or paused row never gets a daemon for nothing.
+pub(crate) fn is_driven(reg_path: &Path, id: &str) -> bool {
+    Registry::load(reg_path).is_ok_and(|reg| {
+        reg.projects.iter().any(|row| {
+            row.id == id
+                && row.enabled
+                && agent_manager::daemon::pmd_drives_row(
+                    row.mode,
+                    Some(session_tier(&row.root, id)),
+                )
+        })
+    })
+}
+
 /// The session's own autonomy dial, defaulting to `Standard` when no `config.json` has been
 /// written. The same read `resume` does, which is the shape to copy: a row's tier is NEVER
 /// derivable from the registry alone, and passing `None` to `pmd_drives_row` is a constant
@@ -506,8 +521,7 @@ pub(crate) fn restart(req: RestartRequest<'_>) -> Result<Restarted, Refusal> {
         }
         // `pmd_ready` IS THE CALLER'S ANSWER, because the two surfaces differ in what they may do
         // about it: the dashboard STARTS a pmd (a human pressed a key on this machine), while the
-        // CLI only probes the daemon lease — starting a daemon on somebody else's machine is a
-        // bigger act than this verb promises.
+        // CLI only probes the daemon lease unless its caller passed `--start-pmd`.
         if !pmd_ready {
             return Err(Refusal::Terminal(format!(
                 "{id} is on autopilot but no pmd is running to start it again — start pmd there, \
@@ -1046,8 +1060,8 @@ pub(crate) struct CreateRequest<'a> {
     pub(crate) spec: &'a crate::create_core::CreateSpec,
     pub(crate) driver: &'a dyn agent_manager::tmux::Driver,
     pub(crate) pmtui_bin: &'a Path,
-    /// Whether a pmd holds this registry's daemon lease. The CALLER's answer: a CLI on somebody
-    /// else's machine may PROBE for one, never start one.
+    /// Whether a pmd holds this registry's daemon lease. The CALLER's answer: a CLI starts one
+    /// only when `--start-pmd` asks, and then after the row exists.
     pub(crate) pmd_ready: bool,
 }
 

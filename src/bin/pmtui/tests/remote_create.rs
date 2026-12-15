@@ -137,6 +137,10 @@ fn a_far_create_is_delegated_and_writes_nothing_here() {
         line.contains("/srv/far/proj") && line.contains("Far Work"),
         "{line}"
     );
+    assert!(
+        !line.contains("'--start-pmd'"),
+        "a Standard create needs no pmd: {line}"
+    );
     assert_eq!(
         std::fs::read_to_string(&app.registry_path).unwrap_or_default(),
         before,
@@ -310,4 +314,25 @@ fn an_open_prompt_holds_the_jump_until_it_closes() {
         selected_key(&app),
         Some((Some("devbox".into()), "proj".into()))
     );
+}
+
+/// AN AUTOPILOT CREATE ASKS THAT HOST TO START ITS PMD: nothing drives the new row until one runs,
+/// which is how a far Autopilot session sat idle until someone started pmd over there.
+#[test]
+fn a_far_autopilot_create_asks_that_host_to_start_its_pmd() {
+    let (mut app, dir) = remote_app();
+    creating_host(&mut app, dir.path());
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/srv/far/proj".to_string());
+        form.tier = agent_manager::state::Tier::Autopilot;
+        form.goal = crate::input::Field::from("ship it".to_string());
+    }
+    app.submit_create();
+    let log = sent(dir.path());
+    let line = log
+        .lines()
+        .find(|l| l.contains("'--create'"))
+        .unwrap_or_else(|| panic!("no --create crossed: {log:?}; status {:?}", app.status));
+    assert!(line.contains("'--start-pmd'"), "{line}");
 }

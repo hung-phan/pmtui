@@ -135,6 +135,10 @@ pub(crate) struct Args {
     /// Needed because an ssh invocation has no `$TMUX`, which is how `message` finds its socket.
     pub(crate) socket: String,
     pub(crate) json: bool,
+    /// `--start-pmd`: start this host's pmd if none runs, for the three verbs whose outcome
+    /// waits on one. A DASHBOARD passes it, on a human's keypress; without it this surface only
+    /// probes. → `docs/decisions.md`, "a dashboard may ask a far host to start its pmd".
+    pub(crate) start_pmd: bool,
 }
 
 /// The families the exit code is derived from.
@@ -241,6 +245,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--steering",
     "--directive",
     "--rescind-directive",
+    "--start-pmd",
 ];
 
 /// Is this session's `brief.md` missing or blank? The one question `--tier autopilot` has to ask
@@ -259,6 +264,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     let mut registry: Option<PathBuf> = None;
     let mut socket = agent_manager::remote::DEFAULT_SOCKET.to_string();
     let mut yes = false;
+    let mut start_pmd = false;
     let mut stop: Option<String> = None;
     let mut verb: Option<Verb> = None;
     let json = argv.iter().any(|a| a == "--json");
@@ -321,6 +327,10 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             // arguments or it does not run.
             "--yes" => {
                 yes = true;
+                i += 1;
+            }
+            "--start-pmd" => {
+                start_pmd = true;
                 i += 1;
             }
             "--pause" => {
@@ -470,6 +480,14 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             other
         }
     };
+    if start_pmd
+        && !matches!(
+            verb,
+            Verb::Create(_) | Verb::SetTier(Tier::Autopilot) | Verb::Restart
+        )
+    {
+        return bad("--start-pmd only qualifies --create, --tier autopilot and --restart".into());
+    }
     if verb == Verb::Remove && !yes {
         return bad(format!(
             "--remove closes {id} for good and deletes its state \u{2014} pass --yes to confirm"
@@ -481,6 +499,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
         registry,
         socket,
         json,
+        start_pmd,
     }))
 }
 
@@ -494,6 +513,9 @@ pub(crate) struct SessionDeps<'a> {
     /// reason `TmuxDriver::tmux` is a field: `--remove` and `--message` are otherwise only
     /// reachable with a real tmux server.
     pub(crate) driver: &'a dyn Fn(&str) -> Box<dyn agent_manager::tmux::Driver>,
+    /// Start this host's pmd for `(registry, socket)`, for `--start-pmd`. Injected so no test
+    /// spawns a real daemon.
+    pub(crate) start_pmd: &'a dyn Fn(&Path, &str) -> crate::daemonctl::DaemonEnsure,
 }
 
 /// The real tmux, for every caller that is not a test.
@@ -574,6 +596,18 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let mut completion: Option<crate::path_complete::DirCompletion> = None;
     // Set by the steering arm: the goal and directive that verb exists to print.
     let mut read_steering: Option<session_ops::Steering> = None;
+    // Set when `--start-pmd` ran the start: what it did, for the outcome line.
+    let mut started_pmd: Option<crate::daemonctl::DaemonEnsure> = None;
+    // Whether a pmd holds this registry's lease, starting one first when `--start-pmd` asked.
+    let pmd_ready = |reg: &Path, started: &mut Option<crate::daemonctl::DaemonEnsure>| {
+        if !args.start_pmd {
+            return pmd_holds_lease(reg, &args.socket);
+        }
+        let ensure = (deps.start_pmd)(reg, &args.socket);
+        let up = ensure.is_up();
+        *started = Some(ensure);
+        up
+    };
     let result = match (&args.verb, root.as_deref()) {
         // A READ OF THIS HOST'S DISK, so it needs no row. (A registry that cannot be read refused
         // above; that host cannot create a session either, so offering paths there would mislead.)
@@ -585,16 +619,20 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
         (Verb::Create(spec), _) => {
             let driver = (deps.driver)(&args.socket);
             let pmtui_bin = managed_pmtui_bin(deps);
-            // THE CLI ONLY PROBES: a pmd on another machine is that machine's to start.
-            let pmd_ready = pmd_holds_lease(&reg_path, &args.socket);
+            // PROBED HERE; a `--start-pmd` start runs only AFTER the row exists, so a refused create
+            // leaves no daemon behind.
+            let probed = pmd_holds_lease(&reg_path, &args.socket);
             session_ops::create(session_ops::CreateRequest {
                 reg_path: &reg_path,
                 spec,
                 driver: driver.as_ref(),
                 pmtui_bin: &pmtui_bin,
-                pmd_ready,
+                pmd_ready: probed,
             })
-            .map(|made| {
+            .map(|mut made| {
+                if spec_wants_pmd(spec) && args.start_pmd {
+                    made.pmd_ready = pmd_ready(&reg_path, &mut started_pmd);
+                }
                 created = Some(made);
                 Done::Changed
             })
@@ -660,7 +698,12 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 args.id
             )))
         }
-        (Verb::SetTier(t), Some(root)) => session_ops::set_tier(root, &reg_path, &args.id, *t),
+        (Verb::SetTier(t), Some(root)) => {
+            session_ops::set_tier(root, &reg_path, &args.id, *t).inspect(|_| {
+                // AFTER the write: the dial is what makes a started pmd drive this row.
+                pmd_ready(&reg_path, &mut started_pmd);
+            })
+        }
         (Verb::SetGoal(g), Some(root)) => session_ops::set_goal(root, &args.id, g),
         (Verb::SetDirective(d), Some(root)) => session_ops::set_directive(root, &args.id, d),
         (Verb::RescindDirective, Some(root)) => session_ops::rescind_directive(root, &args.id),
@@ -686,9 +729,13 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             // pmtui already put in a managed terminal; `current_exe` is the honest fallback, since
             // this process IS a pmtui.
             let pmtui_bin = managed_pmtui_bin(deps);
-            // THE CLI ONLY PROBES. A pmd on another machine is that machine's to start, so this
-            // reports what is there rather than arranging it.
-            let pmd_ready = pmd_holds_lease(&reg_path, &args.socket);
+            // PROBE, unless the caller asked for a start AND pmd drives this row: an undriven
+            // restart is launched here and needs no daemon.
+            let pmd_ready = if session_ops::is_driven(&reg_path, &args.id) {
+                pmd_ready(&reg_path, &mut started_pmd)
+            } else {
+                pmd_holds_lease(&reg_path, &args.socket)
+            };
             session_ops::restart(session_ops::RestartRequest {
                 reg_path: &reg_path,
                 root: std::path::Path::new(root),
@@ -810,6 +857,13 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             if let Some(c) = &created {
                 detail = c.describe();
             }
+            match &started_pmd {
+                Some(crate::daemonctl::DaemonEnsure::Started) => detail.push_str(" — pmd started"),
+                Some(crate::daemonctl::DaemonEnsure::Failed(why)) => {
+                    detail.push_str(&format!(" — but pmd could not be started ({why})"))
+                }
+                _ => {}
+            }
             if let Some(c) = &completion {
                 let n = c.options.len();
                 detail = format!("{n} director{}", if n == 1 { "y" } else { "ies" });
@@ -823,8 +877,24 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             }
             document
         }
-        Err(r) if r.is_retryable() => out(args, verb_name, State::Busy, r.message().to_string()),
-        Err(r) => out(args, verb_name, State::Failed, r.message().to_string()),
+        Err(r) => {
+            // A START THAT RAN BEFORE THE REFUSAL is named too: the refusal alone would hide a pmd
+            // now running, or the reason none could start.
+            let mut detail = r.message().to_string();
+            match &started_pmd {
+                Some(crate::daemonctl::DaemonEnsure::Started) => detail.push_str(" (pmd started)"),
+                Some(crate::daemonctl::DaemonEnsure::Failed(why)) => {
+                    detail.push_str(&format!(" (pmd could not be started: {why})"))
+                }
+                _ => {}
+            }
+            let state = if r.is_retryable() {
+                State::Busy
+            } else {
+                State::Failed
+            };
+            out(args, verb_name, state, detail)
+        }
     }
 }
 
@@ -892,6 +962,8 @@ Verbs (exactly one):
   --remove --yes          close it for good: end its terminal, answer its parent, delete its
                           own state and drop its row. --yes is required.
 
+  --start-pmd             with --create (Autopilot), --tier autopilot or --restart: start this
+                          host's pmd if none runs, rather than only report that none does
   --id <session-id>       who to act on, as shown by `pmtui message --list`
   --registry <path>       registry JSON (default: PMTUI_REGISTRY, else ~/.config/pmd/registry.json)
   --socket <name>         tmux socket the terminal lives on (default: pmd)
@@ -924,3 +996,8 @@ fn registry_under(home: Option<&std::ffi::OsStr>) -> PathBuf {
 #[cfg(test)]
 #[path = "tests/session_cli.rs"]
 mod tests;
+
+/// Whether a create spec makes a row pmd will drive — the only create `--start-pmd` acts on.
+fn spec_wants_pmd(spec: &crate::create_core::CreateSpec) -> bool {
+    spec.tier == Tier::Autopilot
+}

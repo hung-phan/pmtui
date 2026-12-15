@@ -249,7 +249,20 @@ impl App {
         // A REMOTE ROW IS RESTARTED BY ITS OWN HOST, which has the driver, the pmd and the
         // conversation. Above the local registry read below, because a remote row is not in it.
         let id = key.1.as_str();
-        if self.delegate_for_id(key, &["--restart"]).is_remote() {
+        // `--start-pmd` ONLY FOR A ROW PMD DRIVES: its relaunch is pmd's, and the far side refuses
+        // before ending the pane when none runs. A Standard restart needs none.
+        let driven = self.projects.iter().any(|v| {
+            v.host == key.0
+                && v.id == key.1
+                && v.enabled
+                && agent_manager::daemon::pmd_drives_row(v.mode, v.tier)
+        });
+        let verb: &[&str] = if driven {
+            &["--restart", "--start-pmd"]
+        } else {
+            &["--restart"]
+        };
+        if self.delegate_for_id(key, verb).is_remote() {
             self.refresh();
             return;
         }

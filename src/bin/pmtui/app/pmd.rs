@@ -106,30 +106,7 @@ impl App {
         owner: &Path,
         spawn: impl FnOnce() -> DaemonEnsure,
     ) -> DaemonEnsure {
-        let lock = lease::daemon_lock_path(&self.registry_path, &self.socket);
-        if let Some(parent) = lock.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match lease::try_acquire(&lock) {
-            // Was free => no daemon is running => drop the probe lease so pmd can
-            // take it, then spawn.
-            Ok(Some(l)) => {
-                drop(l);
-                match lease::try_acquire(owner) {
-                    Ok(Some(owner_probe)) => {
-                        drop(owner_probe);
-                        spawn()
-                    }
-                    Ok(None) => DaemonEnsure::Failed(format!(
-                        "socket {} belongs to another registry",
-                        self.socket
-                    )),
-                    Err(e) => DaemonEnsure::Failed(format!("socket ownership check failed: {e}")),
-                }
-            }
-            Ok(None) => DaemonEnsure::AlreadyRunning,
-            Err(e) => DaemonEnsure::Failed(format!("daemon check failed: {e}")),
-        }
+        crate::daemonctl::ensure_pmd_with(&self.registry_path, &self.socket, owner, spawn)
     }
 
     /// Spawn `pmd` (the sibling binary next to pmtui's own exe) detached, same
@@ -158,44 +135,10 @@ impl App {
     }
 
     pub(crate) fn spawn_daemon_from(&self, pmd: &Path) -> DaemonEnsure {
-        use std::os::unix::process::CommandExt;
-
-        if !pmd.exists() {
-            return DaemonEnsure::Failed(format!("pmd binary not found at {}", pmd.display()));
-        }
-        let log_dir = match self.registry_path.parent() {
-            Some(parent) => parent,
-            None => Path::new("."),
+        let mut cmd = match crate::daemonctl::pmd_command(pmd, &self.registry_path, &self.socket) {
+            Ok(cmd) => cmd,
+            Err(e) => return DaemonEnsure::Failed(e),
         };
-        let log_path = log_dir.join("pmd.log");
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path);
-        let mut cmd = std::process::Command::new(pmd);
-        cmd.arg("--socket")
-            .arg(&self.socket)
-            .arg("--registry")
-            .arg(&self.registry_path)
-            .stdin(std::process::Stdio::null())
-            .process_group(0);
-        match log {
-            Ok(f) => {
-                let f2 = f.try_clone().ok();
-                cmd.stdout(std::process::Stdio::from(f));
-                // stderr must NEVER fall back to inherit: an inherited fd would let
-                // pmd's `eprintln!` corrupt pmtui's live ratatui dashboard. If the
-                // clone failed, send stderr to /dev/null instead.
-                match f2 {
-                    Some(f2) => cmd.stderr(std::process::Stdio::from(f2)),
-                    None => cmd.stderr(std::process::Stdio::null()),
-                };
-            }
-            Err(_) => {
-                cmd.stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-            }
-        }
         // Reap BEFORE recording the new child: a pmtui that restarts repeatedly would
         // otherwise accumulate one handle per press even though each is already dead.
         self.reap_spawned_pmd();

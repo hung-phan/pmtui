@@ -414,8 +414,10 @@ What works on a remote row:
 | `r` | restart the agent — you confirm here, the far pmtui ends the pane and starts it again |
 | `f` | fork the conversation into a new session on that host |
 
-A restart the far host cannot complete — a paused driven row, or a host with no `pmd` holding the
-daemon lease — is refused over there *before* its pane is ended, so a refusal never costs you a
+A session you make on Autopilot over there, `m` into Autopilot, and `r` on a session pmd drives
+there each ask that host to start its `pmd` if none is running, so the session is driven at once.
+A restart the far host still cannot complete — a paused driven row, or a `pmd` that could not be
+started — is refused over there *before* its pane is ended, so a refusal never costs you a
 terminal.
 
 Two keys refuse and name the host: `e` (decider engine + model) and `w` (worker model). Each

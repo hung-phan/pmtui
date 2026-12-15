@@ -289,7 +289,26 @@ impl App {
         verb: &[&str],
     ) -> Delegation {
         let argv = host.session_argv(id, registry, verb);
-        let run = agent_manager::remote::fleet::run_delegated(&argv);
+        let mut run = agent_manager::remote::fleet::run_delegated(&argv);
+        // AN OLDER FAR PMTUI DOES NOT KNOW `--start-pmd` and answers it as a usage error. Without
+        // the flag the verb is exactly what it did before, so it is sent once more without it:
+        // told by the contract (exit 2, `usage_error`, the flag was sent), never by the wording.
+        let mut skewed = false;
+        if verb.contains(&"--start-pmd")
+            && let Ok(out) = &run
+            && out.code == Some(2)
+            && is_usage_error(&String::from_utf8_lossy(&out.stdout))
+        {
+            let plain: Vec<&str> = verb
+                .iter()
+                .copied()
+                .filter(|w| *w != "--start-pmd")
+                .collect();
+            run = agent_manager::remote::fleet::run_delegated(
+                &host.session_argv(id, registry, &plain),
+            );
+            skewed = true;
+        }
         // THE EXIT CODE DECIDES, not the fact that ssh returned — the same rule `deliver_remote`
         // states below, and this was the one remote caller that did not follow it. Exit 3 is "the
         // far registry lease was contended, NOTHING was written", 1 is "will not work by
@@ -323,7 +342,11 @@ impl App {
                 )
             }
         };
-        self.status = status;
+        self.status = if skewed && outcome == Delegation::Sent {
+            format!("{status} — {host_label} could not start its pmd (needs a pmtui update)")
+        } else {
+            status
+        };
         // The row is LEFT ALONE until the next poll. Dropping the reading to force a re-read was
         // reverted: it made every row from that host vanish for seconds, which reads as a session
         // that ended.
@@ -471,6 +494,17 @@ pub(crate) fn parse_remote_steering(stdout: &str) -> Option<crate::session_ops::
         goal: clean(steering.goal),
         directive: clean(steering.directive),
     })
+}
+
+/// Is this a `session` document whose state is `usage_error`?
+fn is_usage_error(stdout: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        command: String,
+        state: String,
+    }
+    serde_json::from_str::<Doc>(stdout.trim())
+        .is_ok_and(|d| d.command == "session" && d.state == "usage_error")
 }
 
 /// The most bytes a far host's audit answer may weigh. A `SessionAudit` at every bound is ~100 KB
@@ -894,7 +928,24 @@ impl App {
         let spec = form.spec(std::path::Path::new(&dir));
         // A struct of strings, numbers and enums: serialising it cannot fail.
         let json = serde_json::to_string(&spec).expect("a CreateSpec always serialises");
-        let run = agent_manager::remote::fleet::run_delegated(&host.create_argv(&registry, &json));
+        // AN AUTOPILOT ROW ASKS THAT HOST TO START ITS PMD: nothing drives the row until one runs,
+        // and this keypress is the human's. → `docs/decisions.md`, "a dashboard may ask a far host
+        // to start its pmd".
+        let start_pmd = spec.tier == Tier::Autopilot;
+        let mut run = agent_manager::remote::fleet::run_delegated(
+            &host.create_argv(&registry, &json, start_pmd),
+        );
+        // An older far pmtui refuses `--start-pmd` as a usage error; send the create once more
+        // without it, as `send_session_verb` does.
+        if start_pmd
+            && let Ok(out) = &run
+            && out.code == Some(2)
+            && is_usage_error(&String::from_utf8_lossy(&out.stdout))
+        {
+            run = agent_manager::remote::fleet::run_delegated(
+                &host.create_argv(&registry, &json, false),
+            );
+        }
         let out = match run {
             Ok(out) => out,
             Err(e) => return keep(self, form, format!("could not reach {label} ({e})")),
