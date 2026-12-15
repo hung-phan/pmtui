@@ -716,3 +716,94 @@ fn armed_drain_never_disarms_while_a_daemon_holds_the_lock() {
         "an Up sample resets the streak"
     );
 }
+
+/// `pmtui session --start-pmd` STARTS THE SIBLING `pmd` of the running pmtui, through the same lock
+/// checks the dashboard's `ensure_daemon` makes, and names every way that can fail.
+#[test]
+fn start_pmd_beside_starts_the_sibling_and_names_each_failure() {
+    use crate::daemonctl::start_pmd_beside;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("registry.json");
+    let owner = dir.path().join("owner.lock");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let exe = bin.join("pmtui");
+
+    // No sibling at all.
+    assert_eq!(
+        start_pmd_beside(&registry, "pm-start-a", &owner, Ok(exe.clone())),
+        DaemonEnsure::Failed(format!(
+            "pmd binary not found at {}",
+            bin.join("pmd").display()
+        ))
+    );
+    // The running executable could not be located.
+    assert_eq!(
+        start_pmd_beside(
+            &registry,
+            "pm-start-b",
+            &owner,
+            Err(std::io::Error::other("no exe"))
+        ),
+        DaemonEnsure::Failed("could not locate pmd".into())
+    );
+    // A sibling that cannot be executed.
+    std::fs::create_dir(bin.join("pmd")).unwrap();
+    let DaemonEnsure::Failed(why) =
+        start_pmd_beside(&registry, "pm-start-c", &owner, Ok(exe.clone()))
+    else {
+        panic!("a directory cannot be started");
+    };
+    assert!(why.starts_with("daemon start failed:"), "{why}");
+    std::fs::remove_dir(bin.join("pmd")).unwrap();
+    // A sibling that runs: started, with the arguments a pmd needs.
+    std::fs::write(bin.join("pmd"), "#!/bin/sh\necho \"$@\"\n").unwrap();
+    std::fs::set_permissions(bin.join("pmd"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        start_pmd_beside(&registry, "pm-start-d", &owner, Ok(exe.clone())),
+        DaemonEnsure::Started
+    );
+    let log = dir.path().join("pmd.log");
+    for _ in 0..100 {
+        if std::fs::read_to_string(&log).is_ok_and(|t| !t.is_empty()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("--socket pm-start-d --registry"),
+        "the stub was started with pmd's arguments"
+    );
+    // A pmd already holding the lock is left alone.
+    let held = agent_manager::lease::try_acquire(&agent_manager::lease::daemon_lock_path(
+        &registry,
+        "pm-start-e",
+    ))
+    .unwrap()
+    .expect("the lock is free");
+    assert_eq!(
+        start_pmd_beside(&registry, "pm-start-e", &owner, Ok(exe)),
+        DaemonEnsure::AlreadyRunning
+    );
+    drop(held);
+}
+
+/// `start_pmd_here` is `start_pmd_beside` for this process: a held lock is left alone.
+#[test]
+fn start_pmd_here_leaves_a_running_pmd_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("registry.json");
+    let _held = agent_manager::lease::try_acquire(&agent_manager::lease::daemon_lock_path(
+        &registry,
+        "pm-start-here",
+    ))
+    .unwrap()
+    .expect("the lock is free");
+    assert_eq!(
+        crate::daemonctl::start_pmd_here(&registry, "pm-start-here"),
+        DaemonEnsure::AlreadyRunning
+    );
+}
