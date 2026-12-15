@@ -461,7 +461,8 @@ impl App {
             };
             return;
         }
-        if self.delegate_for_id(&key, &["--tier", "autopilot"]) == Delegation::Sent {
+        // `--start-pmd`: the far row is driven only once a pmd runs there.
+        if self.delegate_for_id(&key, &["--tier", "autopilot", "--start-pmd"]) == Delegation::Sent {
             let goal_half = if typed.is_empty() { "kept" } else { "saved" };
             self.status = format!("{name}: autopilot on, goal {goal_half} ({host})");
         }

@@ -109,3 +109,101 @@ pub(crate) fn pmd_drives(mode: Mode) -> bool {
 /// dashboard must never hang on a process that refuses to die.
 pub(crate) const DAEMON_STOP_TRIES: u32 = 20;
 pub(crate) const DAEMON_STOP_WAIT: Duration = Duration::from_millis(50);
+
+/// Start `pmd` for `(registry, socket)` unless one holds its lock: the check every start goes
+/// through, the dashboard's `ensure_daemon` and `pmtui session --start-pmd` alike. `owner` is the
+/// socket-owner lock, so a socket another registry's pmd drives is refused, not shared.
+pub(crate) fn ensure_pmd_with(
+    registry: &Path,
+    socket: &str,
+    owner: &Path,
+    spawn: impl FnOnce() -> DaemonEnsure,
+) -> DaemonEnsure {
+    let lock = lease::daemon_lock_path(registry, socket);
+    if let Some(parent) = lock.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match lease::try_acquire(&lock) {
+        // Was free => no daemon is running => drop the probe lease so pmd can take it, then spawn.
+        Ok(Some(l)) => {
+            drop(l);
+            match lease::try_acquire(owner) {
+                Ok(Some(owner_probe)) => {
+                    drop(owner_probe);
+                    spawn()
+                }
+                Ok(None) => {
+                    DaemonEnsure::Failed(format!("socket {socket} belongs to another registry"))
+                }
+                Err(e) => DaemonEnsure::Failed(format!("socket ownership check failed: {e}")),
+            }
+        }
+        Ok(None) => DaemonEnsure::AlreadyRunning,
+        Err(e) => DaemonEnsure::Failed(format!("daemon check failed: {e}")),
+    }
+}
+
+/// The detached `pmd` command for `(registry, socket)`: its own process group, null stdin, and
+/// stdout/stderr to `<registry-dir>/pmd.log`, so it outlives the process that started it — a
+/// dashboard, or an ssh command that returns as soon as it has spoken.
+pub(crate) fn pmd_command(
+    pmd: &Path,
+    registry: &Path,
+    socket: &str,
+) -> Result<std::process::Command, String> {
+    use std::os::unix::process::CommandExt;
+
+    if !pmd.exists() {
+        return Err(format!("pmd binary not found at {}", pmd.display()));
+    }
+    let log_path = registry.parent().unwrap_or(Path::new(".")).join("pmd.log");
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path);
+    let mut cmd = std::process::Command::new(pmd);
+    cmd.arg("--socket")
+        .arg(socket)
+        .arg("--registry")
+        .arg(registry)
+        .stdin(std::process::Stdio::null())
+        .process_group(0);
+    match log {
+        Ok(f) => {
+            let f2 = f.try_clone().ok();
+            cmd.stdout(std::process::Stdio::from(f));
+            // stderr must NEVER fall back to inherit: an inherited fd would let pmd's `eprintln!`
+            // corrupt a live dashboard, or hold an ssh channel open. If the clone failed, send
+            // stderr to /dev/null instead.
+            match f2 {
+                Some(f2) => cmd.stderr(std::process::Stdio::from(f2)),
+                None => cmd.stderr(std::process::Stdio::null()),
+            };
+        }
+        Err(_) => {
+            cmd.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+    }
+    Ok(cmd)
+}
+
+/// `pmtui session --start-pmd`: start this host's pmd, the sibling of the running pmtui, unless
+/// one runs. The spawned child is not waited on: this process exits right after, and pmd is
+/// reparented to init.
+pub(crate) fn start_pmd_here(registry: &Path, socket: &str) -> DaemonEnsure {
+    let owner = lease::socket_owner_lock_path(socket);
+    ensure_pmd_with(registry, socket, &owner, || {
+        let Some(pmd) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| App::pmd_path_for_executable(&exe))
+        else {
+            return DaemonEnsure::Failed("could not locate pmd".into());
+        };
+        match pmd_command(&pmd, registry, socket).map(|mut cmd| cmd.spawn()) {
+            Ok(Ok(_child)) => DaemonEnsure::Started,
+            Ok(Err(e)) => DaemonEnsure::Failed(format!("daemon start failed: {e}")),
+            Err(e) => DaemonEnsure::Failed(e),
+        }
+    })
+}

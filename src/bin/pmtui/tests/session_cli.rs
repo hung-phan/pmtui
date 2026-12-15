@@ -197,6 +197,7 @@ fn run_verb(reg: &std::path::Path, words: &[&str]) -> Output {
         env: &|_| None,
         default_registry: &|| std::path::PathBuf::from("/nonexistent/registry.json"),
         driver: &dead_driver,
+        start_pmd: &no_pmd_start,
     };
     super::run(&args, &d)
 }
@@ -219,6 +220,7 @@ fn run_verb_on(reg: &std::path::Path, words: &[&str], pane: crate::tests::FakePa
         env: &|_| None,
         default_registry: &|| std::path::PathBuf::from("/nonexistent/registry.json"),
         driver: &make,
+        start_pmd: &no_pmd_start,
     };
     super::run(&args, &d)
 }
@@ -450,6 +452,7 @@ fn the_registry_precedence_matches_the_message_surface() {
         env: &|k| (k == "PMTUI_REGISTRY").then(|| env_abs.display().to_string()),
         default_registry: &move || fallback.clone(),
         driver: &dead_driver,
+        start_pmd: &no_pmd_start,
     };
     assert_eq!(super::run(&args, &d).state, "done", "--registry was used");
 
@@ -464,6 +467,7 @@ fn the_registry_precedence_matches_the_message_surface() {
         env: &|k| (k == "PMTUI_REGISTRY").then(|| reg2.display().to_string()),
         default_registry: &|| std::path::PathBuf::from("/nope/registry.json"),
         driver: &dead_driver,
+        start_pmd: &no_pmd_start,
     };
     assert_eq!(super::run(&args, &d).state, "done", "absolute env was used");
 
@@ -472,6 +476,7 @@ fn the_registry_precedence_matches_the_message_surface() {
         env: &|_| Some("relative/registry.json".to_string()),
         default_registry: &move || reg3.clone(),
         driver: &dead_driver,
+        start_pmd: &no_pmd_start,
     };
     assert_eq!(
         super::run(&args, &d).state,
@@ -1663,4 +1668,218 @@ fn an_empty_directive_is_refused_and_a_missing_row_refuses_the_new_verbs() {
         assert_eq!(exit_code(&out), 1, "{words:?}: {}", out.detail);
         assert!(out.detail.contains("gone from the list"), "{}", out.detail);
     }
+}
+
+/// No test starts a real pmd; a verb that asks gets this answer.
+fn no_pmd_start(_registry: &std::path::Path, _socket: &str) -> crate::daemonctl::DaemonEnsure {
+    crate::daemonctl::DaemonEnsure::Failed("tests start no pmd".into())
+}
+
+/// One verb with a COUNTING start, answering `answer` — how `--start-pmd` is observed without a
+/// daemon.
+fn run_counting_starts(
+    reg: &std::path::Path,
+    words: &[&str],
+    answer: crate::daemonctl::DaemonEnsure,
+) -> (Output, usize) {
+    let mut argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    argv.push("--registry".into());
+    argv.push(reg.display().to_string());
+    let args = parse(&argv).unwrap().unwrap();
+    let calls = std::cell::Cell::new(0usize);
+    let start = |_r: &std::path::Path, _s: &str| {
+        calls.set(calls.get() + 1);
+        match &answer {
+            crate::daemonctl::DaemonEnsure::Started => crate::daemonctl::DaemonEnsure::Started,
+            crate::daemonctl::DaemonEnsure::AlreadyRunning => {
+                crate::daemonctl::DaemonEnsure::AlreadyRunning
+            }
+            crate::daemonctl::DaemonEnsure::Failed(why) => {
+                crate::daemonctl::DaemonEnsure::Failed(why.clone())
+            }
+        }
+    };
+    let d = super::SessionDeps {
+        env: &|_| None,
+        default_registry: &|| std::path::PathBuf::from("/nonexistent/registry.json"),
+        driver: &dead_driver,
+        start_pmd: &start,
+    };
+    let out = super::run(&args, &d);
+    (out, calls.get())
+}
+
+/// `--start-pmd` QUALIFIES ONLY THE THREE VERBS WHOSE OUTCOME WAITS ON A PMD. On any other verb it
+/// is a usage error, never silently ignored.
+#[test]
+fn start_pmd_parses_only_beside_the_verbs_that_wait_on_a_pmd() {
+    assert!(parsed(&["--id", "a", "--tier", "autopilot", "--start-pmd"]).start_pmd);
+    assert!(parsed(&["--id", "a", "--start-pmd", "--restart"]).start_pmd);
+    assert!(
+        parsed(&[
+            "--create",
+            &create_spec(std::path::Path::new("/p"), "autopilot", "g"),
+            "--start-pmd",
+        ])
+        .start_pmd
+    );
+    assert!(!parsed(&["--id", "a", "--restart"]).start_pmd);
+    for words in [
+        vec!["--id", "a", "--pause", "--start-pmd"],
+        vec!["--id", "a", "--tier", "standard", "--start-pmd"],
+        vec!["--id", "a", "--steering", "--start-pmd"],
+    ] {
+        let err = rejected(&words);
+        assert_eq!(exit_code(&err), 2, "{words:?}");
+        assert!(
+            err.detail.contains("--start-pmd only qualifies"),
+            "{}",
+            err.detail
+        );
+    }
+}
+
+/// `--tier autopilot --start-pmd` writes the dial, THEN starts this host's pmd, and says so.
+/// Without the flag the CLI starts nothing, as before.
+#[test]
+fn autopilot_with_start_pmd_starts_this_hosts_pmd_after_the_dial() {
+    let (_d, reg) = fixture();
+    run_verb(&reg, &["--id", "alpha", "--goal", "ship it"]);
+    let (out, starts) = run_counting_starts(
+        &reg,
+        &["--id", "alpha", "--tier", "autopilot", "--start-pmd"],
+        crate::daemonctl::DaemonEnsure::Started,
+    );
+    assert_eq!(exit_code(&out), 0, "{out:?}");
+    assert_eq!(starts, 1);
+    assert!(out.detail.contains("pmd started"), "{}", out.detail);
+
+    let (_d2, reg2) = fixture();
+    run_verb(&reg2, &["--id", "alpha", "--goal", "ship it"]);
+    let (plain, none) = run_counting_starts(
+        &reg2,
+        &["--id", "alpha", "--tier", "autopilot"],
+        crate::daemonctl::DaemonEnsure::Started,
+    );
+    assert_eq!(exit_code(&plain), 0);
+    assert_eq!(none, 0, "no flag, no start");
+
+    // A REFUSED DIAL STARTS NOTHING: with no goal the far side refuses autopilot first.
+    let (_d3, reg3) = fixture();
+    let (refused, zero) = run_counting_starts(
+        &reg3,
+        &["--id", "alpha", "--tier", "autopilot", "--start-pmd"],
+        crate::daemonctl::DaemonEnsure::Started,
+    );
+    assert_eq!(exit_code(&refused), 1, "{refused:?}");
+    assert_eq!(zero, 0);
+}
+
+/// A START THAT FAILS IS NAMED BESIDE THE OUTCOME; the dial was still written.
+#[test]
+fn a_failed_pmd_start_is_reported_beside_the_outcome() {
+    let (_d, reg) = fixture();
+    run_verb(&reg, &["--id", "alpha", "--goal", "ship it"]);
+    let (out, starts) = run_counting_starts(
+        &reg,
+        &["--id", "alpha", "--tier", "autopilot", "--start-pmd"],
+        crate::daemonctl::DaemonEnsure::Failed("pmd binary not found at /x/pmd".into()),
+    );
+    assert_eq!((exit_code(&out), starts), (0, 1));
+    assert!(
+        out.detail
+            .contains("but pmd could not be started (pmd binary not found"),
+        "{}",
+        out.detail
+    );
+}
+
+/// `--restart --start-pmd` STARTS NOTHING FOR A ROW PMD DOES NOT DRIVE: a Standard restart is
+/// launched here.
+#[test]
+fn restart_with_start_pmd_starts_nothing_for_an_undriven_row() {
+    let (_d, reg) = fixture();
+    let (_out, starts) = run_counting_starts(
+        &reg,
+        &["--id", "alpha", "--restart", "--start-pmd"],
+        crate::daemonctl::DaemonEnsure::Started,
+    );
+    assert_eq!(starts, 0);
+}
+
+/// `--create --start-pmd` starts pmd for an AUTOPILOT row, which nothing drives until one runs, and
+/// the outcome no longer says none runs.
+#[test]
+fn an_autopilot_create_with_start_pmd_starts_this_hosts_pmd() {
+    let (dir, reg) = fixture();
+    let target = std::fs::canonicalize(dir.path().join("proj")).unwrap();
+    let (out, starts) = run_counting_starts(
+        &reg,
+        &[
+            "--create",
+            &create_spec(&target, "autopilot", "ship it"),
+            "--start-pmd",
+        ],
+        crate::daemonctl::DaemonEnsure::Started,
+    );
+    assert_eq!(exit_code(&out), 0, "{out:?}");
+    assert_eq!(starts, 1);
+    assert!(out.detail.contains("pmd started"), "{}", out.detail);
+    assert!(
+        !out.detail.contains("no pmd is running on this host"),
+        "{}",
+        out.detail
+    );
+}
+
+/// A STANDARD create with `--start-pmd` starts none (it launches its own agent), and a REFUSED
+/// create starts none: the start runs only once the row exists. Found by review.
+#[test]
+fn a_standard_or_refused_create_starts_no_pmd() {
+    let (dir, reg) = fixture();
+    let target = std::fs::canonicalize(dir.path().join("proj")).unwrap();
+    let (_out, standard) = run_counting_starts(
+        &reg,
+        &[
+            "--create",
+            &create_spec(&target, "standard", ""),
+            "--start-pmd",
+        ],
+        crate::daemonctl::DaemonEnsure::Started,
+    );
+    assert_eq!(standard, 0);
+    let missing = dir.path().join("no-such-dir");
+    let (refused, none) = run_counting_starts(
+        &reg,
+        &[
+            "--create",
+            &create_spec(&missing, "autopilot", "g"),
+            "--start-pmd",
+        ],
+        crate::daemonctl::DaemonEnsure::Started,
+    );
+    assert_eq!(exit_code(&refused), 1, "{refused:?}");
+    assert_eq!(none, 0);
+}
+
+/// A DRIVEN `--restart --start-pmd` DOES start pmd, and a failed start is named on the refusal
+/// rather than hidden behind "no pmd is running".
+#[test]
+fn a_driven_restart_with_start_pmd_starts_it_and_names_a_failed_start() {
+    let (_d, reg) = fixture();
+    run_verb(&reg, &["--id", "alpha", "--goal", "ship it"]);
+    run_verb(&reg, &["--id", "alpha", "--tier", "autopilot"]);
+    let (out, starts) = run_counting_starts(
+        &reg,
+        &["--id", "alpha", "--restart", "--start-pmd"],
+        crate::daemonctl::DaemonEnsure::Failed("pmd binary not found at /x/pmd".into()),
+    );
+    assert_eq!(starts, 1);
+    assert_eq!(exit_code(&out), 1, "{out:?}");
+    assert!(
+        out.detail
+            .contains("pmd could not be started: pmd binary not found"),
+        "{}",
+        out.detail
+    );
 }

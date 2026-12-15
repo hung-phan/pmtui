@@ -178,6 +178,21 @@ pmtui session --complete-dir <path> [--json]
   oldest-first and the overlay tail-follows, so keeping the head hid the rows `v` was pressed for
   under a title saying the opposite. The audit field is BOXED in `Output`, or
   `result_large_err` refuses the verb.
+- `--start-pmd` is a MODIFIER, accepted only with `--create`, `--tier autopilot` and `--restart`
+  (any other verb is exit 2). It starts this host's pmd — the sibling of the running pmtui,
+  detached, logging to `pmd.log` beside the registry — through `daemonctl::ensure_pmd_with`, the
+  check the dashboard's own `ensure_daemon` makes, so a running pmd or a socket another registry
+  owns is respected. `--tier` starts it AFTER the dial is written; `--create` only for an Autopilot
+  spec, and only AFTER the row exists, so a refused create leaves no daemon; `--restart` only for
+  a row pmd drives (`session_ops::is_driven`). A start is named in `detail` on success and on a
+  refusal alike, so a refusal never hides a pmd now running or the reason none could start. AN
+  OLDER FAR PMTUI answers the flag with exit 2 and `usage_error`; the dashboard then sends the
+  same verb once more without it (told by that contract, never the wording), and the status says
+  the host could not start its pmd. The dashboard sends the flag on `r` only for a row it sees as
+  driven, so a Standard restart never depends on it. WITHOUT
+  the flag this surface only probes: a dashboard passes it on a human's keypress, and a script or
+  an agent calling the CLI starts nothing by accident. `SessionDeps::start_pmd` is injected, so no
+  test spawns a daemon.
 - `--steering` IS A READ VERB too: it answers `session_ops::Steering`, the session's `brief.md` and
   `directive.md` (empty when absent), so a dashboard on another machine can open `g` and `i` on
   them. It refuses a job row like every verb. The READER bounds it (`parse_remote_steering`): 256
@@ -209,8 +224,8 @@ pmtui session --complete-dir <path> [--json]
   `--id`: the row does not exist yet, so the document's `id` is the NEW row's. Its argument is ONE
   `CreateSpec` JSON (`deny_unknown_fields`), because `--goal`, `--message` and `--tier` are
   already verbs. The directory must ALREADY EXIST on that host — over ssh nobody can confirm a
-  `mkdir`. A Standard row is started there by `launch::start_undriven`; an Autopilot row is NOT
-  given a pmd (a CLI may probe for one, never start one), and `detail` says whether one runs.
+  `mkdir`. A Standard row is started there by `launch::start_undriven`; an Autopilot row is given
+  a pmd only with `--start-pmd`, and `detail` says whether one runs.
 - `--complete-dir` IS a READ of the host's own disk, for the create form's Directory row when `n`
   aims at that host. It names no session, so it takes no `--id`, and it writes nothing. It answers
   `path_complete::DirCompletion` with the far host's own rules and its own `~`. The READER bounds

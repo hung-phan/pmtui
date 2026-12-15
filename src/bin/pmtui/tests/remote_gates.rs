@@ -968,6 +968,10 @@ fn a_typed_remote_goal_sends_the_goal_before_the_dial() {
         .unwrap_or_else(|| panic!("no dial sent: {sent:?}"));
     assert!(goal_at < tier_at, "the goal must go FIRST; sent: {sent:?}");
     assert!(
+        sent.contains("'--tier' 'autopilot' '--start-pmd'"),
+        "the far row is driven only once a pmd runs there, so the dial asks for one: {sent:?}"
+    );
+    assert!(
         sent.contains("ship the thing"),
         "the typed text is what crossed: {sent:?}"
     );
@@ -3045,4 +3049,69 @@ fn a_far_goal_that_cannot_be_read_opens_empty_and_says_so() {
     assert_eq!(host.as_deref(), Some("devbox"));
     assert!(input.text().is_empty());
     assert!(app.status.contains("could not show it"), "{:?}", app.status);
+}
+
+/// `r` ON A REMOTE ROW ASKS THAT HOST TO START ITS PMD: a driven row's relaunch is pmd's, and the
+/// far side refuses before ending the pane when none runs.
+#[test]
+fn a_remote_restart_asks_that_host_to_start_its_pmd() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.restart_agent(&(Some("devbox".into()), "alpha".into()));
+    let sent = sent_writes(dir.path());
+    assert!(sent.contains("'--restart' '--start-pmd'"), "{sent:?}");
+
+    // A STANDARD row's restart needs no pmd, so it sends no flag an older host would refuse.
+    let (mut std_app, std_dir) = remote_app();
+    std_app.projects[0].tier = Some(agent_manager::state::Tier::Standard);
+    std_app.restart_agent(&(Some("devbox".into()), "alpha".into()));
+    let plain = sent_writes(std_dir.path());
+    assert!(
+        plain.contains("'--restart'") && !plain.contains("--start-pmd"),
+        "{plain:?}"
+    );
+}
+
+/// AN OLDER FAR PMTUI REFUSES `--start-pmd` as a usage error. The verb is sent once more without
+/// it, so `m` and `r` still work there, and the status says the host could not start its pmd.
+#[test]
+fn an_older_far_host_gets_the_verb_again_without_start_pmd() {
+    let (mut app, dir) = remote_app();
+    let path = dir.path().join("ssh-old");
+    let log = dir.path().join("old.log");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n*--start-pmd*)\nprintf '%s\\n' '{{\"command\":\"session\",\"verb\":\"session\",\"id\":\"\",\"state\":\"usage_error\",\"changed\":false,\"detail\":\"unknown argument --start-pmd\"}}'\nexit 2\n;;\n*)\nprintf '%s\\n' '{{\"command\":\"session\",\"verb\":\"restart\",\"id\":\"alpha\",\"state\":\"done\",\"changed\":true,\"detail\":\"alpha: restarted\"}}'\n;;\nesac\n",
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: path.display().to_string(),
+    };
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.restart_agent(&(Some("devbox".into()), "alpha".into()));
+    let sent = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(sent.lines().count(), 2, "{sent}");
+    assert!(
+        !sent.lines().nth(1).unwrap().contains("--start-pmd"),
+        "{sent}"
+    );
+    assert!(
+        app.status.contains("restarted") && app.status.contains("could not start its pmd"),
+        "{:?}",
+        app.status
+    );
 }

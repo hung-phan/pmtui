@@ -343,9 +343,11 @@ impl RemoteHost {
     /// Create a NEW session on this host from one `CreateSpec` JSON. No `--id`: the far core
     /// assigns it and answers with it as the document's `id`. `--socket` for the reason
     /// [`RemoteHost::session_argv`] carries it: a Standard create starts its agent there.
-    pub fn create_argv(&self, registry: &str, spec_json: &str) -> Vec<String> {
-        self.batch(&[
-            &self.bin,
+    /// `start_pmd` asks that host to start its pmd if none runs (`--start-pmd`): the dashboard's
+    /// choice for an Autopilot row, which nothing drives until a pmd does.
+    pub fn create_argv(&self, registry: &str, spec_json: &str, start_pmd: bool) -> Vec<String> {
+        let mut words = vec![
+            self.bin.as_str(),
             "session",
             "--create",
             spec_json,
@@ -354,7 +356,11 @@ impl RemoteHost {
             "--socket",
             &self.socket,
             "--json",
-        ])
+        ];
+        if start_pmd {
+            words.push("--start-pmd");
+        }
+        self.batch(&words)
     }
 
     /// Complete a directory path on this host, for the create form's Directory row. A READ: it
