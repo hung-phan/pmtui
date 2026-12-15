@@ -407,6 +407,7 @@ What works on a remote row:
 | `R` | rename — you type it here, the far host writes it |
 | `m` | the autonomy dial, in that session's own `config.json` over there |
 | `c` | the check-in interval, parsed here and written there |
+| `g` / `i` | the goal and the directive, opened on the text that host holds and saved there; `Ctrl+X Ctrl+R` rescinds the directive over there |
 | `s` | a message, typed into the far pane through the same gate as a local one |
 | `s` | with a decision open, the Answer overlay — the question and its options come over the wire, you pick or type, and that host writes the answer |
 | `d` | close the session for good, over there |
@@ -417,14 +418,12 @@ A restart the far host cannot complete — a paused driven row, or a host with n
 daemon lease — is refused over there *before* its pane is ended, so a refusal never costs you a
 terminal.
 
-Five keys refuse and name the host. `v`, the decision log, reads a ledger on *this* machine, and an
-empty list would look authoritative. `g` (goal), `i` (directive), `e` (decider engine + model) and
-`w` (worker model) each resolve the session out of *this* machine's registry, and the files they
-write live over there. A decision that needs keys pressed *in* the pane refuses too, exactly the
-ones the dashboard over there refuses. For any of them, attach with `Enter` or run pmtui on that
-host.
+Two keys refuse and name the host: `e` (decider engine + model) and `w` (worker model). Each
+resolves the session out of *this* machine's registry, and the file it writes lives over there. A
+decision that needs keys pressed *in* the pane refuses too, exactly the ones the dashboard over
+there refuses. For any of them, attach with `Enter` or run pmtui on that host.
 
-You will not see those five offered on a remote row: the bottom menu hides a key that could only
+You will not see those two offered on a remote row: the bottom menu hides a key that could only
 refuse, because its chips are clickable.
 
 `Enter` hands the window size to your terminal before it attaches. Without that you land on the

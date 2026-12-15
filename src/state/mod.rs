@@ -32,7 +32,7 @@ pub use atomic::{
 };
 pub use checkpoint::{
     CHECKPOINT_MAX_BYTES, CHECKPOINT_MAX_LIST_ITEMS, CheckpointActivity, CheckpointActivityStatus,
-    WorkerCheckpoint, read_checkpoint,
+    WorkerCheckpoint, is_invisible_or_directional, read_checkpoint,
 };
 pub use guarded_read::{open_unblocking, read_bounded};
 pub use paths::{ProjectPaths, STATE_DIR};

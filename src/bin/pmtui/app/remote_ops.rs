@@ -395,6 +395,84 @@ impl App {
     }
 }
 
+impl App {
+    /// Read one remote row's GOAL and DIRECTIVE, so `g` and `i` open on what is there. Inline and
+    /// read-only, as [`App::fetch_remote_audit`] is and for its reasons. `None` means nothing was
+    /// read, and the status says why; the caller still opens the field, empty.
+    pub(crate) fn fetch_remote_steering(
+        &mut self,
+        key: &RowKey,
+    ) -> Option<crate::session_ops::Steering> {
+        let Target::Remote {
+            host,
+            registry,
+            id,
+            label,
+        } = self.remote_target(key)
+        else {
+            return None;
+        };
+        let host_label = host.display().to_string();
+        let argv = host.session_argv(&id, &registry, &["--steering"]);
+        let stdout = match agent_manager::remote::fleet::run_delegated_read(&argv) {
+            Err(e) => {
+                self.status = format!("{label}: could not read it on {host_label} ({e})");
+                return None;
+            }
+            Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        };
+        if let Some(steering) = parse_remote_steering(&stdout) {
+            return Some(steering);
+        }
+        // No `steering` field is a build without the verb, or a host that did not answer — the
+        // same two readings, told apart the same way, as `fetch_remote_audit`.
+        self.status = match parse_remote_result(&stdout) {
+            Some(detail) => lead_with_name(&detail, &id, &label),
+            None => format!(
+                "{label}: {host_label} could not show it \
+                 (needs a pmtui update, or could not be reached)"
+            ),
+        };
+        None
+    }
+}
+
+/// The most bytes a far host's steering answer may weigh. Both files are human prose; this is
+/// far above any real one and refuses a flood before `serde_json` walks it.
+const MAX_STEERING_BYTES: usize = 256 * 1024;
+
+/// The `steering` document from `pmtui session --steering --json`, with control bytes other than
+/// a newline or a tab removed, and bidi and zero-width characters too: the text is another
+/// machine's, and it is drawn into a field on this terminal. `None` when the output is not one.
+pub(crate) fn parse_remote_steering(stdout: &str) -> Option<crate::session_ops::Steering> {
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        command: String,
+        steering: Option<crate::session_ops::Steering>,
+    }
+    if stdout.len() > MAX_STEERING_BYTES {
+        return None;
+    }
+    let doc: Doc = serde_json::from_str(stdout.trim()).ok()?;
+    let steering = (doc.command == "session")
+        .then_some(doc.steering)
+        .flatten()?;
+    let clean = |text: String| -> String {
+        // TABS STAY: a goal can be a tab-indented list, and the field seeds the save. A dropped
+        // tab would make an unedited Enter look like an edit.
+        text.chars()
+            .filter(|c| {
+                (*c == '\n' || *c == '\t' || !c.is_control())
+                    && !agent_manager::state::is_invisible_or_directional(*c)
+            })
+            .collect()
+    };
+    Some(crate::session_ops::Steering {
+        goal: clean(steering.goal),
+        directive: clean(steering.directive),
+    })
+}
+
 /// The most bytes a far host's audit answer may weigh. A `SessionAudit` at every bound is ~100 KB
 /// of pretty-printed JSON; this leaves room for that and refuses a flood.
 const MAX_AUDIT_BYTES: usize = 512 * 1024;

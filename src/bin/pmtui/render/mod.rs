@@ -295,9 +295,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
             input,
             *then_autopilot,
         ),
-        // THE GOAL IS NO LONGER LOCAL-ONLY, which is what the host param was kept for: `g` and
-        // `m` both open this overlay on a remote row now and delegate the write. `i` still
-        // refuses, so the directive below keeps its `None`.
+        // A REMOTE ROW opens both of these: `g`, `m` and `i` delegate the write to its host.
         UiMode::EditingGoal {
             id,
             host,
@@ -305,9 +303,9 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
             then_autopilot,
             ..
         } => render_goal_field(f, area, id, host.as_deref(), input, *then_autopilot),
-        UiMode::EditingDirective { id, input, .. } => {
-            render_directive_field(f, area, id, None, input)
-        }
+        UiMode::EditingDirective {
+            id, host, input, ..
+        } => render_directive_field(f, area, id, host.as_deref(), input),
         UiMode::Hosts { cursor } => render_hosts(f, app, area, *cursor),
         // Every host field borrows the rename overlay: all three are "one line, Enter saves, Esc
         // cancels". The TITLE is what distinguishes them, so the human can see which they opened.

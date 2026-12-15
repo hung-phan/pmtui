@@ -82,6 +82,7 @@ fn the_exit_code_families_are_fixed() {
             changed: false,
             audit: None,
             completion: None,
+            steering: None,
             detail: String::new(),
         };
         assert_eq!(exit_code(&out), code, "{state}");
@@ -116,6 +117,7 @@ fn rendering_has_two_forms() {
         detail: "alpha: paused".into(),
         audit: None,
         completion: None,
+        steering: None,
     };
     assert_eq!(render(&out, false), "alpha: paused");
     let doc: serde_json::Value = serde_json::from_str(&render(&out, true)).unwrap();
@@ -1585,4 +1587,80 @@ fn complete_dir_needs_a_path() {
         "{}",
         refused.detail
     );
+}
+
+/// `--steering` READS the goal and directive and changes nothing; `--directive` writes the same
+/// file `i` does, idempotently; `--rescind-directive` removes it, idempotently.
+#[test]
+fn steering_reads_and_the_directive_verbs_write_the_same_file_as_i() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "alpha");
+
+    let empty = run_verb(&reg, &["--id", "alpha", "--steering"]);
+    assert_eq!((empty.state, empty.changed), ("done", false));
+    assert_eq!(empty.steering.as_deref(), Some(&Default::default()));
+
+    run_verb(&reg, &["--id", "alpha", "--goal", "ship the importer"]);
+    let set = run_verb(
+        &reg,
+        &["--id", "alpha", "--directive", "never push to main"],
+    );
+    assert_eq!((set.state, set.changed), ("done", true));
+    assert_eq!(
+        std::fs::read_to_string(paths.directive()).unwrap(),
+        "never push to main"
+    );
+    let again = run_verb(
+        &reg,
+        &["--id", "alpha", "--directive", "never push to main"],
+    );
+    assert_eq!((again.state, again.changed), ("done", false));
+
+    let read = run_verb(&reg, &["--id", "alpha", "--steering"]);
+    let steering = read.steering.expect("the verb's document");
+    assert_eq!(steering.goal.trim(), "ship the importer");
+    assert_eq!(steering.directive, "never push to main");
+    assert!(
+        render(&run_verb(&reg, &["--id", "alpha", "--steering"]), true).contains("\"steering\""),
+        "the JSON carries the field"
+    );
+    assert!(
+        !render(&run_verb(&reg, &["--id", "alpha", "--pause"]), true).contains("steering"),
+        "and no other verb's document does"
+    );
+
+    let gone = run_verb(&reg, &["--id", "alpha", "--rescind-directive"]);
+    assert_eq!((gone.state, gone.changed), ("done", true));
+    assert!(!paths.directive().exists());
+    let still = run_verb(&reg, &["--id", "alpha", "--rescind-directive"]);
+    assert_eq!((still.state, still.changed), ("done", false));
+}
+
+/// An EMPTY `--directive` is a usage error, for `--goal`'s reason, and the error names the verb
+/// that does clear one. A missing row refuses every new verb.
+#[test]
+fn an_empty_directive_is_refused_and_a_missing_row_refuses_the_new_verbs() {
+    let err = parse(&[
+        "--id".into(),
+        "alpha".into(),
+        "--directive".into(),
+        "  ".into(),
+    ])
+    .expect_err("a usage error");
+    assert_eq!(exit_code(&err), 2);
+    assert!(err.detail.contains("--rescind-directive"), "{}", err.detail);
+
+    let (_d, reg) = fixture();
+    for verb in [
+        vec!["--steering"],
+        vec!["--directive", "x"],
+        vec!["--rescind-directive"],
+    ] {
+        let mut words = vec!["--id", "nobody"];
+        words.extend(verb.iter().copied());
+        let out = run_verb(&reg, &words);
+        assert_eq!(exit_code(&out), 1, "{words:?}: {}", out.detail);
+        assert!(out.detail.contains("gone from the list"), "{}", out.detail);
+    }
 }

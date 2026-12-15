@@ -104,6 +104,35 @@ pub(crate) fn audit(
     ))
 }
 
+/// What steers a session, as `--steering` reads it: the goal (`brief.md`) and the directive
+/// (`directive.md`), each empty when its file is absent. A READ verb, for a dashboard on another
+/// machine whose `g` and `i` would otherwise open on an empty field.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Steering {
+    pub(crate) goal: String,
+    pub(crate) directive: String,
+}
+
+/// `--steering`: read both files. Through `require_session`, so a job row refuses here as it does
+/// for every other verb.
+pub(crate) fn steering(reg_path: &Path, id: &str) -> Result<Steering, Refusal> {
+    let reg = read(reg_path)?;
+    let entry = require_session(&reg, id)?;
+    let paths = ProjectPaths::for_session(&entry.root, id);
+    let text = |path: &Path| match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(Refusal::Terminal(format!(
+            "could not read {}: {e}",
+            path.display()
+        ))),
+    };
+    Ok(Steering {
+        goal: text(&paths.brief())?,
+        directive: text(&paths.directive())?,
+    })
+}
+
 /// The session's own autonomy dial, defaulting to `Standard` when no `config.json` has been
 /// written. The same read `resume` does, which is the shape to copy: a row's tier is NEVER
 /// derivable from the registry alone, and passing `None` to `pmd_drives_row` is a constant
@@ -691,6 +720,32 @@ pub(crate) fn set_goal(root: &Path, id: &str, text: &str) -> Result<Done, Refusa
         Err(e) => Err(Refusal::Terminal(format!(
             "could not write {}: {e:#}",
             brief.display()
+        ))),
+    }
+}
+
+/// `--directive`: the same atomic write the dashboard's `i` uses.
+pub(crate) fn set_directive(root: &Path, id: &str, text: &str) -> Result<Done, Refusal> {
+    let directive = ProjectPaths::for_session(root, id).directive();
+    match crate::edit::apply_directive_edit(&directive, text) {
+        Ok(crate::edit::DirectiveEdit::Unchanged) => Ok(Done::AlreadyThere),
+        Ok(crate::edit::DirectiveEdit::Written { .. }) => Ok(Done::Changed),
+        Err(e) => Err(Refusal::Terminal(format!(
+            "could not write {}: {e:#}",
+            directive.display()
+        ))),
+    }
+}
+
+/// `--rescind-directive`: remove `directive.md`, as the dashboard's `^X^R` does. Idempotent.
+pub(crate) fn rescind_directive(root: &Path, id: &str) -> Result<Done, Refusal> {
+    let directive = ProjectPaths::for_session(root, id).directive();
+    match crate::edit::rescind_directive(&directive) {
+        Ok(true) => Ok(Done::Changed),
+        Ok(false) => Ok(Done::AlreadyThere),
+        Err(e) => Err(Refusal::Terminal(format!(
+            "could not remove {}: {e:#}",
+            directive.display()
         ))),
     }
 }

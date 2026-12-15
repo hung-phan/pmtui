@@ -106,9 +106,10 @@ fn stub_ssh(dir: &std::path::Path) -> String {
     std::fs::write(
         &path,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*--audit*)\ncat <<'AUDITEOF'\n{audit}\nAUDITEOF\n;;\n*)\nprintf '%s [%s]\"}}\\n' '{done}' \"$*\"\n;;\nesac\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n*--list*)\ncat <<'LISTEOF'\n{LISTING}\nLISTEOF\n;;\n*--audit*)\ncat <<'AUDITEOF'\n{audit}\nAUDITEOF\n;;\n*--steering*)\nif [ -f '{steer}' ]; then cat '{steer}'; else printf '%s\\n' '{{\"command\":\"session\",\"verb\":\"steering\",\"id\":\"alpha\",\"state\":\"done\",\"changed\":false,\"detail\":\"read\",\"steering\":{{\"goal\":\"\",\"directive\":\"\"}}}}'; fi\n;;\n*)\nprintf '%s [%s]\"}}\\n' '{done}' \"$*\"\n;;\nesac\n",
             log.display(),
-            audit = audit_document()
+            audit = audit_document(),
+            steer = dir.join("steering.json").display(),
         ),
     )
     .unwrap();
@@ -121,6 +122,26 @@ fn stub_ssh(dir: &std::path::Path) -> String {
 /// line cannot destroy.
 fn sent_argv(dir: &std::path::Path) -> String {
     std::fs::read_to_string(dir.join("sent.log")).unwrap_or_default()
+}
+
+/// [`sent_argv`] without the `--steering` READS that open `g` and `i`: what "nothing may cross the
+/// wire" means is that no WRITE did.
+fn sent_writes(dir: &std::path::Path) -> String {
+    sent_argv(dir)
+        .lines()
+        .filter(|line| !line.contains("--steering"))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// Make `stub_ssh`'s far side hold this goal and directive.
+fn far_steering(dir: &std::path::Path, goal: &str, directive: &str) {
+    let doc = serde_json::json!({
+        "command": "session", "verb": "steering", "id": "alpha", "state": "done",
+        "changed": false, "detail": "read",
+        "steering": { "goal": goal, "directive": directive },
+    });
+    std::fs::write(dir.join("steering.json"), doc.to_string()).unwrap();
 }
 
 /// A dashboard whose one selected row is `alpha` on `devbox`, and whose `devbox` answers.
@@ -364,18 +385,17 @@ fn forking_a_busy_remote_row_is_refused_without_a_round_trip() {
 ///
 /// `g` IS NO LONGER ONE OF THEM. It delegates `--goal` to the owning host now, because refusing it
 /// left a far session that `m` had just armed with no way to be given a direction — see
-/// `a_remote_goal_is_edited_here_and_written_there` below. The other three still refuse: `i`
-/// writes `directive.md` and `e`/`w` write `config.json`, and none of those has a delegated verb.
+/// `a_remote_goal_is_edited_here_and_written_there` below. `i` has followed it (`--directive`), so
+/// the two still here are `e`/`w`, which write `config.json` and have no delegated verb.
 #[test]
 fn the_local_prompts_refuse_a_remote_row_and_name_the_host() {
-    for (key, press) in [("i", 1usize), ("e", 2), ("w", 3)] {
+    for (key, press) in [("e", 2usize), ("w", 3)] {
         let (mut app, _d) = remote_app();
         // AUTOPILOT, because `i` refuses an UNDRIVEN row first and would never reach the registry
         // lookup this gate protects — the refusal has to be the HOST's, not the dial's.
         app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
         app.projects[0].mode = agent_manager::registry::Mode::AgentLoop;
         match press {
-            1 => app.begin_directive_edit(),
             2 => app.begin_model_pick(PickTarget::Decider),
             _ => app.begin_model_pick(PickTarget::Worker),
         }
@@ -385,7 +405,6 @@ fn the_local_prompts_refuse_a_remote_row_and_name_the_host() {
         // use. Seen on the real fleet, not here. (`g` has since become delegated and left this
         // loop; `i` keeps the lesson.)
         let expect = match press {
-            1 => "the directive belongs to devbox",
             2 => "the decider engine + model belongs to devbox",
             _ => "the worker model belongs to devbox",
         };
@@ -721,11 +740,12 @@ fn seed_local_namesake(
 }
 
 /// A CHIP FOR A KEY THAT CAN ONLY REFUSE IS A LIE, and chips are clickable into the same handler.
-/// `i`, `e` and `v` refuse a remote row, and `w` does too at EVERY tier — while `c` and `r` share
+/// `e` refuses a remote row, and `w` does too at EVERY tier — while `c` and `r` share
 /// their old `Applies` variants and ARE delegated, which is why this needed two new local-only
 /// variants rather than a conjunct on the shared ones. See `docs/decisions.md`.
 ///
-/// `Goal` IS OFFERED, and the same rule is why: `g` delegates now, so HIDING it would be the lie.
+/// `Goal` and `Directive` ARE OFFERED, and the same rule is why: both delegate now, so HIDING them
+/// would be the lie.
 #[test]
 fn the_keybar_hides_the_local_only_chips_on_a_remote_row() {
     let (mut app, _d) = remote_app();
@@ -733,7 +753,7 @@ fn the_keybar_hides_the_local_only_chips_on_a_remote_row() {
     app.projects[0].mode = Mode::AgentLoop;
 
     let bar = crate::tests::line_text(&crate::tests::keybar_line(&app, 200));
-    for gone in ["Directive", "Decider", "Worker"] {
+    for gone in ["Decider", "Worker"] {
         assert!(!bar.contains(gone), "{gone} is offered but refuses: {bar}");
     }
     assert!(
@@ -742,7 +762,7 @@ fn the_keybar_hides_the_local_only_chips_on_a_remote_row() {
     );
     // The delegated neighbours on the SAME old variants stay — this must not be a blanket gate.
     // `Audit` is among them NOW: `v` fetches the far host's answer rather than refusing.
-    for kept in ["Cadence", "Restart", "Audit"] {
+    for kept in ["Cadence", "Restart", "Audit", "Directive"] {
         assert!(
             bar.contains(kept),
             "{kept} is delegated and must stay: {bar}"
@@ -881,10 +901,10 @@ fn a_remote_goal_is_edited_here_and_written_there() {
         screen.contains("devbox"),
         "the overlay title must name the host: {screen}"
     );
-    // AND THE FAR GOAL IS NOT PRETENDED TO BE KNOWN.
+    // AND THE BAND SAYS WHERE THE SAVE GOES.
     assert!(
-        screen.contains("not shown here"),
-        "the band must say the far goal is not read from here: {screen}"
+        screen.contains("sends the goal to that host"),
+        "the band must say the save goes to the far host: {screen}"
     );
 
     if let UiMode::EditingGoal { input, .. } = &mut app.mode {
@@ -1067,7 +1087,7 @@ fn an_empty_editor_save_on_a_far_goal_sends_nothing() {
     app.cycle_tier();
     app.escalate_goal_edit();
     crate::tests::pending::drain_pending_brief_edit(&mut app, |_| Ok(None));
-    let sent = sent_argv(dir.path());
+    let sent = sent_writes(dir.path());
     assert!(
         sent.is_empty(),
         "nothing may cross the wire; sent: {sent:?}"
@@ -1090,7 +1110,7 @@ fn an_empty_editor_save_from_g_on_a_far_goal_keeps_it() {
     app.escalate_goal_edit();
     crate::tests::pending::drain_pending_brief_edit(&mut app, |_| Ok(None));
     assert!(
-        sent_argv(dir.path()).is_empty(),
+        sent_writes(dir.path()).is_empty(),
         "nothing may cross the wire"
     );
     assert!(
@@ -1112,7 +1132,7 @@ fn a_failed_editor_on_a_far_goal_sends_nothing() {
         Err(anyhow::anyhow!("editor exited 1"))
     });
     assert!(
-        sent_argv(dir.path()).is_empty(),
+        sent_writes(dir.path()).is_empty(),
         "nothing may cross the wire"
     );
     assert!(
@@ -2838,4 +2858,191 @@ fn a_remote_pane_too_large_to_read_says_so_over_its_older_text() {
         !screen.contains("an older screen") && !screen.contains("loading from the host"),
         "neither the stale text nor a load that never comes: {screen}"
     );
+}
+
+/// `g` ON A REMOTE ROW OPENS ON THE FAR GOAL. It used to open empty, so editing a far session's
+/// direction meant retyping it blind.
+#[test]
+fn g_on_a_remote_row_opens_on_the_goal_that_host_holds() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    far_steering(
+        dir.path(),
+        "ship the importer\nkeep CI green",
+        "never push to main",
+    );
+    app.begin_goal_edit();
+    let UiMode::EditingGoal { input, host, .. } = &app.mode else {
+        panic!("g must open the goal field: {:?}", app.mode);
+    };
+    assert_eq!(host.as_deref(), Some("devbox"));
+    assert_eq!(input.text(), "ship the importer\nkeep CI green");
+    assert!(
+        sent_argv(dir.path()).contains("'--steering'"),
+        "the goal is READ from the host: {}",
+        sent_argv(dir.path())
+    );
+    let screen = draw(&app);
+    assert!(
+        screen.contains("ship the importer"),
+        "drawn in the field: {screen}"
+    );
+}
+
+/// `i` ON A REMOTE ROW opens on the far directive, saves through `--directive` and rescinds
+/// through `--rescind-directive`, naming the host on the overlay and in the status.
+#[test]
+fn i_on_a_remote_row_edits_the_directive_that_host_holds() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    far_steering(dir.path(), "ship it", "never push to main");
+    app.begin_directive_edit();
+    let UiMode::EditingDirective { input, host, .. } = &app.mode else {
+        panic!("i must open the directive field: {:?}", app.mode);
+    };
+    assert_eq!(host.as_deref(), Some("devbox"));
+    assert_eq!(input.text(), "never push to main");
+    let screen = draw(&app);
+    assert!(
+        screen.contains("Directive") && screen.contains("devbox"),
+        "the overlay names the host: {screen}"
+    );
+    assert!(
+        screen.contains("sends the directive to that host"),
+        "{screen}"
+    );
+
+    if let UiMode::EditingDirective { input, .. } = &mut app.mode {
+        input.insert_str(" or tag releases");
+    }
+    app.submit_directive_edit();
+    let sent = sent_writes(dir.path());
+    assert!(
+        sent.contains("'--directive' 'never push to main or tag releases'"),
+        "the edited directive is delegated: {sent:?}"
+    );
+    assert!(
+        app.status.contains("directive set on devbox"),
+        "{:?}",
+        app.status
+    );
+
+    app.begin_directive_edit();
+    app.rescind_directive_from_field();
+    assert!(
+        sent_writes(dir.path()).contains("'--rescind-directive'"),
+        "{}",
+        sent_writes(dir.path())
+    );
+    assert!(
+        app.status.contains("rescinded on devbox"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// AN EMPTY SAVE OF A FAR DIRECTIVE SENDS NOTHING, as locally: clearing is `^X^R`, never a blank
+/// write, and `--directive` refuses empty text anyway.
+#[test]
+fn an_empty_far_directive_save_sends_nothing() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.begin_directive_edit();
+    app.submit_directive_edit();
+    assert!(
+        sent_writes(dir.path()).is_empty(),
+        "{}",
+        sent_writes(dir.path())
+    );
+    assert!(
+        app.status.contains("directive kept on devbox"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// `^X^E` ON A FAR DIRECTIVE returns the edit to the field, whose submit delegates it; nothing is
+/// written to a path on this machine.
+#[test]
+fn an_editor_save_of_a_far_directive_is_delegated() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.begin_directive_edit();
+    app.escalate_directive_edit();
+    let req = app
+        .pending_directive_edit
+        .take()
+        .expect("an editor request");
+    assert_eq!(req.host.as_deref(), Some("devbox"));
+    crate::finish_pending_directive_edit(&mut app, req, Ok(Some("composed in vim".into())));
+    assert!(
+        sent_writes(dir.path()).contains("'--directive' 'composed in vim'"),
+        "{}",
+        sent_writes(dir.path())
+    );
+}
+
+/// A FAR ANSWER IS ANOTHER MACHINE'S TEXT drawn on this terminal: control bytes other than a
+/// newline are removed, and an answer that is not a steering document reads as nothing.
+#[test]
+fn a_far_steering_answer_is_cleaned_and_checked() {
+    let doc = serde_json::json!({
+        "command": "session", "verb": "steering", "id": "alpha", "state": "done",
+        "changed": false, "detail": "read",
+        "steering": { "goal": "line one\n\u{1b}[31mred\u{7}", "directive": "o\u{202e}k" },
+    })
+    .to_string();
+    let s = crate::app::remote_ops::parse_remote_steering(&doc).expect("a steering document");
+    assert_eq!(s.goal, "line one\n[31mred");
+    assert_eq!(s.directive, "ok");
+    assert!(crate::app::remote_ops::parse_remote_steering(r#"{"command":"session"}"#).is_none());
+    assert!(crate::app::remote_ops::parse_remote_steering("not json").is_none());
+}
+
+/// AN UNEDITED ENTER ON A FAR GOAL SENDS NO `--goal`, and a TAB in that goal survives the read:
+/// dropping it made the seeded text differ from the file, so the unedited save rewrote the far
+/// goal without its tabs. Found by review.
+#[test]
+fn an_unedited_far_goal_with_tabs_is_not_rewritten() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    far_steering(dir.path(), "steps:\n\t1. import\n\t2. verify", "");
+    app.begin_goal_edit();
+    let UiMode::EditingGoal { input, .. } = &app.mode else {
+        panic!("{:?}", app.mode);
+    };
+    assert_eq!(input.text(), "steps:\n\t1. import\n\t2. verify");
+    app.submit_goal_edit();
+    assert!(
+        sent_writes(dir.path()).is_empty(),
+        "{}",
+        sent_writes(dir.path())
+    );
+    assert!(
+        app.status.contains("goal unchanged on devbox"),
+        "{:?}",
+        app.status
+    );
+}
+
+/// A FAILED READ STILL OPENS THE FIELD, EMPTY, and says why: an older far pmtui has no
+/// `--steering`, and refusing would take away the goal edit it already supported.
+#[test]
+fn a_far_goal_that_cannot_be_read_opens_empty_and_says_so() {
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    std::fs::write(dir.path().join("steering.json"), "unknown argument").unwrap();
+    app.begin_goal_edit();
+    let UiMode::EditingGoal { input, host, .. } = &app.mode else {
+        panic!("{:?}", app.mode);
+    };
+    assert_eq!(host.as_deref(), Some("devbox"));
+    assert!(input.text().is_empty());
+    assert!(app.status.contains("could not show it"), "{:?}", app.status);
 }

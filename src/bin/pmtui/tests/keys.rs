@@ -150,6 +150,7 @@ fn bracketed_paste_covers_empty_directive_and_send_fields() {
         vec![agent_loop_view("bot")],
         UiMode::EditingDirective {
             id: "bot".into(),
+            host: None,
             directive: PathBuf::from("/tmp/directive.md"),
             input: directive_buf(""),
         },
@@ -275,6 +276,7 @@ fn overlay_specific_unhandled_keys_are_safe_noops() {
         vec![agent_loop_view("bot")],
         UiMode::EditingDirective {
             id: "bot".into(),
+            host: None,
             directive: PathBuf::from("/tmp/directive.md"),
             input: directive_buf(""),
         },
@@ -507,6 +509,7 @@ fn a_paste_keeps_its_lines_only_where_a_buffer_can_hold_them() {
             "directive",
             UiMode::EditingDirective {
                 id: "bot".into(),
+                host: None,
                 directive: PathBuf::from("/tmp/directive.md"),
                 input: directive_buf(""),
             },

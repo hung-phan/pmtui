@@ -793,6 +793,7 @@ fn terminal_request_drain_handles_every_request_type() {
     });
     app.pending_directive_edit = Some(DirectiveEditReq {
         id: "bot".into(),
+        host: None,
         directive: paths.directive(),
         current: "keep this".into(),
     });

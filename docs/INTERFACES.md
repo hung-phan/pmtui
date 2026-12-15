@@ -148,8 +148,8 @@ own pmtui does the write under its own lease.
 ```bash
 pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socket <name>]
 #   --pause | --resume | --rename <name> | --tier standard|autopilot | --cadence <secs|30m>
-#   --goal <text> | --message <text> | --answer <text> --stop <id> | --remove --yes
-#   --audit
+#   --goal <text> | --directive <text> | --rescind-directive | --message <text>
+#   --answer <text> --stop <id> | --remove --yes | --audit | --steering
 pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket <name>]
 pmtui session --complete-dir <path> [--json]
 ```
@@ -178,6 +178,14 @@ pmtui session --complete-dir <path> [--json]
   oldest-first and the overlay tail-follows, so keeping the head hid the rows `v` was pressed for
   under a title saying the opposite. The audit field is BOXED in `Output`, or
   `result_large_err` refuses the verb.
+- `--steering` IS A READ VERB too: it answers `session_ops::Steering`, the session's `brief.md` and
+  `directive.md` (empty when absent), so a dashboard on another machine can open `g` and `i` on
+  them. It refuses a job row like every verb. The READER bounds it (`parse_remote_steering`): 256
+  KiB, and every control byte but a newline is dropped, because the text is another machine's and
+  is drawn on this terminal. An older far build answers exit 2, and the field then opens empty.
+- `--directive` refuses EMPTY text for `--goal`'s reason: over ssh an empty argument is more likely
+  a shell that expanded to nothing. Clearing is `--rescind-directive`, which removes the file and
+  is idempotent (`changed: false` when there was none).
 - `--registry` precedence is `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default —
   the same as `message`, so a session under another dashboard is not resolved in the wrong fleet.
 - The document ALWAYS carries `"command": "session"`, on every exit including 2. That is the

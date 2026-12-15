@@ -199,22 +199,18 @@ pub(crate) fn render_goal_field(
     // answered. `JobScheduler::nudge` re-reads the brief every heartbeat, so nothing happens at the
     // instant of the write. The consequence, not the mechanism: the autopilot variant says this press
     // starts an autonomous drive, which the human should read first.
-    // A FAR GOAL IS NOT SHOWN, so the note has to say so: the field opens EMPTY on a remote row
-    // because `brief.md` is on the other machine and the listing does not carry it. An empty save
-    // still keeps whatever is there, so the hazard is replacing a goal you cannot read, not
-    // blanking one — and a human who is told that can decide. Kept inside 68 columns, measured on
-    // an 80-column pane, because `draw_overlay_frame` drops what it cannot draw whole.
+    // A FAR GOAL is read from its host when the field opens; a failed read opens it empty and the
+    // status says why, so this note says only what a save does. Kept inside 68 columns, measured
+    // on an 80-column pane, because `draw_overlay_frame` drops what it cannot draw whole.
     let note = match (then_autopilot, host.is_some()) {
         (true, false) => {
             "writes brief.md, turns autopilot on \u{b7} pmd starts driving at the next check-in"
         }
-        (true, true) => {
-            "sends the goal, then autopilot \u{b7} the goal over there is not shown here"
-        }
+        (true, true) => "sends the goal to that host, then turns autopilot on",
         // SHORT ENOUGH FOR 68 COLUMNS, measured on a real 80-column pane: the first version said "the
         // agent sees it at its next check-in" and lost the tail to an ellipsis.
         (false, false) => "writes brief.md \u{b7} empty keeps it \u{b7} read at the next check-in",
-        (false, true) => "sends the goal to that host \u{b7} its current goal is not shown here",
+        (false, true) => "sends the goal to that host \u{b7} empty keeps it",
     };
     draw_buffer_and_note(f, inner, input, note);
 }
@@ -283,12 +279,12 @@ pub(crate) fn render_directive_field(
     // WHAT a save/empty-save/rescind each does — the three outcomes this field has, said in one line.
     // `directive.md` is re-read fresh at the decider's next consult, so nothing happens at the
     // instant of the write.
-    draw_buffer_and_note(
-        f,
-        inner,
-        input,
-        "writes directive.md \u{b7} empty keeps it \u{b7} ^X^R rescinds",
-    );
+    let note = if host.is_some() {
+        "sends the directive to that host \u{b7} empty keeps it \u{b7} ^X^R rescinds"
+    } else {
+        "writes directive.md \u{b7} empty keeps it \u{b7} ^X^R rescinds"
+    };
+    draw_buffer_and_note(f, inner, input, note);
 }
 
 /// The three host fields' words. One mode and one renderer serve all three, so the TITLE is what
