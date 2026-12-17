@@ -4384,3 +4384,168 @@ which stands as written — this entry bounds WHEN the keeping applies.
   process group, null stdin, output to `pmd.log`), and a host that kills a session's processes when
   the ssh session ends (systemd `KillUserProcesses=yes`) would still stop it. Resume (`Enter` on a
   paused remote Autopilot row) does not pass the flag yet.
+## 2026-12-17 — the child listing carries what the child produced
+
+- **Decision** — `spawn --status` projects the receipt's `kind` and its whole `work` block
+  (`branch`, `commit`, `touched`, `touched_total`, `uncommitted`) alongside the summary, as `null`
+  rather than as an absent key. The coordinator skill's `done` arm reads `work.branch` from that
+  listing, and `pmtui-spawn`'s `done` arm compares `work.touched` with the ownership the Message
+  named, reporting a stray path to the human instead of reporting the part finished.
+- **Why** — the skill contradicted the surface. `skills/agent-manager-coordinator/SKILL.md` step 1
+  prescribes exactly one call, `spawn --status --json`, and step 2 then ordered "Name its branch as
+  ready for the human". `ChildStatus` projected only `request_id`, `id`, `title`, `state`,
+  `summary`, `updated_at`, so the branch reached a parent ONLY by re-running the DISPATCH form
+  under the same request id. A coordinator that followed its own skill reported "branch ready" and
+  could not say which branch.
+- **Rejected** — refusing a `done` that carries no commit, which is the shape KiroCrew's
+  `done_without_evidence` guard takes (`work_ledger_worker.py:229-245`). Theirs refuses at WRITE
+  time a claim the worker makes; ours is OBSERVED from git by the dashboard, and is legitimately
+  empty for read-only work and outside a repository, so the same refusal would reject honest work.
+  The listing reports; it does not rule.
+- **Rejected** — `skip_serializing_if` on `work`. Every other optional field in this document
+  (`id`, `title`, `summary`) emits `null`, and the document's own contract is that a parent's parse
+  never branches on shape.
+- **Evidence** — `status_carries_the_kind_and_the_work_the_dashboard_observed` fails on a revert of
+  either the projection or the plain line. The skill assertions in `src/skills/tests/spawn.rs` and
+  `src/skills/tests/coordinator.rs` fail on a revert of the prose.
+
+---
+
+## 2026-12-17 — a coordinator dispatches its queue and never meters it
+
+- **Decision** — the coordinator skill's step 4 says "Dispatch everything in `next`", and a request
+  the product cannot start yet "stays where it is. It reports `queued`. Ask again under the same
+  request id." The CLI's `queued` detail now names BOTH causes: no dashboard has claimed it yet, OR
+  it is waiting for a free child seat.
+- **Why** — step 4 said "Take work from `next` while slots are free" while the same skill's Do-not
+  list forbids rationing, and there IS no observable slot: `MAX_LIVE_CHILDREN` and
+  `MAX_UNFINISHED_PER_PARENT` are internal and never reported to an agent. The detail string said
+  only "no dashboard has claimed it yet", which reads as a fault when the truth is that the request
+  is durable and over the global ceiling. The one state an agent must handle correctly was
+  described to it as the one state that means something is broken.
+- **Evidence** — `a_coordinator_does_not_ration_its_own_fan_out`'s new assertions fail on a revert;
+  the existing `!prose.contains("waits its turn")` guard still holds, because the new wording
+  defers the REQUEST rather than asking the loop to wait on a cap.
+
+---
+
+## 2026-12-17 — the author of a part does not grade it
+
+- **Decision** — `pmtui-spawn` gains a prose section: for a part whose result matters, dispatch a
+  second job that wrote none of the work, whose Message names the author's `work.branch` and whose
+  first summary line is `verdict: pass` or `verdict: fail`. The author's part stays open until the
+  verdict is read. `docs/SPEC.md` now says the check MAY be its own part.
+- **Why** — three documents already require each part to name its acceptance
+  (`skills/pmtui-spawn/SKILL.md`, the coordinator skill, `docs/SPEC.md`) and none of them says WHO
+  runs it, so the default was the author, whose only channel is a `done` receipt meaning "the run
+  said it succeeded". KiroCrew reached the same rule the hard way
+  (`spec_prompts.py:325-342`: "Done means someone other than the author used it").
+- **Rejected** — a numbered step. `spawn_skill_numbers_the_job_procedure_then_restarts_for_the_
+  session_form` pins the job procedure as exactly 1-7 then 1-5, and a check is not part of every
+  dispatch.
+- **Rejected** — a retry policy in the coordinator skill. `src/skills/tests/coordinator.rs` asserts
+  that skill does not restate the spawn skill's outcome vocabulary.
+- **Evidence** — the new assertions in `src/skills/tests/spawn.rs`; `plain_language.rs` holds the
+  section to ASD-STE100 (one instruction per sentence, 20 words, no em dash).
+
+---
+
+## 2026-12-17 — the listing projects its own work block, and that entry above was wrong twice
+
+Answers "the child listing carries what the child produced" (above), which an independent review
+falsified in two places. Both claims were about shape, and both were checked against a real
+`spawn --status --json` run rather than against the diff.
+
+- **Decision** — the listing carries `spawn_status::StatusWork`, not the receipt's `ReceiptWork`.
+  Every inner field is always serialized, and `touched` is cut to `STATUS_TOUCHED_MAX` (16) with
+  `touched_total` carrying the REAL count. The plain line names a branch only when `commit` is
+  `Some`.
+- **Why the first claim was wrong** — the entry above rejected `skip_serializing_if` on the outer
+  `work` field "so a parent's parse never branches on shape", while `ReceiptWork` carries
+  `skip_serializing_if` on FOUR of its five fields (`src/spawn/receipt.rs`). Embedding it verbatim
+  emitted `"work": {"branch": "…"}` for a child that committed nothing and strayed nowhere, so the
+  shipped instruction "Compare `work.touched` with the ownership you named" hit a MISSING KEY on
+  exactly the clean case: `jq` yields nothing and a Python `d["work"]["touched"]` raises
+  `KeyError`. Rejecting the skip one level up while shipping four of them one level down is not a
+  contract.
+- **Why the second claim was wrong** — the plain line's comment said the branch is "absent when the
+  child committed nothing". `spawn_harvest.rs` sets `work` from `job_worktree(row).map(…)` with no
+  reference to `commit`, so `work` is `Some` whenever the job had a worktree at all. The listing
+  printed `done kid "a part" on pm/nothing-committed`, asserting an address for work that is not on
+  that branch. `commit` is the field that answers "did it commit".
+- **Why the bound** — the same entry said `fit_receipt` "already keeps it bounded, so the listing
+  needs no cap of its own". `fit_receipt` bounds ONE receipt as a file the dashboard reads. This
+  listing is up to `MAX_RECEIPTS_LISTED` (256) receipts in ONE document a coordinator reads on
+  EVERY wake, and receipts are tombstones that are never removed, so a long-lived session reaches
+  that cap. Worst case 256 × 64 KiB ≈ 16 MiB; realistic repo-heavy case ≈ 3 MiB, against ~1.1 MiB
+  for the `SUMMARY_MAX`-clamped field it used to be. The house pattern is `session --audit`: cap
+  the list, report the real total.
+- **Evidence** — `status_bounds_touched_and_names_a_branch_only_when_something_is_on_it` fails on a
+  revert of either the cap or the commit gate. `status_carries_the_kind_and_the_work_the_dashboard_
+  observed` now asserts every inner field with `contains_key`, because serde_json's `Index` answers
+  `Null` for a MISSING key — the original assertion passed against a build that omitted the field
+  and proved nothing, and that test was named as this property's evidence.
+
+---
+
+## 2026-12-17 — a coordinator's over-ceiling request is absent from the listing, not `queued` in it
+
+Answers "a coordinator dispatches its queue and never meters it" (above). The wording landed was
+`It reports `queued`` with step 1's listing as the established surface, which an independent review
+showed is unreachable.
+
+- **Decision** — the coordinator skill says the DISPATCH command reports `queued`, that such a
+  request has no child yet, that it is therefore ABSENT from the listing, and that it is kept in
+  `in_progress` and re-asked under its own request id.
+- **Why** — `ChildStatus.state` is a `ReceiptState`, which has no `Queued` variant, and
+  `status_word` maps nothing to "queued". Over the global ceiling the request is left UNCLAIMED, so
+  it has NO RECEIPT, and `list_receipt_ids` lists only ids that have one. A coordinator following
+  the landed wording would dispatch everything, collect with one `--status`, and silently LOSE
+  every request over `MAX_LIVE_CHILDREN` — not see them as `queued`, but not see them at all.
+- **Also corrected** — that entry's rationale said the `queued` detail string described the state
+  to an AGENT. It does not: the string is built in `render_plain`, and `render_json` emits no
+  detail field at all, while every shipped skill passes `--json`. The detail edit helps the HUMAN's
+  plain line only. The removal of "while slots are free" stands on its own.
+
+---
+
+## 2026-12-17 — the ownership comparison belongs to the listing, not the dispatch arm
+
+A second independent review, run on the commit before it became a pull request, found the first
+review's own defect reproduced one step to the left.
+
+- **Decision** — the `work.touched` ownership comparison moves to `pmtui-spawn` step 5, which
+  documents `spawn --status`. Step 4's dispatch arm instead WARNS that its nested receipt omits an
+  empty field. The checker's range is `git diff $(git merge-base HEAD <branch>)..<branch>`.
+- **Why the comparison moved** — step 4 documents the DISPATCH form, whose JSON nests the receipt
+  verbatim, so `work` there is `ReceiptWork` with `skip_serializing_if` on four of five fields. The
+  instruction therefore hit a missing key on exactly the clean case — the same defect the
+  `StatusWork` projection was added to fix. `tests/integration/spawn.rs` already proved it: that
+  test asserts `work["uncommitted"].as_bool() == None` for the dispatch form. The listing, where
+  every field really is present, was documented in step 5 and never mentioned `work` at all.
+- **Why the range changed** — `<base>` was a placeholder a parent CANNOT substitute.
+  `JobWorktree::base` lives on the ROW, which retirement removes; it reaches no receipt, no
+  `StatusWork` and no JSON form. A checker told to diff `<base>..<branch>` would guess `main` or its
+  own `HEAD`, and on a moved checkout grade the wrong range — on exactly the parts the section says
+  a human will rely on. `merge-base` resolves in the checker's own worktree. A skill test pinned the
+  placeholder, so the test moved with it.
+- **Also corrected** — "Git refuses a branch already checked out" is true only while the author's
+  worktree survives, which is the uncommitted case; a clean author's worktree is pruned at
+  retirement while the branch remains. An uncommitted child records NO paths (`worktree::collect`
+  reads commits), so an empty `touched` with `uncommitted` true proves nothing and the prose now
+  says so. `work` is `null` outside a repository, so the coordinator's branch instruction carries
+  that condition. A part given to a checker stays in `in_progress`, which is the placement rule two
+  skills otherwise disagreed about.
+- **Rejected** — claiming the listing is "bounded". `STATUS_TOUCHED_MAX` is a COUNT cap, and
+  `src/spawn/files.rs` measured a count cap insufficient for this very field ("BYTES, NOT ENTRIES"),
+  there being no per-entry clamp. It bounds the realistic case by 16×; the document's dominant term
+  is 256 × `SUMMARY_MAX`, which this change does not touch. The source and `docs/INTERFACES.md` now
+  say that rather than claiming a bound.
+- **Evidence** — `StatusWork::from` takes `max(touched.len())` so a malformed receipt cannot report
+  a total below the paths it lists, which is what the skill's "a total above the list length" rule
+  reads. The unit test now carries a receipt already cut by `write_receipt`
+  (`touched_total: Some(500)`), the composed-caps path that had no test, and an uncommitted-only
+  child for the branch gate — the previous fixture paired `commit: None` with 40 paths, a shape
+  `worktree::collect` cannot produce. The integration test asserts the commit with `assert_eq!`,
+  like its neighbour, instead of a seven-character prefix. The `queued` wording is now asserted;
+  before this a revert of that string left the suite green.

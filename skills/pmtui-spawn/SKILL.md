@@ -44,7 +44,9 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
      worktree. `work.branch` and `work.commit` name its commit, `work.touched` lists what it
      changed, and `work.uncommitted` reports changes it never committed. That commit is NOT in the
      human's checkout. Say the branch is ready, and let the human apply it with `a` in the
-     dashboard.
+     dashboard. This form nests the receipt, which OMITS an empty field. So read `work.commit`,
+     `work.touched` and `work.uncommitted` as absent when they are empty here. Step 5 names the form
+     that always carries them.
    - `needs_human`: relay `result.summary` as the child's question. Do not re-dispatch it.
    - `ended_without_result`: the run crashed, or something killed it. Tell the human, and name
      `error.message`. A new attempt needs a new id.
@@ -71,7 +73,12 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    ```
 
    You get one line per child, with its state and what it reported, and no ids to remember. Read it
-   until your child reaches one of the terminal states in step 4. The dispatch command also works
+   until your child reaches one of the terminal states in step 4. This form always carries every
+   `work` field, so compare `work.touched` with the ownership you named in step 2. Report a path
+   outside it to the human. Do not report the part finished. `work.touched_total` is the real count.
+   A total above the list length means this listing cut the list. A cut list proves nothing. An
+   empty list with `work.uncommitted` true also proves nothing, because an uncommitted child records
+   no paths at all. The dispatch command also works
    again under the same `--request-id`, and it waits again. Never make a new id for the same task.
    No clock stops a child. Cancel one when you decide it is no longer worth the wait.
 6. To stop a child you no longer want, cancel it by id:
@@ -83,6 +90,23 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    The command reports `cancel_requested`. Keep checking as in step 5, until the receipt reads
    `cancelled`.
 7. A job cannot spawn. A session can, at any depth. Ask for the children the work needs.
+
+## Let a second child check the work
+
+A `done` receipt is the author's own claim. The author of the work must not grade it.
+
+For a part whose result matters, dispatch a second job. Give it a Message that names the first
+child's `work.branch`. Tell it to read that branch and to run the acceptance you named. Tell it to
+write `verdict: pass` or `verdict: fail` as the first line of its summary. Give it no authority to
+change the work.
+
+In a git repository every job gets its own worktree. Tell the checker to read the branch with
+`git diff $(git merge-base HEAD <branch>)..<branch>`. The checker resolves that range in its own
+worktree. Do not tell it to check the branch out. Git refuses a branch that is still checked out in
+the author's worktree. That happens when the author left uncommitted work. Do not report the
+author's part finished until you read the verdict.
+
+A check costs one child. Use it for a part the human will rely on, not for every part.
 
 ## Ask for a session instead of a job
 

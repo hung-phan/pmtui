@@ -367,7 +367,10 @@ The procedure does not repeat the spawn procedure. It adds the loop: harvest, de
 finished child means, keep the queue current, and fill the free places.
 
 A child job is told its task and nothing else, and nobody is at its terminal. So the procedure tells
-the worker that each part it gives away MUST own its own files and name how to check it.
+the worker that each part it gives away MUST own its own files and name how to check it. That check
+MAY be its own part, given to a child that wrote none of the work: a finished job's own report is
+the author's account of itself. The product does not rule on a check. It reports what the child's
+branch actually contains, and a person decides.
 
 Work that needs a conversation is not ready to give away as a JOB, because a job cannot be asked
 anything. The procedure MUST give the worker the other two answers as well: do that part itself, or

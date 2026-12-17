@@ -42,16 +42,22 @@ queue longer than one page belongs in a project file. Name that file here. Do no
    ```
 
 2. **Classify** each finished child by the outcome rules in `pmtui-spawn`. Then:
-   - `done`: move it to `done`. Name its branch as ready for the human.
+   - `done`: move it to `done`. In a git repository the listing carries `work.branch`. Name that
+     branch as ready for the human. A `done` child with no `work.commit` committed nothing. Outside
+     a repository `work` is null and there is no branch to name. A part you gave a checker stays in
+     `in_progress` until you read the verdict.
    - `needs_human`: move it to `blockers`. Relay it. Never dispatch it again.
    - any other state: follow `pmtui-spawn`. Do not invent a retry policy here.
 
-   A CHILD SESSION IS NOT IN THIS STEP. It stays `ready` in that listing for as long as it runs.
-   `ready` is not a result for it, and no result is coming. Read its state with `message --list`
-   instead. Ask it for what you need with your `pmtui-message` skill.
+   A CHILD SESSION IS NOT IN THIS STEP. The listing marks it `kind: chat`. It stays `ready` in
+   that listing for as long as it runs. `ready` is not a result for it, and no result is coming.
+   Read its state with `message --list` instead. Ask it for what you need with your `pmtui-message` skill.
 3. **Trim.** Remove finished children from `in_progress`. Shorten `done`.
-4. **Dispatch more.** Take work from `next` while slots are free. Dispatch them all before you ask
-   about any of them. `pmtui-spawn` shows that pattern.
+4. **Dispatch more.** Dispatch everything in `next`. Dispatch them all before you ask about any of
+   them. `pmtui-spawn` shows that pattern. A request the product cannot start yet stays where it
+   is on disk. The dispatch command reports `queued` for it. That request has no child yet. So it is
+   ABSENT from the listing in step 1. Keep its entry in `in_progress` under its own request id. Ask
+   about it with the dispatch command again, under that same id.
 5. **Report**, as below.
 
 Then end the wake. Do not sleep, poll in a loop, or hold the turn open for a child.

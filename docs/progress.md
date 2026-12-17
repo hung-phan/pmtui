@@ -24,6 +24,110 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-17 — a second review moved the ownership rule to the form that carries the field
+
+**What changed** — `skills/pmtui-spawn/SKILL.md`: the `work.touched` ownership comparison moved
+from step 4 (the dispatch arm) to step 5 (the listing), step 4 now warns that its nested receipt
+omits an empty field, the checker's range became
+`git diff $(git merge-base HEAD <branch>)..<branch>`, the checkout-refusal claim gained its
+condition, and an empty `touched` from an uncommitted child is called out as proving nothing.
+`skills/agent-manager-coordinator/SKILL.md`: the branch instruction carries "in a git repository", a
+checked part stays in `in_progress`, and the deferred request's placement is unambiguous.
+`spawn_status.rs`: `touched_total` takes `max(touched.len())`, and two comments stop claiming more
+than the code does. `docs/INTERFACES.md`: no form carries the whole path list, and the cap is named
+as a count cap. New: `docs/review-backlog.md` section with the two confirmed-unfixed items. Tests:
+`assert_eq!` for the integration commit check, the `queued` wording pinned, the composed-caps path
+covered, and a fixture replaced that pinned a shape git cannot produce.
+
+**Why** — the second review ran before the pull request and found the first review's own defect
+reproduced one step to the left: the new ownership instruction was added to the arm documenting the
+DISPATCH form, whose nested `ReceiptWork` skips four of five fields, so it told an agent to read a
+key that is missing on exactly the clean case. It also found `<base>` to be a placeholder no parent
+can substitute, because `JobWorktree::base` lives on the row and retirement removes it.
+
+**Evidence** — `cargo build --locked`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -D
+warnings`, the unit suite, 52 skills tests and `tests/repo_contract_test.sh` all clean after the
+fixes; the STE100 linter caught a 21-word sentence I wrote and it was split. The integration suite,
+coverage gate, audit and install contract were green on the parent commit and re-run after these
+edits. Three skill-prose assertions failed on the first pass and were corrected rather than
+loosened.
+
+**Follow-ups** — the two items now tracked in `docs/review-backlog.md`. The unlanded candidates and
+the two refused ones are unchanged from the entries below.
+
+## 2026-12-17 — an independent review corrected the child listing, and the verification list is now complete
+
+**What changed** — `spawn_status.rs`: the listing projects its own `StatusWork` (every inner field
+always serialized, `touched` cut to 16 with the real `touched_total`) instead of embedding the
+receipt's `ReceiptWork`, and the plain line names a branch only when a commit is on it.
+`tests/spawn_cli.rs`: the "null not absent" assertion now uses `contains_key`, every inner field is
+asserted, and a new test pins the cap and the commit gate. `skills/pmtui-spawn/SKILL.md`: the
+checker is told to read the branch with `git diff <base>..<branch>` rather than check it out, and
+the `touched_total` sentence says what the field means. `skills/agent-manager-coordinator/SKILL.md`:
+step 4 says the DISPATCH command reports `queued` and that such a request is absent from the
+listing; step 2 names `kind: chat`. `docs/INTERFACES.md` and two new `docs/decisions.md` entries
+answering the two from earlier today.
+
+**Why** — the entry below this one recorded a change whose own stated contracts were false. An
+independent review agent, given the diff and no access to the author's reasoning, ran the built
+binary against a hand-made receipt and showed that `"work"` emitted `{"branch": "…"}` alone on the
+clean case, because `ReceiptWork` skips four of its five fields; that the plain line named a branch
+holding nothing, because the harvest sets `work` from the worktree and not from the commit; and
+that the test cited as proof of "null not absent" passes against a build that omits the field,
+since serde_json's `Index` answers `Null` for a missing key. It also found that a coordinator
+following the new step 4 would silently lose every request over the ceiling of 16, which have no
+receipt and so never appear in the listing at all.
+
+**Evidence** — the previous entry's "NOT RUN" list is now run and green: `cargo audit` (5
+pre-existing allowed warnings), `bash tests/coverage_test.sh` ("every production file is at least
+95% for regions, functions, and lines", exit 0), and the mandatory ignored tmux integration suite
+(76 passed, 0 failed, 762s, including every `spawn::` test). Full list re-run after these fixes.
+The `remote::tests::fleet` flake described below is unchanged and still reproduces on stashed
+`main`. NOT RUN, with reason: the LLM nudge judge and the real-codex identity gate — this change
+touches the `pmtui-spawn` and coordinator skill texts, not `skills/agent-manager-worker`, the nudge
+prompt, or the codex turn hook.
+
+**Follow-ups** — unchanged from the entry below: the parent `wake_generation` bump and the
+`list_receipt_ids` mtime fix are still unlanded, and the two refused candidates are still refused.
+The review also left two smaller observations not acted on: `render_json`'s `queued` envelope
+carries no detail text for an agent to read, and most of the `done`-arm skill additions sit on
+continuation lines that `plain_language.rs` does not scan, so the STE100 guarantee covers the
+standalone section only.
+
+## 2026-12-17 — the child listing says which branch the child produced
+
+**What changed** — `spawn_status.rs`: `ChildStatus` carries the receipt's `kind` and `work`
+(branch, commit, touched, touched_total, uncommitted), and the plain line names the branch.
+`spawn_cli.rs`: the `queued` detail names both of its causes. `skills/pmtui-spawn/SKILL.md`: the
+`done` arm compares `work.touched` with the ownership named in step 2, plus a new section giving a
+part's check to a second child. `skills/agent-manager-coordinator/SKILL.md`: step 2 reads
+`work.branch` from the listing; step 4 dispatches the whole queue instead of counting seats it
+cannot see. `docs/SPEC.md`, `docs/INTERFACES.md`, three `docs/decisions.md` entries.
+
+**Why** — a comparison against KiroCrew's conductor mode found that our coordinator skill
+contradicts its own surface: step 1 makes exactly one call, `spawn --status --json`, and step 2
+then orders "Name its branch as ready for the human", which that call could not answer. Nine agents
+studied both products; six of eight candidate improvements survived an adversarial pass against
+`docs/decisions.md` and the DESIGN invariants, and these four are the ones scoped to land now.
+
+**Evidence** — `cargo build --locked`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -D
+warnings`, `cargo test` all clean apart from a PRE-EXISTING flake: `remote::tests::fleet` fails one
+test per full-suite run under parallel load, a different one each time, and it fails the same way
+on stashed `main` (measured: `a_far_side_that_refuses_latches_off…`, `a_read_inside_its_deadline_
+answers`, `only_a_zero_exit_from_the_far_tmux_is_an_answer_about_panes` across four runs) while
+every one of them passes alone. New tests:
+`status_carries_the_kind_and_the_work_the_dashboard_observed` and skill-prose assertions in
+`src/skills/tests/spawn.rs` and `coordinator.rs`. NOT RUN: the ignored tmux integration suite,
+`cargo audit`, and the coverage gate — recorded below as follow-ups.
+
+**Follow-ups** — the remaining verified candidates are unlanded: a finished child bumping its
+parent's `wake_generation` once per harvest sweep (so a result does not wait for a cadence tick),
+and `list_receipt_ids` keeping the NEWEST receipts rather than the lowest-sorting random uuid
+(`src/spawn/files.rs:359`, whose doc is wrong either way about which child a full directory drops).
+Two candidates were REFUSED and should not be re-proposed without new evidence: a dashboard-run
+project verify command (it would run `cargo test` on the event-loop thread, and the per-project
+`config.json` it hangs on does not exist), and a best-of-N section (the part it targets already has
+a prescribed route through the human, and N duplicates starve the one global ceiling of 16).
 ## 2026-12-15 — #138 merged with its coverage gate red; this restores it
 
 **What changed** — tests for `daemonctl::start_pmd_here` (now a thin wrapper over

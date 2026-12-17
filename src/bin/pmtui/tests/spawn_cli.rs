@@ -519,6 +519,139 @@ fn status_lists_every_child_oldest_first_with_what_became_of_it() {
     );
 }
 
+/// THE LISTING CARRIES WHAT THE CHILD PRODUCED, because the coordinator skill's one call is
+/// `--status --json` and it is then told to name the branch. Projecting only the summary made that
+/// instruction impossible to follow: the branch lived on the receipt and reached a parent only by
+/// re-running the DISPATCH form under the same id. `work` is the dashboard's own git observation,
+/// never the child's claim, and `kind` outlives both the request file and a job's row.
+#[test]
+fn status_carries_the_kind_and_the_work_the_dashboard_observed() {
+    let session = Session::new();
+    std::fs::create_dir_all(session.requests()).unwrap();
+    let finished = SpawnReceipt {
+        work: Some(agent_manager::spawn::ReceiptWork {
+            branch: "pm/service-2".into(),
+            commit: Some("beefcafe".into()),
+            touched: vec!["src/lib.rs".into()],
+            touched_total: None,
+            uncommitted: false,
+        }),
+        ..receipt(REQUEST_ID, ReceiptState::Done)
+    };
+    let chat = SpawnReceipt {
+        kind: LaunchKind::Chat,
+        updated_at: finished.updated_at + 1,
+        ..receipt(OTHER_ID, ReceiptState::Ready)
+    };
+    spawn::write_receipt(&session.requests(), &finished).unwrap();
+    spawn::write_receipt(&session.requests(), &chat).unwrap();
+
+    let (code, json, _) =
+        session.dispatch(&["spawn", "--status", "--json"], &mut FakeWaiter::new());
+
+    assert_eq!(code, 0);
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let children = doc["children"].as_array().unwrap();
+    assert_eq!(
+        children[0]["work"]["branch"], "pm/service-2",
+        "a parent must read the branch from the call its skill makes: {json}"
+    );
+    assert_eq!(children[0]["work"]["commit"], "beefcafe", "{json}");
+    assert_eq!(children[0]["kind"], "job", "{json}");
+    assert_eq!(
+        children[1]["kind"], "chat",
+        "the kind tells a parent that no result is coming: {json}"
+    );
+    // `contains_key`, NOT `["work"].is_null()`: serde_json's `Index` answers `Null` for a MISSING
+    // key, so the null test passes against a build that omits the field and proves nothing.
+    assert!(
+        children[1].as_object().unwrap().contains_key("work"),
+        "null rather than absent, so a parse never branches on shape: {json}"
+    );
+    assert!(children[1]["work"].is_null(), "{json}");
+    // EVERY inner field is present on the clean case too. The receipt's own `ReceiptWork` skips
+    // four of its five fields when empty, so embedding it verbatim made `work.touched` a missing
+    // key exactly when the child strayed nowhere — and a shipped skill tells an agent to read it.
+    let clean = children[0]["work"].as_object().unwrap();
+    for field in [
+        "branch",
+        "commit",
+        "touched",
+        "touched_total",
+        "uncommitted",
+    ] {
+        assert!(clean.contains_key(field), "{field} must be present: {json}");
+    }
+    let (_, plain, _) = session.dispatch(&["spawn", "--status"], &mut FakeWaiter::new());
+    assert!(
+        plain.contains("on pm/service-2"),
+        "the text form names the branch too, or a human must ask for JSON: {plain}"
+    );
+}
+
+/// A BRANCH IS NAMED ONLY WHEN A COMMIT IS ON IT, and the listing's `touched` is bounded for THIS
+/// document rather than for one receipt file. The harvest sets `work` whenever the job had a
+/// worktree, so "it has work" and "it committed" are different questions; and 256 receipts each
+/// carrying 256 paths is megabytes of context on a call a coordinator makes every wake.
+#[test]
+fn status_bounds_touched_and_names_a_branch_only_when_something_is_on_it() {
+    let session = Session::new();
+    std::fs::create_dir_all(session.requests()).unwrap();
+    let many: Vec<String> = (0..40).map(|i| format!("src/f{i}.rs")).collect();
+    // A COMMITTED child for the cap, because `worktree::collect` fills `touched` from commits: a
+    // `commit: None` receipt carrying paths is a shape git cannot produce.
+    let big = SpawnReceipt {
+        work: Some(agent_manager::spawn::ReceiptWork {
+            branch: "pm/touched-many".into(),
+            commit: Some("feedface".into()),
+            touched: many,
+            // ALREADY CUT ONCE by `write_receipt`, so this exercises the composed caps: the
+            // receipt's own total must survive the listing's second cut.
+            touched_total: Some(500),
+            uncommitted: false,
+        }),
+        ..receipt(REQUEST_ID, ReceiptState::Done)
+    };
+    // And an UNCOMMITTED-ONLY child for the branch gate, which is the shape that really occurs.
+    let dirty = SpawnReceipt {
+        work: Some(agent_manager::spawn::ReceiptWork {
+            branch: "pm/left-a-mess".into(),
+            commit: None,
+            touched: Vec::new(),
+            touched_total: None,
+            uncommitted: true,
+        }),
+        updated_at: CREATED_AT + 9,
+        ..receipt(OTHER_ID, ReceiptState::Done)
+    };
+    spawn::write_receipt(&session.requests(), &big).unwrap();
+    spawn::write_receipt(&session.requests(), &dirty).unwrap();
+
+    let (_, json, _) = session.dispatch(&["spawn", "--status", "--json"], &mut FakeWaiter::new());
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let work = &doc["children"][0]["work"];
+    assert_eq!(
+        work["touched"].as_array().unwrap().len(),
+        16,
+        "the listing caps what one receipt may spend of a parent's context: {json}"
+    );
+    assert_eq!(
+        work["touched_total"], 500,
+        "the receipt's own total survives the listing's cut, or a reader cannot tell a small job \
+         from a huge one: {json}"
+    );
+    assert_eq!(work["uncommitted"], false, "{json}");
+    let dirty_work = &doc["children"][1]["work"];
+    assert_eq!(dirty_work["touched_total"], 0, "{json}");
+    assert_eq!(dirty_work["uncommitted"], true, "{json}");
+
+    let (_, plain, _) = session.dispatch(&["spawn", "--status"], &mut FakeWaiter::new());
+    assert!(
+        !plain.contains(" on pm/left-a-mess"),
+        "a branch with no commit on it is not an address for the work: {plain}"
+    );
+}
+
 /// The JSON form is an ARRAY even for one child, and an empty directory says so in words.
 #[test]
 fn status_json_is_always_an_array_and_empty_says_so() {
@@ -1242,6 +1375,12 @@ fn plain_output_names_the_state_the_error_and_the_next_step_for_every_outcome() 
     assert!(
         queued.contains(&format!("same arguments and --request-id {REQUEST_ID}")),
         "{queued}"
+    );
+    // BOTH CAUSES. "no dashboard has claimed it yet" alone reads as a fault, when the other cause
+    // is a durable request over the global child ceiling waiting for a seat.
+    assert!(
+        queued.contains("waiting for a free child seat"),
+        "the queued line must name the ceiling, not only an unclaimed request: {queued}"
     );
     let waiting = render_plain(&output(
         CliState::InProgress,
