@@ -122,3 +122,14 @@ fn summary(f: impl FnOnce(&mut SessionSummary)) -> SessionSummary {
     f(&mut s);
     s
 }
+
+/// A FAR JOB IS A JOB ROW, so the dashboard's job rules (no message, `a`) apply to it; its commit
+/// and branch name the far worktree and stay unknown here.
+#[test]
+fn a_far_job_is_drawn_as_a_job() {
+    let v = remote_view("devbox", &summary(|s| s.job = true));
+    assert!(v.job);
+    assert_eq!(v.job_commit, None);
+    assert_eq!(v.job_branch, None);
+    assert!(!remote_view("devbox", &summary(|_| {})).job);
+}

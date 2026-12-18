@@ -16,6 +16,17 @@ use super::naming::lead_with_name;
 use crate::*;
 
 impl App {
+    /// Refuse resume-adjacent verbs on a JOB row, local or far, before any overlay opens: a far
+    /// job crosses as a job row, and its host would refuse only after the human had confirmed or
+    /// typed. `true` when it refused. (`docs/SPEC.md`: resume, restart, Autopilot, message, fork.)
+    pub(crate) fn refuse_if_job(&mut self) -> bool {
+        let Some(id) = self.selected_view().filter(|v| v.job).map(|v| v.id.clone()) else {
+            return false;
+        };
+        self.status = super::forking::job_refusal(&id);
+        true
+    }
+
     /// Refuse an action that belongs to the owning host. `true` when it refused.
     ///
     /// Call BEFORE the action reads the local registry: a remote row is not in it, so the next

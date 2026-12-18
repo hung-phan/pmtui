@@ -189,6 +189,17 @@ impl RemoteHost {
         self.batch(&[&self.bin, "message", "--list", "--json"])
     }
 
+    /// This host's child JOB rows, which the listing leaves out on purpose (see
+    /// `fleet::fetch_jobs`).
+    ///
+    /// ADD NO FLAG HERE until every host understands it: an un-upgraded host answers an unknown
+    /// flag with `usage_error`, which the reader takes as "no jobs", so the children would vanish
+    /// silently while the local parse test stays green. `list_argv` carries no `--socket` for the
+    /// same reason.
+    pub fn jobs_argv(&self) -> Vec<String> {
+        self.batch(&[&self.bin, "session", "--jobs", "--json"])
+    }
+
     /// The replies waiting on this host for a dashboard to collect.
     ///
     /// THE FALLBACK, and the only leg that works with no channel up: one round trip per poll,

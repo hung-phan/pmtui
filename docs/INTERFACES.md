@@ -183,6 +183,7 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
 #   --answer <text> --stop <id> | --remove --yes | --audit | --steering
 pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket <name>]
 pmtui session --complete-dir <path> [--json]
+pmtui session --jobs [--json] [--registry <path>]
 ```
 
 | Code | Meaning |
@@ -229,6 +230,22 @@ pmtui session --complete-dir <path> [--json]
   them. It refuses a job row like every verb. The READER bounds it (`parse_remote_steering`): 256
   KiB, and every control byte but a newline is dropped, because the text is another machine's and
   is drawn on this terminal. An older far build answers exit 2, and the field then opens empty.
+- `--jobs` IS A READ VERB, and THE OPPOSITE OF EVERY OTHER VERB HERE IN ONE WAY: it LISTS the job
+  rows that every other verb (and `--audit` deliberately) refuses. It takes no `--id`, writes
+  nothing, and answers `jobs`: each job row as `SessionSummary`, the projection `message --list`
+  uses. It is not a flag on `message --list`, whose job filter is load-bearing — `--to` a job must
+  fail. A dashboard's poll reads it beside the listing; `message --to x@host` never does. The
+  READER bounds it (`fleet::parse_jobs`): only a `done` document carrying `"command": "session"`
+  counts, a row must say `job` and have an id that is one plain path component, at most
+  `JOBS_MAX` (64) are kept and the NEWEST ones, and an id the listing already has is skipped. An
+  older far build answers `usage_error`, which reads as no jobs, never an error. A read that could
+  not be asked (ssh failure, overdue, too large, no `session` document) is SILENCE, not absence:
+  the poll keeps the job rows it last saw (`fleet::known_jobs`).
+  A done job retires when it reports, so this shows mostly running children.
+  LIMIT, STATED: it carries no `job_branch` or `job_commit`, so a far child is VISIBLE but not
+  INTEGRABLE from another machine — `a` on one refuses and names its host. Carrying them needs a
+  reader bound of its own (a branch name from another machine is attacker-shaped) and an apply
+  that runs on that host; neither exists yet.
 - `--directive` refuses EMPTY text for `--goal`'s reason: over ssh an empty argument is more likely
   a shell that expanded to nothing. Clearing is `--rescind-directive`, which removes the file and
   is idempotent (`changed: false` when there was none).

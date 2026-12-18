@@ -16,6 +16,12 @@ impl App {
             self.status = "s sends text to a session's agent (nothing is selected)".into();
             return;
         };
+        // BEFORE the remote arm: a far job crosses as a job row too, and its host would only
+        // refuse after the human had typed.
+        if v.job {
+            self.status = super::forking::job_refusal(&v.id);
+            return;
+        }
         let (id, mode, tier, enabled) = (v.id.clone(), v.mode, v.tier, v.enabled);
         // A REMOTE row is not in the local registry, so the read below would call it gone. The
         // send itself is delegated (`deliver_remote`), and the field it fills is the same one, so

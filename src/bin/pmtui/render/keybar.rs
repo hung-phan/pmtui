@@ -134,6 +134,12 @@ fn starts_the_row(key: &str) -> bool {
     matches!(key, "Enter" | "m" | "p" | "r" | "f")
 }
 
+/// The keys a JOB row refuses, local or far: `s`, `m`, `r` and `f` up front (`App::refuse_if_job`,
+/// `fork_refusal`), `p` at `session_ops::pause`. `Enter` still watches a running job, so it stays.
+fn job_refuses(view: &ProjectView, key: &str) -> bool {
+    view.job && matches!(key, "s" | "m" | "r" | "f" | "p")
+}
+
 /// The [`Scope::Normal`] chips that APPLY to the current selection — see
 /// [`Applies`]. Everything filtered out here stays discoverable through `?`.
 pub(crate) fn normal_chips(app: &App) -> Vec<Chip> {
@@ -144,6 +150,7 @@ pub(crate) fn normal_chips(app: &App) -> Vec<Chip> {
         .filter(|b| b.scope == Scope::Normal)
         .filter(|b| binding_applies(app, b))
         .filter(|b| !(unstartable && starts_the_row(b.key)))
+        .filter(|b| !sel.is_some_and(|v| job_refuses(v, b.key)))
         .map(|b| Chip {
             key: b.key,
             label: chip_label(b, sel),
@@ -327,6 +334,9 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
                     !(unstartable
                         && starts_the_row(chip.key)
                         && (app.board_detail_open || chip.key != "Enter"))
+                        && !app
+                            .selected_view()
+                            .is_some_and(|view| job_refuses(view, chip.key))
                 });
                 if !app.board_detail_open {
                     let sel = app.selected_view();

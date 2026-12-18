@@ -2045,3 +2045,138 @@ esac"#,
     fleet.forget(&h.ssh);
     assert!(!fleet.preview_answered_for_test(&h.ssh, &alpha));
 }
+
+/// One `session --jobs --json` row, `id` and `job` varied.
+fn job_row(id: &str, job: bool) -> String {
+    format!(
+        r#"{{"id":"{id}","root":"/w/alpha","engine":"claude","job":{job},"spawned_by":"alpha",
+           "enabled":true,"mode":"agent_loop","state":"working","needs_you":false,
+           "working_confirmed":false,"attached":false,"live":false}}"#
+    )
+}
+
+fn jobs_doc(state: &str, rows: &[String]) -> String {
+    format!(
+        r#"{{"command":"session","verb":"jobs","id":"","state":"{state}","changed":false,
+            "detail":"","jobs":[{}]}}"#,
+        rows.join(",")
+    )
+}
+
+/// A far host's children are read from a `done` document, and only its job rows count.
+#[test]
+fn a_jobs_document_yields_its_job_rows() {
+    use crate::remote::fleet::parse_jobs;
+    let doc = jobs_doc("done", &[job_row("kid-1", true), job_row("alpha", false)]);
+    let jobs = parse_jobs(&doc).expect("a jobs document");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, "kid-1");
+    assert_eq!(jobs[0].spawned_by.as_deref(), Some("alpha"));
+}
+
+/// VERSION SKEW IS AN ANSWER, silence is not. An older build's `usage_error` (no `jobs` field) is
+/// "no jobs"; no document, a foreign one, or a failed verb is `None`, which keeps the last rows.
+#[test]
+fn an_older_host_answers_no_jobs_and_silence_answers_nothing() {
+    use crate::remote::fleet::parse_jobs;
+    let usage = r#"{"command":"session","verb":"session","id":"","state":"usage_error",
+                   "changed":false,"detail":"unknown argument \"--jobs\""}"#;
+    assert_eq!(parse_jobs(usage).map(|j| j.len()), Some(0));
+    assert!(parse_jobs("error: unknown argument \"session\"").is_none());
+    let foreign = jobs_doc("done", &[job_row("kid-1", true)]).replace("\"session\"", "\"spawn\"");
+    assert!(parse_jobs(&foreign).is_none());
+    assert!(parse_jobs(&jobs_doc("failed", &[])).is_none());
+    assert!(parse_jobs("").is_none());
+}
+
+/// THE READER BOUNDS IT, because the answer is the far side's choice: an id that is not one plain
+/// path component is dropped, and past `JOBS_MAX` the NEWEST rows are the ones kept.
+#[test]
+fn far_job_rows_are_bounded_in_the_reader() {
+    use crate::remote::fleet::{JOBS_MAX, parse_jobs};
+    let bad = jobs_doc(
+        "done",
+        &[
+            job_row("../etc", true),
+            job_row("a\\u001bb", true),
+            job_row("", true),
+            job_row(&"x".repeat(129), true),
+            job_row("ok", true),
+        ],
+    );
+    let ids: Vec<String> = parse_jobs(&bad)
+        .unwrap()
+        .into_iter()
+        .map(|j| j.id)
+        .collect();
+    assert_eq!(ids, ["ok"]);
+
+    let many: Vec<String> = (0..JOBS_MAX + 5)
+        .map(|n| job_row(&format!("kid-{n}"), true))
+        .collect();
+    let kept = parse_jobs(&jobs_doc("done", &many)).unwrap();
+    assert_eq!(kept.len(), JOBS_MAX);
+    assert_eq!(kept[0].id, "kid-5");
+    assert_eq!(kept.last().unwrap().id, format!("kid-{}", JOBS_MAX + 4));
+}
+
+/// A job whose id the listing already has does not make a second row answer to `(host, id)`.
+#[test]
+fn a_job_never_duplicates_a_listed_id() {
+    use crate::remote::fleet::{add_jobs, parse_jobs};
+    let mut sessions = parse_listing(LISTING).expect("parses");
+    let jobs = parse_jobs(&jobs_doc(
+        "done",
+        &[job_row("alpha", true), job_row("kid-1", true)],
+    ))
+    .unwrap();
+    add_jobs(&mut sessions, jobs);
+    let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["alpha", "kid-1"]);
+    assert!(!sessions[0].job, "the listed row is untouched");
+}
+
+/// An unreachable host answers no jobs rather than an error.
+#[test]
+fn fetching_jobs_from_a_host_that_cannot_answer_is_empty() {
+    let host = RemoteHost {
+        ssh: "h.invalid".into(),
+        label: Some("h".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "/nonexistent/ssh-for-tests".into(),
+    };
+    assert!(crate::remote::fleet::fetch_jobs(&host).is_none());
+}
+
+/// A host that answers reads its job rows straight off the wire, on a nonzero exit as well.
+#[test]
+fn fetching_jobs_reads_the_far_document() {
+    let d = tempfile::tempdir().unwrap();
+    let doc = jobs_doc("done", &[job_row("kid-1", true)]);
+    let host = stub(d.path(), "ssh-jobs", &doc, 0);
+    let ids: Vec<String> = crate::remote::fleet::fetch_jobs(&host)
+        .unwrap()
+        .into_iter()
+        .map(|j| j.id)
+        .collect();
+    assert_eq!(ids, ["kid-1"]);
+    assert_eq!(
+        host.jobs_argv().last().map(String::as_str),
+        Some("'pmtui' 'session' '--jobs' '--json'")
+    );
+}
+
+/// A SNAPSHOT'S JOB ROWS are what a failed jobs read keeps: only the jobs, none of the sessions.
+#[test]
+fn the_known_jobs_are_the_snapshots_job_rows() {
+    use crate::remote::fleet::{known_jobs, parse_jobs};
+    let mut sessions = parse_listing(LISTING).expect("parses");
+    sessions.extend(parse_jobs(&jobs_doc("done", &[job_row("kid-1", true)])).unwrap());
+    let slot = HostSnapshot {
+        sessions,
+        ..HostSnapshot::default()
+    };
+    let ids: Vec<String> = known_jobs(&slot).into_iter().map(|j| j.id).collect();
+    assert_eq!(ids, ["kid-1"]);
+}

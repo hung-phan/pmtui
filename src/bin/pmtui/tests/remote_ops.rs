@@ -592,3 +592,83 @@ fn a_silent_but_successful_send_is_still_reported() {
     let reply = app.deliver_remote(&target, "hi").unwrap().unwrap();
     assert!(reply.contains("delivered to alpha"), "{reply}");
 }
+
+/// `a` ON A FAR JOB refuses naming its host: the commit lives in that host's worktree, and the
+/// local fallbacks ("no worktree of its own", "gone from the list") would each be false.
+#[test]
+fn applying_a_far_jobs_commit_names_its_host() {
+    let mut s = summary();
+    s.job = true;
+    let mut app = crate::tests::app_with(vec![remote_view("devbox", &s)], UiMode::Normal);
+    app.begin_apply();
+    assert!(app.status.contains("belongs to devbox"), "{}", app.status);
+    assert!(
+        app.status.contains("applying a job's commit"),
+        "{}",
+        app.status
+    );
+}
+
+/// `s` ON A FAR JOB refuses before any composer opens, and the route every surface reads says so:
+/// its host would refuse only after the human had typed.
+#[test]
+fn messaging_a_far_job_is_refused_up_front() {
+    let mut s = summary();
+    s.job = true;
+    let v = remote_view("devbox", &s);
+    assert_eq!(
+        crate::decide::message_route(&v),
+        crate::decide::MessageRoute::Job
+    );
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    app.begin_send();
+    assert!(matches!(app.mode, UiMode::Normal), "no composer opened");
+    assert!(app.status.contains("is a job"), "{}", app.status);
+}
+
+/// `m`, `r` AND `f` ON A FAR JOB refuse before any overlay opens, as the spec requires of a job
+/// row: none of them asks its host, which would refuse only after the human had confirmed.
+#[test]
+fn autopilot_restart_and_fork_refuse_a_far_job_up_front() {
+    let mut s = summary();
+    s.job = true;
+    let mut app = crate::tests::app_with(vec![remote_view("devbox", &s)], UiMode::Normal);
+    app.cycle_tier();
+    assert!(matches!(app.mode, UiMode::Normal), "m: {:?}", app.mode);
+    assert!(app.status.contains("is a job"), "m: {}", app.status);
+    app.status.clear();
+    app.begin_restart();
+    assert!(matches!(app.mode, UiMode::Normal), "r: {:?}", app.mode);
+    assert!(app.status.contains("is a job"), "r: {}", app.status);
+    app.status.clear();
+    app.fork_for_row(&(Some("devbox".into()), "alpha".into()));
+    assert!(app.status.contains("is a job"), "f: {}", app.status);
+}
+
+/// NO CHIP OFFERS WHAT A JOB ROW REFUSES: `s`, `m`, `r` and `f` are absent on a far job, while
+/// `Enter` (watch it) and the same keys on its parent stay.
+#[test]
+fn a_far_jobs_keybar_offers_only_what_acts() {
+    let parent = remote_view("devbox", &summary());
+    let mut s = summary();
+    s.id = "kid-1".into();
+    s.job = true;
+    let job = remote_view("devbox", &s);
+    let keys = |app: &crate::App| -> Vec<&'static str> {
+        crate::normal_chips(app)
+            .into_iter()
+            .map(|chip| chip.key)
+            .collect()
+    };
+    let mut app = crate::tests::app_with(vec![parent, job], UiMode::Normal);
+    let on_parent = keys(&app);
+    for key in ["s", "m", "r", "f"] {
+        assert!(on_parent.contains(&key), "parent lost {key}: {on_parent:?}");
+    }
+    app.selected = 1;
+    let on_job = keys(&app);
+    for key in ["s", "m", "r", "f", "p"] {
+        assert!(!on_job.contains(&key), "job offers {key}: {on_job:?}");
+    }
+    assert!(on_job.contains(&"Enter"), "{on_job:?}");
+}

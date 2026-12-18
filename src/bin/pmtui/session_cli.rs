@@ -65,6 +65,12 @@ pub(crate) enum Verb {
     SetDirective(String),
     /// Remove the directive, as `^X^R` does locally.
     RescindDirective,
+    /// A READ VERB that LISTS THE JOB ROWS this host holds, so a dashboard on another machine can
+    /// draw a far session's children. THE OPPOSITE OF EVERY OTHER VERB HERE, which refuses a job
+    /// row (`--audit` deliberately): listing jobs is this verb's whole point. Not a flag on
+    /// `message --list`, whose job filter is load-bearing — `--to` a job must fail.
+    /// → `docs/decisions.md`, "a far host's child jobs are read through `session --jobs`".
+    Jobs,
 }
 
 impl Verb {
@@ -88,6 +94,7 @@ impl Verb {
             Self::Steering => "steering",
             Self::SetDirective(_) => "directive",
             Self::RescindDirective => "rescind_directive",
+            Self::Jobs => "jobs",
         }
     }
 
@@ -115,6 +122,7 @@ impl Verb {
             // Not echoed, for the reason the goal is not.
             Self::SetDirective(_) => "given a directive".into(),
             Self::RescindDirective => "without a directive".into(),
+            Self::Jobs => "read".into(),
         }
     }
 }
@@ -174,6 +182,9 @@ pub(crate) struct Output {
     /// `--steering` only; absent everywhere else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) steering: Option<Box<session_ops::Steering>>,
+    /// `--jobs` only; absent everywhere else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) jobs: Option<Vec<agent_manager::view::SessionSummary>>,
 }
 
 /// A usage error keeps this surface's shape, so the discriminator survives it.
@@ -188,6 +199,7 @@ pub(crate) fn usage(verb: &'static str, message: String) -> Output {
         audit: None,
         completion: None,
         steering: None,
+        jobs: None,
     }
 }
 
@@ -246,6 +258,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--directive",
     "--rescind-directive",
     "--start-pmd",
+    "--jobs",
 ];
 
 /// Is this session's `brief.md` missing or blank? The one question `--tier autopilot` has to ask
@@ -298,7 +311,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                     "session",
                     "give exactly one of --pause/--resume/--restart/--fork/--rename/--tier/\
                      --cadence/--goal/--directive/--rescind-directive/--message/--answer/--remove/\
-                     --audit/--steering/--create/--complete-dir"
+                     --audit/--steering/--create/--complete-dir/--jobs"
                         .into(),
                 ));
             }
@@ -413,6 +426,10 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 set(Verb::Steering, &mut verb)?;
                 i += 1;
             }
+            "--jobs" => {
+                set(Verb::Jobs, &mut verb)?;
+                i += 1;
+            }
             "--directive" => {
                 let d = value("the directive text")?;
                 // Refused empty for `--goal`'s reason; clearing is `--rescind-directive`.
@@ -464,6 +481,10 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             return bad("--complete-dir names a path, not a session; it takes no --id".into());
         }
         (Verb::CompleteDir(_), None) => String::new(),
+        (Verb::Jobs, Some(_)) => {
+            return bad("--jobs lists every job on this host; it takes no --id".into());
+        }
+        (Verb::Jobs, None) => String::new(),
         (_, Some(id)) => id,
         (_, None) => return bad("--id names the session to act on".into()),
     };
@@ -566,12 +587,8 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let verb_name = args.verb.name();
 
     // The per-session files live under the row's root.
-    let root = match Registry::load(&reg_path) {
-        Ok(reg) => reg
-            .projects
-            .iter()
-            .find(|p| p.id == args.id)
-            .map(|p| p.root.clone()),
+    let registry = match Registry::load(&reg_path) {
+        Ok(reg) => reg,
         Err(e) => {
             return out(
                 args,
@@ -581,6 +598,11 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             );
         }
     };
+    let root = registry
+        .projects
+        .iter()
+        .find(|p| p.id == args.id)
+        .map(|p| p.root.clone());
 
     // Set by the pause arm, so its two best-effort halves can be reported beside the outcome.
     let mut paused_detail: Option<session_ops::Paused> = None;
@@ -596,6 +618,8 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let mut completion: Option<crate::path_complete::DirCompletion> = None;
     // Set by the steering arm: the goal and directive that verb exists to print.
     let mut read_steering: Option<session_ops::Steering> = None;
+    // Set by the jobs arm.
+    let mut read_jobs: Option<Vec<agent_manager::view::SessionSummary>> = None;
     // Set when `--start-pmd` ran the start: what it did, for the outcome line.
     let mut started_pmd: Option<crate::daemonctl::DaemonEnsure> = None;
     // Whether a pmd holds this registry's lease, starting one first when `--start-pmd` asked.
@@ -613,6 +637,11 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
         // above; that host cannot create a session either, so offering paths there would mislead.)
         (Verb::CompleteDir(text), _) => {
             completion = Some(crate::path_complete::complete_dir(text));
+            Ok(Done::AlreadyThere)
+        }
+        // NAMES NO SESSION. The registry read above already refused an unreadable one.
+        (Verb::Jobs, _) => {
+            read_jobs = Some(job_summaries(&registry));
             Ok(Done::AlreadyThere)
         }
         // NO ROW YET, so this is the one arm that ignores the root lookup.
@@ -864,6 +893,10 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 }
                 _ => {}
             }
+            if let Some(j) = &read_jobs {
+                let n = j.len();
+                detail = format!("{n} job{}", if n == 1 { "" } else { "s" });
+            }
             if let Some(c) = &completion {
                 let n = c.options.len();
                 detail = format!("{n} director{}", if n == 1 { "y" } else { "ies" });
@@ -872,6 +905,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             document.audit = read_audit;
             document.completion = completion.map(Box::new);
             document.steering = read_steering.map(Box::new);
+            document.jobs = read_jobs;
             if let Some(c) = created {
                 document.id = c.created.id;
             }
@@ -915,6 +949,7 @@ fn out(args: &Args, verb: &'static str, state: State, detail: String) -> Output 
         audit: None,
         completion: None,
         steering: None,
+        jobs: None,
     }
 }
 
@@ -926,6 +961,7 @@ pmtui session — one lifecycle action on one session, performed by the host tha
 Usage: pmtui session --id <session-id> <one verb> [--json] [--registry <path>]
        pmtui session --create <spec JSON> [--json] [--registry <path>]
        pmtui session --complete-dir <path> [--json]
+       pmtui session --jobs [--json] [--registry <path>]
 
 Verbs (exactly one):
   --pause                 stop driving it (the registry switch pmd reads)
@@ -954,6 +990,11 @@ Verbs (exactly one):
   --audit                 print its decision audit and change nothing — a READ verb, and
                           what a dashboard on another machine draws `v` from. Each list carries at
                           most its newest entries, and `totals` says how many there really were.
+  --jobs                  list every child JOB row on this host and change nothing. Takes no
+                          --id. A READ verb, and the one verb here that lists job rows rather
+                          than refusing them: it is what a dashboard on another machine draws a
+                          far session's children from. A finished job retires when it reports,
+                          so this shows mostly running ones.
   --message <text>        type it into the session's pane, through the same gate as `s`
   --answer <text> --stop <id>
                           settle one open decision. The id is the one `--list` reports under
@@ -977,6 +1018,27 @@ cannot print that field, so a caller can tell \"this host needs an update\" from
 arguments\" even though both exit 2.
 "
     .to_string()
+}
+
+/// Every job row in `registry`, projected as `message --list` projects a session: the read that
+/// verb deliberately does not make.
+fn job_summaries(registry: &Registry) -> Vec<agent_manager::view::SessionSummary> {
+    let now = agent_manager::clock::Clock::now(&agent_manager::clock::SystemClock);
+    registry
+        .projects
+        .iter()
+        .filter(|entry| entry.is_job())
+        .map(|entry| {
+            let paths = agent_manager::state::ProjectPaths::for_session(&entry.root, &entry.id);
+            let view = agent_manager::view::ProjectView::read_agent_loop(
+                &entry.id,
+                &paths,
+                entry.enabled,
+                now,
+            );
+            agent_manager::view::SessionSummary::of(entry, &view, now, false)
+        })
+        .collect()
 }
 
 /// Matching every other surface.

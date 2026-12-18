@@ -37,9 +37,10 @@ pub fn remote_view(host: &str, s: &SessionSummary) -> ProjectView {
         spawned_by: s.spawned_by.clone(),
         spawned_by_label: s.spawned_by.clone(),
         spawn_staged: false,
-        // `message --list` omits jobs, so a listed row is never one. Explicit so it stays
-        // false-by-decision if that surface ever starts reporting them.
-        job: false,
+        // A far JOB arrives through `session --jobs` (`fleet::fetch_jobs`), never `message --list`.
+        // Its commit and branch stay unknown: they name the far host's worktree, which `a` here
+        // could not apply, so `a` refuses a remote row instead.
+        job: s.job,
         job_commit: None,
         job_branch: None,
         enabled: s.enabled,

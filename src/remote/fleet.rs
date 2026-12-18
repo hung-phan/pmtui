@@ -251,7 +251,21 @@ impl RemoteFleet {
                 // to `CONNECT_TIMEOUT_S` cold — so a completion stamp would let a set taken
                 // BEFORE a pane existed outrank a capture that had already seen the agent.
                 let asked = Instant::now();
-                let outcome = fetch_document(&host);
+                // THE POLL ADDS THE JOBS, not `fetch_document`: `message --to x@host` reads that
+                // too, and a job must never look addressable.
+                let outcome = fetch_document(&host).map(|mut answer| {
+                    // A JOBS READ THAT COULD NOT BE ASKED KEEPS THE LAST JOB ROWS: silence is not
+                    // absence, the rule `apply_listing` keeps for the whole listing.
+                    let jobs = fetch_jobs(&host).unwrap_or_else(|| {
+                        snapshots
+                            .lock()
+                            .ok()
+                            .and_then(|map| map.get(&host.ssh).map(known_jobs))
+                            .unwrap_or_default()
+                    });
+                    add_jobs(&mut answer.sessions, jobs);
+                    answer
+                });
                 // Only an ANSWER lists the sessions; a failed poll keeps them, and their previews.
                 let listed = outcome.as_ref().ok().map(|a| a.sessions.clone());
                 if let Ok(mut map) = snapshots.lock() {
@@ -1347,6 +1361,70 @@ pub struct HostAnswer {
     pub sessions: Vec<SessionSummary>,
     /// `None` when its tmux could not be asked — never "no panes". See [`HostSnapshot::panes`].
     pub panes: Option<BTreeSet<String>>,
+}
+
+/// The most far job rows one poll draws. Far above `spawn::MAX_LIVE_CHILDREN`, and the reader's
+/// bound, because the answer is the far side's choice.
+pub const JOBS_MAX: usize = 64;
+
+/// A far host's child jobs, from `pmtui session --jobs --json`. `None` when the host could not be
+/// asked or gave no `session` document; the caller then keeps the job rows it last saw. Never an
+/// error, which would freeze that host's rows for a reason nobody can see.
+pub fn fetch_jobs(host: &RemoteHost) -> Option<Vec<SessionSummary>> {
+    run_bounded(&host.jobs_argv(), SSH_ANSWER_MAX, Stderr::Discard)
+        .ok()
+        .and_then(|out| parse_jobs(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// The job rows a snapshot already holds, kept when a jobs read could not be asked.
+pub fn known_jobs(slot: &HostSnapshot) -> Vec<SessionSummary> {
+    slot.sessions.iter().filter(|s| s.job).cloned().collect()
+}
+
+/// The job rows in a `session --jobs` document, or `None` when it is not one. A `done` document
+/// carries them; a `usage_error` one is an older build that has no such verb, which is an ANSWER
+/// — no jobs known — not silence. Each row must say it is a job and carry an id that is one plain
+/// path component; past [`JOBS_MAX`] the NEWEST are kept, since the registry appends.
+pub fn parse_jobs(stdout: &str) -> Option<Vec<SessionSummary>> {
+    #[derive(serde::Deserialize)]
+    struct Jobs {
+        command: String,
+        state: String,
+        #[serde(default)]
+        jobs: Vec<SessionSummary>,
+    }
+    let doc = serde_json::from_str::<Jobs>(stdout.trim())
+        .ok()
+        .filter(|d| d.command == "session")?;
+    match doc.state.as_str() {
+        "done" => {}
+        "usage_error" => return Some(Vec::new()),
+        _ => return None,
+    }
+    let mut jobs: Vec<SessionSummary> = doc
+        .jobs
+        .into_iter()
+        .filter(|j| {
+            j.job
+                && !j.id.is_empty()
+                && j.id.len() <= 128
+                && !j.id.contains('/')
+                && !j.id.chars().any(char::is_control)
+        })
+        .collect();
+    let excess = jobs.len().saturating_sub(JOBS_MAX);
+    jobs.drain(..excess);
+    Some(jobs)
+}
+
+/// Append `jobs` to a host's listing, skipping an id the listing already has: a row's address is
+/// `(host, id)`, so a far side that repeats one must not make two rows answer to it.
+pub fn add_jobs(sessions: &mut Vec<SessionSummary>, jobs: Vec<SessionSummary>) {
+    for job in jobs {
+        if !sessions.iter().any(|s| s.id == job.id) {
+            sessions.push(job);
+        }
+    }
 }
 
 /// The sessions in a `pmtui message --list --json` document, or `None` when it is not one.

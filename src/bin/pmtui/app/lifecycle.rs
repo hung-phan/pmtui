@@ -208,6 +208,9 @@ impl App {
     /// Always a CONFIRM: a restart throws away whatever turn the agent is mid-way
     /// through, and `r` sits one key from `d`.
     pub(crate) fn begin_restart(&mut self) {
+        if self.refuse_if_job() {
+            return;
+        }
         // NOT refused for a remote row any more: the confirmation is local, and `restart_agent`
         // delegates to `pmtui session --restart` on the host that owns the row — which runs the
         // same `session_ops::restart` this dashboard runs for a local one.
@@ -391,6 +394,10 @@ impl App {
         };
         if !v.job {
             self.status = format!("{} is not a job; a applies a job's commit", v.label());
+            return;
+        }
+        if let Some(why) = super::remote_ops::refusal(v, "applying a job's commit") {
+            self.status = why;
             return;
         }
         let (id, commit, branch) = (v.id.clone(), v.job_commit.clone(), v.job_branch.clone());
