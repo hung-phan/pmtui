@@ -142,23 +142,59 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     dialog after submission. A 15s paint budget missed is the other thing to time directly rather
     than infer.
 
-## confirmed by dogfooding, unfixed (2026-12-18, orphan receipts)
+## confirmed by dogfooding, unfixed (2026-12-18, conductor integration)
 
-- [ ] **A non-terminal receipt whose row is gone says `ready` for ever.** Measured in this repo's own
-  session: three receipts (`agent-manager-3`, `-4`, `-5`, titled "Grandchild") have read
-  `state: "ready"` for 78 days, while the registry holds no row for any of them. For a JOB `ready`
-  means STILL RUNNING and sits in the 3 family, so a coordinator polling them re-asks for ever, and
-  `spawn --status` reports three dead children as running. The cause is structural, not a stale
-  file: the receipt is a durable tombstone that outlives its row by design, but the only writer that
-  can move a non-terminal receipt to a terminal one is the harvest, which iterates ROWS
-  (`src/bin/pmtui/app/spawn_harvest.rs`, `for (row, session) in candidates`). Remove the row — a
-  human's `d`, or a dashboard that died before harvesting — and nothing can ever answer it.
-  The widened `--status` projection makes the lie more confident, not less: those three now also
-  report `kind: "job"` and `work: null`, which reads as "running, nothing committed yet".
-  Fix shape: answer such a receipt `outcome_unknown` once. That state already exists for an answer
-  nobody can establish and is deliberately out of both exit families
-  (`docs/INTERFACES.md`). It needs its own decision entry, because it changes what a published
-  document asserts, and a `ready` receipt whose job IS alive must not be touched.
+Both found by running a real conductor session against this repo, and both recorded first as a
+Follow-ups line in `docs/progress.md`, which is the WRONG place — an independent review had already
+caught that same misfiling once (`docs/decisions.md`, 2026-12-17). This file owns a confirmed finding
+nobody has fixed.
+
+- [ ] **A far host's child job is visible but NOT integrable.** The seeing half is FIXED by #147
+  (`5e7a512`): `pmtui session --jobs` is a new read verb — the one verb on that surface that LISTS a
+  job row where every other refuses one — and the fleet poll calls it after a successful listing,
+  deliberately NOT from `fetch_document`, so a job never becomes addressable to `message --to`.
+  WHAT STILL STANDS: `--jobs` carries no `job_branch` and no `job_commit`, so a far child's commit
+  cannot be cherry-picked and `a` on one refuses, naming its host. That is stated as a limit in
+  `docs/INTERFACES.md` and in #147's body, not as an omission. Carrying them needs its own reader
+  bound (they cross a host, so a write-time bound is not a control) and an apply that runs on the
+  FAR host, since the commit is in that host's repository and `a` cherry-picks onto the human's own
+  checkout. Do NOT close this row by carrying the two fields without that apply: the row would then
+  name a branch the human still cannot use.
+- [ ] **A host with pmd but no dashboard dispatches a child into a void.** Only a pmtui dashboard
+  takes the spawn-broker lease (`App::take_broker_role`, `src/bin/pmtui/app/spawning.rs`); pmd never
+  claims a request. So an Autopilot conductor on a host whose dashboard is closed stages its requests
+  and nothing ever launches them — measured: two requests sat unclaimed until a dashboard was
+  started, and `spawn --status` answered `children: []` the whole time, because an unclaimed request
+  has no receipt. Confirmed independently by the laptop session, which traced the same path.
+  Fix shape: pmd runs the broker when no dashboard holds the lease. NOT SMALL — the broker is a
+  non-blocking state machine on the dashboard's event-loop thread (`spawning.rs` module note), so
+  this means extracting that machine rather than copying it, and a copy will drift. RULED OUT: a
+  remote dashboard driving the far broker over ssh. A remote row's writes belong to its host, and
+  that would make a second writer of a registry the laptop does not own.
+
+## confirmed by review, unfixed (2026-12-18, two dashboards on one registry)
+
+Handed over by the laptop session while it fixed the orphan-receipt sweep, and verified here before
+filing rather than taken on its word. Its own sweep is safe in this case; these two are not.
+
+- [ ] **Two dashboards on ONE registry with different sockets probe each other's jobs on the wrong
+  socket.** `lease::spawn_broker_lock_path` keys the broker lease on the REGISTRY PATH ALONE
+  (`src/lease.rs:133-137`) with no socket in it, so two dashboards on one registry alternate the
+  broker role, and each then probes its own `agent_tmux`. A probe on the wrong socket does not fail;
+  it SUCCEEDS and answers "no such session", so the other dashboard's live job reads as dead. This
+  is the hole `unwrap_or` cannot close, because there is no error to catch.
+  TWO CALL SITES, AND THEY ARE NOT EQUALLY BAD. Retirement
+  (`src/bin/pmtui/app/spawn_harvest.rs`, `is_alive(...).unwrap_or(true)`) retires a live job's row
+  and answers its receipt from whatever it had reported — bad, but the receipt is at least written
+  from the job's own report. `stop_cancelled_job` (same file, `is_alive(...).unwrap_or(false)`) is
+  WORSE: on a cancel it reads the absent session as "already gone", skips the signal and the kill,
+  and writes the `cancelled` receipt for a job that is still running on the other socket. Since a
+  job is ANSWERED ONCE and the recorded answer beats anything a later pass reconstructs, the real
+  result that job goes on to write is then discarded.
+  Note the product's rule already forbids the configuration — one pmtui owns a registry/socket pair
+  — so the question is whether to GUARD it or to refuse it at startup. The laptop session chose to
+  guard the equivalent case in its sweep, by leaving alone a receipt whose `claimed_by` pid is alive
+  and not this process, citing `docs/decisions.md` 2026-12-17; the same guard is available here.
 
 ## rejected by the skeptic (5) — do not re-derive
 
