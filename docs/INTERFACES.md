@@ -90,9 +90,9 @@ branch-on-shape form. `touched_total` is the only honest answer to "how many wer
 for a session (no result is coming, so the launch IS the answer), the 3 family for a job (a launch is
 not an answer). A JOB `ready` receipt whose row is gone is answered `outcome_unknown` by the broker's
 orphan sweep (`App::answer_orphan_receipts`), once: only when no row names the child, no broker
-job holds the request, the receipt has not changed for `ORPHAN_GRACE_SECS` (300), and its recorded
-`tmux_session` is not alive on the dashboard's socket and has no client — a probe that fails
-counts as alive. It carries `error.code: readiness_unknown`, the code every `outcome_unknown`
+job holds the request, the receipt has not changed for `ORPHAN_GRACE_SECS` (300), the process its
+`claimed_by` names is not alive (unless it is this one), and its recorded `tmux_session` is not
+alive on the dashboard's socket and has no client — a probe that fails counts as alive. It carries `error.code: readiness_unknown`, the code every `outcome_unknown`
 receipt carries. The sweep runs at most every 30s, because it reads every receipt.
 `outcome_unknown` answers neither and stays out of the tables, though `exit_code`
 keeps its arm; one test pins that predicate and the help text together. `needs_human` sits in the 3

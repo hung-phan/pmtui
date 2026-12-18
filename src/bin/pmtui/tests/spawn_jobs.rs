@@ -1696,7 +1696,8 @@ fn orphan(age: i64) -> Fixture {
         schema_version: spawn::RECEIPT_SCHEMA_VERSION,
         request_id: REQUEST.into(),
         state: ReceiptState::Ready,
-        claimed_by: Some("pid:1".into()),
+        // A pid no live process holds: the dashboard that claimed it is gone.
+        claimed_by: Some(format!("pid:{}", u32::MAX - 7)),
         session: Some(spawn::ReceiptSession {
             id: "kid".into(),
             title: Some("Grandchild".into()),
@@ -1810,4 +1811,35 @@ fn a_failed_liveness_probe_leaves_the_receipt_alone() {
     );
     orphan_sweep(&mut app, &fx);
     assert_eq!(receipt(&fx).map(|r| r.state), Some(ReceiptState::Ready));
+}
+
+/// AN ATTACHED CLIENT, A CHAT RECEIPT, AN IN-FLIGHT CLAIM BY ANOTHER LIVE DASHBOARD: each leaves the
+/// receipt alone. The last is what protects a job run by a second registry that shares the parent's
+/// root, on a socket this dashboard's probe cannot see.
+#[test]
+fn an_attached_a_chat_or_a_live_claimants_receipt_is_left_alone() {
+    let fx = orphan(3_600);
+    let mut app = app_for(&fx, FakePane::default().with(|inner| inner.attached = true));
+    orphan_sweep(&mut app, &fx);
+    assert_eq!(receipt(&fx).map(|r| r.state), Some(ReceiptState::Ready));
+
+    let chat = orphan(3_600);
+    let mut r = receipt(&chat).unwrap();
+    r.kind = LaunchKind::Chat;
+    spawn::write_receipt(&chat.parent_requests, &r).unwrap();
+    let mut app = app_for(&chat, FakePane::default());
+    orphan_sweep(&mut app, &chat);
+    assert_eq!(receipt(&chat).map(|r| r.state), Some(ReceiptState::Ready));
+
+    let claimed = orphan(3_600);
+    let mut r = receipt(&claimed).unwrap();
+    // The test runner's parent: alive, and not this process.
+    r.claimed_by = Some(format!("pid:{}", std::os::unix::process::parent_id()));
+    spawn::write_receipt(&claimed.parent_requests, &r).unwrap();
+    let mut app = app_for(&claimed, FakePane::default());
+    orphan_sweep(&mut app, &claimed);
+    assert_eq!(
+        receipt(&claimed).map(|r| r.state),
+        Some(ReceiptState::Ready)
+    );
 }

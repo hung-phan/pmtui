@@ -33,7 +33,9 @@ a dead, unattached terminal is answered `outcome_unknown` once. SPEC, INTERFACES
 **Why** — a task from the devbox session: three receipts there read `ready` for 78 days with no
 row, so a coordinator polling them would re-ask for ever.
 
-**Evidence** — six tests, each guard red when removed (see the decision).
+**Evidence** — seven tests, each guard red when removed (see the decision). An independent review
+found two registries sharing a parent's root could answer each other's live jobs; a receipt
+claimed by another live process is now left alone, and tested.
 
 **Follow-ups** — the backlog row stays for the devbox session to tick; it asked that the backlog
 file not be edited here.

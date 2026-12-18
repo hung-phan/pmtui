@@ -2796,7 +2796,7 @@ fn refresh_answers_a_ready_receipt_whose_row_is_gone() {
         schema_version: spawn::RECEIPT_SCHEMA_VERSION,
         request_id: REQ.into(),
         state: ReceiptState::Ready,
-        claimed_by: Some("pid:1".into()),
+        claimed_by: Some(format!("pid:{}", u32::MAX - 7)),
         session: Some(spawn::ReceiptSession {
             id: "service-9".into(),
             title: Some("Grandchild".into()),

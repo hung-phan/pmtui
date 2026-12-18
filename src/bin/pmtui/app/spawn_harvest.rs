@@ -127,6 +127,7 @@ impl App {
                 };
                 if reg.projects.iter().any(|row| row.id == session.id)
                     || self.has_job(&owner.id, &id)
+                    || claimed_by_another_live_process(receipt.claimed_by.as_deref())
                     || now.saturating_sub(receipt.updated_at) < super::spawning::ORPHAN_GRACE_SECS
                     || self
                         .agent_tmux
@@ -473,3 +474,24 @@ impl App {
 #[cfg(test)]
 #[path = "../tests/spawn_harvest_guards.rs"]
 mod guard_tests;
+
+/// Whether `claimed_by` (`pid:<n>`) names a LIVE process other than this one: another dashboard,
+/// over another registry that shares this parent's root, may be running the job on its own socket,
+/// where this dashboard's probe would call it dead. A reused pid only makes this more cautious.
+/// `kill -0` rather than a `libc` dependency, and it runs only for a receipt every other guard
+/// already passed.
+fn claimed_by_another_live_process(claimed_by: Option<&str>) -> bool {
+    let Some(pid) = claimed_by
+        .and_then(|c| c.strip_prefix("pid:"))
+        .and_then(|n| n.parse::<u32>().ok())
+    else {
+        return false;
+    };
+    pid != std::process::id()
+        && std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+}
