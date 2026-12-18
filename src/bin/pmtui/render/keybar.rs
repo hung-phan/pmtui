@@ -13,6 +13,27 @@ pub(crate) const KEYBAR_STATUS_GAP: &str = "   ";
 /// clipped to `"r…"` is noise, not feedback.
 pub(crate) const KEYBAR_STATUS_MIN: usize = 6;
 
+/// How long a status keeps its whole reservation. After this it has been read or missed, and a
+/// non-failure one yields to the chips' words, truncated rather than hidden.
+pub(crate) const STATUS_FRESH: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The columns an old status keeps when the chips' words take the rest of its reservation.
+pub(crate) const KEYBAR_STATUS_FLOOR: usize = 16;
+
+/// Has this status stood for [`STATUS_FRESH`]? Measured from the first overlay frame that drew its
+/// text since the last non-typing key (`keys::handle_key` restarts the clock), so every write site
+/// stays a plain assignment and a refusal that key raised is never cut — the reason the label-first
+/// attempt was reverted (`docs/decisions.md`). Errs late: an older status counts as fresh again.
+pub(crate) fn status_is_stale(app: &App) -> bool {
+    let now = std::time::Instant::now();
+    let mut seen = app.status_seen.borrow_mut();
+    if seen.0 != app.status {
+        *seen = (app.status.clone(), now);
+        return false;
+    }
+    now.duration_since(seen.1) >= STATUS_FRESH
+}
+
 /// Keybar width tiers, in terminal COLUMNS. At/above [`KEYBAR_LABELS_W`] chips carry `key + label`;
 /// from [`KEYBAR_KEYS_W`] up to it they are KEY-ONLY badges, which buys the room to keep every
 /// applicable key on screen in a tmux split. Below that the bar shrinks to `?` and `q` — a clipped
@@ -385,7 +406,9 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
                     }
                 }
             }
-            if chips_cols(&chips, true) <= budget {
+            let labelled = chips_cols(&chips, true);
+            let old = !status_is_failure(&app.status) && status_is_stale(app);
+            if labelled <= budget || (old && labelled + want.min(KEYBAR_STATUS_FLOOR) <= full) {
                 (chips, true)
             } else {
                 (fit_chips(chips, false, budget), false)
@@ -429,7 +452,13 @@ pub(crate) fn keybar_line(app: &App, width: u16) -> Line<'static> {
         // The confirm overlay PROMISES this, so spend the columns on it before the
         // status — but only if they exist.
         let note = "   any other key cancels";
-        if used + text_cols(note) <= budget {
+        // Labels that outgrew `budget` (an old status yielded) still leave the note its room.
+        let note_room = if used > budget {
+            full.saturating_sub(KEYBAR_STATUS_FLOOR)
+        } else {
+            budget
+        };
+        if used + text_cols(note) <= note_room {
             used += text_cols(note);
             spans.push(Span::styled(note, dim));
         }

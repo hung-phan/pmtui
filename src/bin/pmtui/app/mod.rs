@@ -122,6 +122,9 @@ pub(crate) struct App {
     /// The LATEST status line, shown on the keybar. Still a single string because ~50 sites assign it
     /// directly; the history lives in the log FILE, which [`App::record_status`] appends to.
     pub(crate) status: String,
+    /// The status text the keybar last drew and WHEN it first saw it, so an old status can yield
+    /// its room without stamping every one of those sites (`render::keybar::status_is_stale`).
+    pub(crate) status_seen: std::cell::RefCell<(String, std::time::Instant)>,
     /// Where the status log is written — `<registry dir>/pmtui.log`, per [`status_log::log_path`].
     ///
     /// The log used to be a bounded `Vec<String>` drawn in a ` STATUS ` pane below the session list.
@@ -494,6 +497,7 @@ impl App {
             return_to_board_after_action: false,
             answering_stop_id: None,
             status: settings_error,
+            status_seen: std::cell::RefCell::new((String::new(), std::time::Instant::now())),
             status_log,
             last_logged: None,
             settings_path,

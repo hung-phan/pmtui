@@ -405,3 +405,68 @@ fn a_finished_jobs_board_card_keeps_enter_and_its_detail_drops_it() {
     let detail = line_text(&keybar_line(&app, 240));
     assert!(!detail.contains("Resume"), "{detail}");
 }
+
+/// AN OLD STATUS YIELDS ITS ROOM TO THE KEYS' WORDS; A FRESH ONE DOES NOT. At 80 columns the
+/// composer's chips went key-only beside "selected hands-on" for as long as it stood. A status
+/// first drawn under `STATUS_FRESH` ago keeps its room (a refusal raised in the overlay must be read
+/// whole), and so does a failure of any age; an older ordinary one is truncated and the words come
+/// back. The line never outgrows the row.
+#[test]
+fn an_old_status_yields_to_the_keys_words_and_a_fresh_one_does_not() {
+    let mut app = keybar_app();
+    app.mode = UiMode::Sending {
+        target: send_target(false),
+        input: Composer::from_text("hello".into()),
+    };
+    let age = |app: &App| {
+        let old = std::time::Instant::now() - crate::STATUS_FRESH * 2;
+        *app.status_seen.borrow_mut() = (app.status.clone(), old);
+    };
+    app.status = "selected hands-on".into();
+    let fresh = line_text(&keybar_line(&app, 80));
+    assert!(
+        !fresh.contains("Editor"),
+        "a fresh status keeps its room: {fresh}"
+    );
+
+    age(&app);
+    let old = line_text(&keybar_line(&app, 80));
+    assert!(old.contains("Editor") && old.contains("Clear"), "{old}");
+    assert!(old.contains("selected"), "truncated, not dropped: {old}");
+    assert!(old.chars().count() <= 80, "{old}");
+
+    app.status = "hands-on: send failed — a human is attached; try again".into();
+    let _ = keybar_line(&app, 80);
+    age(&app);
+    let failed = line_text(&keybar_line(&app, 80));
+    assert!(
+        failed.contains("send failed"),
+        "a failure keeps its room: {failed}"
+    );
+    assert!(failed.chars().count() <= 80, "{failed}");
+}
+
+/// A REFUSAL REPEATED WORD FOR WORD IS FRESH AGAIN: the key that raised it restarts the clock, so it
+/// is never cut on the press that produced it. Typing does not restart it.
+#[test]
+fn a_repeated_refusal_is_fresh_again_and_typing_keeps_the_clock() {
+    let mut app = keybar_app();
+    app.mode = UiMode::Sending {
+        target: send_target(false),
+        input: Composer::from_text("hello".into()),
+    };
+    app.status = "attached there — type it in that pane".into();
+    let old = std::time::Instant::now() - crate::STATUS_FRESH * 2;
+    *app.status_seen.borrow_mut() = (app.status.clone(), old);
+    assert!(crate::status_is_stale(&app));
+
+    crate::handle_key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+    assert!(crate::status_is_stale(&app), "typing keeps the old stamp");
+
+    crate::handle_key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    app.status = "attached there — type it in that pane".into();
+    assert!(
+        !crate::status_is_stale(&app),
+        "a non-typing key restarts the clock"
+    );
+}

@@ -95,6 +95,14 @@ fn begin_message_or_answer(app: &mut App, from_board: bool) {
 }
 
 pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    // ANY KEY BUT PLAIN TYPING RESTARTS THE STATUS'S CLOCK, so a refusal this key raises reads as
+    // fresh even when its text repeats the one already shown (`render::keybar::status_is_stale`).
+    // Clicks arrive here too. Typing does not, or an old status would never yield while you type.
+    let typing = matches!(code, KeyCode::Char(_) | KeyCode::Backspace)
+        && !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    if !typing {
+        app.status_seen.borrow_mut().0.clear();
+    }
     if matches!(app.mode, UiMode::Answering { .. }) {
         // How many options this stop offers, so ↑↓ can clamp. Read from the SELECTION rather
         // than remembered at open: a refresh can replace the stop under the overlay, and a
