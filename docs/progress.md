@@ -25,6 +25,22 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — v0.3.25's tag failed CI; v0.3.26 carries the same work
+
+**What changed** — `src/skills/tests/coordinator.rs` asserts the coordinator skill names
+`git cherry-pick <commit>` instead of "apply it with `a`"; version 0.3.26.
+
+**Why** — #158 changed the coordinator skill's "You never integrate" section and merged as
+skill-text-only without CI. A unit test reads that skill, so `main` and the v0.3.25 tag (`1d33ce0`)
+failed `tests`, and the release gate refused v0.3.25. The tag stays unpublished; v0.3.26 ships
+#156–#158 instead. Skill text is under test: `cargo test --lib skills` before merging one.
+
+**Evidence** — CI run 50374100068 on `1d33ce0`: 1 failure,
+`skills::coordinator_tests::it_keeps_integration_and_completion_with_the_human`. Locally
+`cargo test --lib skills`: 55 passed.
+
+**Follow-ups** — none.
+
 ## 2026-12-18 — a real conductor, end to end, and the one step that did not work
 
 **What happened** — a claude conductor on Autopilot, given a three-part task in a scratch repo

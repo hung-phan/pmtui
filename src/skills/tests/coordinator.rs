@@ -166,8 +166,8 @@ fn it_keeps_integration_and_completion_with_the_human() {
         "a child's commit is not applied"
     );
     assert!(
-        prose.contains("apply it with `a`"),
-        "the human's integration key must be named"
+        prose.contains("`git cherry-pick <commit>`"),
+        "how the human applies a retired child's commit must be named"
     );
     assert!(
         prose.contains("Never merge, rebase or push on their behalf"),
