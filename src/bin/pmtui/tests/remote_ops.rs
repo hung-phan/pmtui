@@ -672,3 +672,30 @@ fn a_far_jobs_keybar_offers_only_what_acts() {
     }
     assert!(on_job.contains(&"Enter"), "{on_job:?}");
 }
+
+/// A FINISHED FAR JOB (paused, dirty) IS NOT A PAUSED SESSION: Enter refuses it here rather than
+/// asking its host to resume a job, and no `Resume` chip is offered.
+#[test]
+fn a_finished_far_job_offers_and_does_no_resume() {
+    let mut s = summary();
+    s.job = true;
+    s.enabled = false;
+    let mut app = crate::tests::app_with(vec![remote_view("devbox", &s)], UiMode::Normal);
+    let keys: Vec<&str> = crate::normal_chips(&app)
+        .into_iter()
+        .map(|chip| chip.key)
+        .collect();
+    assert!(!keys.contains(&"Enter"), "{keys:?}");
+    app.request_attach();
+    assert!(app.status.contains("is a job"), "{}", app.status);
+    assert!(app.pending_remote_attach.is_none(), "no ssh attach queued");
+
+    // A RUNNING far job keeps Enter: it attaches, so the human can watch it.
+    s.enabled = true;
+    let app = crate::tests::app_with(vec![remote_view("devbox", &s)], UiMode::Normal);
+    let keys: Vec<&str> = crate::normal_chips(&app)
+        .into_iter()
+        .map(|chip| chip.key)
+        .collect();
+    assert!(keys.contains(&"Enter"), "{keys:?}");
+}

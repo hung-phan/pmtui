@@ -1578,6 +1578,21 @@ fn a_job_rows_shelf_names_why_it_takes_no_message() {
     assert!(!screen.contains("message this session"), "{screen}");
 }
 
+/// A FINISHED JOB'S HEAD says it is over, not "Enter resumes": resume refuses a job.
+#[test]
+fn a_finished_jobs_head_does_not_offer_a_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, _session) = loop_pane_fixture(dir.path(), false);
+    let mut app = pane_app(&reg_path, FakePane::default());
+    app.projects[0].job = true;
+    app.projects[0].enabled = false;
+    let mut terminal = Terminal::new(TestBackend::new(140, 48)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render");
+    let screen = screen_text(&terminal);
+    assert!(screen.contains("the job is over"), "{screen}");
+    assert!(!screen.contains("Enter resumes"), "{screen}");
+}
+
 /// A transcript row sits between TWO EQUAL MARGINS, measured on the rendered buffer.
 ///
 /// It used to have one. `fit_agent_pane` sized the agent's terminal to the preview's INNER

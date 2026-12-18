@@ -4684,3 +4684,35 @@ review's own defect reproduced one step to the left.
   far child shows the parent's id, not its label.
 - **Not covered here** — a far host with no dashboard still never LAUNCHES a child: only a
   dashboard holds the spawn-broker lease. The devbox session is moving the broker into pmd.
+
+---
+
+## 2026-12-18 — a far child names its parent by label
+
+- **Decision** — `remote_view_in` resolves a far child's `spawned from` label from the parent's
+  `name` in the SAME host's listing, normalized again on this side, falling back to the id: the
+  local rule in `refresh.rs`. Answers the Limit bullet of "a far host's child jobs are read through
+  `session --jobs`" above.
+- **Why** — the label is display only (board and preview head); lineage, `RowKey` and every lookup
+  still use `spawned_by`, the id. Re-normalizing costs nothing and keeps a far host that sends an
+  empty or rejected name from drawing "from " with nothing after it.
+- **Rejected** — resolving across hosts: a parent is on its child's host, and a label from one host
+  must never answer for another host's id.
+
+---
+
+## 2026-12-18 — a finished job row offers no resume
+
+- **Decision** — a job row that is not enabled (finished, kept because its worktree is dirty or it
+  failed) says "the job is over" in its preview head, and on a far row in its preview body; `Enter`
+  on one refuses up front (`refuse_if_job`), and its `Resume` chip is hidden. `Enter` on a RUNNING
+  job still attaches, so it can be watched.
+- **Why** — found using the product across two machines: a far finished child read "paused · Enter
+  resumes", offered `Enter Resume`, and `Enter` sent `--resume` over ssh for its host to refuse.
+  The local head said the same. `docs/SPEC.md` already says resume MUST be refused on a job row.
+- **Staged is not finished** — a job its broker has not launched is ALSO disabled, so the review
+  found a staged far job would read "over". `SessionSummary` gains an optional `staged` (omitted when
+  false; an older host omits it and reads as not staged, as before), which `remote_view` maps to
+  `spawn_staged`, so the existing "being created by a spawn request" arms answer for it.
+- **Limit** — the list row, the preview's status word and the Board card still read `paused`, the
+  posture word; a job-specific posture is a wider change than this one.

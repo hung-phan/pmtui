@@ -224,7 +224,9 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                     // GONE OUTRANKS THE KEPT TEXT: the keeping is for a FAILED READ, and an
                     // absent pane is an answer. → `docs/decisions.md`, "an absent pane outranks
                     // the capture that was kept for a failed read".
-                    _ if gone => PreviewLog::Empty(if v.enabled {
+                    _ if gone => PreviewLog::Empty(if v.job {
+                        "the job is over — its result is on its parent's receipt"
+                    } else if v.enabled {
                         // ENABLED AND GONE: there is no key here that starts it. `Enter` on an
                         // enabled remote row attaches, and attaching to a session that is not
                         // there is not a way out — `r` is one of the three verbs that still

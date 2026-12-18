@@ -133,3 +133,55 @@ fn a_far_job_is_drawn_as_a_job() {
     assert_eq!(v.job_branch, None);
     assert!(!remote_view("devbox", &summary(|_| {})).job);
 }
+
+/// A FAR CHILD NAMES ITS PARENT as the parent's row shows it, and falls back to the id once that
+/// row is gone from the listing.
+#[test]
+fn a_far_child_names_its_parent_by_label() {
+    use crate::remote::view::remote_view_in;
+    let parent = summary(|s| {
+        s.id = "alpha".into();
+        s.name = Some("conductor".into());
+    });
+    let child = summary(|s| {
+        s.id = "kid-1".into();
+        s.job = true;
+        s.spawned_by = Some("alpha".into());
+    });
+    let listing = vec![parent.clone(), child.clone()];
+    let v = remote_view_in("devbox", &child, &listing);
+    assert_eq!(v.spawned_by_label.as_deref(), Some("conductor"));
+    assert_eq!(
+        v.spawned_by.as_deref(),
+        Some("alpha"),
+        "the address is still the id"
+    );
+    let orphan = remote_view_in("devbox", &child, std::slice::from_ref(&child));
+    assert_eq!(orphan.spawned_by_label.as_deref(), Some("alpha"));
+    assert_eq!(
+        remote_view_in("devbox", &parent, &listing).spawned_by_label,
+        None
+    );
+}
+
+/// A STAGED FAR JOB crosses as staged, so it reads as being created rather than finished; an older
+/// host omits the field and reads as not staged, and a false one is not written at all.
+#[test]
+fn a_staged_far_job_is_drawn_as_staged() {
+    let staged = remote_view(
+        "devbox",
+        &summary(|s| {
+            s.job = true;
+            s.enabled = false;
+            s.staged = true;
+        }),
+    );
+    assert!(staged.spawn_staged);
+    assert!(!remote_view("devbox", &summary(|_| {})).spawn_staged);
+    let plain = serde_json::to_string(&summary(|_| {})).unwrap();
+    assert!(!plain.contains("staged"), "{plain}");
+    let back: SessionSummary =
+        serde_json::from_str(&serde_json::to_string(&summary(|s| s.staged = true)).unwrap())
+            .unwrap();
+    assert!(back.staged);
+}

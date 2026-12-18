@@ -91,6 +91,10 @@ pub(crate) fn preview_head(
     } else if v.incomplete_fork {
         // Every start refuses this row (`incomplete_fork_refusal`), so deleting it is the only step.
         Some("no conversation captured · delete it with d".to_string())
+    } else if v.job && !v.enabled {
+        // A FINISHED JOB IS NOT PAUSED: resume refuses a job (`docs/SPEC.md`), so "Enter resumes"
+        // named a key that cannot act.
+        Some("the job is over".to_string())
     } else if held_by_human {
         Some("pmd resumes automatically on detach".to_string())
     } else if driven {

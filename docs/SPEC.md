@@ -860,8 +860,10 @@ because that list reports a terminal as absent whenever it is read from another 
 
 With each read, the dashboard also asks that host for its child jobs, because the list of sessions
 leaves a job out: that list answers who can be messaged, and nothing reads a message to a job. A far
-job shows under its parent like a local one. The controls a job row refuses (message, Autopilot,
-restart and fork) refuse it HERE, before anything is typed or confirmed, and offer no chip.
+job shows under its parent like a local one, and names that parent as its row shows it. The controls a job row refuses (message, Autopilot,
+restart, fork, and resume of a finished one) refuse it HERE, before anything is typed or confirmed,
+and offer no chip. The preview of a finished job, local or far, says that it is over rather than that Enter resumes
+it, and a job its broker has not launched yet says so.
 Applying its commit refuses and names its host, because the commit is in that host's worktree. A
 host too old to list its jobs shows none, and that MUST NOT read as an error. A host that could
 not be asked keeps the children it last gave, as it keeps its sessions. A job retires when it

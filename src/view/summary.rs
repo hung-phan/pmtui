@@ -38,6 +38,10 @@ pub struct SessionSummary {
     /// The session whose agent asked for this row, when one did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<String>,
+    /// A spawn request staged this row and its broker has not launched it yet. Omitted when false,
+    /// and absent from an older host, which reads as not staged — what it was before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub staged: bool,
 
     /// Whether anything drives it: `false` is paused.
     pub enabled: bool,
@@ -122,6 +126,7 @@ impl SessionSummary {
             engine: entry.engine.map_or("default", Engine::label).to_string(),
             job: entry.is_job(),
             spawned_by: entry.spawned_by.clone(),
+            staged: entry.is_staged_spawn(),
             enabled: entry.enabled,
             tier: view.tier,
             mode: entry.mode,
