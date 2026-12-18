@@ -4867,3 +4867,14 @@ review's own defect reproduced one step to the left.
 - **Measured** — a Codex job (codex 0.179, `--sandbox workspace-write`) landed too: a scratch
   conductor sent one `--agent codex` child, which committed `mul` and fast-forwarded `main` in the
   parent checkout, files and all, with a clean status after. No sandbox widening was needed.
+
+## 2026-12-18 — the coordinator trusts a child's summary on landing
+
+- **Decision** — the coordinator skill no longer confirms a landing with
+  `git merge-base --is-ancestor <work.commit> HEAD`; the child's summary says whether its work
+  landed, and that is the answer. Amends "a child lands its own commit" above.
+- **Why** — the human asked why the coordinator tracks the commit at all, and what happens without
+  one. The check has nothing to read for a child that made no commit or ran outside a repository,
+  and the skill gave the command without that condition. Offered "drop it" or "keep it when
+  `work.commit` is present"; the human chose to drop it.
+- **Cost accepted** — a child that wrongly claims it landed is not caught by the coordinator.

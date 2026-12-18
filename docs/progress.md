@@ -25,6 +25,17 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — the coordinator trusts a child's summary on landing
+
+**What changed** — `skills/agent-manager-coordinator/SKILL.md` drops the `is-ancestor` landing
+check; the child's summary is the answer. `src/skills/tests/coordinator.rs` asserts that.
+
+**Why** — the human chose it: the check had nothing to read without a commit.
+
+**Evidence** — `cargo test --lib skills` green. No live run: prose-only change to one skill step.
+
+**Follow-ups** — none.
+
 ## 2026-12-18 — a child lands its own commit
 
 **What changed** — `src/spawn/prompt.rs`: a worktree job commits on its branch, then lands that

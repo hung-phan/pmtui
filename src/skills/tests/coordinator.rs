@@ -169,9 +169,12 @@ fn children_land_their_own_work_and_completion_stays_with_the_human() {
         prose.contains("You do not merge for it, and you do not ask the human to."),
         "neither the coordinator nor the human is the merge queue"
     );
+    // THE CHILD'S SUMMARY IS THE ANSWER, by the human's choice: a git check had nothing to read
+    // for a child that made no commit. See docs/decisions.md, "the coordinator trusts a child's
+    // summary on landing".
     assert!(
-        prose.contains("git merge-base --is-ancestor <work.commit> HEAD"),
-        "a landing is confirmed, not taken on the child's word"
+        prose.contains("Its summary says whether it") && !prose.contains("is-ancestor"),
+        "a landing is read from the child's summary, with no second check"
     );
     assert!(
         prose.contains("Do not land it yourself.") && prose.contains("Never push."),
