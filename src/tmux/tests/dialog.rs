@@ -1105,3 +1105,33 @@ fn a_capital_mid_sentence_does_not_start_a_partial_join() {
     let d = classify_dialog(pane).expect("dialog recognised");
     assert_eq!(d.display_question(), "delete the local copy?");
 }
+
+/// THE NEWER LAYOUT IS THE SAME DIALOG: a folder that adds skills ends its warning with "Security
+/// guide" rather than giving the link a row, and the footer is lower case. Unrecognised, the pane
+/// read Busy and an Autopilot session was held on it, silently, until the 30-minute stall alarm.
+#[test]
+fn claude_trust_for_a_folder_that_adds_skills_is_the_dialog() {
+    let d = classify_dialog(FIXTURE_CLAUDE_DIALOG_TRUST_SKILLS).expect("the trust dialog");
+    assert_eq!(d.class, PaneDialogClass::HumanOnly);
+    assert_eq!(d.options.len(), 2);
+    assert_eq!(d.selected_index, Some(0));
+    assert!(
+        d.question.to_ascii_lowercase().contains("one you trust"),
+        "{}",
+        d.question
+    );
+
+    // A narrow pane wraps the warning mid-phrase, leaving "guide" alone on the next row.
+    let wrapped = FIXTURE_CLAUDE_DIALOG_TRUST_SKILLS.replace(
+        " Files here can run code and change settings without asking. Security guide\n",
+        " Files here can run code and change settings without asking. Security\n guide\n",
+    );
+    assert!(
+        wrapped.contains(" Security\n guide\n"),
+        "the fixture still has the row to wrap"
+    );
+    assert!(
+        classify_dialog(&wrapped).is_some(),
+        "a wrapped link is still the anchor"
+    );
+}
