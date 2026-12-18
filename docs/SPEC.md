@@ -212,7 +212,9 @@ commit as it is, MUST NOT discard or overwrite anyone's work, and MUST NOT push.
 project directory is still on that branch with no uncommitted changes to tracked files. A job that
 cannot land safely leaves its commit on its branch, and its summary says whether it landed. If the
 project directory had no branch checked out, the job is told not to land. The product itself merges
-nothing. The receipt names the branch, the commit, the files that changed, and
+nothing. When a job's row goes, the product deletes the job's branch only if its commits are already on
+the HEAD of the project directory and that HEAD is on a branch; every other branch stays, because it is
+the last home of its commits. The receipt names the branch, the commit, the files that changed, and
 any work that the child did not commit. The receipt has a size limit. It names only some of the files
 when there are many. It then also gives the number of files that changed. For work that did not land, a
 person can apply that commit from a row that is still listed, and:
@@ -1572,7 +1574,7 @@ exists.
 | A worker procedure or a spawn procedure is old | refresh it before Autopilot drives; keep the conversation |
 | The launch of a child is not clear | keep its row for a person; report an unknown outcome and how to attach; never send its Message again |
 | The process of a job is gone with no usable result | report `ended_without_result`; name what is known; keep its row for a person |
-| The row of a job is gone and so is its process | answer `ended_without_result` once; keep the receipt and the branch |
+| The row of a job is gone and so is its process | answer `ended_without_result` once; keep the receipt, and the branch unless its commits are on HEAD |
 | The product cannot make the worktree of a job | run the job in the project directory, and say so |
 | The worktree of a job holds work that nobody committed | keep the worktree, the branch, the state and the row, for every outcome |
 | A commit from a job conflicts | stop the operation; leave the checkout of the person as it was |

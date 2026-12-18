@@ -1885,3 +1885,52 @@ fn the_landing_branch_is_recorded_when_the_worktree_is_made() {
         "the branch at launch, not the one checked out now"
     );
 }
+
+/// A LANDED CHILD'S BRANCH GOES WITH ITS ROW; AN UNLANDED ONE STAYS. A child lands its own commit, so
+/// once it is on the checkout's HEAD the branch holds nothing the checkout lacks, and keeping it only
+/// piles up `pm/*` branches. A branch whose commit did not land is that commit's last home.
+#[test]
+fn retiring_drops_a_landed_branch_and_keeps_an_unlanded_one() {
+    // (landed, detached): a detached HEAD holding the commit is not a home that survives a checkout.
+    for (landed, detached) in [(true, false), (false, false), (true, true)] {
+        let fx = fixture(
+            LaunchKind::Job,
+            &claude_result("done", "renamed the flag"),
+            None,
+            Some("0"),
+        );
+        let wt = git_worktree(&fx, "pm/kid-5f0c3a1e");
+        let sha = git_commit(&wt, "the child's work", &[("src/flag.rs", "// renamed\n")]);
+        let project = project_root(&fx);
+        if landed {
+            run_git(
+                &project,
+                &["merge", "--quiet", "--no-edit", "pm/kid-5f0c3a1e"],
+            );
+        }
+        if detached {
+            run_git(&project, &["checkout", "--quiet", "--detach"]);
+        }
+        let mut app = app_for(&fx, FakePane::default());
+
+        sweep(&mut app, &fx);
+
+        assert_eq!(rows(&fx), vec!["parent"], "the row retired");
+        let branches = run_git(&project, &["branch", "--list", "pm/*"]);
+        if landed && !detached {
+            assert!(
+                branches.trim().is_empty(),
+                "landed: the branch is gone: {branches}"
+            );
+        } else {
+            assert!(
+                branches.contains("pm/kid-5f0c3a1e"),
+                "unlanded: it is kept: {branches}"
+            );
+            assert_eq!(
+                run_git(&project, &["rev-parse", "pm/kid-5f0c3a1e"]).trim(),
+                sha
+            );
+        }
+    }
+}

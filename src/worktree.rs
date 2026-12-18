@@ -202,10 +202,11 @@ pub fn prune(repo: &Path, worktree: &JobWorktree) -> Result<()> {
     Ok(())
 }
 
-/// Delete a job's branch once nobody needs it. Separate from [`prune`] because a branch is the last
-/// place a commit lives: it goes only when a human has integrated the work or thrown it away.
+/// Delete a job's branch ONLY when its commits are already on `repo`'s HEAD, as after the child
+/// landed them. `git branch -d`, never `-D`: a branch is the last place an unlanded commit lives,
+/// so git's own merged check is what decides, and an unlanded branch is an error that keeps it.
 pub fn drop_branch(repo: &Path, branch: &str) -> Result<()> {
-    git(repo, &["branch", "-D", branch]).map(|_| ())
+    git(repo, &["branch", "-d", branch]).map(|_| ())
 }
 
 /// Apply a child's WHOLE BRANCH to the parent checkout, as a cherry-pick of `base..head`.
