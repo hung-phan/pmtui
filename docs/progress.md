@@ -24,6 +24,16 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-18 — an overlay's keys get their words back once a status is old
+
+**What changed** — in an editor or dialog, a non-failure status that has stood 15s is truncated so
+the keybar keeps its words; a fresh status or any failure keeps its room. The fix the reverted
+attempt below asked for, done by age rather than by stamping every status write.
+
+**Evidence** — a unit test (fresh keeps room, aged yields, failure keeps room), red with the age
+rule disabled; live at 80x24 the composer went from `Enter · ^X^E · ^X^D · Esc   name unchanged` to
+`Enter Send · ^X^E Editor · ^X^D Clear · Esc Keep draft   name unchang…` 15s later.
+
 ## 2026-12-18 — the help overlay shows every description in full
 
 **What changed** — `?` wraps a long key description under its own column instead of cutting it with

@@ -718,7 +718,10 @@ a pointer action MUST NOT move it.
 
 ### Status Log
 
-The menu at the bottom shows the newest status line, and nothing older.
+The menu at the bottom shows the newest status line, and nothing older. In an open editor or
+dialog, a status line that has stood for fifteen seconds since the last key that was not typing, and
+does not report a failure, is cut short so the keys keep their words; a newer one, and any failure,
+keeps its room, so a refusal of what was just tried is read whole, even when it repeats the last.
 
 A status line names a session by the name the screen shows for it: its name when a person gave
 one, else its id. It MUST NOT name it by an id that the list, the titles and the overlays do not
