@@ -310,7 +310,11 @@ impl App {
                 names.is_empty() || names.iter().any(|name| panes.contains(name))
             });
             views.extend(snapshot.sessions.iter().zip(&names).map(|(s, name)| {
-                let mut v = agent_manager::remote::view::remote_view(host.display(), s);
+                let mut v = agent_manager::remote::view::remote_view_in(
+                    host.display(),
+                    s,
+                    &snapshot.sessions,
+                );
                 // THE LISTING IS NOT THE AUTHORITY ON LIVENESS. Its `live` needs the far side's
                 // socket, and `run_list` can only guess that (`$TMUX` is unset over ssh, so it
                 // falls back to `DEFAULT_SOCKET`) — reading the flag once told a working session

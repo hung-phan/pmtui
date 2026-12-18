@@ -36,7 +36,8 @@ pub fn remote_view(host: &str, s: &SessionSummary) -> ProjectView {
         incomplete_fork: false,
         spawned_by: s.spawned_by.clone(),
         spawned_by_label: s.spawned_by.clone(),
-        spawn_staged: false,
+        // A STAGED far job is disabled too, and must not read as finished.
+        spawn_staged: s.staged,
         // A far JOB arrives through `session --jobs` (`fleet::fetch_jobs`), never `message --list`.
         // Its commit and branch stay unknown: they name the far host's worktree, which `a` here
         // could not apply, so `a` refuses a remote row instead.
@@ -78,6 +79,22 @@ pub fn remote_view(host: &str, s: &SessionSummary) -> ProjectView {
         decider_engine: None,
         decider_model: None,
     }
+}
+
+/// [`remote_view`], with `spawned from` naming the parent as ITS row shows it: the label of the
+/// sibling in the same host's `listing`, or the raw id once that row is gone — the local rule.
+pub fn remote_view_in(host: &str, s: &SessionSummary, listing: &[SessionSummary]) -> ProjectView {
+    let mut v = remote_view(host, s);
+    v.spawned_by_label = s.spawned_by.as_deref().map(|parent| {
+        listing
+            .iter()
+            .find(|row| row.id == parent)
+            .and_then(|row| row.name.as_deref())
+            // Normalized HERE too, as the local rule is: the name is another machine's.
+            .and_then(|name| crate::registry::normalize_display_name(name).ok().flatten())
+            .unwrap_or_else(|| parent.to_string())
+    });
+    v
 }
 
 /// The project directory's basename — all the row shows of a path that is not this machine's.

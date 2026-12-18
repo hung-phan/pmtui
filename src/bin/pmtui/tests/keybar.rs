@@ -390,3 +390,18 @@ fn a_staged_spawn_row_routes_s_to_its_refusal_even_with_an_open_stop() {
     v.incomplete_fork = true;
     assert_eq!(message_route(&v), MessageRoute::SpawnStaged);
 }
+
+/// A FINISHED JOB ON THE BOARD keeps its lane `Enter`, which only opens the detail; inside the
+/// detail `Enter` would be a resume, which a job refuses, so it goes.
+#[test]
+fn a_finished_jobs_board_card_keeps_enter_and_its_detail_drops_it() {
+    let mut app = keybar_app();
+    app.projects[0].job = true;
+    app.projects[0].enabled = false;
+    app.mode = UiMode::Board;
+    let lane = line_text(&keybar_line(&app, 240));
+    assert!(lane.contains("Enter"), "{lane}");
+    app.board_detail_open = true;
+    let detail = line_text(&keybar_line(&app, 240));
+    assert!(!detail.contains("Resume"), "{detail}");
+}

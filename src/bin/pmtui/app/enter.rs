@@ -59,6 +59,10 @@ impl App {
             // in an ssh attach instead left a remote row with NOTHING that could resume it:
             // `p` on it pauses what is already paused, and no verb delegated `--resume` at all.
             if self.selected_view().is_some_and(|v| !v.enabled) {
+                // A finished far JOB resumes nothing; its host would refuse after the ssh trip.
+                if self.refuse_if_job() {
+                    return;
+                }
                 self.delegate_if_remote(&["--resume"]);
                 return;
             }

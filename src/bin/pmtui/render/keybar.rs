@@ -135,9 +135,10 @@ fn starts_the_row(key: &str) -> bool {
 }
 
 /// The keys a JOB row refuses, local or far: `s`, `m`, `r` and `f` up front (`App::refuse_if_job`,
-/// `fork_refusal`), `p` at `session_ops::pause`. `Enter` still watches a running job, so it stays.
+/// `fork_refusal`), `p` at `session_ops::pause`, and `Enter` on a finished one, which would be a
+/// resume. `Enter` still watches a running job, so it stays there.
 fn job_refuses(view: &ProjectView, key: &str) -> bool {
-    view.job && matches!(key, "s" | "m" | "r" | "f" | "p")
+    view.job && (matches!(key, "s" | "m" | "r" | "f" | "p") || (key == "Enter" && !view.enabled))
 }
 
 /// The [`Scope::Normal`] chips that APPLY to the current selection — see
@@ -334,9 +335,11 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
                     !(unstartable
                         && starts_the_row(chip.key)
                         && (app.board_detail_open || chip.key != "Enter"))
-                        && !app
+                        // Lane `Enter` only opens the detail, so it survives a job too.
+                        && !(app
                             .selected_view()
                             .is_some_and(|view| job_refuses(view, chip.key))
+                            && (app.board_detail_open || chip.key != "Enter"))
                 });
                 if !app.board_detail_open {
                     let sel = app.selected_view();
