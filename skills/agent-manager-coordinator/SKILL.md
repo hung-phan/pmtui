@@ -58,7 +58,9 @@ queue longer than one page belongs in a project file. Name that file here. Do no
    them. `pmtui-spawn` shows that pattern. A request the product cannot start yet stays where it
    is on disk. The dispatch command reports `queued` for it. That request has no child yet. So it is
    ABSENT from the listing in step 1. Keep its entry in `in_progress` under its own request id. Ask
-   about it with the dispatch command again, under that same id.
+   about it with the dispatch command again, under that same id. Report it as `queued`, and do not
+   give a reason. The product cannot tell you whether no dashboard has claimed it yet or every child
+   seat is taken.
 5. **Report**, as below.
 
 Then end the wake. Do not sleep, poll in a loop, or hold the turn open for a child.

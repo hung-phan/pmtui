@@ -4894,3 +4894,14 @@ review's own defect reproduced one step to the left.
 - **Rejected** — `-D` after our own ancestor check (two checks where git's one suffices); deleting
   at harvest time instead of removal (the row's worktree must go first, since git refuses to delete
   a branch checked out in a worktree).
+
+## 2026-12-18 — a coordinator reports `queued` without a reason
+
+- **Decision** — the coordinator skill tells the worker to report a `queued` request as `queued`
+  and give no reason, because the product cannot tell an unclaimed request from one waiting for a
+  free child seat.
+- **Why** — found using the product: a scratch conductor dispatched three jobs with `--wait 0`,
+  read `queued`, and told its human "3 jobs queued (no child seat yet)" while one of sixteen seats
+  was in use; the dashboard had simply not claimed them yet. `pending_detail` names both causes.
+- **Rejected** — having the CLI pick the cause (it cannot see the live count without the
+  dashboard's frame); dropping the seat cause from the detail text (it is a real cause).

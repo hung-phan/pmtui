@@ -25,6 +25,19 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — a coordinator reports `queued` without a reason
+
+**What changed** — `skills/agent-manager-coordinator/SKILL.md` step 4: report `queued` and give
+no reason. `src/skills/tests/coordinator.rs` asserts it.
+
+**Why** — a live three-child conductor told its human "no child seat yet" with one seat in use.
+
+**Evidence** — the same run: all three children landed through merges, their branches were deleted
+on retirement (#165), and the Tasks view showed the conductor READY TO CLOSE. `cargo test --lib
+skills` green.
+
+**Follow-ups** — none.
+
 ## 2026-12-18 — a landed child's branch goes with its row
 
 **What changed** — `src/bin/pmtui/session_ops.rs`: after a job's worktree is pruned, its branch is

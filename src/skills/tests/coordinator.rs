@@ -241,6 +241,12 @@ fn it_forbids_the_shapes_that_have_no_governor() {
         prose.contains("In a git repository the listing carries `work.branch`"),
         "the branch instruction must carry the condition under which there IS a branch"
     );
+    // `queued` HAS TWO CAUSES THE CLI CANNOT TELL APART (`spawn_cli::pending_detail`). A live
+    // conductor reported "no child seat yet" to its human with one of sixteen seats in use.
+    assert!(
+        prose.contains("Report it as `queued`, and do not") && prose.contains("give a reason."),
+        "a queued request is reported without a guessed cause"
+    );
     // AND A WAITING REQUEST IS NOT IN THAT LISTING. `ChildStatus.state` is a `ReceiptState`, which
     // has no `Queued` variant, and an over-ceiling request is left UNCLAIMED with no receipt at
     // all, so `list_receipt_ids` cannot see it. A loop told it "reports `queued`" in the listing
