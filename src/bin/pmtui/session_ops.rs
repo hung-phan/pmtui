@@ -899,15 +899,25 @@ pub(crate) fn remove(
 
     // THE WORKTREE GOES THROUGH GIT, and only when it holds nothing but commits: `git worktree
     // remove` is what makes the repository forget it. A dirty one REFUSES, and then the state
-    // purge is skipped too. The branch stays either way — a commit's last home is not ours to drop.
-    if let Some(worktree) = crate::app::job_worktree(&row)
-        && let Err(error) = agent_manager::worktree::prune(&row.root, &worktree)
-    {
-        out.state_kept = true;
-        out.warnings.push(format!(
-            "{id}'s worktree is kept on {} ({error:#})",
-            worktree.branch
-        ));
+    // purge is skipped too. The branch goes only once its commits are on the checkout's HEAD, as
+    // after the child landed them; an unlanded branch is a commit's last home, and stays. Never on a
+    // detached HEAD: a commit reachable only from there is lost at the next checkout.
+    // shortcut: a branch that fails to drop stays silently; it costs only clutter.
+    if let Some(worktree) = crate::app::job_worktree(&row) {
+        match agent_manager::worktree::prune(&row.root, &worktree) {
+            Ok(()) => {
+                if agent_manager::worktree::checked_out_branch(&row.root).is_some() {
+                    let _ = agent_manager::worktree::drop_branch(&row.root, &worktree.branch);
+                }
+            }
+            Err(error) => {
+                out.state_kept = true;
+                out.warnings.push(format!(
+                    "{id}'s worktree is kept on {} ({error:#})",
+                    worktree.branch
+                ));
+            }
+        }
     }
     if !out.state_kept
         && let Err(error) =

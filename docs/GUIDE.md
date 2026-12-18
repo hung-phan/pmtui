@@ -232,7 +232,9 @@ edits. The child is told to commit there and then to **land its own commit** on 
 checked out when it started, so you never merge a child's work yourself. It never pushes, and never discards or overwrites anyone's work: when it
 cannot land safely — a conflict, say — it leaves the commit on its branch, and its summary says so. A job
 that finishes `done` leaves the list at once; its status-log line names the commit and branch
-(`retired … · done — … (commit <sha> on <branch>)`). A job that is still on the list — one that failed,
+(`retired … · done — … (commit <sha> on <branch>)`). When the child landed that commit, its `pm/*`
+branch is deleted with its row, and the sha still finds it; any other branch is kept, including one
+whose work you applied with `a`, since that copies the commit. A job that is still on the list — one that failed,
 needs you, or left uncommitted work — can be applied with **`a`** on its row, which cherry-picks its
 commit onto the branch you are on. That asks first, refuses while your own checkout has uncommitted
 changes to tracked files (untracked ones are fine — `.project-state/` is one) or already holds the

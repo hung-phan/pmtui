@@ -105,7 +105,8 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   human's fallback for work that did not land: it cherry-picks one listed child's commit, confirmed,
   refused while their tree is dirty or when the commit is already there, aborted on a conflict.
   Uncommitted work is never deleted to tidy up: a dirty worktree keeps its row, its state and its
-  branch, whatever the outcome and whoever ended it.
+  branch, whatever the outcome and whoever ended it. When a clean job row goes, its branch goes only
+  through `git branch -d` — commits already on a branch-backed HEAD — and never on a detached HEAD.
 - `spawn::MAX_LIVE_CHILDREN` (16) is the ONLY ceiling: live children plus queued ones, globally,
   read from the previous frame's views. Over it a request is left UNCLAIMED — durable, caller reads
   `queued` (exit 3), claimed when a child exits — and the dashboard says on screen that requests are

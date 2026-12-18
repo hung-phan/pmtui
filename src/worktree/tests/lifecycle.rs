@@ -125,7 +125,13 @@ fn collect_reports_the_commit_and_its_files_then_prunes_clean() {
         !git(&root, &["worktree", "list"]).contains("wt/kid"),
         "the repository forgot the worktree too"
     );
-    drop_branch(&root, "pm/kid").expect("the branch goes when a human is done with it");
+    assert!(
+        drop_branch(&root, "pm/kid").is_err(),
+        "an unlanded branch is the commit's last home, so it is kept"
+    );
+    assert_eq!(git(&root, &["rev-parse", "pm/kid"]), sha, "untouched");
+    git(&root, &["merge", "--quiet", "--no-edit", "pm/kid"]);
+    drop_branch(&root, "pm/kid").expect("a landed branch goes");
     assert!(
         drop_branch(&root, "pm/kid").is_err(),
         "and dropping it twice is an error, not a silent success"
