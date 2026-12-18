@@ -59,7 +59,24 @@ Dispatch (`--message`) and `--cancel`:
 | 2 | usage error |
 
 `--status`: always 0 whenever it could read its own directory, because a listing is not an outcome.
-Its `state` field carries any `ReceiptState`, and `ready` there means the job is STILL RUNNING.
+Its `state` field carries any `ReceiptState`, and `ready` there means the job is STILL RUNNING. It
+also carries the receipt's `kind` and a `work` block (`branch`, `commit`, `touched`,
+`touched_total`, `uncommitted`) — the coordinator skill's one call is this listing and it is then
+told to name the child's branch, which the summary-only projection could not answer. `work` is the
+dashboard's OWN git observation, never the child's claim, and it is `null` for a session, outside a
+repository, until a run ends, and on a `cancelled` receipt (job-terminal, so the harvest never
+fills it in afterwards).
+`work` is `spawn_status::StatusWork`, NOT the receipt's `ReceiptWork`: that type carries
+`skip_serializing_if` on four of its five fields, so embedding it verbatim omitted `touched` on
+exactly the clean case, against this document's own contract that a parent's parse never branches
+on shape. Every inner field is always present. `touched` is cut to `STATUS_TOUCHED_MAX` (16) with
+`touched_total` carrying the real count, because `fit_receipt` bounds ONE receipt as a file while
+this listing is up to 256 of them in one document an agent reads on every wake. That cap is a COUNT,
+which `src/spawn/files.rs` measured insufficient for this field in BYTES, so it bounds the realistic
+case and not the pathological one. NOWHERE carries the whole list: the dispatch form nests the
+receipt, whose `touched` is capped at `TOUCHED_MAX` (256) and then shed by halving until the
+receipt fits `MAX_REQUEST_BYTES` — and that nested receipt OMITS an empty field, so it is the
+branch-on-shape form. `touched_total` is the only honest answer to "how many were there".
 
 `ready` means OPPOSITE things to the two forms, which is why `answered` takes the launch kind: exit 0
 for a session (no result is coming, so the launch IS the answer), the 3 family for a job (a launch is

@@ -811,8 +811,11 @@ pub(crate) fn render_plain(out: &CliOutput) -> String {
     };
     let detail = match (&out.error, out.state) {
         (Some(error), _) => Some(format!("{}: {}", code_name(error.code), error.message)),
+        // BOTH causes, because they look identical from here and the wrong one reads as a fault:
+        // no dashboard has claimed the request yet, OR every child seat is taken and the request
+        // is waiting its turn. Either way it is durable and the caller re-asks under the same id.
         (None, CliState::Queued) => Some(format!(
-            "no dashboard has claimed it yet; {}",
+            "no dashboard has claimed it yet, or it is waiting for a free child seat; {}",
             check_again()
         )),
         (None, CliState::InProgress) => Some(format!(

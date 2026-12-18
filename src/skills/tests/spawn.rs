@@ -108,6 +108,55 @@ fn spawn_skill_body_names_the_command_request_id_and_every_state() {
         prose.contains("Never make a new id for the same task"),
         "an unfinished job is checked again under its own id"
     );
+    // THE AUTHOR DOES NOT GRADE ITS OWN WORK. A `done` receipt is the harness saying the run
+    // succeeded, which is not the acceptance step 2 told the dispatcher to name. The check is its
+    // own child, and it reads the author's branch out of its own worktree.
+    assert!(
+        prose.contains("The author of the work must not grade it."),
+        "a checked part needs a checker that wrote none of it"
+    );
+    assert!(
+        prose.contains("verdict: pass"),
+        "the checker's verdict must be the first line of its summary"
+    );
+    // OWNERSHIP IS CHECKED AFTER THE FACT, because the worktree bounds nothing inside itself: a
+    // child may write any path in its own tree, so the receipt is where straying is seen.
+    // IN THE LISTING'S STEP, not the dispatch arm's: the dispatch form nests the receipt, whose
+    // `ReceiptWork` omits an empty field, so the comparison was told to read a key that is missing
+    // on exactly the clean case. The listing's `StatusWork` always carries all five.
+    assert!(
+        prose.contains("This form always carries every")
+            && prose.contains("compare `work.touched` with the ownership you named"),
+        "the comparison must sit with the form that always carries the field"
+    );
+    assert!(
+        prose.contains("OMITS an empty field"),
+        "the dispatch arm must warn that its nested receipt branches on shape"
+    );
+    assert!(
+        prose.contains("A cut list proves nothing."),
+        "a truncated `touched` must not read as a clean comparison"
+    );
+    // AND NEITHER DOES AN EMPTY ONE FROM A DIRTY CHILD: `worktree::collect` fills `touched` from
+    // COMMITS, so an uncommitted child reports no paths at all, which reads as "it strayed nowhere".
+    assert!(
+        prose.contains("An empty list with `work.uncommitted` true also proves nothing"),
+        "an uncommitted child's empty path list must not read as a clean comparison"
+    );
+    // THE CHECKER READS THE BRANCH, IT DOES NOT CHECK IT OUT. When the author left uncommitted
+    // work its worktree is KEPT with that branch checked out, and git refuses the same branch in a
+    // second worktree — so the obvious `git switch` fails exactly when the part needs a human.
+    // THE RANGE MUST BE ONE THE CHECKER CAN RESOLVE. `JobWorktree::base` lives on the ROW, which
+    // retirement removes, and reaches no receipt, no `StatusWork` and no JSON — so a `<base>`
+    // placeholder left a parent guessing `main` and diffing the wrong range.
+    assert!(
+        prose.contains("git diff $(git merge-base HEAD <branch>)..<branch>"),
+        "the checker's range must be resolvable from its own worktree"
+    );
+    assert!(
+        !prose.contains("git diff <base>..<branch>"),
+        "no placeholder a parent cannot substitute"
+    );
     assert!(prose.contains("Never spawn a replacement."));
     assert!(s.contains("`error.code`"));
 

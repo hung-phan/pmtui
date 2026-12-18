@@ -217,6 +217,36 @@ fn it_forbids_the_shapes_that_have_no_governor() {
         !prose.contains("waits its turn"),
         "no cap is left for a coordinator to wait on"
     );
+    // AND NO SEAT FOR IT TO COUNT. "while slots are free" asked the loop to ration against a
+    // number it is never told: both ceilings are internal. The product defers the request instead,
+    // durably, and the caller re-asks under the same id.
+    assert!(
+        prose.contains("Dispatch everything in `next`"),
+        "a coordinator dispatches its queue, it does not meter it"
+    );
+    assert!(
+        !prose.contains("while slots are free"),
+        "there is no observable slot for a coordinator to read"
+    );
+    // The listing is now the source of the branch, so the step that orders "name that branch" must
+    // name the field that carries it. See `ChildStatus` in src/bin/pmtui/spawn_status.rs.
+    assert!(
+        prose.contains("In a git repository the listing carries `work.branch`"),
+        "the branch instruction must carry the condition under which there IS a branch"
+    );
+    // AND A WAITING REQUEST IS NOT IN THAT LISTING. `ChildStatus.state` is a `ReceiptState`, which
+    // has no `Queued` variant, and an over-ceiling request is left UNCLAIMED with no receipt at
+    // all, so `list_receipt_ids` cannot see it. A loop told it "reports `queued`" in the listing
+    // would dispatch everything, collect once, and silently lose every request over the ceiling.
+    assert!(
+        prose.contains("The dispatch command reports `queued` for it")
+            && prose.contains("ABSENT from the listing"),
+        "a request with no child yet must be named as missing from the listing"
+    );
+    assert!(
+        prose.contains("The listing marks it `kind: chat`"),
+        "the session caveat must read the kind rather than ask the loop to remember"
+    );
     assert!(
         prose.contains("One decision at a time"),
         "a batched escalation is not an escalation"

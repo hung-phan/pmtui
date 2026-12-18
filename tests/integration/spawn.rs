@@ -1180,10 +1180,21 @@ fn a_parent_lists_its_children_and_reads_the_answer_without_an_id() {
             // distinguishable from the first.
             on_line: "case $line in\n  look) spawn look --status ;;\n  again) spawn again --status ;;\nesac"
                 .to_string(),
+            // The child COMMITS, so the listing's `work` block is read from real git rather than from
+            // a receipt a test wrote itself. Nothing else proves the whole path: worktree -> harvest
+            // -> receipt -> `StatusWork` -> the document an agent parses.
+            job_on_start: concat!(
+                "printf '// %s\n' \"$sid\" > shared.rs\n",
+                "git add -A >/dev/null 2>&1\n",
+                "git -c user.email=pm@example.invalid -c user.name=pm -c commit.gpgsign=false \\\n",
+                "  commit --quiet -m \"work from $sid\" >/dev/null 2>&1\n"
+            )
+            .to_string(),
             job_waits: true,
             ..Stub::default()
         },
     );
+    init_repo(&rig.fx.proj);
     rig.start_parent();
     let run = rig.wait_spawn(PARENT, "spawn", Duration::from_secs(60));
     assert_still_working(&run, &rig);
@@ -1224,6 +1235,15 @@ fn a_parent_lists_its_children_and_reads_the_answer_without_an_id() {
         "a held-open job is still running\n{running:?}"
     );
     assert!(
+        entries[0]["work"].is_null(),
+        "`work` is null until the run ends\n{running:?}"
+    );
+    assert_eq!(
+        entries[0]["kind"].as_str(),
+        Some("job"),
+        "a job's `ready` means STILL RUNNING\n{running:?}"
+    );
+    assert!(
         entries[0]["summary"].is_null(),
         "nothing to report yet\n{running:?}"
     );
@@ -1250,6 +1270,41 @@ fn a_parent_lists_its_children_and_reads_the_answer_without_an_id() {
         entry["request_id"].as_str(),
         Some(request_id.as_str()),
         "{answered:?}"
+    );
+
+    // AND WHAT IT PRODUCED, from real git. The parent is told to name this branch, so the listing
+    // has to carry it: before this the branch lived only on the receipt, reachable by re-running the
+    // DISPATCH form. Every inner field is present, because the receipt's own `ReceiptWork` skips
+    // four of five when empty and embedding it verbatim omitted `touched` on exactly this case.
+    let work = &entry["work"];
+    let branch = work["branch"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the listing named no branch\n{answered:?}"))
+        .to_string();
+    let commit = work["commit"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the listing named no commit\n{answered:?}"))
+        .to_string();
+    assert_eq!(
+        git(&rig.fx.proj, &["rev-parse", &branch]),
+        commit,
+        "the listing's commit is not the one on its branch\n{answered:?}"
+    );
+    assert_eq!(
+        work["touched"].as_array().map(|t| t.len()),
+        Some(1),
+        "the one committed path is named\n{answered:?}"
+    );
+    assert_eq!(
+        work["touched"][0].as_str(),
+        Some("shared.rs"),
+        "{answered:?}"
+    );
+    assert_eq!(work["touched_total"].as_u64(), Some(1), "{answered:?}");
+    assert_eq!(
+        work["uncommitted"].as_bool(),
+        Some(false),
+        "it committed everything it wrote\n{answered:?}"
     );
 }
 

@@ -10,7 +10,8 @@
 //! or the user's home.
 
 use agent_manager::clock::Epoch;
-use agent_manager::spawn::{self, ReceiptState};
+use agent_manager::registry::LaunchKind;
+use agent_manager::spawn::{self, ReceiptState, ReceiptWork};
 use serde::Serialize;
 
 /// One child, as its parent's receipt describes it.
@@ -24,7 +25,70 @@ pub(crate) struct ChildStatus {
     pub state: ReceiptState,
     /// What the child reported, or why it ended without reporting.
     pub summary: Option<String>,
+    /// A one-shot job or a session, from the receipt — which outlives both the request file and a
+    /// job's row. A parent reads it to know that `ready` means "still running" for a job and "no
+    /// result is coming" for a session.
+    pub kind: LaunchKind,
+    /// What the child produced: the branch, the commit, and what it changed there. `null` for a
+    /// session, for a project that is not a repository, until the run ends, and for a `cancelled`
+    /// receipt (which is job-terminal, so the harvest never fills it in afterwards). The dashboard
+    /// OBSERVED this from git; the child does not assert it.
+    ///
+    /// NOT the receipt's own [`ReceiptWork`], which carries `skip_serializing_if` on four of its
+    /// five fields: embedding it verbatim omitted `touched` on exactly the clean case, against this
+    /// document's contract that a parent's parse never branches on shape. See [`StatusWork`].
+    pub work: Option<StatusWork>,
     pub updated_at: Epoch,
+}
+
+/// How many of a child's touched paths the LISTING carries. The receipt's own `TOUCHED_MAX` is 256
+/// and `fit_receipt` bounds ONE receipt as a file; this listing is up to `MAX_RECEIPTS_LISTED`
+/// (256) of them in one document a coordinator reads on EVERY wake, so the receipt's bound is not
+/// this document's bound. 256 × 256 paths would be megabytes of an agent's context.
+///
+/// A COUNT, NOT BYTES, which `src/spawn/files.rs` measured insufficient for this very field — there
+/// is still no per-entry clamp, so a pathological path length is still unbounded here. It cuts the
+/// realistic case (~40-byte paths) by 16×, and the document's dominant term is untouched anyway:
+/// 256 × `SUMMARY_MAX` is about 1 MiB of summaries either way. This bounds an ADDITION to the
+/// document, not the document.
+/// → `docs/decisions.md`, "the child listing carries what the child produced".
+const STATUS_TOUCHED_MAX: usize = 16;
+
+/// A child's work, as the LISTING reports it: every field always present, and `touched` bounded for
+/// this document rather than for one receipt file.
+///
+/// `touched_total` is the REAL count whatever the cut, so a reader can always tell a three-file job
+/// from a three-thousand-file one — the "keep the answer, name what went" shape `JobResult::clamped`
+/// uses. Read the whole list from the dispatch form, which prints one receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct StatusWork {
+    pub branch: String,
+    pub commit: Option<String>,
+    pub touched: Vec<String>,
+    pub touched_total: usize,
+    pub uncommitted: bool,
+}
+
+impl From<ReceiptWork> for StatusWork {
+    fn from(work: ReceiptWork) -> Self {
+        // The receipt's own `touched_total` is set only when `write_receipt` had to cut, so the
+        // real total is that value when present and the list's own length otherwise.
+        // `max`, because the skill reads "a total above the list length" as "the list was cut": a
+        // receipt whose `touched_total` is below its own list would make that rule lie.
+        let total = work
+            .touched_total
+            .unwrap_or(work.touched.len())
+            .max(work.touched.len());
+        let mut touched = work.touched;
+        touched.truncate(STATUS_TOUCHED_MAX);
+        Self {
+            branch: work.branch,
+            commit: work.commit,
+            touched,
+            touched_total: total,
+            uncommitted: work.uncommitted,
+        }
+    }
 }
 
 /// Every receipt in the calling session's requests directory, oldest first.
@@ -49,6 +113,8 @@ pub(crate) fn run_status(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Chi
                     .as_ref()
                     .map(|found| found.summary.clone())
                     .or_else(|| receipt.error.as_ref().map(|e| e.message.clone())),
+                kind: receipt.kind,
+                work: receipt.work.map(StatusWork::from),
                 updated_at: receipt.updated_at,
             })
         })
@@ -77,7 +143,7 @@ pub(crate) fn status_word(state: ReceiptState) -> &'static str {
     }
 }
 
-/// One line per child: `<state> <id> "<title>" — <summary>`, newest last. Says so plainly when there are
+/// One line per child: `<state> <id> "<title>" on <branch> — <summary>`, newest last. Says so plainly when there are
 /// none, rather than printing nothing and leaving a parent to wonder whether the command worked.
 /// The document a FAILED listing prints under `--json`, on stdout, alongside its exit 1.
 ///
@@ -119,7 +185,19 @@ pub(crate) fn render_status_plain(children: &[ChildStatus]) -> String {
                 .as_deref()
                 .map(|s| format!(" \u{2014} {}", s.lines().next().unwrap_or("").trim()))
                 .unwrap_or_default();
-            format!("{} {id}{title}{summary}", status_word(child.state))
+            // The branch before the summary, because a summary is a sentence and this is an
+            // address. GATED ON THE COMMIT, not on `work`: the harvest sets `work` whenever the job
+            // had a worktree at all (`job_worktree(row).map(…)`), so an uncommitted-only child has a
+            // branch that holds nothing, and naming it here asserted an address for work that is
+            // not there. `work.uncommitted` reports that case to a `--json` reader; this line does
+            // not carry it, so a dirty-only child reads here like one that produced nothing.
+            let branch = child
+                .work
+                .as_ref()
+                .filter(|w| w.commit.is_some())
+                .map(|w| format!(" on {}", w.branch))
+                .unwrap_or_default();
+            format!("{} {id}{title}{branch}{summary}", status_word(child.state))
         })
         .collect::<Vec<_>>()
         .join("\n")

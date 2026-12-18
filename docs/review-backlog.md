@@ -142,6 +142,23 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     dialog after submission. A 15s paint budget missed is the other thing to time directly rather
     than infer.
 
+## confirmed by review, unfixed (2026-12-17, spawn --status projection)
+
+Both confirmed by an independent review of `spawn --status`'s widened listing, and both deliberately
+left. Tick and delete when done.
+
+- [ ] **`render_json`'s `queued` envelope carries no detail text.** The "no dashboard has claimed it
+  yet, or it is waiting for a free child seat" wording is built in `render_plain`
+  (`src/bin/pmtui/spawn_cli.rs`), while `render_json` emits only
+  `schema_version`/`request_id`/`state`/`receipt`/`error`. Every shipped skill passes `--json`, so
+  no AGENT ever reads either cause — only the human's plain line does. Fix is a `detail` field on
+  the JSON envelope, which is a published-document change and wants its own decision entry.
+- [ ] **`plain_language.rs` does not scan a continuation line.** Its scanner skips lines indented
+  four or more spaces, so the `done`-arm additions in `skills/pmtui-spawn/SKILL.md` — which sit on
+  five-space continuation lines inside a numbered item — are held to ASD-STE100 by nobody. The
+  standalone sections ARE scanned. Fix is to join a numbered item's continuation lines before
+  scanning, which will surface existing violations in prose nobody has checked.
+
 ## rejected by the skeptic (5) — do not re-derive
 
 - **None** — Cargo.toml has no [profile.release], so every shipped binary is built with lto=false, codegen-units=16 and no symbol stripping — users download binaries carrying "full debug symbols".
