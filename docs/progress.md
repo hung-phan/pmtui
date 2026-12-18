@@ -37,7 +37,10 @@ work, checkpoint) in short STE sentences. Same rules, same schemas.
 or long sentences left, one advisory synonym pair (`terminate` vs a decision `stop`) kept on purpose;
 `tests/repo_contract_test.sh` ok; independent meaning-loss review, eleven findings fixed; full suite
 green; `PM_NUDGE_JUDGE=1` nudge judge passed on the final text. The integration self-test caught
-one pinned phrase the rewrite had capitalized ("keep each wake finite"); restored.
+one pinned phrase the rewrite had capitalized ("keep each wake finite"); restored. The STE lint over
+the other four shipped skills found little: the coordinator's split list lost its semicolons;
+pmtui-message and pmtui-spawn had no hard findings; the decider's "Check" next to "Verify" was left,
+since a decider-skill change needs the decider benchmark and one verb does not earn it.
 
 **Follow-ups** — none.
 

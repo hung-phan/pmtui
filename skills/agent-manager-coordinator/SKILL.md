@@ -73,8 +73,8 @@ your main job here, and no other part of this system does it for you.
 
 Split the work so that each part:
 
-- can be finished without you, and without another child;
-- names its own acceptance test, so that `done` means something you can check; and
+- can be finished without you, and without another child.
+- names its own acceptance test, so that `done` means something you can check.
 - owns its own files. Two children sent to one file conflict when the second one lands.
 
 Some parts need a conversation. Such a part is not ready for a JOB, because a job cannot ask you
