@@ -94,7 +94,7 @@ impl App {
         self.spawn.harvesting = false;
     }
 
-    /// ANSWER A `ready` JOB RECEIPT WHOSE ROW IS GONE, once, as `outcome_unknown`.
+    /// ANSWER A `ready` JOB RECEIPT WHOSE ROW IS GONE, once, as `ended_without_result`.
     ///
     /// The harvest above iterates ROWS, so a row removed before it ran (a human's `d`, a dashboard
     /// that died first) leaves a receipt saying "still running" for ever, in the ask-again family.
@@ -140,10 +140,13 @@ impl App {
                 {
                     continue;
                 }
+                // `ended_without_result`, the harvest's own answer for a terminal gone with no
+                // result: FINAL, so the dispatch form's re-ask ends. `outcome_unknown` is not an
+                // answer there (`spawn_cli::answered`), and nothing would ever replace it here.
                 let answered = SpawnReceipt {
-                    state: ReceiptState::OutcomeUnknown,
+                    state: ReceiptState::EndedWithoutResult,
                     error: Some(SpawnError {
-                        code: ErrorCode::ReadinessUnknown,
+                        code: ErrorCode::JobFailed,
                         message: format!(
                             "{}'s row is gone and its terminal is not running, so what it did \
                              cannot be known; its branch, if it had one, is kept",

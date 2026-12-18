@@ -176,7 +176,8 @@ A job ends when its process stops. This is a fact.
 - The product MUST refuse a result that is not valid. It MUST NOT guess the result.
 - If a run leaves no result that the product can use, the outcome is `ended_without_result`.
 - If the row of a running job is removed before its outcome is recorded, and its terminal is no
-  longer running, the answer is `outcome_unknown`, once. The product MUST NOT keep reporting such a
+  longer running, the answer is `ended_without_result`, once. It is final, so a parent that asks
+  again under the same request is answered, not told to ask again. The product MUST NOT keep reporting such a
   job as running, and MUST NOT answer a job whose terminal is still running, or whose state it
   cannot read.
 
@@ -1562,7 +1563,7 @@ exists.
 | A worker procedure or a spawn procedure is old | refresh it before Autopilot drives; keep the conversation |
 | The launch of a child is not clear | keep its row for a person; report an unknown outcome and how to attach; never send its Message again |
 | The process of a job is gone with no usable result | report `ended_without_result`; name what is known; keep its row for a person |
-| The row of a job is gone and so is its process | answer `outcome_unknown` once; keep the receipt and the branch |
+| The row of a job is gone and so is its process | answer `ended_without_result` once; keep the receipt and the branch |
 | The product cannot make the worktree of a job | run the job in the project directory, and say so |
 | The worktree of a job holds work that nobody committed | keep the worktree, the branch, the state and the row, for every outcome |
 | A commit from a job conflicts | stop the operation; leave the checkout of the person as it was |

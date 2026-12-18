@@ -1727,18 +1727,24 @@ fn orphan_sweep(app: &mut App, fx: &Fixture) {
     app.answer_orphan_receipts(&reg);
 }
 
-/// A `ready` JOB RECEIPT WITH NO ROW AND NO LIVE TERMINAL IS ANSWERED `outcome_unknown`, once. It
-/// read "running" for ever before — the ask-again family — because only the harvest, which
-/// iterates rows, could ever answer it. `--status` then stops calling a dead child running.
+/// A `ready` JOB RECEIPT WITH NO ROW AND NO LIVE TERMINAL IS ANSWERED `ended_without_result`, once.
+/// It read "running" for ever before — the ask-again family — because only the harvest, which
+/// iterates rows, could ever answer it. The answer is FINAL for the dispatch form too, so a
+/// coordinator re-asking under the request id stops getting `in_progress`; `outcome_unknown`, the
+/// first cut's answer, was not an answer there and kept it looping.
 #[test]
-fn a_ready_receipt_whose_row_and_terminal_are_gone_becomes_outcome_unknown() {
+fn a_ready_receipt_whose_row_and_terminal_are_gone_ends_without_result() {
     let fx = orphan(3_600);
     let mut app = app_for(&fx, FakePane::default());
     orphan_sweep(&mut app, &fx);
     let answered = receipt(&fx).expect("the receipt is kept");
-    assert_eq!(answered.state, ReceiptState::OutcomeUnknown);
+    assert_eq!(answered.state, ReceiptState::EndedWithoutResult);
+    assert!(
+        crate::spawn_cli::answered(answered.state, agent_manager::registry::LaunchKind::Job),
+        "the dispatch form's re-ask must end on it"
+    );
     let error = answered.error.expect("it says why");
-    assert_eq!(error.code, spawn::ErrorCode::ReadinessUnknown);
+    assert_eq!(error.code, spawn::ErrorCode::JobFailed);
     assert!(
         error.message.contains("kid's row is gone"),
         "{}",
@@ -1751,7 +1757,7 @@ fn a_ready_receipt_whose_row_and_terminal_are_gone_becomes_outcome_unknown() {
     );
     assert_eq!(
         crate::spawn_status::status_word(answered.state),
-        "outcome unknown"
+        "ended without a result"
     );
 }
 

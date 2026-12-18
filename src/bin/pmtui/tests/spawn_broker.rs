@@ -2820,5 +2820,5 @@ fn refresh_answers_a_ready_receipt_whose_row_is_gone() {
     std::fs::create_dir_all(b.requests()).unwrap();
     spawn::write_receipt(&b.requests(), &receipt).unwrap();
     b.app.refresh();
-    assert_eq!(b.state(REQ), Some(ReceiptState::OutcomeUnknown));
+    assert_eq!(b.state(REQ), Some(ReceiptState::EndedWithoutResult));
 }

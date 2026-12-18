@@ -24,6 +24,18 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-18 — an orphaned child's answer now ends a parent's re-ask
+
+**What changed** — the orphan sweep (#146) answers `ended_without_result` (`job_failed`), not
+`outcome_unknown`.
+
+**Why** — my #146 fixed `--status` but not the dispatch form: `outcome_unknown` is not an answer
+there, so a coordinator re-asking about the dead child got `in_progress`, exit 3, for ever. Found
+reading the agent-facing help, which lists every state but that one.
+
+**Evidence** — a test through `spawn_cli`'s dispatch path (3 for `outcome_unknown`, 1 for
+`ended_without_result`), and the sweep's own tests now assert the final state.
+
 ## 2026-12-18 — v0.3.24, and the switcher test stops guessing where to click
 
 **What changed** — released v0.3.24 (#145-#152). Its tag's CI failed once on
