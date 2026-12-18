@@ -24,6 +24,20 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-18 — v0.3.24, and the switcher test stops guessing where to click
+
+**What changed** — released v0.3.24 (#145-#152). Its tag's CI failed once on
+`quick_switch_and_rename_preserve_project_terminals_and_stable_identity` ("pointer quick switch
+failed"), and a re-run of the failed jobs passed, so the release published. The test clicked a fixed
+(24, 16), the switcher's FIRST result. Results sort by `last_activity`, at one-second resolution, so
+when the two seeds straddled a second boundary beta sorted first and the click selected beta. It now
+finds the `alpha ·` row on the visible screen (`capture-pane`, no scrollback) and clicks there, and
+beta is always seeded a second newer, so the order that flaked is the order tested.
+
+**Evidence** — with beta a second newer, the old aim fails with exactly CI's message and the new aim
+passes. My first guess was overlay geometry; the independent review showed the geometry is fixed at
+120x35 and found the ordering cause.
+
 ## 2026-12-18 — an overlay's keys get their words back once a status is old
 
 **What changed** — in an editor or dialog, a non-failure status that has stood 15s is truncated so

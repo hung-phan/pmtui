@@ -23,6 +23,10 @@ fn quick_switch_and_rename_preserve_project_terminals_and_stable_identity() {
     std::fs::create_dir_all(&beta_root).expect("beta root");
     let registry = dir.path().join("registry.json");
     seed_standard_loop_session(&registry, &alpha_root, "alpha");
+    // BETA A SECOND NEWER, ALWAYS: results sort by `last_activity`, which has one-second
+    // resolution, so two seeds that straddled a second boundary put beta first only sometimes —
+    // the order the pointer step below flaked on. Pinning it makes that order the one tested.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     seed_standard_loop_session(&registry, &beta_root, "beta");
     let registry_before = std::fs::read(&registry).expect("registry bytes");
 
@@ -78,11 +82,13 @@ fn quick_switch_and_rename_preserve_project_terminals_and_stable_identity() {
         && send_key(socket.name(), &host, "Enter")
         && wait_for_pane_text(&driver, &host, "selected beta");
 
-    // 120x35 with two results gives an 84x9 centered overlay. Its first result row is y=16.
+    // AIMED AT THE ROW ON SCREEN: a fixed (24, 16) is the FIRST result, which is beta whenever beta
+    // is newer — "pointer quick switch failed" on the v0.3.24 tag's CI.
     let pointer = keyboard
         && send_literal(socket.name(), &host, "/")
         && wait_for_pane_text(&driver, &host, "2 matches")
-        && send_mouse_click(socket.name(), &host, 24, 16)
+        && screen_cell_of(socket.name(), &host, "alpha \u{b7}")
+            .is_some_and(|(col, row)| send_mouse_click(socket.name(), &host, col, row))
         && wait_for_pane_text(&driver, &host, "selected alpha");
     let registry_after_switch = std::fs::read(&registry).expect("registry bytes after switching");
     let state_dir = ProjectPaths::for_session(&alpha_root, "alpha").state_dir();
@@ -154,4 +160,27 @@ fn quick_switch_and_rename_preserve_project_terminals_and_stable_identity() {
         2,
         "expected exactly the two original project terminals: {sessions_after:?}"
     );
+}
+
+/// Where `needle` first appears on the pane's VISIBLE screen, as zero-based (column, row) — the
+/// coordinates [`send_mouse_click`] takes. Read from `capture-pane` without scrollback, so a row
+/// index is a screen row.
+fn screen_cell_of(socket: &str, session: &str, needle: &str) -> Option<(u16, u16)> {
+    let out = Command::new("tmux")
+        .args([
+            "-L",
+            socket,
+            "capture-pane",
+            "-p",
+            "-t",
+            &format!("={session}:"),
+        ])
+        .output()
+        .ok()?;
+    let screen = String::from_utf8_lossy(&out.stdout);
+    screen.lines().enumerate().find_map(|(row, line)| {
+        let byte = line.find(needle)?;
+        let col = line[..byte].chars().count();
+        Some((u16::try_from(col).ok()?, u16::try_from(row).ok()?))
+    })
 }
