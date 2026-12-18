@@ -746,9 +746,8 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         // (like `g`/`c`/`i`): the handler refuses on a row pmd does not drive and names `m`, since
         // the chip is hidden there but the key still fires.
         KeyCode::Char('e') => app.begin_model_pick(PickTarget::Decider),
-        // `a` — APPLY the selected job's commit to this project's checkout. A job works in its own
-        // worktree, so this is the one step that brings that work into the files a human is using, and
-        // it is a human's step: the dashboard isolates, a person integrates.
+        // `a` — APPLY the selected job's commit to this project's checkout: the human's step for work
+        // the child could not land itself.
         KeyCode::Char('a') => app.begin_apply(),
         // `w` — OPEN the WORKER model picker for the selected session. Any agent-loop row, at any
         // tier (the worker launch carries `--model` on both driven and human-driven paths), so this

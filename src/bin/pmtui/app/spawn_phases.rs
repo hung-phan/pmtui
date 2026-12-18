@@ -324,6 +324,9 @@ impl App {
             .launch
             .as_ref()
             .and_then(|launch| self.prepare_worktree(row, paths, &launch.request_id.clone()));
+        let target = worktree
+            .as_ref()
+            .and_then(|_| worktree::checked_out_branch(&row.root));
         let cwd = worktree
             .as_ref()
             .map(|wt| wt.path.clone())
@@ -332,7 +335,11 @@ impl App {
             engine,
             &spawn::job_prompt(
                 row.initial_prompt.as_deref().unwrap_or_default(),
-                worktree.as_ref().map(|wt| wt.branch.as_str()),
+                worktree.as_ref().map(|wt| spawn::Landing {
+                    branch: wt.branch.as_str(),
+                    root: row.root.as_path(),
+                    target: target.as_deref(),
+                }),
             ),
             row.worker_model.as_deref(),
             conversation,

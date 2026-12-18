@@ -1061,8 +1061,8 @@ fn five_children_dispatched_at_once_each_get_their_own_answer() {
 }
 
 /// FIVE CHILDREN, FIVE CHECKOUTS, ONE REPOSITORY — over real terminals and real git. Each child commits
-/// the SAME path in its own worktree, and all five commits survive on their own branches with the human's
-/// checkout untouched. A shared working tree would have five children overwriting one file; nothing else
+/// the SAME path in its own worktree, and all five commits survive on their own branches. The stub children
+/// do not land, so the human's checkout stays untouched. A shared working tree would have five children overwriting one file; nothing else
 /// in this suite can prove that it does not happen.
 #[test]
 #[ignore]

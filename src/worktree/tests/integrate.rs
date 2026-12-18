@@ -2,7 +2,7 @@
 //! conflict leaves behind.
 
 use super::lifecycle::{commit, git, repo};
-use crate::worktree::{Integration, collect, create, integrate};
+use crate::worktree::{Integration, checked_out_branch, collect, create, integrate};
 
 /// THE ORDINARY CASE: a child committed in its own worktree, and one keystroke puts that commit on the
 /// checkout the human is using. Serial by construction — one commit, one call.
@@ -216,4 +216,36 @@ fn integration_refuses_a_dirty_checkout_a_non_repo_and_an_empty_range() {
         !root.join("src/new.rs").exists(),
         "and nothing was applied behind it"
     );
+}
+
+/// A CHILD LANDS ITS OWN WORK, so `a` on its row often finds the commit already on the branch. That is
+/// refused, saying so, and nothing moves — picking it again would conflict or apply nothing.
+#[test]
+fn work_the_child_already_landed_is_refused_not_picked_again() {
+    let (_tmp, root) = repo();
+    let wt = create(&root, &root.join(".project-state/wt/kid"), "pm/kid").expect("worktree");
+    let sha = commit(&wt.path, "work", &[("src/new.rs", "// new\n")]);
+    git(&root, &["merge", "--no-edit", "pm/kid"]);
+    let landed = git(&root, &["rev-parse", "HEAD"]);
+
+    let Integration::Refused(why) = integrate(&root, &wt.base, &sha) else {
+        panic!("landed work must be refused");
+    };
+
+    assert!(why.contains("already on this branch"), "{why}");
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), landed, "nothing moved");
+}
+
+/// WHERE A JOB LANDS is the branch checked out at launch; a detached HEAD, or no repository, has none.
+#[test]
+fn the_checked_out_branch_is_named_and_a_detached_head_has_none() {
+    let (_tmp, root) = repo();
+    let branch = checked_out_branch(&root).expect("a fresh repo is on a branch");
+    assert_eq!(branch, git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]));
+
+    git(&root, &["checkout", "--quiet", "--detach"]);
+    assert_eq!(checked_out_branch(&root), None);
+
+    let bare = tempfile::tempdir().expect("tempdir");
+    assert_eq!(checked_out_branch(bare.path()), None);
 }

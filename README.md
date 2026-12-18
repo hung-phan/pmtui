@@ -168,7 +168,7 @@ autopilot did while you were elsewhere.
 **4. One agent that fans work out.** Give one session a goal whose parts are independent, and it
 hands those parts to child jobs itself — that is the `pmtui-spawn` skill, and for a queue that
 outlives one wake, `agent-manager-coordinator` ([both below](#what-the-agent-can-do-for-itself-the-skills)).
-You do not dispatch anything; children work in their own worktrees and you integrate with `a`.
+You do not dispatch or merge anything; children work in their own worktrees and land their own commits.
 
 **5. More than one machine.** A laptop and a devbox, one dashboard. Remote sessions join the same
 rail under their own section header, and the keys you already know work on them — performed by the
@@ -270,11 +270,12 @@ task, reports a result and exits. You ask for the outcome; it decides a child is
 Sixteen children run at once across the whole dashboard and the next one waits its turn — durably,
 so the caller reads `queued` and the dashboard says on screen that requests are waiting. In a git
 repository each one works in its own worktree on its own branch and commits there, so children never
-overwrite each other — and nothing reaches your checkout until **you** press `a` on the finished row. A finished `done` child retires
-itself unless it left uncommitted work.
+overwrite each other. When its work is finished and checked, the child lands its own commit on the
+branch you had checked out, so you never merge it; work it cannot land safely stays on its branch, and
+`a` on a listed row applies it. A finished `done` child retires itself unless it left uncommitted work.
 
 Two consequences for you: **a job cannot ask a question**, so the quality of the spec your agent
-writes is the whole limit on what comes back; and a child's row is a *result*, not a merge. The
+writes is the whole limit on what comes back; and a child lands its own work, so check what landed. The
 dashboard shows every child beside its parent, so `d` still removes one if you want it gone.
 
 Under the hood it writes a request into its own state directory and waits for the dashboard to
@@ -314,9 +315,9 @@ Two things are worth knowing as the human:
 
 - **Its cadence (`c`) is its latency.** Children are harvested when it wakes, so a coordinator with
   work in flight wants a short cadence and an idle one wants a long one. It can propose its own.
-- **You are still the merge queue.** Children commit on their own branches and nothing reaches your
-  checkout until you press `a`. A coordinator says a branch is ready; it never merges for you, and no
-  machine says the project is finished.
+- **You are not the merge queue.** Each child commits on its own branch and lands that commit on
+  yours; the coordinator reports one that could not land. Nothing is pushed, and no machine says the
+  project is finished.
 
 The skills divide the work and none repeats another: `agent-manager-worker` is the heartbeat,
 `pmtui-spawn` is one dispatch, `pmtui-message` is one peer, and `agent-manager-coordinator` is the

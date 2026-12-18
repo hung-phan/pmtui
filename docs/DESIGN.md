@@ -99,8 +99,10 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   uncommitted work; any other outcome keeps its row for a human. A job gets no spawn procedure and
   no `ManagedEnv`, so it cannot spawn.
 - A job in a git repository works in its OWN WORKTREE, on its own branch, and is told to commit
-  there. Isolation is the dashboard's job; integration is the human's — `a` cherry-picks one child's
-  commit onto their checkout, confirmed, refused while their tree is dirty, aborted on a conflict.
+  there, then to LAND that commit on the project checkout's branch itself, never pushing and never
+  discarding anyone's work. Isolation is the dashboard's job; integration is the child's. `a` is the
+  human's fallback for work that did not land: it cherry-picks one listed child's commit, confirmed,
+  refused while their tree is dirty or when the commit is already there, aborted on a conflict.
   Uncommitted work is never deleted to tidy up: a dirty worktree keeps its row, its state and its
   branch, whatever the outcome and whoever ended it.
 - `spawn::MAX_LIVE_CHILDREN` (16) is the ONLY ceiling: live children plus queued ones, globally,

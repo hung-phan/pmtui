@@ -143,15 +143,15 @@ fn spawn_skill_body_names_the_command_request_id_and_every_state() {
         prose.contains("An empty list with `work.uncommitted` true also proves nothing"),
         "an uncommitted child's empty path list must not read as a clean comparison"
     );
-    // THE CHECKER READS THE BRANCH, IT DOES NOT CHECK IT OUT. When the author left uncommitted
-    // work its worktree is KEPT with that branch checked out, and git refuses the same branch in a
-    // second worktree — so the obvious `git switch` fails exactly when the part needs a human.
-    // THE RANGE MUST BE ONE THE CHECKER CAN RESOLVE. `JobWorktree::base` lives on the ROW, which
-    // retirement removes, and reaches no receipt, no `StatusWork` and no JSON — so a `<base>`
-    // placeholder left a parent guessing `main` and diffing the wrong range.
+    // THE CHECKER READS THE COMMIT, IT DOES NOT CHECK THE BRANCH OUT. When the author left
+    // uncommitted work its worktree is KEPT with that branch checked out, and git refuses the same
+    // branch in a second worktree. THE COMMIT MUST BE ONE THE CHECKER CAN RESOLVE: `work.commit` is
+    // in every receipt, while `JobWorktree::base` lives on the ROW, which retirement removes. A
+    // merge-base range is empty once the author has landed, since the checker branches from there.
     assert!(
-        prose.contains("git diff $(git merge-base HEAD <branch>)..<branch>"),
-        "the checker's range must be resolvable from its own worktree"
+        prose.contains("git show <work.commit>")
+            && prose.contains("git checkout --detach <work.commit>"),
+        "the checker reads a commit it can resolve, landed or not"
     );
     assert!(
         !prose.contains("git diff <base>..<branch>"),
@@ -227,8 +227,12 @@ fn spawn_skill_body_names_the_command_request_id_and_every_state() {
         "the skill must say where a child's commit is"
     );
     assert!(
-        prose.contains("NOT in\n     the human's checkout") || prose.contains("NOT in the human's"),
-        "and that applying it is the human's step"
+        prose.contains("landed its commit on your project folder's branch"),
+        "and that the child lands it, so the human never merges"
+    );
+    assert!(
+        prose.contains("the commit is still on `work.branch`"),
+        "and where work that did not land is"
     );
     // Cancel is part of the procedure: a parent that cannot stop its child has no bound on it at all.
     assert!(

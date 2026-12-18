@@ -216,7 +216,7 @@ fn the_scanner_sees_the_prose_it_checks() {
     assert!(
         prose_chunks(SPAWN_SKILL_MD)
             .iter()
-            .any(|chunk| chunk.contains("That commit is NOT in the human's checkout.")),
+            .any(|chunk| chunk.contains("Its summary says whether")),
         "pmtui-spawn: the continuation lines of a list item are not scanned"
     );
     // And it must still find a violation when one exists.

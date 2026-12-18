@@ -35,16 +35,17 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
 
    `--wait 0` dispatches and returns at once. Read the outcome of all of them with step 5. In a git
    repository each child gets its own worktree and its own branch, so children cannot overwrite
-   each other. Name the ownership even so. Two children sent to the same file both commit, and then
-   a person must choose between them.
+   each other. Name the ownership even so. Two children sent to the same file conflict when the
+   second one lands.
 
 4. Parse the JSON on stdout even when the exit code is nonzero. `--wait` waited for the child's
    RESULT, so `state` is usually the answer:
    - `done`: report `result.summary` to the human. In a git repository the child worked in its own
-     worktree. `work.branch` and `work.commit` name its commit, `work.touched` lists what it
-     changed, and `work.uncommitted` reports changes it never committed. That commit is NOT in the
-     human's checkout. Say the branch is ready, and name `work.commit`. The child's row is gone
-     once it reports, so the human applies the commit with `git cherry-pick <commit>`. This form nests the receipt, which OMITS an empty field. So read `work.commit`,
+     worktree. It then landed its commit on your project folder's branch. Its summary says whether
+     it landed. `work.branch` and `work.commit` name its commit, `work.touched` lists
+     what it changed, and `work.uncommitted` reports changes it never committed. When it did not
+     land, the commit is still on `work.branch`: report the branch and the reason. This form nests
+     the receipt, which OMITS an empty field. So read `work.commit`,
      `work.touched` and `work.uncommitted` as absent when they are empty here. Step 5 names the form
      that always carries them.
    - `needs_human`: relay `result.summary` as the child's question. Do not re-dispatch it.
@@ -98,15 +99,17 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
 A `done` receipt is the author's own claim. The author of the work must not grade it.
 
 For a part whose result matters, dispatch a second job. Give it a Message that names the first
-child's `work.branch`. Tell it to read that branch and to run the acceptance you named. Tell it to
-write `verdict: pass` or `verdict: fail` as the first line of its summary. Give it no authority to
-change the work.
+child's `work.commit` and `work.branch`. Tell it to inspect that work and to run the acceptance you
+named. Tell it to write `verdict: pass` or `verdict: fail` as the first line of its summary. Give it
+no authority to change the work, and tell it to land nothing.
 
-In a git repository every job gets its own worktree. Tell the checker to read the branch with
-`git diff $(git merge-base HEAD <branch>)..<branch>`. The checker resolves that range in its own
-worktree. Do not tell it to check the branch out. Git refuses a branch that is still checked out in
-the author's worktree. That happens when the author left uncommitted work. Do not report the
-author's part finished until you read the verdict.
+Tell the checker to read the work with `git show <work.commit>`. When that commit is not in its own
+HEAD, it runs `git checkout --detach <work.commit>` in its own worktree first. Do not tell it to
+check the author's branch out. Git refuses a branch that is still checked out in the author's
+worktree. Do not report the author's part finished until you read the verdict.
+
+The author lands its work before the checker runs. So on `verdict: fail` the work is already on the
+branch. Dispatch a job to fix it, and name the failure in its Message.
 
 A check costs one child. Use it for a part the human will rely on, not for every part.
 

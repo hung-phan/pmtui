@@ -25,6 +25,30 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — a child lands its own commit
+
+**What changed** — `src/spawn/prompt.rs`: a worktree job commits on its branch, then lands that
+commit on the branch named at launch (`spawn::Landing`, `worktree::checked_out_branch`), or is told
+not to land on a detached checkout. `worktree::integrate` refuses a commit already on HEAD. Skills:
+the coordinator's "You never integrate" became "Children land their own work"; pmtui-spawn's `done`
+arm and checker section follow. SPEC, DESIGN, GUIDE and README no longer make the human the merge
+queue. Reverses #158's advice.
+
+**Why** — the human: "Merge doesn't belong to human", and chose each child landing itself.
+
+**Evidence** — scratch conductor (claude, Autopilot, two parallel children `add` and `sub`): both
+landed on the scratch repo's branch, `merge-base --is-ancestor` true for both receipts' commits. The
+second child rebased onto the first, and its `work.touched` listed the first child's files; the
+prompt now says to keep the commit as it is. An independent review found 7 issues (wrong-branch
+landing, rewritten commits, dirty-checkout and lock-file traps, checker guidance, contradicting
+docs); all addressed except the Codex sandbox, which is unmeasured. Rerun with the final prompt:
+the first child fast-forwarded, the second landed through a merge commit and kept its own commit,
+and each receipt's `touched` held only its own two files. Unit: full `cargo test` green; real-tmux
+`spawn` integration tests 10/10. Coverage not run locally (CI is authoritative).
+
+**Follow-ups** — measure a Codex child landing under `--sandbox workspace-write`; landed `pm/*`
+branches are never deleted (true before this change too).
+
 ## 2026-12-18 — a real conductor, end to end, and the one step that did not work
 
 **What happened** — a claude conductor on Autopilot, given a three-part task in a scratch repo

@@ -229,13 +229,15 @@ their turn rather than being refused.
 In a git repository each child also gets **its own checkout**: a worktree on a branch of its own —
 `pm/<id>-<first 8 of the request id>` — so two children editing the same file never see each other's
 edits. The child is told
-to commit there, and nothing of its work reaches your checkout until you say so. A job that finishes
-`done` leaves the list at once; its status-log line names the commit and branch (`retired … · done —
-… (commit <sha> on <branch>)`), and `git cherry-pick <sha>` brings it over. A job that is still on the
-list — one that failed, needs you, or left uncommitted work — can be applied with **`a`** on its row,
-which cherry-picks its commit onto the branch you are on. That asks first, refuses while
-your own checkout has uncommitted changes to tracked files (untracked ones are fine — `.project-state/` is
-one), and on a conflict puts everything back and tells you. A job that
+to commit there and then to **land its own commit** on the branch you have checked out, so you never
+merge a child's work yourself. It never pushes, and never discards or overwrites anyone's work: when it
+cannot land safely — a conflict, say — it leaves the commit on its branch, and its summary says so. A job
+that finishes `done` leaves the list at once; its status-log line names the commit and branch
+(`retired … · done — … (commit <sha> on <branch>)`). A job that is still on the list — one that failed,
+needs you, or left uncommitted work — can be applied with **`a`** on its row, which cherry-picks its
+commit onto the branch you are on. That asks first, refuses while your own checkout has uncommitted
+changes to tracked files (untracked ones are fine — `.project-state/` is one) or already holds the
+commit, and on a conflict puts everything back and tells you. A job that
 left work it never committed keeps its row and its worktree: those changes exist nowhere else, so nothing
 deletes them to tidy up.
 
