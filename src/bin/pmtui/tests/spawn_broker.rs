@@ -2785,3 +2785,40 @@ fn requests_over_the_live_child_ceiling_wait_rather_than_fail() {
         b.app.status
     );
 }
+
+/// REFRESH RUNS THE ORPHAN SWEEP for the broker, after the harvest: a `ready` job receipt whose row
+/// is gone and whose terminal is dead is answered on the next refresh, not left saying "running".
+#[test]
+fn refresh_answers_a_ready_receipt_whose_row_is_gone() {
+    let mut b = broker();
+    b.app.step_spawns();
+    let receipt = SpawnReceipt {
+        schema_version: spawn::RECEIPT_SCHEMA_VERSION,
+        request_id: REQ.into(),
+        state: ReceiptState::Ready,
+        claimed_by: Some(format!("pid:{}", u32::MAX - 7)),
+        session: Some(spawn::ReceiptSession {
+            id: "service-9".into(),
+            title: Some("Grandchild".into()),
+            display_name: None,
+            root: b.root.clone(),
+            agent: agent_manager::registry::Engine::Claude,
+            model: None,
+            spawned_by: "service".into(),
+            tmux_session: session_name("service-9", &b.root),
+            state_dir: b.root.clone(),
+        }),
+        launch_state: Some(agent_manager::registry::LaunchState::Started),
+        error: None,
+        next_action: None,
+        args_hash: None,
+        kind: agent_manager::registry::LaunchKind::Job,
+        result: None,
+        work: None,
+        updated_at: agent_manager::clock::SystemClock.now() - 3_600,
+    };
+    std::fs::create_dir_all(b.requests()).unwrap();
+    spawn::write_receipt(&b.requests(), &receipt).unwrap();
+    b.app.refresh();
+    assert_eq!(b.state(REQ), Some(ReceiptState::OutcomeUnknown));
+}
