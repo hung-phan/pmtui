@@ -95,6 +95,17 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     (1601 passed, 1 failed), then passed 3/3 run alone. Not diagnosed.
   - **Fix** — unknown. Check whether `takeover::claim` reads a lock that another test in the same
     process can hold, since its socket name is fixed.
+  - **Ruled out (2026-12-18)** — sharing: the lock path is keyed by the REGISTRY path as well as the
+    socket (`registry_socket_lock_path`), and the test's registry is a fresh tempdir, so no other
+    test names the same file. A leaked lease: `finish_acquire` takes the lease by value, so the
+    first, failing `claim` drops it on return. Seen again three times on macOS today, only inside the
+    full `cargo test`, never alone (6/6), green on every CI run.
+  - **Open hypothesis, unproven** — a TRANSIENT holder of the same open file: a child forked by
+    another test between `fork` and `exec` keeps a copy of the just-opened descriptor, so the lock
+    reads held after this test drops its own. The `pre_exec` spawn that forces fork+exec
+    (`tmux/real.rs` `arm_parent_death`) is Linux-only, and macOS may spawn via `posix_spawn`, which
+    has no such window, so this does not yet explain a macOS-only flake. Production is not exposed:
+    nothing but a second dashboard's forced takeover probes this lock.
 
 - [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
   - **Claim** — `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` failed once in a
