@@ -129,6 +129,11 @@ pub struct LaunchRecord {
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
+    /// The branch checked out in the project when the worktree was made: where the job is told to
+    /// land, kept so a relaunch does not take whatever is checked out by then. `None` on a detached
+    /// HEAD, which gets no landing step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land_target: Option<String>,
 }
 
 /// One managed project.

@@ -68,7 +68,7 @@ pub use files::{
     read_receipt, receipt_path, remove_cancel, remove_request, request_path, requests_dir,
     scan_requests, write_receipt,
 };
-pub use prompt::job_prompt;
+pub use prompt::{Landing, job_prompt};
 pub use receipt::{
     ErrorCode, NextAction, NextActionKind, ReceiptSession, ReceiptState, ReceiptWork, SpawnError,
     SpawnReceipt,

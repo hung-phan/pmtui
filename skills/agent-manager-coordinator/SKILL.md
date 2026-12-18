@@ -26,7 +26,7 @@ stays, and it holds a conversation. Most work is a job. The queue below is a que
 | `next` | work you decided on, and have not dispatched |
 | `in_progress` | one line per child at work: its request id, and its task |
 | `blockers` | children and parts that need a human, and what they need |
-| `done` | finished work, and whether its branch is ready for the human |
+| `done` | finished work, and whether it landed |
 | `important_files` | the file that holds a longer queue, when one line each is not enough |
 
 Your context gets compacted. This file is how the queue survives that. The file is also printed
@@ -42,10 +42,11 @@ queue longer than one page belongs in a project file. Name that file here. Do no
    ```
 
 2. **Classify** each finished child by the outcome rules in `pmtui-spawn`. Then:
-   - `done`: move it to `done`. In a git repository the listing carries `work.branch`. Name that
-     branch as ready for the human. A `done` child with no `work.commit` committed nothing. Outside
-     a repository `work` is null and there is no branch to name. A part you gave a checker stays in
-     `in_progress` until you read the verdict.
+   - `done`: move it to `done`. In a git repository the listing carries `work.branch`. The child
+     lands its own commit, and its summary says whether it did. A child whose work did not land
+     goes to `blockers`, with its `work.branch` and the reason. A `done` child with no
+     `work.commit` committed nothing. Outside a repository `work` is null. A part you gave a
+     checker stays in `in_progress` until you read the verdict.
    - `needs_human`: move it to `blockers`. Relay it. Never dispatch it again.
    - any other state: follow `pmtui-spawn`. Do not invent a retry policy here.
 
@@ -72,7 +73,7 @@ Split the work so that each part:
 
 - can be finished without you, and without another child;
 - names its own acceptance test, so that `done` means something you can check; and
-- owns its own files. Two children sent to one file both commit, and then a person must choose.
+- owns its own files. Two children sent to one file conflict when the second one lands.
 
 Some parts need a conversation. Such a part is not ready for a JOB, because a job cannot ask you
 anything. You now have three answers for one. Do that part yourself. Or ask your human through
@@ -115,20 +116,19 @@ repeat word for word six times. The harness then escalates you to the human as s
 So one static sentence at a short cadence raises a false alarm in minutes. Write the states
 instead:
 
-    "status": "3 out: api-flags done (branch pm/kid-1 ready), parser in_progress 4m, docs queued"
+    "status": "3 out: api-flags done (landed), parser in_progress 4m, docs queued"
 
 That line prevents the false alarm. It is also what a person wants to read.
 
-## You never integrate
+## Children land their own work
 
-Children leave commits on their own branches. A child's commit is not in the human's checkout.
-The merge belongs to the human. Say that a branch is ready, and name its `work.commit`. A `done`
-child's row is gone as soon as it reports, so the human applies that commit with
-`git cherry-pick <commit>`. The dashboard's `a` applies only a row that is still there, such as a
-child that left uncommitted work.
+A child commits on its own branch, then lands that commit on the branch checked out in the project
+folder. You do not merge for it, and you do not ask the human to. To confirm a landing, run
+`git merge-base --is-ancestor <work.commit> HEAD` in the project folder. Exit 0 means it landed.
 
-Never merge, rebase or push on their behalf. Never report the project finished. Your worker skill
-owns that rule.
+A child that could not land leaves its commit on `work.branch`. Report that branch and the reason.
+Do not land it yourself. Never push. Never report the project finished. Your worker
+skill owns that rule.
 
 ## A peer's request is one more queue item
 

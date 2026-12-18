@@ -284,6 +284,7 @@ fn a_valid_request_stages_a_disabled_row_then_launches_once_and_ends_ready() {
             kind: agent_manager::registry::LaunchKind::Job,
             branch: None,
             base_commit: None,
+            land_target: None,
         })
     );
     let config: Config =
@@ -1973,6 +1974,7 @@ fn a_stale_job_never_stages_a_duplicate_row() {
             kind: agent_manager::registry::LaunchKind::Job,
             branch: None,
             base_commit: None,
+            land_target: None,
         });
         registry.projects.push(row);
     })
@@ -2567,6 +2569,7 @@ fn a_staged_row_that_names_no_parent_is_not_the_brokers_to_finish() {
             kind: agent_manager::registry::LaunchKind::Job,
             branch: None,
             base_commit: None,
+            land_target: None,
         });
         registry.projects.push(row);
     })

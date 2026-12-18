@@ -162,6 +162,7 @@ fn launch(state: LaunchState, outcome: Option<SpawnOutcome>) -> LaunchRecord {
         kind: LaunchKind::Job,
         branch: None,
         base_commit: None,
+        land_target: None,
     }
 }
 

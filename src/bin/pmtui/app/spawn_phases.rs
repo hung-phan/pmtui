@@ -221,6 +221,7 @@ impl App {
                 // is a branch to name.
                 branch: None,
                 base_commit: None,
+                land_target: None,
             }),
             conversation_id: None,
             cadence_s: None,
@@ -324,6 +325,8 @@ impl App {
             .launch
             .as_ref()
             .and_then(|launch| self.prepare_worktree(row, paths, &launch.request_id.clone()));
+        // Read back what `prepare_worktree` recorded when it made the worktree: `row` predates that.
+        let target = worktree.as_ref().and_then(|_| self.land_target_of(&row.id));
         let cwd = worktree
             .as_ref()
             .map(|wt| wt.path.clone())
@@ -332,7 +335,11 @@ impl App {
             engine,
             &spawn::job_prompt(
                 row.initial_prompt.as_deref().unwrap_or_default(),
-                worktree.as_ref().map(|wt| wt.branch.as_str()),
+                worktree.as_ref().map(|wt| spawn::Landing {
+                    branch: wt.branch.as_str(),
+                    root: row.root.as_path(),
+                    target: target.as_deref(),
+                }),
             ),
             row.worker_model.as_deref(),
             conversation,
@@ -380,7 +387,8 @@ impl App {
                 // cannot read what the child did and removal cannot clean the directory up, so a worktree
                 // whose identity could not be recorded is REMOVED and the job runs in the project
                 // directory — an unreachable checkout is worse than a shared one.
-                if !self.record_worktree(&row.id, &branch, &base) {
+                let target = worktree::checked_out_branch(&row.root);
+                if !self.record_worktree(&row.id, &branch, &base, target.as_deref()) {
                     let _ = worktree::prune(&row.root, &created);
                     self.log_line(&format!(
                         "spawn: {} runs in the project directory (its worktree could not be recorded)",
@@ -403,7 +411,24 @@ impl App {
     /// Write a job's branch and base commit onto its row, reporting whether they are now on disk.
     ///
     /// Both halves have to land: a row that names neither is a worktree nobody can find again.
-    fn record_worktree(&mut self, id: &str, branch: &str, base: &str) -> bool {
+    /// The landing branch recorded for this job's worktree, if any.
+    fn land_target_of(&self, id: &str) -> Option<String> {
+        Registry::load(&self.registry_path)
+            .ok()?
+            .projects
+            .into_iter()
+            .find(|p| p.id == id)?
+            .launch?
+            .land_target
+    }
+
+    fn record_worktree(
+        &mut self,
+        id: &str,
+        branch: &str,
+        base: &str,
+        target: Option<&str>,
+    ) -> bool {
         // THROUGH THE LEASE: a hand-rolled load -> mutate -> save loses a concurrent leased
         // writer's row, which for THIS field means a child's branch recorded over a sibling's
         // whole entry. The flag is how a closure that cannot return reports "the row was there".
@@ -418,6 +443,7 @@ impl App {
             {
                 launch.branch = Some(branch.to_string());
                 launch.base_commit = Some(base.to_string());
+                launch.land_target = target.map(str::to_string);
                 recorded = true;
             }
         })

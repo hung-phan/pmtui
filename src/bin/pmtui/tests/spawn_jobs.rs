@@ -62,6 +62,7 @@ fn fixture(kind: LaunchKind, log: &str, last: Option<&str>, code: Option<&str>) 
             kind,
             branch: None,
             base_commit: None,
+            land_target: None,
         }),
         Some("parent"),
     ));
@@ -1847,5 +1848,40 @@ fn an_attached_a_chat_or_a_live_claimants_receipt_is_left_alone() {
     assert_eq!(
         receipt(&claimed).map(|r| r.state),
         Some(ReceiptState::Ready)
+    );
+}
+
+/// WHERE A JOB LANDS IS DECIDED ONCE, when its worktree is made. The branch checked out then is
+/// recorded on the row, so a relaunch after the human switched branch is not told to land there.
+#[test]
+fn the_landing_branch_is_recorded_when_the_worktree_is_made() {
+    let fx = fixture(LaunchKind::Job, "", None, None);
+    let project = project_root(&fx);
+    init_repo_at(&project);
+    let launched_on = run_git(&project, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string();
+    let mut app = app_for(&fx, FakePane::default());
+    let registry = fx.registry.clone();
+    let job_row = || {
+        Registry::load(&registry)
+            .unwrap()
+            .projects
+            .into_iter()
+            .find(|p| p.id == "kid")
+            .expect("the job row")
+    };
+    let row = job_row();
+
+    app.prepare_worktree(&row, &fx.child_paths, REQUEST)
+        .expect("a worktree");
+    run_git(&project, &["switch", "--quiet", "-c", "elsewhere"]);
+    app.prepare_worktree(&job_row(), &fx.child_paths, REQUEST)
+        .expect("the same worktree");
+
+    assert_eq!(
+        job_row().launch.and_then(|l| l.land_target),
+        Some(launched_on),
+        "the branch at launch, not the one checked out now"
     );
 }

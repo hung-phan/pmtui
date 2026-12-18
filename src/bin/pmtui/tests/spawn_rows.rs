@@ -36,6 +36,7 @@ fn spawn_row_fixture(
             kind: agent_manager::registry::LaunchKind::Chat,
             branch: None,
             base_commit: None,
+            land_target: None,
         });
     })
     .unwrap();

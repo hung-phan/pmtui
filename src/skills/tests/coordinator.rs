@@ -156,22 +156,26 @@ fn it_says_how_to_split_work_and_when_not_to_dispatch() {
     );
 }
 
-/// The invariants this skill must not let a coordinator break: integration is the human's, and no
-/// machine declares the project finished.
+/// The invariants this skill must not let a coordinator break: each child lands its own work, the
+/// human is not the merge queue, and no machine declares the project finished.
 #[test]
-fn it_keeps_integration_and_completion_with_the_human() {
+fn children_land_their_own_work_and_completion_stays_with_the_human() {
     let prose = prose();
     assert!(
-        prose.contains("not in the human's checkout"),
-        "a child's commit is not applied"
+        prose.contains("then lands that commit on the branch checked out in the project"),
+        "the child lands its own commit"
     );
     assert!(
-        prose.contains("`git cherry-pick <commit>`"),
-        "how the human applies a retired child's commit must be named"
+        prose.contains("You do not merge for it, and you do not ask the human to."),
+        "neither the coordinator nor the human is the merge queue"
     );
     assert!(
-        prose.contains("Never merge, rebase or push on their behalf"),
-        "and merging on their behalf must be forbidden outright"
+        prose.contains("git merge-base --is-ancestor <work.commit> HEAD"),
+        "a landing is confirmed, not taken on the child's word"
+    );
+    assert!(
+        prose.contains("Do not land it yourself.") && prose.contains("Never push."),
+        "work that did not land is reported, and nothing is published"
     );
     assert!(
         prose.contains("Never report the project finished"),

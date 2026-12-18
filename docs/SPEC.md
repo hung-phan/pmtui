@@ -82,7 +82,8 @@ yourself.
 - a control plane for more than one user;
 - a general terminal or a general process manager;
 - a workflow engine that makes its own plan;
-- publishing, merging, deployment, use of credentials, payments or destructive actions without a person;
+- publishing, pushing, merging a pull request, deployment, use of credentials, payments or destructive
+  actions without a person;
 - a statement that a project is complete, without a person;
 - any way around the permission, trust or command approval of Claude or Codex; or
 - a dashboard that hides the agent from the person.
@@ -201,18 +202,25 @@ a session id again after a job retires.
 If the project is not a git repository, or if the product cannot make a worktree, the job runs in the
 project directory. The product then says so.
 
-The product tells the job to put its work in one commit. The directory does not continue after the row,
-but the commit does.
+The product tells the job to commit its work on its branch. The directory does not continue after the
+row, but the commit does.
 
-Isolation is not integration. The product MUST NOT merge the work of a child by itself. The receipt names
-the branch, the commit, the files that changed, and any work that the child did not commit. The receipt
-has a size limit. It names only some of the files when there are many. It then also gives the number of
-files that changed. A person then
-applies that commit, and:
+Isolation is not integration, and integration belongs to the child. The product tells the job to land
+its finished, checked commit on the branch that was checked out in the project directory when the job
+started, in the way that is right for that repository. It names that branch. The job MUST keep its
+commit as it is, MUST NOT discard or overwrite anyone's work, and MUST NOT push. It lands only while the
+project directory is still on that branch with no uncommitted changes to tracked files. A job that
+cannot land safely leaves its commit on its branch, and its summary says whether it landed. If the
+project directory had no branch checked out, the job is told not to land. The product itself merges
+nothing. The receipt names the branch, the commit, the files that changed, and
+any work that the child did not commit. The receipt has a size limit. It names only some of the files
+when there are many. It then also gives the number of files that changed. For work that did not land, a
+person can apply that commit from a row that is still listed, and:
 
 - the dashboard MUST ask the person to confirm first;
 - the dashboard MUST refuse while the checkout of the person has changes to tracked files; and
-- if there is a conflict, the dashboard MUST stop the operation and leave the checkout as it was.
+- if there is a conflict, the dashboard MUST stop the operation and leave the checkout as it was; and
+- the dashboard MUST refuse a commit that is already on the branch of the checkout.
 
 The product MUST NOT delete work that nobody committed. It removes a worktree only if that worktree holds
 nothing except commits. If the child left changes that it did not commit, the product keeps the worktree,
@@ -375,7 +383,7 @@ A child job is told its task and nothing else, and nobody is at its terminal. So
 the worker that each part it gives away MUST own its own files and name how to check it. That check
 MAY be its own part, given to a child that wrote none of the work: a finished job's own report is
 the author's account of itself. The product does not rule on a check. It reports what the child's
-branch actually contains, and a person decides.
+branch actually contains.
 
 Work that needs a conversation is not ready to give away as a JOB, because a job cannot be asked
 anything. The procedure MUST give the worker the other two answers as well: do that part itself, or
@@ -389,8 +397,8 @@ child session is a peer, so two children CAN reach each other. The procedure MUS
 decision rather than as something the product prevents: nobody watches a conversation between two
 children, and every turn of it costs money.
 
-Integration stays with the person: the worker says a branch is ready and the person applies it. The
-worker MUST NOT merge for them, and MUST NOT say the project is complete.
+Integration belongs to each child: it lands its own commit. The worker MUST NOT ask the person to merge
+a child's work, MUST report a child whose work did not land, and MUST NOT say the project is complete.
 
 ### The Spawn Procedure
 
@@ -1254,7 +1262,8 @@ the owner. These labels are evidence. They are not authority.
 
 These decisions stay with a person:
 
-- to publish, to merge, to land, to release or to deploy;
+- to publish, to merge, to land, to release or to deploy, except that a job lands its own commit on
+  the local branch it started from (see Job Isolation and Integration);
 - credentials, access, trust, permissions, payments or changes to an account;
 - destructive operations, and operations that nobody can reverse;
 - operations that are external or privileged;

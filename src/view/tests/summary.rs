@@ -167,6 +167,7 @@ fn a_job_row_says_so() {
         kind: LaunchKind::Job,
         branch: None,
         base_commit: None,
+        land_target: None,
     });
     assert!(SessionSummary::of(&e, &view(), NOW, false).job);
 }

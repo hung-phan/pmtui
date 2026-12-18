@@ -4,9 +4,10 @@
 //! A worktree gives each its own files and branch while sharing `.git`, which is what makes the
 //! work reachable afterwards: a child's commit is already in the parent's object store.
 //!
-//! ISOLATION IS NOT INTEGRATION. Nothing here merges a child's work on its own; a finished job
-//! reports `{branch, commit, touched}` and a HUMAN decides, through [`integrate`]. And nothing
-//! here deletes uncommitted work: [`prune`] refuses a dirty worktree, which outlives its row.
+//! ISOLATION IS NOT INTEGRATION. Nothing here merges a child's work on its own: the CHILD lands
+//! its commit, as its prompt tells it, and [`integrate`] is the dashboard's `a` for work that did
+//! not land. And nothing here deletes uncommitted work: [`prune`] refuses a dirty worktree, which
+//! outlives its row.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -80,6 +81,14 @@ pub fn is_repo(dir: &Path) -> bool {
     git(dir, &["rev-parse", "--is-inside-work-tree"])
         .map(|out| out == "true")
         .unwrap_or(false)
+}
+
+/// The branch checked out in `repo`, or `None` on a detached HEAD or outside a repository. This is
+/// where a job is told to land, read when it starts, so a later checkout elsewhere is not a target.
+pub fn checked_out_branch(repo: &Path) -> Option<String> {
+    git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .filter(|branch| !branch.is_empty())
 }
 
 /// The branch name for one job: its session id and the head of its request id.
@@ -214,6 +223,11 @@ pub fn integrate(repo: &Path, base: &str, head: &str) -> Integration {
     }
     if !is_repo(repo) {
         return Integration::Refused(format!("{} is not a git repository", repo.display()));
+    }
+    // A child lands its own work, so its commit is often on this branch already; picking it again
+    // would conflict or apply nothing.
+    if git(repo, &["merge-base", "--is-ancestor", head, "HEAD"]).is_ok() {
+        return Integration::Refused("its work is already on this branch".into());
     }
     // TRACKED changes only. Every managed project has an untracked `.project-state/`, and that is
     // where the children's worktrees live, so reading untracked paths as "the human has uncommitted

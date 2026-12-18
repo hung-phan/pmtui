@@ -1,7 +1,9 @@
 //! The prompt a job child runs: what every job is told, and the extra step a job in its own worktree
 //! gets.
 
-use crate::spawn::job_prompt;
+use std::path::Path;
+
+use crate::spawn::{Landing, job_prompt};
 
 /// THE MESSAGE IS LAST, after a fixed preamble, and it is the only part a parent writes. The harness says
 /// what nobody can do for the child — there is no human at that terminal — and what to end with.
@@ -28,12 +30,19 @@ fn the_preamble_comes_first_and_the_task_last() {
     );
 }
 
-/// A JOB IN ITS OWN WORKTREE IS TOLD TO COMMIT, by name, BEFORE the task. The directory is deleted when
-/// its row retires and a commit on that branch is the only thing that outlives it, so this is a step
-/// rather than advice — and it says not to merge or push, because integrating is a human's decision.
+/// A JOB IN ITS OWN WORKTREE IS TOLD TO COMMIT, by name, BEFORE the task, and then to land that commit
+/// on the person's checkout itself. The directory is deleted when its row retires, so committing is a
+/// step rather than advice; landing is the child's job, so the person never has to merge.
 #[test]
 fn a_worktree_job_is_told_to_commit_on_its_own_branch() {
-    let prompt = job_prompt("Rename the flag.", Some("pm/proj-2-550e8400"));
+    let prompt = job_prompt(
+        "Rename the flag.",
+        Some(Landing {
+            branch: "pm/proj-2-550e8400",
+            root: Path::new("/work/proj"),
+            target: Some("main"),
+        }),
+    );
 
     assert!(
         prompt.contains("branch pm/proj-2-550e8400"),
@@ -54,8 +63,24 @@ fn a_worktree_job_is_told_to_commit_on_its_own_branch() {
         "it says what uncommitted work costs: {prompt}"
     );
     assert!(
-        prompt.contains("Do not merge"),
-        "and that integrating is not its job: {prompt}"
+        prompt.contains("land it on main in /work/proj"),
+        "it lands its own work on the person's checkout, named: {prompt}"
+    );
+    assert!(
+        prompt.contains("push") && prompt.contains("Never stash, reset, clean, force"),
+        "landing never publishes and never costs anyone their work: {prompt}"
+    );
+    assert!(
+        prompt.contains("Keep your commit as it is"),
+        "a rewritten commit would carry a sibling's files into this child's receipt: {prompt}"
+    );
+    assert!(
+        prompt.contains("Land only while /work/proj is on main"),
+        "the target is the branch at launch, not whatever is checked out later: {prompt}"
+    );
+    assert!(
+        prompt.contains("whether it landed"),
+        "and its report says whether it did: {prompt}"
     );
     // Order matters: the instruction is part of the procedure, not an afterthought under the task.
     let commit_at = prompt.find("Commit your work").expect("the commit step");
@@ -64,5 +89,29 @@ fn a_worktree_job_is_told_to_commit_on_its_own_branch() {
     assert!(
         prompt.trim_end().ends_with("Rename the flag."),
         "and the task is still last: {prompt}"
+    );
+}
+
+/// A PERSON'S CHECKOUT ON A DETACHED HEAD HAS NO BRANCH TO LAND ON, so the job is told to leave its
+/// work where it is rather than invent a target.
+#[test]
+fn a_detached_checkout_gets_no_landing_step() {
+    let prompt = job_prompt(
+        "Rename the flag.",
+        Some(Landing {
+            branch: "pm/proj-2-550e8400",
+            root: Path::new("/work/proj"),
+            target: None,
+        }),
+    );
+
+    assert!(
+        prompt.contains("Do not land your work anywhere"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("land it on"), "{prompt}");
+    assert!(
+        prompt.contains("Commit your work"),
+        "it still commits: {prompt}"
     );
 }

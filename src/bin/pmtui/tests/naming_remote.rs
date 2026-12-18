@@ -174,6 +174,7 @@ fn a_retired_child_is_named_by_label() {
             kind: LaunchKind::Job,
             branch: None,
             base_commit: None,
+            land_target: None,
         }),
         conversation_id: None,
         cadence_s: None,
