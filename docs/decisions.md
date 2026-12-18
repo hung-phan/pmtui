@@ -4864,5 +4864,6 @@ review's own defect reproduced one step to the left.
 - **Rejected** — the conductor as the one integrator (no race, but not what the human chose); the
   conductor merging after a per-branch merge stop (the human back in every merge); a prescribed
   `git merge --no-edit` recipe (the human asked for a generic prompt).
-- **Unmeasured** — a Codex job under `--sandbox workspace-write` may be refused a write to the parent
-  checkout; it then leaves its commit on its branch. Measure before widening that sandbox.
+- **Measured** — a Codex job (codex 0.179, `--sandbox workspace-write`) landed too: a scratch
+  conductor sent one `--agent codex` child, which committed `mul` and fast-forwarded `main` in the
+  parent checkout, files and all, with a clean status after. No sandbox widening was needed.

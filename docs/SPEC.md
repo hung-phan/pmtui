@@ -211,9 +211,8 @@ started, in the way that is right for that repository. It names that branch. The
 commit as it is, MUST NOT discard or overwrite anyone's work, and MUST NOT push. It lands only while the
 project directory is still on that branch with no uncommitted changes to tracked files. A job that
 cannot land safely leaves its commit on its branch, and its summary says whether it landed. If the
-project directory had no branch checked out, the job is told not to land. A Codex job runs in a sandbox
-that can refuse a write outside its worktree; it then leaves its commit on its branch. The product itself
-merges nothing. The receipt names the branch, the commit, the files that changed, and
+project directory had no branch checked out, the job is told not to land. The product itself merges
+nothing. The receipt names the branch, the commit, the files that changed, and
 any work that the child did not commit. The receipt has a size limit. It names only some of the files
 when there are many. It then also gives the number of files that changed. For work that did not land, a
 person can apply that commit from a row that is still listed, and:
