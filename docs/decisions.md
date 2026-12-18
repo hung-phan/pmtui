@@ -4829,3 +4829,18 @@ review's own defect reproduced one step to the left.
 - **Rejected** — making `answered` accept `outcome_unknown` (it would end the wait on the transient
   case too, which the harvest is about to answer properly); a new error code (the harvest's
   `job_failed` already names this case, and `ended_without_result` is in the published tables).
+
+---
+
+## 2026-12-18 — a done child is applied by cherry-pick, not `a`
+
+- **Decision** — kept: a `done` job retires the moment it reports, as `docs/SPEC.md` says. The human
+  chose this over keeping such a row until applied. What changed is the instructions: both skills
+  now have the agent name `work.commit` for `git cherry-pick`, and `docs/GUIDE.md` says `a` applies
+  only a row still on the list.
+- **Why** — found running a real conductor end to end: three child jobs finished `done` on their
+  own branches (12/12 tests pass combined), the conductor verified them and told the human to
+  apply them with `a`, and there was no row to press it on. The retirement line already names the
+  commit and branch, so the commit is never lost; only the advice was wrong.
+- **Rejected, by the human** — keeping a `done` row with a commit until `a` or `d` (a SPEC change to
+  the job-outcome table).

@@ -122,8 +122,10 @@ That line prevents the false alarm. It is also what a person wants to read.
 ## You never integrate
 
 Children leave commits on their own branches. A child's commit is not in the human's checkout.
-The merge belongs to the human. Say that a branch is ready, and let them apply it with `a` in the
-dashboard.
+The merge belongs to the human. Say that a branch is ready, and name its `work.commit`. A `done`
+child's row is gone as soon as it reports, so the human applies that commit with
+`git cherry-pick <commit>`. The dashboard's `a` applies only a row that is still there, such as a
+child that left uncommitted work.
 
 Never merge, rebase or push on their behalf. Never report the project finished. Your worker skill
 owns that rule.
