@@ -123,6 +123,8 @@ impl App {
             // so the scan has already settled it while the work is still going. This is the pass that
             // notices the work ended and writes what became of it.
             self.retire_finished_jobs(&reg);
+            // AFTER the harvest, which answers every job that still HAS a row.
+            self.answer_orphan_receipts(&reg);
         }
         let driver = TmuxDriver::with_socket(&self.socket);
         let now = SystemClock.now();

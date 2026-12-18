@@ -94,6 +94,73 @@ impl App {
         self.spawn.harvesting = false;
     }
 
+    /// ANSWER A `ready` JOB RECEIPT WHOSE ROW IS GONE, once, as `outcome_unknown`.
+    ///
+    /// The harvest above iterates ROWS, so a row removed before it ran (a human's `d`, a dashboard
+    /// that died first) leaves a receipt saying "still running" for ever, in the ask-again family.
+    /// The receipt is kept: it is the durable answer. It is answered only when nothing can still
+    /// be running it — no row, no in-flight broker job, unchanged for [`ORPHAN_GRACE_SECS`], and its
+    /// recorded tmux session is not alive here and has no client. `is_alive` failing counts as
+    /// alive. → `docs/decisions.md`, "a ready receipt whose row is gone is answered".
+    pub(crate) fn answer_orphan_receipts(&mut self, reg: &Registry) {
+        let now_ms = (self.spawn.now_ms)();
+        if self
+            .spawn
+            .orphans_swept_ms
+            .is_some_and(|at| now_ms.saturating_sub(at) < super::spawning::ORPHAN_SWEEP_EVERY_MS)
+        {
+            return;
+        }
+        self.spawn.orphans_swept_ms = Some(now_ms);
+        let now = SystemClock.now();
+        for owner in &reg.projects {
+            let dir = spawn::requests_dir(&entry_state_paths(owner).state_dir());
+            for id in spawn::list_receipt_ids(&dir) {
+                let Ok(Some(receipt)) = spawn::read_receipt(&dir, &id) else {
+                    continue;
+                };
+                if receipt.kind != LaunchKind::Job || receipt.state != ReceiptState::Ready {
+                    continue;
+                }
+                let Some(session) = receipt.session.as_ref() else {
+                    continue;
+                };
+                if reg.projects.iter().any(|row| row.id == session.id)
+                    || self.has_job(&owner.id, &id)
+                    || now.saturating_sub(receipt.updated_at) < super::spawning::ORPHAN_GRACE_SECS
+                    || self
+                        .agent_tmux
+                        .is_alive(&session.tmux_session)
+                        .unwrap_or(true)
+                    || self
+                        .agent_tmux
+                        .has_clients(&session.tmux_session)
+                        .unwrap_or(true)
+                {
+                    continue;
+                }
+                let answered = SpawnReceipt {
+                    state: ReceiptState::OutcomeUnknown,
+                    error: Some(SpawnError {
+                        code: ErrorCode::ReadinessUnknown,
+                        message: format!(
+                            "{}'s row is gone and its terminal is not running, so what it did \
+                             cannot be known; its branch, if it had one, is kept",
+                            session.id
+                        ),
+                    }),
+                    updated_at: now,
+                    ..receipt
+                };
+                if let Err(error) = spawn::write_receipt(&dir, &answered) {
+                    self.log_line(&format!(
+                        "spawn: could not answer {id}, whose row is gone ({error:#})"
+                    ));
+                }
+            }
+        }
+    }
+
     /// Whether this job's parent (or anyone else with its requests directory) asked it to stop.
     fn cancel_asked(&self, row: &ProjectEntry) -> bool {
         let Some(launch) = row.launch.as_ref() else {

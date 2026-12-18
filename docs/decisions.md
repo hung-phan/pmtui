@@ -4597,3 +4597,36 @@ review's own defect reproduced one step to the left.
   violations. Two tests pin it, both red against the old scanner.
 - **Consequence** — the ASD-STE100 claim in the 2026-12-17 entries is now true of the continuation
   lines as well, not only of the standalone sections.
+
+---
+
+## 2026-12-17 — a ready job receipt whose row is gone is answered `outcome_unknown`
+
+- **Decision** — after the harvest, the broker runs an orphan sweep (`answer_orphan_receipts`,
+  every 30s) over every receipt in every row's requests directory. A JOB receipt in `ready` is
+  rewritten to `outcome_unknown` (code `readiness_unknown`, a message naming the gone row) when ALL
+  hold: no registry row has the receipt's `session.id`; the broker holds no job for
+  `(parent, request_id)`; the receipt is older than `ORPHAN_GRACE_SECS` (300s); and its
+  `tmux_session` is not alive on this dashboard's socket and has no client, with a failed probe
+  counted as alive. Every other field of the receipt is kept.
+- **Why** — reported by the devbox session, which found three receipts reading `ready` for 78 days
+  with no row: for a job that is the ask-again family, so a coordinator re-asks for ever and
+  `spawn --status` calls dead children running. The only writer that could move them was the
+  harvest, which iterates ROWS, so a row removed first (a human's `d`, a dashboard that died before
+  harvesting) left nothing that could ever answer.
+- **Why these tests of liveness** — the hard half is never touching a job that IS alive. A
+  receipt carries its tmux session, the same one the harvest asks about, so the sweep asks the same
+  question; the grace window covers a row being written and a pane starting; `has_job` covers a
+  request the broker is still launching. `Claimed`/`Staged`/`Launching` are left alone: they belong
+  to the broker in flight, and its own recovery answers them.
+- **Rejected** — deleting the receipt (it is the durable answer, and a replay must stay
+  recognisable); iterating receipts inside the harvest instead of rows (the harvest reads a job's
+  own state directory, which is gone with its row); a new error code (every `outcome_unknown`
+  receipt already carries `readiness_unknown`, and a new wire name is a contract change for one
+  case).
+- **Limit** — the probe is THIS dashboard's agent socket. A job launched on another socket, for the
+  same registry, would read as dead; one registry has one socket owner, so that needs a socket
+  changed under a live job.
+- **Evidence** — tests: answered when row and terminal are gone; left alone when the terminal is
+  alive, the probe fails, the receipt is younger than the grace, a row still names the child, or
+  the sweep ran within 30s; and `refresh` runs it. Each guard was removed in turn and a test failed.

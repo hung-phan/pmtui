@@ -1683,3 +1683,131 @@ fn a_failed_job_with_no_readable_report_still_explains_itself() {
         "and says something a person can read: {error:?}"
     );
 }
+
+/// THE ORPHAN CASE: the fixture's parent, a `ready` JOB receipt in its requests directory, and NO
+/// row for the child — what a human's `d`, or a dashboard that died before harvesting, leaves.
+/// `age` is how long ago the receipt last changed.
+fn orphan(age: i64) -> Fixture {
+    let fx = fixture(LaunchKind::Job, "", None, None);
+    let mut reg = Registry::load(&fx.registry).expect("load");
+    reg.projects.retain(|p| p.id != "kid");
+    reg.save(&fx.registry).expect("save");
+    let receipt = spawn::SpawnReceipt {
+        schema_version: spawn::RECEIPT_SCHEMA_VERSION,
+        request_id: REQUEST.into(),
+        state: ReceiptState::Ready,
+        claimed_by: Some("pid:1".into()),
+        session: Some(spawn::ReceiptSession {
+            id: "kid".into(),
+            title: Some("Grandchild".into()),
+            display_name: None,
+            root: fx.child_paths.state_dir(),
+            agent: Engine::Claude,
+            model: None,
+            spawned_by: "parent".into(),
+            tmux_session: fx.child_session.clone(),
+            state_dir: fx.child_paths.state_dir(),
+        }),
+        launch_state: Some(LaunchState::Started),
+        error: None,
+        next_action: None,
+        args_hash: Some("h".into()),
+        kind: LaunchKind::Job,
+        result: None,
+        work: None,
+        updated_at: agent_manager::clock::SystemClock.now() - age,
+    };
+    spawn::write_receipt(&fx.parent_requests, &receipt).expect("write receipt");
+    fx
+}
+
+fn orphan_sweep(app: &mut App, fx: &Fixture) {
+    let reg = Registry::load(&fx.registry).expect("load registry");
+    app.answer_orphan_receipts(&reg);
+}
+
+/// A `ready` JOB RECEIPT WITH NO ROW AND NO LIVE TERMINAL IS ANSWERED `outcome_unknown`, once. It
+/// read "running" for ever before — the ask-again family — because only the harvest, which
+/// iterates rows, could ever answer it. `--status` then stops calling a dead child running.
+#[test]
+fn a_ready_receipt_whose_row_and_terminal_are_gone_becomes_outcome_unknown() {
+    let fx = orphan(3_600);
+    let mut app = app_for(&fx, FakePane::default());
+    orphan_sweep(&mut app, &fx);
+    let answered = receipt(&fx).expect("the receipt is kept");
+    assert_eq!(answered.state, ReceiptState::OutcomeUnknown);
+    let error = answered.error.expect("it says why");
+    assert_eq!(error.code, spawn::ErrorCode::ReadinessUnknown);
+    assert!(
+        error.message.contains("kid's row is gone"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        answered.session.map(|s| s.id).as_deref(),
+        Some("kid"),
+        "the rest of the receipt is kept"
+    );
+    assert_eq!(
+        crate::spawn_status::status_word(answered.state),
+        "outcome unknown"
+    );
+}
+
+/// A JOB THAT IS STILL RUNNING IS NEVER TOUCHED, row or no row: its terminal is alive.
+#[test]
+fn a_ready_receipt_whose_job_is_alive_is_left_alone() {
+    let fx = orphan(3_600);
+    let mut app = app_for(&fx, FakePane::live_quiet(&fx.child_session));
+    orphan_sweep(&mut app, &fx);
+    assert_eq!(receipt(&fx).map(|r| r.state), Some(ReceiptState::Ready));
+}
+
+/// NOR WITHIN THE GRACE WINDOW, nor while the row exists (that receipt is the harvest's), nor when
+/// the sweep ran less than [`ORPHAN_SWEEP_EVERY_MS`] ago.
+#[test]
+fn a_young_receipt_a_receipt_with_a_row_and_a_recent_sweep_are_left_alone() {
+    let young = orphan(10);
+    let mut app = app_for(&young, FakePane::default());
+    orphan_sweep(&mut app, &young);
+    assert_eq!(receipt(&young).map(|r| r.state), Some(ReceiptState::Ready));
+
+    let fx = orphan(3_600);
+    let mut reg = Registry::load(&fx.registry).expect("load");
+    let full = fixture(LaunchKind::Job, "", None, None);
+    reg.projects.extend(
+        Registry::load(&full.registry)
+            .expect("load")
+            .projects
+            .into_iter()
+            .filter(|p| p.id == "kid"),
+    );
+    let mut app = app_for(&fx, FakePane::default());
+    app.answer_orphan_receipts(&reg);
+    assert_eq!(
+        receipt(&fx).map(|r| r.state),
+        Some(ReceiptState::Ready),
+        "a row still names the child"
+    );
+
+    let throttled = orphan(3_600);
+    let mut app = app_for(&throttled, FakePane::default());
+    app.spawn.orphans_swept_ms = Some((app.spawn.now_ms)());
+    orphan_sweep(&mut app, &throttled);
+    assert_eq!(
+        receipt(&throttled).map(|r| r.state),
+        Some(ReceiptState::Ready)
+    );
+}
+
+/// A TERMINAL THAT CANNOT BE ASKED COUNTS AS ALIVE: a failed probe is not evidence of death.
+#[test]
+fn a_failed_liveness_probe_leaves_the_receipt_alone() {
+    let fx = orphan(3_600);
+    let mut app = app_for(
+        &fx,
+        FakePane::default().with(|inner| inner.fail_alive = true),
+    );
+    orphan_sweep(&mut app, &fx);
+    assert_eq!(receipt(&fx).map(|r| r.state), Some(ReceiptState::Ready));
+}

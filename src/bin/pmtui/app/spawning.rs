@@ -59,6 +59,13 @@ pub(super) const READINESS_CAPTURE_LINES: usize = 40;
 /// human who pressed `d` sees the row go. The kill is unconditional once it is up.
 pub(crate) const CANCEL_GRACE_MS: u128 = 5_000;
 
+/// How often the orphan-receipt sweep reads every receipt.
+pub(crate) const ORPHAN_SWEEP_EVERY_MS: u128 = 30_000;
+
+/// How long a `ready` job receipt must have gone unchanged before the sweep may answer it: past
+/// any window in which its row is being written or its pane is starting.
+pub(crate) const ORPHAN_GRACE_SECS: i64 = 300;
+
 pub(crate) struct SpawnBroker {
     /// The requests in flight, in the order each frame advances them: resumed ones first.
     pub(crate) jobs: Vec<SpawnJob>,
@@ -86,6 +93,9 @@ pub(crate) struct SpawnBroker {
     /// so without this ONE sweep of five finished children re-enters itself four levels deep, each
     /// level holding a snapshot that still lists rows the deeper ones already retired and purged.
     pub(crate) harvesting: bool,
+    /// Monotonic millisecond of the last orphan-receipt sweep ([`App::answer_orphan_receipts`]),
+    /// which reads every receipt and so runs at most every [`ORPHAN_SWEEP_EVERY_MS`].
+    pub(crate) orphans_swept_ms: Option<u128>,
 }
 
 impl Default for SpawnBroker {
@@ -101,6 +111,7 @@ impl Default for SpawnBroker {
             lease: None,
             asked_to_stop: HashMap::new(),
             harvesting: false,
+            orphans_swept_ms: None,
         }
     }
 }
@@ -558,7 +569,7 @@ impl App {
         }
     }
 
-    fn has_job(&self, parent: &str, request_id: &str) -> bool {
+    pub(super) fn has_job(&self, parent: &str, request_id: &str) -> bool {
         self.spawn
             .jobs
             .iter()
