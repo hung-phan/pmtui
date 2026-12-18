@@ -123,8 +123,8 @@ That line prevents the false alarm. It is also what a person wants to read.
 ## Children land their own work
 
 A child commits on its own branch, then lands that commit on the branch checked out in the project
-folder. You do not merge for it, and you do not ask the human to. To confirm a landing, run
-`git merge-base --is-ancestor <work.commit> HEAD` in the project folder. Exit 0 means it landed.
+folder. You do not merge for it, and you do not ask the human to. Its summary says whether it
+landed. Take that as the answer.
 
 A child that could not land leaves its commit on `work.branch`. Report that branch and the reason.
 Do not land it yourself. Never push. Never report the project finished. Your worker
