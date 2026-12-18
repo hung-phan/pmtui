@@ -42,6 +42,9 @@ pub(crate) fn render_send_shelf(
         (MessageRoute::IncompleteFork, _) => {
             "\u{203a} no conversation to message \u{b7} delete this fork with d".to_string()
         }
+        (MessageRoute::Job, _) => {
+            "\u{203a} a job reports its result and exits \u{b7} nothing reads a message".to_string()
+        }
         (MessageRoute::SpawnStaged, _) => {
             "\u{203a} a spawn request is creating it \u{b7} message it once it starts".to_string()
         }

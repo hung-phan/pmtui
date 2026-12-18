@@ -39,12 +39,17 @@ pub(crate) enum MessageRoute {
     /// A row a spawn request staged and has not launched: its first Message belongs to that
     /// request, so `s` refuses (`start_refusal`) until the broker starts it.
     SpawnStaged,
+    /// A child JOB, local or on another host: it reports a result and exits, so nothing reads a
+    /// message to it and `s` refuses (`docs/SPEC.md`).
+    Job,
 }
 
 pub(crate) fn message_route(v: &ProjectView) -> MessageRoute {
     // Staged first, as `start_refusal` checks it first: the row waits on its broker.
     if v.spawn_staged {
         MessageRoute::SpawnStaged
+    } else if v.job {
+        MessageRoute::Job
     } else if v.incomplete_fork {
         MessageRoute::IncompleteFork
     // A stop makes this an Answer only if an answer would REACH the agent; see `Answer`'s own note

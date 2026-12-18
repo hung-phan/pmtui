@@ -858,6 +858,16 @@ discard it, because a whole group of sessions does not end at one time and an an
 nothing came from somewhere else. The product MUST NOT decide this from the list of sessions alone,
 because that list reports a terminal as absent whenever it is read from another machine.
 
+With each read, the dashboard also asks that host for its child jobs, because the list of sessions
+leaves a job out: that list answers who can be messaged, and nothing reads a message to a job. A far
+job shows under its parent like a local one. The controls a job row refuses (message, Autopilot,
+restart and fork) refuse it HERE, before anything is typed or confirmed, and offer no chip.
+Applying its commit refuses and names its host, because the commit is in that host's worktree. A
+host too old to list its jobs shows none, and that MUST NOT read as an error. A host that could
+not be asked keeps the children it last gave, as it keeps its sessions. A job retires when it
+reports, so the dashboard shows mostly the children that still run; the history of a far child
+stays on its host.
+
 ONE DASHBOARD OWNS ONE SESSION LIST. The product therefore MUST NOT write the files of another
 host. It asks the product on that host to make the change, and that host writes under its own
 lease. The command surface for one change is in `docs/INTERFACES.md`.

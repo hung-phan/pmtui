@@ -1561,6 +1561,23 @@ fn a_staged_rows_empty_preview_and_shelf_name_the_spawn_request_not_m_or_message
     }
 }
 
+/// A JOB ROW'S SHELF says why `s` refuses rather than offering a message nothing reads.
+#[test]
+fn a_job_rows_shelf_names_why_it_takes_no_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, _session) = loop_pane_fixture(dir.path(), false);
+    let mut app = pane_app(&reg_path, FakePane::default());
+    app.projects[0].job = true;
+    let mut terminal = Terminal::new(TestBackend::new(140, 48)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render");
+    let screen = screen_text(&terminal);
+    assert!(
+        screen.contains("a job reports its result and exits · nothing reads a message"),
+        "{screen}"
+    );
+    assert!(!screen.contains("message this session"), "{screen}");
+}
+
 /// A transcript row sits between TWO EQUAL MARGINS, measured on the rendered buffer.
 ///
 /// It used to have one. `fit_agent_pane` sized the agent's terminal to the preview's INNER

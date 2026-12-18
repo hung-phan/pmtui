@@ -83,6 +83,7 @@ fn the_exit_code_families_are_fixed() {
             audit: None,
             completion: None,
             steering: None,
+            jobs: None,
             detail: String::new(),
         };
         assert_eq!(exit_code(&out), code, "{state}");
@@ -118,6 +119,7 @@ fn rendering_has_two_forms() {
         audit: None,
         completion: None,
         steering: None,
+        jobs: None,
     };
     assert_eq!(render(&out, false), "alpha: paused");
     let doc: serde_json::Value = serde_json::from_str(&render(&out, true)).unwrap();
@@ -1882,4 +1884,88 @@ fn a_driven_restart_with_start_pmd_starts_it_and_names_a_failed_start() {
         "{}",
         out.detail
     );
+}
+
+/// `--jobs` LISTS THE JOB ROWS that every other verb refuses, and nothing else; it names no
+/// session, and its document still carries the skew discriminator.
+#[test]
+fn jobs_lists_only_the_job_rows() {
+    let (_d, reg) = fixture();
+    let mut registry = Registry::load(&reg).unwrap();
+    let mut kid = registry.projects[0].clone();
+    kid.id = "kid-1".into();
+    kid.spawned_by = Some("alpha".into());
+    kid.launch = Some(agent_manager::registry::LaunchRecord {
+        request_id: "r1".into(),
+        args_hash: "h".into(),
+        state: agent_manager::registry::LaunchState::Started,
+        outcome: None,
+        kind: agent_manager::registry::LaunchKind::Job,
+        branch: None,
+        base_commit: None,
+    });
+    registry.projects.push(kid);
+    registry.save(&reg).unwrap();
+
+    let out = run_verb(&reg, &["--jobs"]);
+    assert_eq!(exit_code(&out), 0, "{out:?}");
+    assert_eq!((out.command, out.verb), ("session", "jobs"));
+    let jobs = out.jobs.as_ref().expect("the verb's document");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, "kid-1");
+    assert!(jobs[0].job);
+    assert_eq!(jobs[0].spawned_by.as_deref(), Some("alpha"));
+    assert_eq!(out.detail, "1 job");
+    // What the far reader parses: the rendered document, not the struct.
+    let rendered = render(&out, true);
+    assert_eq!(
+        agent_manager::remote::fleet::parse_jobs(&rendered).map(|j| j.len()),
+        Some(1)
+    );
+    // And this build's own usage error is the "older host" answer the reader treats as no jobs.
+    let usage = render(&rejected(&["--jobs", "--id", "x"]), true);
+    assert_eq!(
+        agent_manager::remote::fleet::parse_jobs(&usage).map(|j| j.len()),
+        Some(0)
+    );
+}
+
+/// No job rows is an answer too, worded as one.
+#[test]
+fn jobs_with_none_says_so() {
+    let (_d, reg) = fixture();
+    let out = run_verb(&reg, &["--jobs"]);
+    assert_eq!(exit_code(&out), 0);
+    assert_eq!(out.jobs.as_deref().map(<[_]>::len), Some(0));
+    assert_eq!(out.detail, "0 jobs");
+}
+
+/// `--jobs` names no session, and a registry that cannot be read refuses as every verb does.
+#[test]
+fn jobs_takes_no_id_and_needs_a_registry() {
+    let err = rejected(&["--jobs", "--id", "alpha"]);
+    assert!(err.detail.contains("takes no --id"), "{}", err.detail);
+    let d = tempfile::tempdir().unwrap();
+    let garbage = d.path().join("registry.json");
+    std::fs::write(&garbage, "not json").unwrap();
+    let out = run_verb(&garbage, &["--jobs"]);
+    assert_eq!(exit_code(&out), 1, "{out:?}");
+    assert_eq!(out.jobs, None);
+}
+
+/// THE CALL THE POLL MAKES PARSES HERE. Both an older build and a malformed call answer
+/// `usage_error`, which the reader takes as "no jobs" — so a bug in how the dashboard builds the
+/// call would read as every host having none. Pinned by parsing the poll's own argv.
+#[test]
+fn the_polls_jobs_call_is_a_valid_invocation() {
+    let argv = agent_manager::remote::RemoteHost::new("h").jobs_argv();
+    let line = argv.last().expect("the remote line");
+    let words: Vec<String> = line
+        .split(' ')
+        .map(|w| w.trim_matches('\'').to_string())
+        .collect();
+    assert_eq!(words[1], "session", "{line}");
+    let args = parse(&words[2..]).expect("parses").expect("not help");
+    assert_eq!(args.verb, super::Verb::Jobs);
+    assert!(args.json);
 }

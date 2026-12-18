@@ -14,6 +14,9 @@ impl App {
     /// The Autopilot arm RE-ENABLES a paused row too: pmd's sweep returns on a disabled row before
     /// it reads the tier, so writing the tier alone would report "→ Autopilot" over a skipped row.
     pub(crate) fn cycle_tier(&mut self) {
+        if self.refuse_if_job() {
+            return;
+        }
         // The dial lives in the far host's own `config.json`, so the far host writes it. Standard
         // and Autopilot are both reachable: the verb is derived from what the row says NOW.
         if let Some(v) = self.selected_view().filter(|v| v.host.is_some()) {

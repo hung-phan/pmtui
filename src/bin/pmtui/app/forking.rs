@@ -41,6 +41,10 @@ pub(crate) fn fork_refusal(view: &ProjectView) -> Option<String> {
     }
     // A failed fork's leftover has no conversation of its own; a live terminal under it is the
     // unverified child, so branching it would copy a conversation nobody confirmed.
+    // A job, local or far, has no conversation to branch.
+    if view.job {
+        return Some(job_refusal(&view.id));
+    }
     if view.incomplete_fork {
         return Some(format!(
             "{} is an incomplete fork with no conversation - delete it with d",
