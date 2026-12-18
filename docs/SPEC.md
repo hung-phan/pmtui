@@ -863,7 +863,8 @@ leaves a job out: that list answers who can be messaged, and nothing reads a mes
 job shows under its parent like a local one, and names that parent as its row shows it. The controls a job row refuses (message, Autopilot,
 restart, fork, and resume of a finished one) refuse it HERE, before anything is typed or confirmed,
 and offer no chip. The preview of a finished job, local or far, says that it is over rather than that Enter resumes
-it, and a job its broker has not launched yet says so.
+it; its row, its preview head and its Board card call it finished rather than paused; and a job its
+broker has not launched yet says so.
 Applying its commit refuses and names its host, because the commit is in that host's worktree. A
 host too old to list its jobs shows none, and that MUST NOT read as an error. A host that could
 not be asked keeps the children it last gave, as it keeps its sessions. A job retires when it

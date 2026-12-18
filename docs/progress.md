@@ -24,6 +24,15 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-18 — a finished job stops reading "paused"
+
+**What changed** — a finished job's list row and preview head say `finished` and its Board card
+`FINISHED`, local or far.
+
+**Evidence** — a scratch dashboard with a disabled job row showed `paused` in all three places, and
+`finished`/`FINISHED` after the change; the existing finished-job test now asserts the row, the head
+and the Board card.
+
 ## 2026-12-18 — an overlay key-label fix, tried and reverted
 
 **What happened** — the UI gallery at 80x24 showed the composer's keybar key-only

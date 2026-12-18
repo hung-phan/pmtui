@@ -69,6 +69,8 @@ pub(crate) fn preview_head(
     // A staged spawn is disabled, but nothing paused it: the spawn broker is launching it.
     let header_label = if v.spawn_staged {
         "starting…"
+    } else if v.job && !v.enabled {
+        "finished"
     } else if v.enabled {
         primary_status_label(v)
     } else {

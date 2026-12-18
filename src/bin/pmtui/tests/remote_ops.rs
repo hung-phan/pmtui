@@ -699,3 +699,18 @@ fn a_finished_far_job_offers_and_does_no_resume() {
         .collect();
     assert!(keys.contains(&"Enter"), "{keys:?}");
 }
+
+/// `p` ON A JOB refuses, local as far: a local pause killed a running job and left it reading as
+/// finished, and the far host refuses one already.
+#[test]
+fn pausing_a_job_is_refused_local_and_far() {
+    let mut s = summary();
+    s.job = true;
+    let mut local = remote_view("devbox", &s);
+    local.host = None;
+    for v in [remote_view("devbox", &s), local] {
+        let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+        app.pause_session();
+        assert!(app.status.contains("is a job"), "{}", app.status);
+    }
+}

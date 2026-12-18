@@ -14,6 +14,11 @@ impl App {
     /// driving — `m` is the only key that does. Neither switch alone is enough; see
     /// docs/decisions.md, "`p` writes both switches".
     pub(crate) fn pause_session(&mut self) {
+        // A JOB IS NOT PAUSED, local or far: its host's `session --pause` refuses one, and a local
+        // pause killed a running job and left it reading as finished. `d` cancels a job.
+        if self.refuse_if_job() {
+            return;
+        }
         // A REMOTE row is paused by the host that owns it, through its own `pmtui session`.
         if self.delegate_if_remote(&["--pause"]).is_remote() {
             return;
