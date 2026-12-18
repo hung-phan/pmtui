@@ -762,10 +762,12 @@ struct Envelope<'a> {
     state: &'static str,
     receipt: Option<&'a SpawnReceipt>,
     error: Option<&'a SpawnError>,
+    detail: Option<String>,
 }
 
-/// One JSON document: `{"schema_version", "request_id", "state", "receipt", "error"}`. The
-/// receipt is the dashboard's, verbatim; `error` repeats its error, or carries the command's.
+/// One JSON document: `{"schema_version", "request_id", "state", "receipt", "error", "detail"}`.
+/// The receipt is the dashboard's, verbatim; `error` repeats its error, or carries the command's;
+/// `detail` is [`pending_detail`], `null` outside `queued`/`in_progress`.
 pub(crate) fn render_json(out: &CliOutput) -> String {
     let envelope = Envelope {
         // The ENVELOPE's own version, unchanged: this is the CLI's output contract, and the receipt
@@ -775,6 +777,7 @@ pub(crate) fn render_json(out: &CliOutput) -> String {
         state: state_name(out.state),
         receipt: out.receipt.as_ref(),
         error: out.error.as_ref(),
+        detail: pending_detail(out),
     };
     // Every field is a string, a number, or a receipt parsed from JSON, so this cannot fail.
     serde_json::to_string_pretty(&envelope).unwrap_or_default()
@@ -805,24 +808,9 @@ pub(crate) fn render_plain(out: &CliOutput) -> String {
         (None, Some(id)) => format!("spawn {id}: {state}"),
         (None, None) => format!("spawn: {state}"),
     };
-    let check_again = || {
-        let id = out.request_id.as_deref().unwrap_or("<id>");
-        format!("rerun with the same arguments and --request-id {id} to check again")
-    };
-    let detail = match (&out.error, out.state) {
-        (Some(error), _) => Some(format!("{}: {}", code_name(error.code), error.message)),
-        // BOTH causes, because they look identical from here and the wrong one reads as a fault:
-        // no dashboard has claimed the request yet, OR every child seat is taken and the request
-        // is waiting its turn. Either way it is durable and the caller re-asks under the same id.
-        (None, CliState::Queued) => Some(format!(
-            "no dashboard has claimed it yet, or it is waiting for a free child seat; {}",
-            check_again()
-        )),
-        (None, CliState::InProgress) => Some(format!(
-            "the dashboard is still creating the child; {}",
-            check_again()
-        )),
-        _ => None,
+    let detail = match &out.error {
+        Some(error) => Some(format!("{}: {}", code_name(error.code), error.message)),
+        None => pending_detail(out),
     };
     if let Some(detail) = detail {
         line.push_str(" — ");
@@ -837,6 +825,28 @@ pub(crate) fn render_plain(out: &CliOutput) -> String {
         line.push_str(&tmux::launch_command(&next.argv));
     }
     line
+}
+
+/// Why a `queued` or `in_progress` outcome has no answer yet, and how to ask again; `None` for any
+/// other state or when an error is present. Both renderers call this so their wording cannot drift.
+fn pending_detail(out: &CliOutput) -> Option<String> {
+    if out.error.is_some() {
+        return None;
+    }
+    let id = out.request_id.as_deref().unwrap_or("<id>");
+    let check_again = format!("rerun with the same arguments and --request-id {id} to check again");
+    match out.state {
+        // BOTH causes, because they look identical from here and the wrong one reads as a fault:
+        // no dashboard has claimed the request yet, OR every child seat is taken and the request
+        // is waiting its turn. Either way it is durable and the caller re-asks under the same id.
+        CliState::Queued => Some(format!(
+            "no dashboard has claimed it yet, or it is waiting for a free child seat; {check_again}"
+        )),
+        CliState::InProgress => Some(format!(
+            "the dashboard is still creating the child; {check_again}"
+        )),
+        _ => None,
+    }
 }
 
 /// An error code as the JSON spells it.

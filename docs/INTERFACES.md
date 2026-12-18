@@ -58,6 +58,14 @@ Dispatch (`--message`) and `--cancel`:
 | 1 | `failed`, `ended_without_result`, `cancelled` — read `error.code` |
 | 2 | usage error |
 
+The dispatch and `--cancel` `--json` document is one object with SIX keys, every one always present:
+`schema_version` (the envelope's, `1`; the nested receipt carries its own), `request_id`, `state`,
+`receipt` (the dashboard's, verbatim, or `null`), `error` (or `null`), and `detail`. `detail` is the
+same text the plain line prints after ` — ` for `queued` (no dashboard has claimed it yet, OR it is
+waiting for a free child seat) and `in_progress`, each naming the request id to re-ask under; it is
+`null` in every other state and whenever `error` is set. Both renderers take it from
+`spawn_cli::pending_detail`, so the wordings cannot drift.
+
 `--status`: always 0 whenever it could read its own directory, because a listing is not an outcome.
 Its `state` field carries any `ReceiptState`, and `ready` there means the job is STILL RUNNING. It
 also carries the receipt's `kind` and a `work` block (`branch`, `commit`, `touched`,
