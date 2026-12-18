@@ -11,16 +11,17 @@ pub(crate) const HELP_KEY_W: usize = 10;
 /// Preferred help-overlay width, clamped to the frame by [`render_help`]. Sized so the
 /// description column fits the binding help text on a normal terminal: at 96, the inner
 /// width is 94 and the fixed key column eats 12, leaving ~82 for descriptions (the
-/// longest are trimmed to fit). It was 64, which truncated every description with `…`
-/// even on a 140-column terminal — the help that explains the keys cut off the
-/// explanation. `render_help` still clamps this to the frame, so a narrow terminal
-/// degrades to `…` gracefully rather than overflowing.
+/// longest wrap onto a second row). It was 64, which cut every description even on a
+/// 140-column terminal. `render_help` still clamps this to the frame, so a narrow
+/// terminal wraps more rows rather than overflowing.
 pub(crate) const HELP_W: u16 = 96;
 
 /// The help overlay's body: every [`BINDINGS`] row that carries a description,
 /// grouped under its [`KeyGroup`] heading, as `key | description` pairs with a fixed
-/// key column. `width` is the overlay's INNER width; descriptions are truncated to it
-/// so no row can wrap and desync the scroll maths.
+/// key column. `width` is the overlay's INNER width; a description too long for it continues on
+/// rows of its own under the description column, so every row still fits and one line stays one
+/// screen row (the scroll maths count lines). At 80 columns truncating cut the part that mattered.
+/// → `docs/decisions.md`, "the help overlay wraps a description instead of cutting it".
 ///
 /// This is the single source of truth for "what keys exist": the adaptive keybar reads
 /// the same table, so it can hide a chip without hiding the knowledge.
@@ -49,11 +50,19 @@ pub(crate) fn help_lines(width: usize) -> Vec<Line<'static>> {
             // Both cells are clamped to `width`, so even an absurdly narrow overlay
             // yields rows that fit (the key column simply eats all of them).
             let key = truncate(&format!(" {:<HELP_KEY_W$} ", b.key), width);
-            let desc = truncate(b.help, width.saturating_sub(text_cols(&key)));
+            let room = width.saturating_sub(text_cols(&key));
+            let indent = " ".repeat(text_cols(&key));
+            let mut desc = super::stops::wrap_all(b.help, room).into_iter();
             out.push(Line::from(vec![
                 Span::styled(key, key_style),
-                Span::styled(desc, dim),
+                Span::styled(desc.next().unwrap_or_default(), dim),
             ]));
+            for more in desc {
+                out.push(Line::from(vec![
+                    Span::raw(indent.clone()),
+                    Span::styled(more, dim),
+                ]));
+            }
         }
     }
     out

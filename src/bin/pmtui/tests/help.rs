@@ -365,8 +365,8 @@ fn renders_help_overlay_at_tiny_sizes_without_panicking() {
 
 #[test]
 fn help_rows_fit_the_overlay_width() {
-    // Descriptions are truncated, never wrapped: one logical row == one screen row
-    // is what keeps the scroll maths exact.
+    // A description wraps onto rows of its OWN, never by the terminal: one logical row == one
+    // screen row is what keeps the scroll maths exact.
     for w in [10usize, 20, 40, 62, 120] {
         for line in help_lines(w) {
             assert!(
@@ -376,4 +376,60 @@ fn help_rows_fit_the_overlay_width() {
             );
         }
     }
+}
+
+/// A DESCRIPTION IS WRAPPED, NOT CUT. At the 76 columns an 80-column terminal leaves the overlay,
+/// truncation dropped the part of a line that mattered ("(Enter resumes it; m star…"). Every word of
+/// every description is now on screen, continuation rows sit under the description column, and
+/// no row outgrows the width.
+#[test]
+fn a_long_description_wraps_under_its_own_column() {
+    let width = 76;
+    let lines = help_lines(width);
+    for line in &lines {
+        assert!(
+            text_cols(&line_text(line)) <= width,
+            "{:?}",
+            line_text(line)
+        );
+    }
+    let shown: String = lines.iter().map(line_text).collect::<Vec<_>>().join(" ");
+    let shown: Vec<&str> = shown.split_whitespace().collect();
+    for b in BINDINGS.iter().filter(|b| !b.help.is_empty()) {
+        let words: Vec<&str> = b.help.split_whitespace().collect();
+        assert!(
+            shown.windows(words.len()).any(|w| w == words.as_slice()),
+            "{} lost words: {}",
+            b.key,
+            b.help
+        );
+    }
+    let indent = " ".repeat(HELP_KEY_W + 2);
+    let continued = lines
+        .iter()
+        .map(line_text)
+        .filter(|l| l.starts_with(&indent) && !l.trim().is_empty())
+        .count();
+    assert!(continued > 0, "something wraps at {width} columns");
+}
+
+/// A WIDER TERMINAL WRAPS FEWER ROWS, so a stored offset can sit past the new end. `k` and `PgUp`
+/// step back from what is DRAWN, not from that stale offset, or the first presses move nothing.
+#[test]
+fn stepping_back_after_the_help_shrank_moves_at_once() {
+    let mut app = app_with(vec![], UiMode::Help { scroll: 50 });
+    app.scroll_max.set(10);
+    handle_key(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+    assert!(
+        matches!(app.mode, UiMode::Help { scroll: 9 }),
+        "{:?}",
+        app.mode
+    );
+    app.mode = UiMode::Help { scroll: 50 };
+    handle_key(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+    assert!(
+        matches!(app.mode, UiMode::Help { scroll: 0 }),
+        "{:?}",
+        app.mode
+    );
 }
