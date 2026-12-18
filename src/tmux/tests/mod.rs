@@ -379,6 +379,31 @@ const FIXTURE_CLAUDE_DIALOG_TRUST: &str = concat!(
     " Enter to confirm · Esc to cancel\n",
 );
 
+/// The same dialog as a newer Claude draws it for a folder that ADDS SKILLS — which every folder
+/// pmtui launches in does, since it installs its own. "Security guide" ends the warning sentence
+/// instead of standing on its own row, and the footer is lower case. Live capture, 2026-12-18.
+const FIXTURE_CLAUDE_DIALOG_TRUST_SKILLS: &str = concat!(
+    "────────────────────────────────────────────────────────────────────────────────\n",
+    " Accessing workspace:\n",
+    "\n",
+    " /Users/me/work/calc\n",
+    "\n",
+    " Quick safety check: Is this a project you created or one you trust? (Like your own code, a\n",
+    " well-known open source project, or work from your team). If not, take a moment to review\n",
+    " what's in this folder first.\n",
+    "\n",
+    " Claude Code'll be able to read, edit, and execute files here.\n",
+    "\n",
+    " ⚠ This folder adds skills or plugins\n",
+    "\n",
+    " Files here can run code and change settings without asking. Security guide\n",
+    "\n",
+    " ❯ No, exit\n",
+    "   Yes, I trust this folder\n",
+    "\n",
+    " enter to confirm · esc to cancel\n",
+);
+
 /// Live Claude Code v2.1.296 captures taken WITH styles (`capture-pane -e`), trimmed to the
 /// input box and the row around it. Rules shortened. The box is the same in every state; only
 /// its contents and their style differ, which is what the send gate reads.

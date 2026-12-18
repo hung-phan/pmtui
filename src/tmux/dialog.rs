@@ -472,8 +472,8 @@ fn classify_codex_trust_dialog(window: &[&str]) -> Option<PaneDialog> {
 /// files may influence the agent before any ordinary Message can be sent.
 ///
 /// Every anchor must sit where the live dialog draws it (`FIXTURE_CLAUDE_DIALOG_TRUST`): the two
-/// options within [`CLAUDE_TRUST_MAX_SPAN`] rows below the question, `Security guide` between the
-/// question and the options, and the `Enter to confirm` footer within
+/// options within [`CLAUDE_TRUST_MAX_SPAN`] rows below the question, the words `Security guide`
+/// somewhere in the text between the question and the options, and the `Enter to confirm` footer within
 /// [`DIALOG_MAX_QUESTION_GAP`] rows after them. Four literal anchors scattered over a transcript
 /// that merely shows the dialog's text are not the dialog.
 fn classify_claude_trust_dialog(window: &[&str]) -> Option<PaneDialog> {
@@ -488,9 +488,16 @@ fn classify_claude_trust_dialog(window: &[&str]) -> Option<PaneDialog> {
         if options.options.len() < DIALOG_MIN_OPTIONS {
             continue;
         }
-        let has_security_anchor = window[q + 1..options.start]
+        // The rows between question and options READ AS ONE TEXT: newer Claude ends a sentence with
+        // the link, and a narrow pane can wrap it mid-phrase. → `docs/decisions.md`, "Claude's
+        // trust dialog is recognised in its "adds skills" layout".
+        let between = window[q + 1..options.start]
             .iter()
-            .any(|line| line.trim().eq_ignore_ascii_case("Security guide"));
+            .map(|line| line.trim())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        let has_security_anchor = between.contains("security guide");
         let footer_rows =
             &window[options.end..window.len().min(options.end + DIALOG_MAX_QUESTION_GAP)];
         let has_enter_footer = footer_rows.iter().any(|line| {

@@ -36,6 +36,16 @@ reading the agent-facing help, which lists every state but that one.
 **Evidence** — a test through `spawn_cli`'s dispatch path (3 for `outcome_unknown`, 1 for
 `ended_without_result`), and the sweep's own tests now assert the final state.
 
+## 2026-12-18 — a new Autopilot session stuck at Claude's trust dialog now asks for you
+
+**What changed** — the Claude trust dialog is recognised in its newer "this folder adds skills"
+layout, so an Autopilot session held at it reads "needs you" instead of "monitoring · working".
+
+**Evidence** — found and verified on a real scratch conductor (registry and sockets of its own, the
+v0.3.24 binaries): before, `held: busy` every wake and a green row; after swapping in this build's
+pmd, "needs you · waiting on an interactive prompt: Quick safety check…" within a minute. A unit
+test on the live layout, red with the old recogniser.
+
 ## 2026-12-18 — v0.3.24, and the switcher test stops guessing where to click
 
 **What changed** — released v0.3.24 (#145-#152). Its tag's CI failed once on
