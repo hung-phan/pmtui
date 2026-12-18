@@ -1449,9 +1449,54 @@ fn every_state_has_its_documented_exit_code_and_json_name() {
             .collect();
         assert_eq!(
             keys.len(),
-            5,
-            "schema_version, request_id, state, receipt, error: {keys:?}"
+            6,
+            "schema_version, request_id, state, receipt, error, detail: {keys:?}"
         );
+    }
+}
+
+#[test]
+fn json_queued_detail_names_both_causes_and_the_request_id() {
+    let doc = json(&render_json(&output(CliState::Queued, None, None)));
+    let detail = doc["detail"].as_str().unwrap_or_else(|| panic!("{doc}"));
+    assert!(
+        detail.contains("no dashboard has claimed it yet"),
+        "{detail}"
+    );
+    assert!(detail.contains("waiting for a free child seat"), "{detail}");
+    assert!(
+        detail.contains(&format!("--request-id {REQUEST_ID}")),
+        "{detail}"
+    );
+}
+
+#[test]
+fn json_in_progress_detail_says_the_child_is_still_being_created() {
+    let doc = json(&render_json(&output(CliState::InProgress, None, None)));
+    let detail = doc["detail"].as_str().unwrap_or_else(|| panic!("{doc}"));
+    assert!(
+        detail.starts_with("the dashboard is still creating the child; "),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(&format!("--request-id {REQUEST_ID}")),
+        "{detail}"
+    );
+    let done = json(&render_json(&output(
+        CliState::Receipt(ReceiptState::Done),
+        Some(receipt(REQUEST_ID, ReceiptState::Done)),
+        None,
+    )));
+    assert!(done["detail"].is_null(), "{done}");
+}
+
+#[test]
+fn json_detail_is_the_text_the_plain_line_appends() {
+    for state in [CliState::Queued, CliState::InProgress] {
+        let out = output(state, None, None);
+        let plain = render_plain(&out);
+        let (_, tail) = plain.split_once(" — ").unwrap_or_else(|| panic!("{plain}"));
+        assert_eq!(json(&render_json(&out))["detail"], tail, "{state:?}");
     }
 }
 

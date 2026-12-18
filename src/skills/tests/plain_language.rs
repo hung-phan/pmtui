@@ -11,9 +11,10 @@
 //! - no em dash in prose, because the aside is how a long sentence evades a word limit. A short
 //!   sentence plus a second short sentence says the same thing and survives translation.
 //!
-//! SHORTCUT: the scanner skips every line indented four spaces or more, which is how the schema
-//! blocks and the deepest sub-bullets are excluded without parsing Markdown. So it checks the bulk
-//! of the prose rather than all of it. Upgrade it only if a long sentence ever hides there.
+//! shortcut: the scanner tells an indented code block from a list item's continuation by indent
+//! alone (four or more columns past the open item's text, or past the margin with no item open), and
+//! a list closes only at an unindented line after a blank one. It does not parse Markdown fully;
+//! upgrade it if a skill ever nests a list inside a block quote or an indented code block in a list.
 
 use super::{
     COORDINATOR_SKILL_MD, DECIDER_SKILL_MD, MESSAGE_SKILL_MD, SPAWN_SKILL_MD, WORKER_SKILL_MD,
@@ -61,6 +62,9 @@ fn prose_chunks(md: &str) -> Vec<String> {
     let mut current = String::new();
     let mut in_fence = false;
     let mut fences_seen = 0usize;
+    // The column where the open list item's text starts, so its continuation lines are prose.
+    let mut item_text_column: Option<usize> = None;
+    let mut previous_blank = false;
 
     let push_current = |current: &mut String, chunks: &mut Vec<String>| {
         let text = strip_code_and_emphasis(current).trim().to_string();
@@ -86,29 +90,42 @@ fn prose_chunks(md: &str) -> Vec<String> {
         if index == 0 {
             continue; // nothing before the opening fence
         }
-        if line.trim_start().starts_with("```") {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let marker_len = if trimmed.starts_with("- ") {
+            Some(2)
+        } else {
+            trimmed
+                .split_once(". ")
+                .filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+                .map(|(n, _)| n.len() + 2)
+        };
+        let blank = trimmed.is_empty();
+        if !in_fence && !blank && indent == 0 && marker_len.is_none() && previous_blank {
+            item_text_column = None;
+        }
+        previous_blank = blank;
+        if trimmed.starts_with("```") {
             in_fence = !in_fence;
             push_current(&mut current, &mut chunks);
             continue;
         }
+        let indented_code =
+            indent >= 4 && item_text_column.is_none_or(|column| indent >= column + 4);
         let skip = in_fence
-            || line.starts_with("    ")
-            || line.trim().is_empty()
+            || indented_code
+            || blank
             || line.starts_with('#')
-            || line.trim_start().starts_with('|')
+            || trimmed.starts_with('|')
             || line.contains("\": ");
         if skip {
             push_current(&mut current, &mut chunks);
             continue;
         }
         // A list item or a numbered step begins a chunk; anything else continues the one open.
-        let trimmed = line.trim_start();
-        let starts_item = trimmed.starts_with("- ")
-            || trimmed
-                .split_once(". ")
-                .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-        if starts_item {
+        if let Some(len) = marker_len {
             push_current(&mut current, &mut chunks);
+            item_text_column = Some(indent + len);
         }
         if !current.is_empty() {
             current.push(' ');
@@ -195,10 +212,43 @@ fn the_scanner_sees_the_prose_it_checks() {
             .sum();
         assert!(words > 200, "{name}: only {words} prose words found");
     }
+    // The `done` arm of pmtui-spawn's step 4 sits on five-space continuation lines.
+    assert!(
+        prose_chunks(SPAWN_SKILL_MD)
+            .iter()
+            .any(|chunk| chunk.contains("That commit is NOT in the human's checkout.")),
+        "pmtui-spawn: the continuation lines of a list item are not scanned"
+    );
     // And it must still find a violation when one exists.
     let bad = "---\nname: x\ndescription: d\n---\n\nThis one sentence is far too long for the \
                standard because it keeps adding clause after clause without ever stopping for a \
                full stop anywhere.\n";
     let sentence = &sentences(&prose_chunks(bad)[1])[0];
     assert!(sentence.split_whitespace().count() > MAX_WORDS);
+}
+
+/// A numbered step's five-space continuation lines are prose and must be scanned; an indented code
+/// block outside any list is not.
+#[test]
+fn the_scanner_reads_list_continuations_and_skips_indented_code() {
+    let md = "---\nname: x\ndescription: d\n---\n\n4. Parse the output.\n   - `done`: report \
+              it.\n     This continuation sentence is far too long for the standard because it keeps \
+              adding clause after clause without ever stopping for a full stop anywhere.\n\nA paragraph.\n\n    This indented code \
+              line is far too long for the standard because it keeps adding clause after clause \
+              without ever stopping for a full stop anywhere.\n";
+    let chunks = prose_chunks(md);
+    assert!(
+        chunks
+            .iter()
+            .any(|c| c.starts_with(": report it. This continuation")),
+        "the continuation line was not joined onto its item: {chunks:?}"
+    );
+    let long: Vec<String> = chunks
+        .iter()
+        .flat_map(|c| sentences(c))
+        .filter(|s| s.split_whitespace().count() > MAX_WORDS)
+        .collect();
+    assert_eq!(long.len(), 1, "{long:?}");
+    assert!(long[0].starts_with("This continuation"));
+    assert!(!chunks.iter().any(|c| c.contains("indented code")));
 }

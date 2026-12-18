@@ -142,22 +142,23 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     dialog after submission. A 15s paint budget missed is the other thing to time directly rather
     than infer.
 
-## confirmed by review, unfixed (2026-12-17, spawn --status projection)
+## confirmed by dogfooding, unfixed (2026-12-18, orphan receipts)
 
-Both confirmed by an independent review of `spawn --status`'s widened listing, and both deliberately
-left. Tick and delete when done.
-
-- [ ] **`render_json`'s `queued` envelope carries no detail text.** The "no dashboard has claimed it
-  yet, or it is waiting for a free child seat" wording is built in `render_plain`
-  (`src/bin/pmtui/spawn_cli.rs`), while `render_json` emits only
-  `schema_version`/`request_id`/`state`/`receipt`/`error`. Every shipped skill passes `--json`, so
-  no AGENT ever reads either cause — only the human's plain line does. Fix is a `detail` field on
-  the JSON envelope, which is a published-document change and wants its own decision entry.
-- [ ] **`plain_language.rs` does not scan a continuation line.** Its scanner skips lines indented
-  four or more spaces, so the `done`-arm additions in `skills/pmtui-spawn/SKILL.md` — which sit on
-  five-space continuation lines inside a numbered item — are held to ASD-STE100 by nobody. The
-  standalone sections ARE scanned. Fix is to join a numbered item's continuation lines before
-  scanning, which will surface existing violations in prose nobody has checked.
+- [ ] **A non-terminal receipt whose row is gone says `ready` for ever.** Measured in this repo's own
+  session: three receipts (`agent-manager-3`, `-4`, `-5`, titled "Grandchild") have read
+  `state: "ready"` for 78 days, while the registry holds no row for any of them. For a JOB `ready`
+  means STILL RUNNING and sits in the 3 family, so a coordinator polling them re-asks for ever, and
+  `spawn --status` reports three dead children as running. The cause is structural, not a stale
+  file: the receipt is a durable tombstone that outlives its row by design, but the only writer that
+  can move a non-terminal receipt to a terminal one is the harvest, which iterates ROWS
+  (`src/bin/pmtui/app/spawn_harvest.rs`, `for (row, session) in candidates`). Remove the row — a
+  human's `d`, or a dashboard that died before harvesting — and nothing can ever answer it.
+  The widened `--status` projection makes the lie more confident, not less: those three now also
+  report `kind: "job"` and `work: null`, which reads as "running, nothing committed yet".
+  Fix shape: answer such a receipt `outcome_unknown` once. That state already exists for an answer
+  nobody can establish and is deliberately out of both exit families
+  (`docs/INTERFACES.md`). It needs its own decision entry, because it changes what a published
+  document asserts, and a `ready` receipt whose job IS alive must not be touched.
 
 ## rejected by the skeptic (5) — do not re-derive
 
