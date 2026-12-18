@@ -1591,6 +1591,15 @@ fn a_finished_jobs_head_does_not_offer_a_resume() {
     let screen = screen_text(&terminal);
     assert!(screen.contains("the job is over"), "{screen}");
     assert!(!screen.contains("Enter resumes"), "{screen}");
+    // Neither the row nor the head calls it paused: resume refuses a job.
+    assert!(screen.contains("finished"), "{screen}");
+    assert!(!screen.contains("paused"), "{screen}");
+
+    // The Board files it with the paused cards, labelled for what it is.
+    app.mode = UiMode::Board;
+    terminal.draw(|f| render(f, &app)).expect("render");
+    let board = screen_text(&terminal);
+    assert!(board.contains("FINISHED"), "{board}");
 }
 
 /// A transcript row sits between TWO EQUAL MARGINS, measured on the rendered buffer.

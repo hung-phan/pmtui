@@ -454,6 +454,8 @@ pub(crate) fn board_card_cue(
         // A staged spawn sits with the paused cards, but its broker is launching it: nothing
         // paused it and Resume would be refused.
         BoardColumn::Paused if view.spawn_staged => ("STARTING…", None, false),
+        // A finished job sits with the paused cards too, and Resume would be refused.
+        BoardColumn::Paused if view.job => ("FINISHED", None, false),
         BoardColumn::Paused => ("PAUSED", None, false),
     }
 }

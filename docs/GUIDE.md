@@ -215,7 +215,7 @@ want it.
 
 When it finishes, the dashboard cleans up after it: a job that succeeded has its terminal closed and
 its row removed, with one line in the status log naming what it did. A job that **failed**, that needs
-a person, or whose run died without reporting KEEPS its row, paused, so you see it — press `d` to
+a person, or whose run died without reporting KEEPS its row, marked `finished`, so you see it — press `d` to
 clear it, which takes its files with it unless it left work it never committed. A job's state lives exactly as long as its row: a
 retired one leaves nothing under `.project-state/`, because what it achieved is in the answer its parent
 reads on the next check. A row that is kept keeps its log, which is the thing you still have to read.
@@ -588,7 +588,7 @@ counts the sessions and how many of them want you:
 ```
 
 A session's state is on its own second line, in a word and a colour: `needs you`, `working`,
-`monitoring`, `paused`, `offline`. A session whose terminal is gone and that is not waiting on you
+`monitoring`, `paused`, `offline`, and `finished` for a child job that is over. A session whose terminal is gone and that is not waiting on you
 shows as `offline`, keeping its `[A]`/`[S]` tag. The row does not repeat the machine — its header
 says that once.
 

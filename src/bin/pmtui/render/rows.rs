@@ -450,6 +450,9 @@ pub(crate) fn project_row_detail(
     // that is the last posture in its ledger. A staged spawn is disabled, but the broker is launching it.
     let word = if v.spawn_staged {
         "starting…"
+    } else if v.job && !v.enabled {
+        // A finished job is disabled too, and resume refuses a job, so "paused" invited a dead key.
+        "finished"
     } else if !v.enabled {
         "paused"
     } else if offline {
