@@ -32,6 +32,7 @@ fn child(root: &std::path::Path, engine: Engine) -> ProjectEntry {
             kind: LaunchKind::Job,
             branch: None,
             base_commit: None,
+            land_target: None,
         }),
         conversation_id: None,
         cadence_s: None,

@@ -144,6 +144,7 @@ fn a_start_refusal_names_the_label() {
             kind: agent_manager::registry::LaunchKind::Job,
             branch: None,
             base_commit: None,
+            land_target: None,
         });
     })
     .unwrap();
