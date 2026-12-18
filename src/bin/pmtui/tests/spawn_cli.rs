@@ -2056,3 +2056,42 @@ fn every_value_flag_is_known() {
         );
     }
 }
+
+/// THE ORPHAN SWEEP'S ANSWER ENDS A COORDINATOR'S RE-ASK. A job whose row and terminal are gone is
+/// answered `ended_without_result`, a job-terminal state, so the dispatch form under the same
+/// request id returns it with exit 1. `outcome_unknown`, the first cut's answer, is not an answer
+/// to this form: the re-ask read `in_progress` (exit 3) for ever, the loop the sweep was for.
+#[test]
+fn an_orphaned_jobs_answer_ends_the_re_ask_and_outcome_unknown_would_not() {
+    let session = Session::new();
+    std::fs::create_dir_all(session.requests()).unwrap();
+    let write = |state| {
+        spawn::write_receipt(
+            &session.requests(),
+            &SpawnReceipt {
+                args_hash: Some(recorded_args("m").args_hash()),
+                ..receipt(REQUEST_ID, state)
+            },
+        )
+        .unwrap();
+    };
+    let ask = || {
+        session.run(
+            &cli(&["--message", "m", "--request-id", REQUEST_ID, "--wait", "1"]),
+            &mut FakeWaiter::new(),
+        )
+    };
+
+    write(ReceiptState::OutcomeUnknown);
+    let looping = ask();
+    assert_eq!(looping.state, CliState::InProgress);
+    assert_eq!(crate::spawn_cli::exit_code(&looping), 3);
+
+    write(ReceiptState::EndedWithoutResult);
+    let answered = ask();
+    assert_eq!(
+        answered.state,
+        CliState::Receipt(ReceiptState::EndedWithoutResult)
+    );
+    assert_eq!(crate::spawn_cli::exit_code(&answered), 1);
+}

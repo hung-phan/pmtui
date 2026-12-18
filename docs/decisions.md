@@ -4799,8 +4799,9 @@ review's own defect reproduced one step to the left.
 
 ## 2026-12-18 — Claude's trust dialog is recognised in its "adds skills" layout
 
-- **Decision** — `classify_claude_trust_dialog` accepts a row that ENDS with "Security guide" as the
-  anchor, not only a row that is exactly that. Every other anchor (the question, two adjacent
+- **Decision** — `classify_claude_trust_dialog` finds the "Security guide" anchor anywhere in the
+  rows between the question and the options, read as one text, not only as a row of its own; a
+  narrow pane that wraps the phrase still matches (found by review). Every other anchor (the question, two adjacent
   options, the Enter/Esc footer, compared case-insensitively) is unchanged.
 - **Why** — found by running a real Autopilot conductor in a fresh folder: newer Claude, for a
   folder that adds skills (every folder pmtui launches in, because it installs its own), draws the
@@ -4811,3 +4812,20 @@ review's own defect reproduced one step to the left.
   becomes "needs you — waiting on an interactive prompt… answer it there" within one sweep.
 - **Not changed** — the dialog is `HumanOnly` and is never answered by pmd or a decider
   (`docs/DESIGN.md`, trust boundaries).
+
+---
+
+## 2026-12-18 — the orphan sweep answers `ended_without_result`, not `outcome_unknown`
+
+- **Decision** — `answer_orphan_receipts` writes `ended_without_result` with `error.code:
+  job_failed`, the harvest's own answer for a terminal gone with no result. Supersedes the state
+  (not the guards) of "a ready job receipt whose row is gone is answered `outcome_unknown`".
+- **Why** — found reading `spawn --help` as an agent would: `outcome_unknown` is not an answer to the
+  dispatch form (`spawn_cli::answered`), because it used to mean a TRANSIENT state the harvest
+  would replace. The sweep made it final and nothing replaces it, so a coordinator re-asking under
+  the request id read `in_progress`, exit 3, for ever — the loop the sweep existed to end. Only
+  `--status` had been fixed. Proven through the dispatch path: `outcome_unknown` re-asks as 3,
+  `ended_without_result` as 1.
+- **Rejected** — making `answered` accept `outcome_unknown` (it would end the wait on the transient
+  case too, which the harvest is about to answer properly); a new error code (the harvest's
+  `job_failed` already names this case, and `ended_without_result` is in the published tables).

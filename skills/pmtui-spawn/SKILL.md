@@ -48,8 +48,10 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
      `work.touched` and `work.uncommitted` as absent when they are empty here. Step 5 names the form
      that always carries them.
    - `needs_human`: relay `result.summary` as the child's question. Do not re-dispatch it.
-   - `ended_without_result`: the run crashed, or something killed it. Tell the human, and name
-     `error.message`. A new attempt needs a new id.
+   - `ended_without_result`: the run crashed, something killed it, or its row was removed before
+     its result was read. Tell the human, and name `error.message`. Its branch can still hold
+     finished work, so do not dispatch the task again until the human says so. A new attempt needs
+     a new id.
    - `cancelled`: something stopped it on purpose. Do not retry it in silence.
    - `in_progress` or `queued`: the child still works. Go to step 5.
    - `needs_attention`: tell the human that the child needs a person at its terminal.
