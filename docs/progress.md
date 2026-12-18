@@ -25,6 +25,22 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — the worker skill leads with one per-wake procedure
+
+**What changed** — `skills/agent-manager-worker/SKILL.md` rewritten: an eight-step "Each wake, in
+this order" first, then reference sections (marker, asking for a decision, not deciding done, slow
+work, checkpoint) in short STE sentences. Same rules, same schemas.
+
+**Why** — the human asked for a simpler, easy-to-follow procedure using the ASD-STE100 skill.
+
+**Evidence** — `cargo test --lib skills` 55/55 (every pinned phrase kept); STE lint: no semicolons
+or long sentences left, one advisory synonym pair (`terminate` vs a decision `stop`) kept on purpose;
+`tests/repo_contract_test.sh` ok; independent meaning-loss review, eleven findings fixed; full suite
+green; `PM_NUDGE_JUDGE=1` nudge judge passed on the final text. The integration self-test caught
+one pinned phrase the rewrite had capitalized ("keep each wake finite"); restored.
+
+**Follow-ups** — none.
+
 ## 2026-12-18 — a coordinator reports `queued` without a reason
 
 **What changed** — `skills/agent-manager-coordinator/SKILL.md` step 4: report `queued` and give
