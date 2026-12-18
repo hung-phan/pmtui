@@ -4752,3 +4752,21 @@ review's own defect reproduced one step to the left.
   host's `session --pause` already refused a job and the `p` chip was already hidden, so the local
   key now refuses too; `d` is how a job is cancelled. Each site already special-cases `spawn_staged` the same way, so this is one more arm per
   site rather than a new posture on the wire. The glyph stays the paused one.
+
+---
+
+## 2026-12-18 — the help overlay wraps a description instead of cutting it
+
+- **Decision** — `help_lines` wraps a binding's description (`stops::wrap_all`) onto continuation
+  rows indented under the description column. Each wrapped row is its own `Line`, so one line is
+  still one screen row and the scroll maths are unchanged; the terminal never wraps.
+- **Why** — found using the product at 80x24: `?`, the one place every key is explained, cut most
+  long descriptions with `…`, dropping the part that mattered — `p` lost "m starts autopilot again",
+  `a` lost "(cherry-pick; confirms first)". Reading it whole also exposed a stale line: `i` said
+  "^X rescinds" where the key is `^X^R`.
+- **Rejected** — a wider overlay (it already takes the frame at 80 columns); letting `Paragraph`
+  wrap (the scroll position counts lines, and a wrapped line is several rows).
+- **Consequence, found by review** — the row count now depends on WIDTH, so widening the terminal
+  lowers the last scroll offset; `k` and `PgUp` stepped back from the stale stored offset and moved
+  nothing for several presses. They now clamp to the current maximum first. `r`'s help also read
+  as if every restart cycles pmd; only an autopilot one does.

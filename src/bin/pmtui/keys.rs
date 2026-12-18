@@ -660,8 +660,10 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
                     *scroll = scroll.saturating_add(1).min(max);
                     return;
                 }
+                // CLAMPED FIRST: a wider terminal wraps fewer help rows, so a stored offset can sit
+                // past the new end, and stepping back from it moved nothing on screen.
                 KeyCode::Up | KeyCode::Char('k') => {
-                    *scroll = scroll.saturating_sub(1);
+                    *scroll = (*scroll).min(max).saturating_sub(1);
                     return;
                 }
                 KeyCode::PageDown => {
@@ -669,7 +671,7 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
                     return;
                 }
                 KeyCode::PageUp => {
-                    *scroll = scroll.saturating_sub(10);
+                    *scroll = (*scroll).min(max).saturating_sub(10);
                     return;
                 }
                 KeyCode::Home => {

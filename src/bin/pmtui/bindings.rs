@@ -246,7 +246,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
     Binding {
         key: "r",
         label: "Restart",
-        help: "Restart the selected agent — stops pmd, ends its pane, starts pmd again",
+        help: "Restart the selected agent in place — on autopilot this also stops pmd and starts it again",
         group: KeyGroup::Session,
         scope: Scope::Normal,
         applies: Applies::AgentLoop,
@@ -305,7 +305,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
     Binding {
         key: "i",
         label: "Directive",
-        help: "Set an autopilot session's standing directive (^E $EDITOR, ^X rescinds)",
+        help: "Set an autopilot session's standing directive (^E $EDITOR, ^X^R rescinds)",
         group: KeyGroup::Session,
         scope: Scope::Normal,
         applies: Applies::Autopilot,
