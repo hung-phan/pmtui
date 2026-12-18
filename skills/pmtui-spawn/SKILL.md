@@ -43,8 +43,8 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    - `done`: report `result.summary` to the human. In a git repository the child worked in its own
      worktree. `work.branch` and `work.commit` name its commit, `work.touched` lists what it
      changed, and `work.uncommitted` reports changes it never committed. That commit is NOT in the
-     human's checkout. Say the branch is ready, and let the human apply it with `a` in the
-     dashboard. This form nests the receipt, which OMITS an empty field. So read `work.commit`,
+     human's checkout. Say the branch is ready, and name `work.commit`. The child's row is gone
+     once it reports, so the human applies the commit with `git cherry-pick <commit>`. This form nests the receipt, which OMITS an empty field. So read `work.commit`,
      `work.touched` and `work.uncommitted` as absent when they are empty here. Step 5 names the form
      that always carries them.
    - `needs_human`: relay `result.summary` as the child's question. Do not re-dispatch it.
