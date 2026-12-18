@@ -28,7 +28,8 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ## 2026-12-18 — a child lands its own commit
 
 **What changed** — `src/spawn/prompt.rs`: a worktree job commits on its branch, then lands that
-commit on the branch named at launch (`spawn::Landing`, `worktree::checked_out_branch`), or is told
+commit on the branch named at launch (`spawn::Landing`, `worktree::checked_out_branch`, recorded as
+`LaunchRecord::land_target` so a relaunch keeps it), or is told
 not to land on a detached checkout. `worktree::integrate` refuses a commit already on HEAD. Skills:
 the coordinator's "You never integrate" became "Children land their own work"; pmtui-spawn's `done`
 arm and checker section follow. SPEC, DESIGN, GUIDE and README no longer make the human the merge
@@ -48,6 +49,21 @@ and each receipt's `touched` held only its own two files. Unit: full `cargo test
 
 **Follow-ups** — measure a Codex child landing under `--sandbox workspace-write`; landed `pm/*`
 branches are never deleted (true before this change too).
+## 2026-12-18 — v0.3.25's tag failed CI; v0.3.26 carries the same work
+
+**What changed** — `src/skills/tests/coordinator.rs` asserts the coordinator skill names
+`git cherry-pick <commit>` instead of "apply it with `a`"; version 0.3.26.
+
+**Why** — #158 changed the coordinator skill's "You never integrate" section and merged as
+skill-text-only without CI. A unit test reads that skill, so `main` and the v0.3.25 tag (`1d33ce0`)
+failed `tests`, and the release gate refused v0.3.25. The tag stays unpublished; v0.3.26 ships
+#156–#158 instead. Skill text is under test: `cargo test --lib skills` before merging one.
+
+**Evidence** — CI run 50374100068 on `1d33ce0`: 1 failure,
+`skills::coordinator_tests::it_keeps_integration_and_completion_with_the_human`. Locally
+`cargo test --lib skills`: 55 passed.
+
+**Follow-ups** — none.
 
 ## 2026-12-18 — a real conductor, end to end, and the one step that did not work
 
