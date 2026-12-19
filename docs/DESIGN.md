@@ -96,8 +96,9 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 - A spawned child is a JOB: one headless `claude -p` / `codex exec` run that does its task, reports
   a result and EXITS. Its end is the process being gone, never an inference about idleness, and its
   result is the harness's own final payload. A `done` job is retired automatically unless it left
-  uncommitted work; any other outcome keeps its row for a human. A job gets no spawn procedure and
-  no `ManagedEnv`, so it cannot spawn.
+  uncommitted work; any other outcome keeps its row for a human. A job gets no `ManagedEnv`, and its
+  argv unsets the managed variables it would inherit from the tmux server, so `pmtui spawn` in a
+  job exits 1 `not_in_a_session` even when a user-level install shows it the spawn skill.
 - A job in a git repository works in its OWN WORKTREE, on its own branch, and is told to commit
   there, then to LAND that commit itself on the branch the project checkout was on at launch (recorded
   as `LaunchRecord::land_target`), never pushing and never
@@ -546,7 +547,8 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 - `skills/`: the published skill TEXT. Users install it with `npx skills add hung-phan/pmtui`
   (`install.sh` runs it, pinned to the release), and pmtui and pmd write NO skill files: pmd only
   checks whether the engine finds `pmtui-worker` to pick the nudge's lean or inline form, and
-  `pmd doctor` warns about a missing skill and the `agent-manager-*` folders older releases wrote into a project. `src/skills.rs` embeds the text for its tests and for
+  `pmd doctor` warns about a missing skill and the folders older releases wrote into a project (`agent-manager-*`, named only where the folder resolves inside the project and outside the
+  user's own skill folders, because doctor prints an `rm -rf` for it). `src/skills.rs` embeds the text for its tests and for
   the decider, which rides the consult prompt and is marked `internal: true` so the CLI hides it.
   `pmtui-worker` is the heartbeat, `pmtui-spawn` is one dispatch,
   `pmtui-coordinator` is the standing loop over many wakes. They compose and NONE repeats

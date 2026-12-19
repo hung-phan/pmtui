@@ -142,13 +142,15 @@ impl JobScheduler {
     }
 
     fn worker_skill_found(&self) -> bool {
-        let home = self
-            .skills_home
-            .clone()
-            .or_else(|| std::env::var_os("HOME").map(Into::into));
+        let user = match &self.skills_home {
+            Some(home) => crate::skills::UserSkillDirs::under(home),
+            None => {
+                crate::skills::UserSkillDirs::from_env(std::env::var_os("HOME").map(Into::into))
+            }
+        };
         crate::skills::installed(
             &self.work_dir,
-            home.as_deref(),
+            &user,
             self.engine,
             crate::skills::WORKER_SKILL_NAME,
         )

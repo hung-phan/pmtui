@@ -21,7 +21,7 @@ test_skills_install_runs_npx_pinned_to_the_release() (
   PATH="$dir:$PATH"
 
   out="$(install_skills v1.2.3 2>&1)"
-  [ "$(cat "$dir/args")" = "-y skills add $REPO@v1.2.3 -g -y -a claude-code -a codex --skill pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator" ]
+  [ "$(cat "$dir/args")" = "-y skills add $REPO#v1.2.3 -g -y -a claude-code -a codex --skill pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator" ]
   printf '%s\n' "$out" | grep -q 'Installed the pmtui skills'
 
   : >"$dir/args"
@@ -34,7 +34,7 @@ test_skills_install_never_fails_without_npx_or_on_an_npx_error() (
   dir="$(mktemp -d)"
   STATE_DIR="$dir/state"
   out="$(PATH="$dir/empty" install_skills v1.2.3 2>&1)"
-  printf '%s\n' "$out" | grep -qF "run: npx skills add $REPO@v1.2.3 -g -y"
+  printf '%s\n' "$out" | grep -qF "run: npx skills add $REPO#v1.2.3 -g -y"
 
   fake_npx_dir "$dir"
   out="$(FAKE_NPX_RC=1 PATH="$dir:$PATH" install_skills v1.2.3 2>&1)"
@@ -55,6 +55,20 @@ test_skills_install_gives_up_on_a_hung_npx() (
   rm -rf "$dir"
 )
 
+test_a_bad_skills_timeout_falls_back_to_120() (
+  dir="$(mktemp -d)"
+  printf '#!/bin/sh\nsleep 1\n' >"$dir/npx"   # slow enough that an instant watchdog would kill it
+  chmod +x "$dir/npx"
+  for bad in abc 0 -5 1.5 ""; do
+    out="$(SKILLS_TIMEOUT="$bad" PATH="$dir:$PATH" install_skills v1.2.3 2>&1)"
+    printf '%s\n' "$out" | grep -qF "(up to 120s)"
+    printf '%s\n' "$out" | grep -qF "Installed the pmtui skills"
+  done
+  out="$(SKILLS_TIMEOUT=7 PATH="$dir:$PATH" install_skills v1.2.3 2>&1)"
+  printf '%s\n' "$out" | grep -qF "(up to 7s)"
+  rm -rf "$dir"
+)
+
 test_an_up_to_date_update_still_installs_the_skills() (
   dir="$(mktemp -d)"
   STATE_DIR="$dir/state"
@@ -71,10 +85,10 @@ test_an_up_to_date_update_still_installs_the_skills() (
   PATH="$dir:$PATH"
 
   do_update >/dev/null 2>&1
-  grep -q "^-y skills add $REPO@v1.0.0 " "$dir/args"
+  grep -q "^-y skills add $REPO#v1.0.0 " "$dir/args"
   : >"$dir/args"
   do_update >/dev/null 2>&1
-  grep -q "^-y skills add $REPO@v1.0.0 " "$dir/args"   # npx is idempotent: every update runs it
+  grep -q "^-y skills add $REPO#v1.0.0 " "$dir/args"   # npx is idempotent: every update runs it
   rm -rf "$dir"
 )
 
@@ -502,6 +516,7 @@ test_check_distinguishes_unreachable_from_no_releases() (
 test_skills_install_runs_npx_pinned_to_the_release
 test_skills_install_never_fails_without_npx_or_on_an_npx_error
 test_skills_install_gives_up_on_a_hung_npx
+test_a_bad_skills_timeout_falls_back_to_120
 test_an_up_to_date_update_still_installs_the_skills
 test_checksum_mismatch_is_fatal
 test_missing_asset_is_the_only_fallback

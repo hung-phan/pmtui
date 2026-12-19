@@ -556,16 +556,19 @@ verify_install() {
 SKILLS="pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator"
 SKILLS_TIMEOUT="${AGENT_MANAGER_SKILLS_TIMEOUT:-120}"
 install_skills() {
-  local cmd pid watchdog rc=1
+  local cmd pid watchdog rc=1 timeout="$SKILLS_TIMEOUT"
+  # Only a positive integer: `sleep` of anything else returns at once and kills npx.
+  case "$timeout" in '' | *[!0-9]* | 0*) timeout=120 ;; esac
   # shellcheck disable=SC2086  # $SKILLS is a word list on purpose
-  set -- skills add "$REPO${1:+@$1}" -g -y -a claude-code -a codex --skill $SKILLS
+  # `#<ref>` is a git ref in every skills CLI that takes one; `@<ref>` is a skill filter before 1.8.
+  set -- skills add "$REPO${1:+#$1}" -g -y -a claude-code -a codex --skill $SKILLS
   cmd="npx $*"
   if have npx; then
-    info "Installing the pmtui skills with npx (up to ${SKILLS_TIMEOUT}s)…"
+    info "Installing the pmtui skills with npx (up to ${timeout}s)…"
     DISABLE_TELEMETRY=1 npx -y "$@" </dev/null >/dev/null 2>&1 &
     pid=$!
     # A hung npx must not hold the update lock: the background update waits on this call.
-    ( sleep "$SKILLS_TIMEOUT"; pkill -P "$pid"; kill "$pid" ) >/dev/null 2>&1 &
+    ( sleep "$timeout"; pkill -P "$pid"; kill "$pid" ) >/dev/null 2>&1 &
     watchdog=$!
     if wait "$pid"; then rc=0; else rc=$?; fi
     kill "$watchdog" 2>/dev/null || true

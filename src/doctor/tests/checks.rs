@@ -11,6 +11,7 @@ use crate::job::{
     AgentLoopState, DeciderOutcome, DeciderPolicy, DeciderRun, DeciderTarget, ParkedAdvice,
 };
 use crate::registry::Engine;
+use crate::skills::UserSkillDirs;
 use crate::state::{ProjectPaths, RiskClass};
 use crate::tmux::{session_name, supervisor_session_name};
 
@@ -81,7 +82,7 @@ fn options(dir: &TempDir) -> DoctorOptions {
     DoctorOptions {
         registry: dir.path().join("registry.json"),
         socket: "doctor-test".into(),
-        home: None,
+        user_skills: Default::default(),
     }
 }
 
@@ -396,7 +397,7 @@ fn doctor_finds_a_skill_in_the_project_or_the_home_for_the_row_engine() {
     write_registry(&options(&dir).registry, projects);
     let spawn = |home: Option<&Path>, index: usize| {
         let mut options = options(&dir);
-        options.home = home.map(Path::to_path_buf);
+        options.user_skills = home.map(UserSkillDirs::under).unwrap_or_default();
         let report = inspect_with(&options, &FakeProbe::healthy(Vec::new()));
         check(&report.checks, &format!("project.{index}.spawn_skill")).clone()
     };
@@ -461,6 +462,25 @@ fn doctor_accepts_any_skill_copy_and_names_the_folders_an_older_pmtui_wrote() {
         old.remediation.as_deref(),
         Some(format!("rm -rf '{}'", legacy.display()).as_str())
     );
+}
+
+#[test]
+fn the_legacy_remediation_quotes_each_path() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("it's");
+    fs::create_dir(&root).unwrap();
+    seed_project(&root, "alpha", Engine::Codex);
+    let legacy = skill_dir(&root, ".agents", crate::skills::LEGACY_SKILL_NAMES[0]);
+    fs::create_dir_all(&legacy).unwrap();
+    write_registry(
+        &options(&dir).registry,
+        vec![project("alpha", &root, true, "codex")],
+    );
+    let report = inspect_with(&options(&dir), &FakeProbe::healthy(Vec::new()));
+    let old = check(&report.checks, "project.0.legacy_skills");
+    let quoted = format!("'{}'", legacy.display().to_string().replace('\'', "'\\''"));
+    assert_eq!(old.remediation, Some(format!("rm -rf {quoted}")));
+    assert!(old.remediation.as_deref().unwrap().contains("/it'\\''s/"));
 }
 
 #[test]
@@ -1246,7 +1266,7 @@ fn public_run_is_read_only_when_the_registry_is_absent() {
     let doctor_options = DoctorOptions {
         registry: dir.path().join("missing.json"),
         socket: format!("doctor-native-{}", std::process::id()),
-        home: None,
+        user_skills: Default::default(),
     };
 
     let report = super::super::run(&doctor_options);

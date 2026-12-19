@@ -83,7 +83,8 @@ the Page keys.
 
 ### Handing work to a new session
 
-Every terminal that pmtui or pmd launches gets `PMTUI_BIN` in its environment, and the
+A session terminal that pmtui launches gets `PMTUI_BIN` in its environment, and so does one pmd
+launches when a `pmtui` sits beside pmd (an install puts it there); a child job gets none. The
 `pmtui-spawn` skill (installed by the installer or `npx skills add`, see the
 [README](../README.md#install)) tells the agent inside how to ask for a child session. The skill
 stops at once in a session without `PMTUI_BIN`. The skill is a short procedure: spawn only independent work, write a self-contained

@@ -130,8 +130,8 @@ pub struct DoctorReport {
 pub struct DoctorOptions {
     pub registry: PathBuf,
     pub socket: String,
-    /// The user's home, where user-level skills are looked for; `None` checks projects only.
-    pub home: Option<PathBuf>,
+    /// The user-level skill folders; both `None` checks projects only.
+    pub user_skills: crate::skills::UserSkillDirs,
 }
 
 impl DoctorReport {
@@ -431,7 +431,7 @@ pub(crate) fn inspect_with(options: &DoctorOptions, probe: &dyn RuntimeProbe) ->
     if let Some(registry) = &registry {
         checks::projects(
             registry,
-            options.home.as_deref(),
+            &options.user_skills,
             &mut checks,
             &mut expected_sessions,
             &mut expected_supervisors,

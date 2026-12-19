@@ -61,7 +61,7 @@ pub(super) fn registry(path: &Path, checks: &mut Vec<Check>) -> Option<Registry>
 
 pub(super) fn projects(
     registry: &Registry,
-    home: Option<&Path>,
+    user_skills: &crate::skills::UserSkillDirs,
     checks: &mut Vec<Check>,
     expected_sessions: &mut BTreeMap<String, usize>,
     expected_supervisors: &mut BTreeMap<String, usize>,
@@ -140,7 +140,7 @@ pub(super) fn projects(
             &ProjectPaths::for_session(&project.root, &project.id),
             engine,
             project.enabled,
-            home,
+            user_skills,
             checks,
         );
         if let Some(engine) = inspection.decider_engine {
@@ -194,7 +194,7 @@ fn inspect_project_files(
     paths: &ProjectPaths,
     expected_engine: Engine,
     enabled: bool,
-    home: Option<&Path>,
+    user_skills: &crate::skills::UserSkillDirs,
     checks: &mut Vec<Check>,
 ) -> ProjectInspection {
     let mut inspection = ProjectInspection::default();
@@ -309,7 +309,7 @@ fn inspect_project_files(
         let id = format!("project.{index}.{}", skill.check);
         let noun = skill.noun;
         checks.push(
-            if crate::skills::installed(&paths.root, home, expected_engine, skill.name) {
+            if crate::skills::installed(&paths.root, user_skills, expected_engine, skill.name) {
                 Check::pass(id, format!("{label} {noun} is installed"))
             } else {
                 Check::warn(id, format!("{label} {noun} is not installed"))
@@ -317,7 +317,7 @@ fn inspect_project_files(
             },
         );
     }
-    inspect_legacy_skills(index, label, &paths.root, checks);
+    inspect_legacy_skills(index, label, &paths.root, user_skills, checks);
     inspection
 }
 
@@ -330,21 +330,27 @@ struct Skill {
 }
 
 /// Skill folders an older pmd/pmtui wrote into the project. Claude and Codex still load them.
-fn inspect_legacy_skills(index: usize, label: &str, root: &Path, checks: &mut Vec<Check>) {
-    let found: Vec<String> = crate::skills::LEGACY_SKILL_NAMES
-        .iter()
-        .flat_map(|name| [".agents/skills", ".claude/skills"].map(|dir| root.join(dir).join(name)))
-        .filter(|path| path.symlink_metadata().is_ok())
-        .map(|path| path.display().to_string())
-        .collect();
+fn inspect_legacy_skills(
+    index: usize,
+    label: &str,
+    root: &Path,
+    user_skills: &crate::skills::UserSkillDirs,
+    checks: &mut Vec<Check>,
+) {
+    let found = crate::skills::legacy_project_dirs(root, user_skills);
     if !found.is_empty() {
+        let shown: Vec<String> = found
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        let quoted: Vec<String> = shown.iter().map(|path| crate::tmux::shq(path)).collect();
         checks.push(
             Check::warn(
                 format!("project.{index}.legacy_skills"),
                 format!("{label} holds skills an older pmtui wrote"),
             )
-            .with_detail(found.join(", "))
-            .with_remediation(format!("rm -rf '{}'", found.join("' '"))),
+            .with_detail(shown.join(", "))
+            .with_remediation(format!("rm -rf {}", quoted.join(" "))),
         );
     }
 }

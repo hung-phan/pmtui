@@ -37,7 +37,7 @@ pub const COORDINATOR_SKILL_NAME: &str = "pmtui-coordinator";
 /// The command that installs the published skills for both engines, pinned to this binary's
 /// release so the skill text matches the commands it names. `install.sh` runs the same command.
 pub const INSTALL_COMMAND: &str = concat!(
-    "npx skills add hung-phan/pmtui@v",
+    "npx skills add hung-phan/pmtui#v",
     env!("CARGO_PKG_VERSION"),
     " -g -y -a claude-code -a codex --skill pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator"
 );
@@ -45,28 +45,82 @@ pub const INSTALL_COMMAND: &str = concat!(
 /// Skill folders older pmd/pmtui wrote into each project root, by names nothing reads now.
 pub const LEGACY_SKILL_NAMES: [&str; 2] = ["agent-manager-worker", "agent-manager-coordinator"];
 
-/// Whether `engine` finds the skill `name` in the project `root` or the user's `home`.
-/// Claude's home folder is `$CLAUDE_CONFIG_DIR` when set, as `npx skills` installs there.
+/// The user-level folders the engines load skills from, resolved once by the caller.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserSkillDirs {
+    /// The user's home; Codex reads `<home>/.agents/skills`.
+    pub home: Option<PathBuf>,
+    /// Claude's config folder; Claude reads `<claude>/skills`.
+    pub claude: Option<PathBuf>,
+}
+
+impl UserSkillDirs {
+    /// `home`, with Claude's folder at `$CLAUDE_CONFIG_DIR` when set (where `npx skills`
+    /// installs) and `<home>/.claude` otherwise.
+    pub fn from_env(home: Option<PathBuf>) -> Self {
+        let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|home| home.join(".claude")));
+        Self { home, claude }
+    }
+
+    /// Both folders under `home`, ignoring the environment.
+    pub fn under(home: &Path) -> Self {
+        Self {
+            home: Some(home.to_path_buf()),
+            claude: Some(home.join(".claude")),
+        }
+    }
+}
+
+/// Whether `engine` finds the skill `name` in the project `root` or the user's folders.
 /// shortcut: skips parent directories and `CODEX_HOME`; widen it if a real install is reported
 /// missing.
-pub fn installed(root: &Path, home: Option<&Path>, engine: Engine, name: &str) -> bool {
+pub fn installed(root: &Path, user: &UserSkillDirs, engine: Engine, name: &str) -> bool {
     let (project, global) = match engine {
         Engine::Claude => (
             root.join(".claude/skills"),
-            std::env::var_os("CLAUDE_CONFIG_DIR")
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| home.map(|home| home.join(".claude")))
-                .map(|dir| dir.join("skills")),
+            user.claude.as_ref().map(|dir| dir.join("skills")),
         ),
         Engine::Codex => (
             root.join(".agents/skills"),
-            home.map(|home| home.join(".agents/skills")),
+            user.home.as_ref().map(|home| home.join(".agents/skills")),
         ),
     };
     std::iter::once(project)
         .chain(global)
         .any(|dir| dir.join(name).join("SKILL.md").is_file())
+}
+
+/// The [`LEGACY_SKILL_NAMES`] folders an older pmtui wrote into the project. A folder that
+/// resolves outside `root`, or into the user's own skill folders, is never named: doctor prints
+/// an `rm -rf` for these, and `root` may be `$HOME` or link its skills folder there.
+pub fn legacy_project_dirs(root: &Path, user: &UserSkillDirs) -> Vec<PathBuf> {
+    let Ok(root_real) = root.canonicalize() else {
+        return Vec::new();
+    };
+    let user_dirs: Vec<PathBuf> = [
+        user.home.as_ref().map(|home| home.join(".agents/skills")),
+        user.claude.as_ref().map(|dir| dir.join("skills")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|dir| dir.canonicalize().ok())
+    .collect();
+    let inside = |skills_dir: &Path| {
+        skills_dir.canonicalize().is_ok_and(|real| {
+            real.starts_with(&root_real) && !user_dirs.iter().any(|user| real.starts_with(user))
+        })
+    };
+    LEGACY_SKILL_NAMES
+        .into_iter()
+        .flat_map(|name| [".agents/skills", ".claude/skills"].map(|dir| (root.join(dir), name)))
+        .filter(|(skills_dir, name)| {
+            skills_dir.join(name).symlink_metadata().is_ok() && inside(skills_dir)
+        })
+        .map(|(skills_dir, name)| skills_dir.join(name))
+        .collect()
 }
 
 #[cfg(test)]

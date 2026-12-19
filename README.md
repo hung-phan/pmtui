@@ -94,8 +94,10 @@ npx skills add hung-phan/pmtui -g -y -a claude-code -a codex \
 ```
 
 Drop `-g` to install them into one project instead of your home folder. `pmd doctor` warns about a
-session whose engine cannot find one of them, or that still holds the `agent-manager-*` skill
-folders an older pmtui wrote into the project (delete those). A session without `pmtui-worker` still
+session whose engine cannot find one of them, or that still holds skill folders an older pmtui
+wrote into the project (`agent-manager-*`; delete those). Upgrading from 0.3.32 or older: an older
+pmtui also wrote `pmtui-spawn` and `pmtui-message` into each project it managed, so run
+`npx skills add hung-phan/pmtui` once in those projects, or delete those two folders. A session without `pmtui-worker` still
 runs, on a shorter inline protocol. Every update, including the daily check that finds pmtui
 current, runs the skill install again. `--uninstall` leaves the skills; `npx skills remove -g -y
 pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator` removes them.

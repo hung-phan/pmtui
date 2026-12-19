@@ -166,7 +166,7 @@ A job is not a session that a person talks to. It is one headless run. It does i
 result, and it exits.
 
 A job runs in its own terminal. A person can attach to it and watch it, and the job continues if the
-dashboard restarts. A job gets no spawn procedure and no session environment, so it cannot spawn.
+dashboard restarts. A job gets no session environment, so it cannot spawn, even when it can read the spawn procedure.
 
 A job ends when its process stops. This is a fact.
 
@@ -367,7 +367,7 @@ time. The engines give no way to ask for a final result, so time is all that a s
 ### To Coordinate Work
 
 A session MAY hold a queue of work and keep child jobs at work on it. The product gives it a
-procedure for this, installed with the others and under the same condition.
+procedure for this, published with the others.
 
 The procedure tells the worker to keep its queue in its own continuity file, because the product
 compacts its context and the queue MUST survive that. It tells the worker that the file is read back
@@ -404,9 +404,9 @@ a child's work, MUST report a child whose work did not land, and MUST NOT say th
 
 ### The Spawn Procedure
 
-Each launch that names the dashboard program first installs the spawn procedure into the project directory
-of the session. It installs the procedure in the form that the engine of the worker can find. A launch
-that names no dashboard program installs nothing, because the command in the procedure could not run.
+The product publishes its procedures as skills that the user installs with `npx skills add`, into
+the project or for the user; the installer runs that command. The product writes no procedure into a
+project. The spawn procedure runs only where the session's terminal names the dashboard program.
 
 The procedure tells the worker to:
 
@@ -460,8 +460,7 @@ answer each other politely would otherwise run with nobody watching. The bound b
 MUST NOT depend on a count the worker carries, because a worker that leaves the count out would clear it.
 A sender that reaches the bound is told to write down what it still needs and tell its person.
 
-The product MUST install this procedure exactly as it installs the spawn procedure, and under the same
-condition.
+The product publishes this procedure with the spawn procedure.
 
 ### The Dashboard
 
@@ -1571,7 +1570,7 @@ exists.
 | The supervisor fails again and again | stop the tries; keep the terminal; show that the automation is not available |
 | The saved configuration is corrupt | fail closed; do not overwrite state that the product can recover |
 | A desktop notification fails | keep the dashboard state; continue without that channel |
-| A worker procedure or a spawn procedure is old | refresh it before Autopilot drives; keep the conversation |
+| A worker procedure is not installed | send the short inline protocol in the nudge; `pmd doctor` names the install command |
 | The launch of a child is not clear | keep its row for a person; report an unknown outcome and how to attach; never send its Message again |
 | The process of a job is gone with no usable result | report `ended_without_result`; name what is known; keep its row for a person |
 | The row of a job is gone and so is its process | answer `ended_without_result` once; keep the receipt, and the branch unless its commits are on HEAD |

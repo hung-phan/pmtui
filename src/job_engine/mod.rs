@@ -225,7 +225,7 @@ pub struct JobScheduler {
     /// Checked every sweep; read by the nudge to pick the lean skill branch over
     /// the compact inline fallback.
     worker_skill_installed: bool,
-    /// The home folder the worker-skill check reads; `None` reads `$HOME`. Tests set it via
+    /// The home folder the worker-skill check reads; `None` reads `$HOME` and `$CLAUDE_CONFIG_DIR`. Tests set it via
     /// [`JobScheduler::set_skills_home`] so the real home never decides a result.
     skills_home: Option<PathBuf>,
     /// Override for claude's config dir (the `.claude` directory) used ONLY by the
@@ -344,7 +344,7 @@ impl JobScheduler {
         self.worker_skill_installed = v;
     }
 
-    /// Point the worker-skill check at `home` instead of `$HOME` (test/isolation hook).
+    /// Point the worker-skill check at `home` instead of `$HOME` and `$CLAUDE_CONFIG_DIR` (test/isolation hook).
     pub fn set_skills_home(&mut self, home: impl Into<PathBuf>) {
         self.skills_home = Some(home.into());
     }
