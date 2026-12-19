@@ -25,6 +25,27 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — README opens with an animated demo
+
+**What changed** — `docs/demo.gif` (30 s, 748 KB, 1200 px wide) replaces the static Sessions
+screenshot at the top of `README.md`. `scripts/record-demo.sh` makes it again: it runs the new ignored
+test `ui_gallery::readme_demo_keyframes`, which seeds the gallery's typed scratch state, launches
+inert shell panes with agent-like transcripts and drives the real `pmtui` at 120x32. Each keyframe
+goes through `scripts/ansi-frame-to-png.py`, and ffmpeg (concat plus a palette pass) makes the GIF.
+The story: move the selection, answer a Needs You decision with `s`, see the session run again, then
+the Tasks board and `?` help. The test holds pmd's singleton flock, so the chip reads `pmd up` and no
+pmd runs. It writes the resumed ledger itself, as pmd would. Without `PMTUI_DEMO_OUT` it does nothing.
+
+**Why** — a visitor can see what pmtui does before they read any text.
+
+**Evidence** — `scripts/record-demo.sh` passes and writes the GIF. Keyframes and GIF frames were
+read as images to check that they are legible. `bash tests/repo_contract_test.sh` and
+`cargo test --lib` pass.
+
+**Follow-ups** — `docs/Sessions.png` has no README link now. Run `scripts/record-demo.sh` again after
+a UI change.
+
+
 ## 2026-12-18 — README keeps install and getting started only, in plain English
 
 **What changed** — `README.md` is rewritten in ASD-STE100-style English and keeps only what it owns:
