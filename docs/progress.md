@@ -25,6 +25,22 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — README opens with an animated demo
+
+**What changed** — `docs/demo.gif` (30 s, 748 KB, 1200 px wide) replaces the static Sessions
+screenshot at the top of `README.md`. The frames are real `pmtui` renders at 120x32 from scratch
+state and inert shell panes, turned into PNGs with `scripts/ansi-frame-to-png.py` and joined with
+ffmpeg. The story: move the selection, answer a Needs You decision with `s`, see the session run
+again, then the Tasks board and `?` help. No recording test or script is kept.
+
+**Why** — a visitor can see what pmtui does before they read any text.
+
+**Evidence** — the GIF frames were read as images to check that they are legible.
+`bash tests/repo_contract_test.sh` and `cargo test --lib` pass.
+
+**Follow-ups** — `docs/Sessions.png` has no README link now. A UI change can make the GIF stale.
+
+
 ## 2026-12-18 — README keeps install and getting started only, in plain English
 
 **What changed** — `README.md` is rewritten in ASD-STE100-style English and keeps only what it owns:

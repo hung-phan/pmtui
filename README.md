@@ -15,6 +15,8 @@
 
 ---
 
+![A 30-second demo of pmtui. In the Sessions view, Autopilot sessions run and two sessions need you. The selection moves and the preview shows each live transcript. The user answers a decision with s and that session runs again. Then the Tasks board and the help overlay open.](docs/demo.gif)
+
 `pmtui` supervises long `claude` and `codex` sessions. A session is one agent, one conversation, one
 project directory and one tmux terminal. The terminal stays when you close the dashboard.
 
@@ -23,8 +25,6 @@ pmtui has two programs:
 - **`pmtui`** is the dashboard. It reads and writes files, so it works when `pmd` does not run.
 - **`pmd`** is an optional driver. It nudges each Autopilot session when its agent is idle. It reads
   the decisions that the agent reports, and it tells you about the decisions that need you.
-
-![The Sessions view: the sessions grouped by machine, and the live transcript of the selected session](docs/Sessions.png)
 
 ## Install
 
