@@ -21,7 +21,7 @@ test_skills_install_runs_npx_pinned_to_the_release() (
   PATH="$dir:$PATH"
 
   out="$(install_skills v1.2.3 2>&1)"
-  [ "$(cat "$dir/args")" = "-y skills add $REPO#v1.2.3 -g -y -a claude-code -a codex --skill pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator" ]
+  [ "$(cat "$dir/args")" = "-y skills add $REPO#v1.2.3 -g -y -a claude-code -a codex" ]
   printf '%s\n' "$out" | grep -q 'Installed the pmtui skills'
 
   : >"$dir/args"

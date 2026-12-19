@@ -89,8 +89,7 @@ The installer also installs the skills your sessions use (`pmtui-worker`, `pmtui
 succeeds. To install or refresh them yourself:
 
 ```bash
-npx skills add hung-phan/pmtui -g -y -a claude-code -a codex \
-  --skill pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator
+npx skills add hung-phan/pmtui -g -y -a claude-code -a codex
 ```
 
 Drop `-g` to install them into one project instead of your home folder. `pmd doctor` warns about a

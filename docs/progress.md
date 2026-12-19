@@ -25,6 +25,18 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — the skills install takes every published skill
+
+**What changed** — `install.sh`, `skills::INSTALL_COMMAND` and README drop the `--skill` list;
+`--uninstall`'s remove command still names the four skills.
+
+**Why** — the user pointed out the list is unneeded: internal skills are hidden by the CLI.
+
+**Evidence** — `--list` against the v0.4.0 tag found exactly 4 skills; `cargo test --lib skills`
+34/34, `tests/install_sh_test.sh` ok.
+
+**Follow-ups** — none.
+
 ## 2026-12-18 — the skills install through `npx skills`, and pmtui stops writing them
 
 **What changed** — `skills/agent-manager-{worker,decider,coordinator}` became `skills/pmtui-*`,
