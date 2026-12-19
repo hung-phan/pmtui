@@ -6,14 +6,75 @@ behavior — every guarantee, every width rule, every refusal — read
 [`docs/SPEC.md`](SPEC.md); this guide is the shorter, friendlier tour and links there
 rather than repeating it.
 
+- [What a session is](#what-a-session-is)
+- [Keys](#keys)
 - [How it works](#how-it-works)
 - [Sessions on another machine](#sessions-on-another-machine)
+- [What the agent can do by itself: the skills](#what-the-agent-can-do-by-itself-the-skills)
 - [What flows silently vs. what reaches you](#what-flows-silently-vs-what-reaches-you)
 - [The goal (`g`)](#the-goal--what-the-session-works-toward-g)
 - [The directive (`i`)](#the-directive--a-standing-never-do-x-for-autopilot-i)
 - [Reading the SESSIONS list](#reading-the-sessions-list)
 - [Registry](#registry)
+- [Tips](#tips)
 - [FAQ](#faq)
+
+## What a session is
+
+A session is one agent, one conversation, one project directory and one tmux terminal. The terminal
+stays when the dashboard closes.
+
+- **One terminal.** `enter` attaches you to that terminal. Autopilot types into the same terminal
+  when you are not attached. There is no second copy, so nothing types over you while you are
+  attached.
+- **It stays.** If you close the dashboard or stop `pmd`, the terminal continues to run. The conversation
+  belongs to the agent (`claude --resume`, a codex thread), so a restart continues it.
+- **It has a goal.** `g` sets the goal. Each nudge steers by the goal.
+- **It has one mode.** In Standard, you drive the session and nothing nudges it. In Autopilot, a
+  running `pmd` nudges it on its cadence and answers routine choices from the goal. `m` changes
+  the mode and does not restart the terminal.
+- **It is on one machine.** The dashboard on the machine of the terminal owns the session. Other
+  dashboards can show it and ask for changes, but they never write its files.
+- **Only you end it.** No program decides that a project is finished. An agent that thinks the goal
+  is complete asks you to confirm. `d` ends a session.
+
+The state is in files. The registry says that a session exists. The `.project-state/` directory of
+the session holds its goal, its cadence, its decisions and its transcript. Thus `pmtui` and `pmd`
+are independent, and you can restart each one at any time.
+
+## Keys
+
+`?` in the dashboard shows the full key reference.
+
+| Key | Action |
+|---|---|
+| `j` / `k` | move the selection |
+| `1` / `2` / `0` | select the Sessions, Tasks or Settings view |
+| `/` | find a session and select it |
+| `n` | make a new session |
+| `enter` | attach, or resume a paused session |
+| `ctrl+q` | go back from an attached session to the dashboard (the agent continues to run) |
+| `s` | send a message, or answer an open decision |
+| `f` | fork the conversation into a new Standard session |
+| `R` | rename the selected session |
+| `m` | change the mode (`standard` or `autopilot`) |
+| `g` | edit the goal |
+| `i` | edit the standing directive (Autopilot) |
+| `c` | set the cadence |
+| `e` | select the decider engine and model (Autopilot) |
+| `w` | set the worker model of the selected session (restart to apply) |
+| `v` | show the audit of turns and decisions |
+| `p` | pause |
+| `r` | restart the agent |
+| `d` | delete the session |
+| `q` | quit |
+| `?` | show the key reference |
+
+The keys in the message, goal and directive fields are in
+[Writing prose](#writing-prose-the-message-s-the-goal-g-and-the-directive-i).
+
+The mouse works where the keyboard works. Click a row or a card to select it. Click the preview
+title to attach. Click a key in the bottom bar to use it.
 
 ## How it works
 
@@ -91,8 +152,8 @@ stops at once in a session without `PMTUI_BIN`. The skill is a short procedure: 
 Message, run `pmtui spawn` with one generated request id, and act on the JSON `state` even on
 a nonzero exit. A child job cannot spawn its own children, sixteen children run at once across the
 whole dashboard and the next one waits its turn, and neither process ever creates or edits your
-`AGENTS.md`. See the [`pmtui spawn` section in the
-README](../README.md#handing-work-out-the-pmtui-spawn-skill) for the command itself.
+`AGENTS.md`. See [the skills](#what-the-agent-can-do-by-itself-the-skills) for what this means for
+you.
 
 ### What the dashboard said earlier
 
@@ -225,7 +286,7 @@ reads on the next check. A row that is kept keeps its log, which is the thing yo
 Nothing times a job out, and nothing has to guess how long one will take: the agent dispatches, gets on
 with its own work, and asks `pmtui spawn --status` what became of all its children when it next looks up.
 Several children run at the same time — each in its own terminal, each answered on its own — as long as
-the agent dispatches them all before it waits on any of them. Five run at once; ask for more and they wait
+the agent dispatches them all before it waits on any of them. Sixteen run at once; ask for more and they wait
 their turn rather than being refused.
 
 In a git repository each child also gets **its own checkout**: a worktree on a branch of its own —
@@ -361,7 +422,27 @@ is. The launcher wrappers that same installer writes already check once a day on
 ### Sessions on another machine
 
 If you run pmtui on more than one box — a laptop and a devbox, say — one dashboard can show both
-fleets. **Settings → Remote hosts** opens the list:
+fleets. **Settings → Remote hosts** opens the list.
+
+To connect a host, do these steps one time:
+
+1. On the far machine, run the installer from the [README](../README.md#install).
+2. Optional: on the far machine, run `pmd`. Its Autopilot sessions need it. Its other sessions work
+   without it.
+3. On this machine, add the host to `~/.ssh/config`. Put a port, an identity file or a jump host
+   there, not in pmtui:
+
+   ```sshconfig
+   Host devbox
+     HostName dev-box.internal.example.com
+     User me
+   ```
+
+4. In the dashboard, press `0`. Select **Remote hosts** and press Enter.
+5. Press `a`, type `devbox` and press Enter. Its sessions appear in a few seconds.
+
+The far machine continues to own its sessions. Your keypress becomes one `pmtui session` call over
+ssh, and the pmtui on that machine does the write.
 
 ```
 ┌ Remote hosts ────────────────────────────────────────────────┐
@@ -388,6 +469,8 @@ a handshake and everything after it rides a local socket under
 dev desktop: **1.86 s cold, 0.09 s shared** — and a poll, a preview refresh and every delegated
 keypress each used to pay the cold number, which is what made watching a remote session feel
 laggy. You do not need `ControlPersist` in your own config for this; if you have it, no harm.
+A host whose control-socket path is too long for the OS gets no shared connection, so each call
+to it does the full handshake.
 
 One consequence worth knowing: if your ssh needs a passphrase or a touch, the FIRST call after
 pmtui starts is the one that needs it, and polls run under `BatchMode=yes` so they cannot prompt.
@@ -478,6 +561,67 @@ directive files. That is why restarting either process simply rebuilds the world
 Only one `pmtui` may mutate a registry/socket pair. Starting a second one in an interactive
 terminal offers a confirmed takeover: it asks the running dashboard to exit, waits for the
 lock, then starts the replacement. A takeover never stops `pmd` or any project terminal.
+
+## What the agent can do by itself: the skills
+
+You do not type these skills. The installer installs them (see the [README](../README.md#install)).
+Each managed terminal gets the environment that they need. The agent in a session uses a skill when
+its work has that shape. Read this section to know what your sessions can do, and which keys stay
+yours.
+
+`pmtui-worker` is the wake loop of each session. `pmtui-spawn` sends one part of the work to a
+child. `pmtui-message` sends one message to a peer. `pmtui-coordinator` is the loop around them.
+
+### Give work to a child: `pmtui-spawn`
+
+An agent can give an independent part of its work to a **child job**. A child job is one headless
+run that does the task, reports a result and exits. See [Jobs an agent spawned](#jobs-an-agent-spawned)
+for the row, the worktree, the commit and the `a` key.
+
+- Sixteen children run at the same time across the whole dashboard. The next request waits. The
+  caller reads `queued`, and the dashboard shows that requests wait.
+- **A child job cannot ask a question.** Thus the quality of the Message that your agent writes
+  limits what comes back. A vague goal becomes several vague jobs.
+- A child lands its own commit, so examine what landed. `d` deletes a child row.
+
+The command writes a request into the state directory of its own session, and the dashboard writes
+a receipt. It does not use the registry, tmux or `$HOME`, so it works in the Codex sandbox. The same
+request id never makes a second child. `pmtui spawn --help` and [SPEC §4](SPEC.md#4-features) give
+the contract.
+
+### Talk to a peer: `pmtui-message`
+
+A child job cannot answer. A **peer** can. An agent in one session can send one message to the agent
+of another session. It can ask what that session owns, give a finding, or answer a question.
+
+- The message arrives as one usual user turn, with an envelope that names the sender. A reply is
+  another message. There is no mailbox and no wait.
+- The message goes through the same gate as your own `s`. It does not type over you while you are
+  attached. It does not answer a dialog, and it does not mix with a nudge.
+- A peer has no authority. The skill tells the agent to compare a request with its own goal, and to
+  refuse a request that conflicts with that goal.
+- A sender can send six messages to one peer. Then pmtui refuses more until ten minutes pass with no
+  message. Without this limit, two polite agents could talk with no end.
+
+You can run `pmtui message --list` yourself. It prints `id (name)  engine  folder  — state` for each
+session, and shows which sessions can take a message now. Use the **id** to name a session. Two
+sessions can have the same name or the same folder.
+
+### Run a queue: `pmtui-coordinator`
+
+Some goals are too large for one session to do in sequence. If the parts can continue without you,
+the session runs a **queue**. You do not turn this on. The skill applies when the work has that
+shape.
+
+On each wake, the coordinator collects its children in one call. It decides what each finished child
+means, removes old entries, fills the free places, and reports. The queue is in the checkpoint of
+the session, so it stays after compaction and restart.
+
+- **Its cadence (`c`) sets its latency.** It collects children when it wakes. A coordinator with work
+  in progress needs a short cadence. An idle one needs a long cadence. It can propose its own.
+- **You do not merge.** Each child commits on its own branch and lands that commit on yours. The
+  coordinator reports a commit that could not land. Nothing is pushed, and no program says that the
+  project is finished.
 
 ## What flows silently vs. what reaches you
 
@@ -625,6 +769,8 @@ reversible, **red** if it is not.
 The same sessions as cards, in five lanes. **Left to right is most wanted first** — the same
 priority the SESSIONS rail reads by:
 
+![The Tasks view: every session as a card in the Needs You, Working, Autopilot, Pending and Paused columns](Tasks.png)
+
 ```
 ┌ NEEDS YOU 2 ─────────────────────────┐ ┌ WORKING 5 ─────────────────────────┐
 │┌ ▸ ◐ needs-security ────────────────┐│ │┌   ● active-build ────────────────┐│
@@ -704,6 +850,21 @@ menu does not advertise it.
 
 pmtui's `n` create form writes these entries for you. Per-project autonomy (the tier) and the
 goal live in the project's own per-session state, not here.
+
+## Tips
+
+- **The cadence (`c`) sets your latency and your cost.** A session that waits on a slow build needs
+  minutes. A tight edit loop needs one or two minutes. An idle session needs half an hour. An agent can also
+  propose its own cadence in its report.
+- **Write a clear goal.** Each nudge steers by the goal, so a vague goal costs you on each wake.
+- **Put rules in the directive, and tasks in the goal.** "Never touch production data" is a
+  directive. "Fix the parser" is a goal.
+- **Use `v` to see what happened.** You do not need to attach. The preview also shows the live
+  transcript.
+- **Select the models separately.** `w` sets the model of the worker for each session. `e` sets the
+  engine and the model of the decider. The decider does not need the same model as the worker.
+- **Let the dashboard tell you.** Leave it open. The top bar counts the waiting sessions of all
+  machines at every width. `/` selects a session directly.
 
 ## FAQ
 
