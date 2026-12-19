@@ -353,8 +353,8 @@ install_prebuilt() { # install_prebuilt <tag>
   #
   # Both binaries are proved in the temp directory before either is installed, so a release that
   # cannot run on this machine never reaches $LIBEXEC_DIR and never replaces a working install.
-  # `--help`, not `--version`: `pmd` accepts both but `pmtui --version` exits 2, so probing with
-  # it would fail on every machine and send every install to a source build. Both binaries answer
+  # `--help`, not `--version`: `pmtui` releases before 0.3.31 reject `--version` with exit 2, so
+  # probing with it would send every such install to a source build. Both binaries answer
   # `--help` with status 0, and a binary that cannot load its interpreter never gets that far.
   local b path why
   for b in $BINS; do

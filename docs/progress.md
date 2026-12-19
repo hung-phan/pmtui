@@ -25,6 +25,22 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — `pmtui --version`, and a help text that matches the product
+
+**What changed** — `src/bin/pmtui/main.rs`: `--version`/`-V` prints the version; `--help` lists it
+and the `session` verb, and describes `spawn` as a child job. GUIDE names the flag.
+
+**Why** — dogfooding: `pmtui --version` was an unknown argument, and the help still described
+spawn as making a Standard child session.
+
+**Evidence** — `version_prints_the_crate_version_and_exits_zero` (both spellings, stdout, exit 0,
+help lines); `spawn_cli` tests 45/45; ran `target/debug/pmtui --version` → `pmtui 0.3.30`.
+Independent review: no skew detector reads `--version` (remote callers use `session`'s `command`
+field; `install.sh` probes with `--help`, which must stay for older releases); fixed the two
+comments in `install.sh` and `tests/install_sh_test.sh` that said `pmtui --version` exits 2.
+
+**Follow-ups** — none.
+
 ## 2026-12-18 — the coordinator and spawn skills are cut back to the procedure
 
 **What changed** — `skills/agent-manager-coordinator/SKILL.md` rewritten around a six-step wake

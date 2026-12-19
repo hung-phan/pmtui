@@ -88,9 +88,9 @@ test_a_binary_that_cannot_run_falls_back_to_source() (
   [ ! -e "$LIBEXEC_DIR/pmtui" ]
 )
 
-# THE PROBE'S OWN FOOTGUN. `pmd` answers both `--help` and `--version`, but `pmtui --version` exits
-# 2 — so probing with `--version` would reject every healthy release on every machine and send all
-# installs to a source build. This pins the real binaries' contract so the probe cannot regress to
+# THE PROBE'S OWN FOOTGUN. `pmd` answers both `--help` and `--version`, but `pmtui` before 0.3.31
+# rejects `--version` with exit 2 — so probing with `--version` would reject every such release and
+# send those installs to a source build. This pins the real binaries' contract so the probe cannot regress to
 # a flag only one of them accepts.
 test_a_binary_without_a_version_flag_still_installs() (
   OS=linux
