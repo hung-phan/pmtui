@@ -39,7 +39,7 @@ pub const COORDINATOR_SKILL_NAME: &str = "pmtui-coordinator";
 pub const INSTALL_COMMAND: &str = concat!(
     "npx skills add hung-phan/pmtui#v",
     env!("CARGO_PKG_VERSION"),
-    " -g -y -a claude-code -a codex --skill pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator"
+    " -g -y -a claude-code -a codex"
 );
 
 /// Skill folders older pmd/pmtui wrote into each project root, by names nothing reads now.

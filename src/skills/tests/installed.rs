@@ -80,16 +80,10 @@ fn legacy_folders_never_resolve_into_the_users_own_skills() {
 }
 
 #[test]
-fn the_install_command_names_every_skill_a_session_uses() {
-    for name in [
-        super::WORKER_SKILL_NAME,
-        super::SPAWN_SKILL_NAME,
-        super::MESSAGE_SKILL_NAME,
-        super::COORDINATOR_SKILL_NAME,
-    ] {
-        assert!(INSTALL_COMMAND.contains(name), "{name}");
-    }
-    assert!(!INSTALL_COMMAND.contains("pmtui-decider"));
+fn the_install_command_takes_every_published_skill_and_is_pinned() {
+    // No `--skill` list: the CLI skips `internal: true` skills (the decider), which
+    // tests/repo_contract_test.sh enforces.
+    assert!(!INSTALL_COMMAND.contains("--skill"));
     let pin = concat!("hung-phan/pmtui#v", env!("CARGO_PKG_VERSION"), " ");
     assert!(INSTALL_COMMAND.contains(pin), "pinned to this release");
 }

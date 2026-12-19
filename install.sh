@@ -559,9 +559,8 @@ install_skills() {
   local cmd pid watchdog rc=1 timeout="$SKILLS_TIMEOUT"
   # Only a positive integer: `sleep` of anything else returns at once and kills npx.
   case "$timeout" in '' | *[!0-9]* | 0*) timeout=120 ;; esac
-  # shellcheck disable=SC2086  # $SKILLS is a word list on purpose
   # `#<ref>` is a git ref in every skills CLI that takes one; `@<ref>` is a skill filter before 1.8.
-  set -- skills add "$REPO${1:+#$1}" -g -y -a claude-code -a codex --skill $SKILLS
+  set -- skills add "$REPO${1:+#$1}" -g -y -a claude-code -a codex
   cmd="npx $*"
   if have npx; then
     info "Installing the pmtui skills with npx (up to ${timeout}s)…"
