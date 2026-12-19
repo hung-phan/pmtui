@@ -94,7 +94,8 @@ Rules for the fields:
 
 ## Asking for a decision
 
-Write the marker with `"state": "blocked"` and one stop. The stop says what you need. The human's
+Write the marker with `"state": "blocked"` and one stop for each decision. A stop says what you
+need. The human's
 answer arrives in your next nudge. The harness applies typed policy to each stop. An eligible local
 decision still needs an independent decider verdict. Every unavailable, refused, or human-owned
 decision reaches the human.
@@ -142,6 +143,10 @@ form:
 3. Put a one-line summary of what you achieved in `status`.
 4. In the stop, say what you believe is complete. In `options`, give the alternatives. For example:
    close the session, or continue with X.
+
+The harness always sends a `confirm_done` stop to the human, whatever its `risk_class`. Set its
+`effect` to what closing the session would do: `"scope": "local"`, `"reversibility": "irreversible"`,
+`"authority": "ordinary"`.
 
 That marker is a REQUEST FOR CONFIRMATION. It does not declare the project done. The harness displays
 it to the human on the dashboard, and the human decides.

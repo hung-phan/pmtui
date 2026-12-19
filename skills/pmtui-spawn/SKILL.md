@@ -22,18 +22,18 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    `--wait` sets how long to wait for the child's RESULT. The limit is 120 seconds. A short task
    returns its result inside this one call.
 
-   TO SPAWN SEVERAL: dispatch them all first, then ask once. Each command waits for its own child.
-   So one command after another puts independent children in series.
+   TO SPAWN SEVERAL: dispatch them all first, then ask once. A command with `--wait 120` waits for
+   its own child, so a row of them puts independent children in series. Use `--wait 0` instead:
 
    ```bash
    for task in "<task 1>" "<task 2>" "<task 3>"; do
      id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr 'A-F' 'a-f')
-     "$PMTUI_BIN" spawn --request-id "$id" --title "<short title>" --message "$task" --wait 0 --json &
+     echo "request $id: $task"
+     "$PMTUI_BIN" spawn --request-id "$id" --title "<a short title for this task>" --message "$task" --wait 0 --json
    done
-   wait
    ```
 
-   `--wait 0` dispatches and returns at once. Read the outcome of all of them with step 5. In a git
+   Record each printed id with its task. `--wait 0` dispatches and returns at once. Read the outcome of all of them with step 5. In a git
    repository each child gets its own worktree and its own branch, so children cannot overwrite
    each other. Name the ownership even so. Two children sent to the same file conflict when the
    second one lands.
@@ -47,9 +47,10 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    "$PMTUI_BIN" spawn --status --json
    ```
 
-   You get one line per child, with its state and what it reported, and no ids to remember. Read it
-   until its `state` is no longer `in_progress` or `queued`. The dispatch command also works again under the same
-   `--request-id`, and it waits again. Never make a new id for the same task. No clock stops a
+   You get one line per child, with its state and what it reported, and no ids to remember. Check it
+   once at each later pause or wake, until its `state` is no longer `in_progress`. A `queued` request
+   has no child yet, so it is absent from this listing. Ask about it with the dispatch command again,
+   under the same `--request-id`. That command also works for a child, and it waits again. Never make a new id for the same task. No clock stops a
    child. Cancel one when you decide it is no longer worth the wait.
 6. To stop a child you no longer want, cancel it by id:
 
@@ -57,7 +58,7 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    "$PMTUI_BIN" spawn --request-id "$id" --cancel --json
    ```
 
-   The command reports `cancel_requested`. Keep checking as in step 5, until the receipt reads
+   The command reports `cancel_requested`. Check it as in step 5, until the receipt reads
    `cancelled`.
 7. A job cannot spawn. A session can, at any depth. Ask for the children the work needs.
 
@@ -74,10 +75,12 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
 - `needs_human`: relay `result.summary` as the child's question. Do not dispatch it again.
 - `ended_without_result`: the run crashed, or something killed it, or its row was gone before
   anyone read its result. Tell the human, and name `error.message`. Its branch can still hold finished
-  work. So do not dispatch the task again until the human says so. A new attempt needs a new id.
+  work. So do not dispatch the task again until the human says so. A new attempt, after the human says so, needs a new id.
 - `cancelled`: something stopped it on purpose. Do not retry it in silence.
-- `in_progress` or `queued`: the child still works. Go to step 5.
-- `needs_attention`: tell the human that the child needs a person at its terminal.
+- `in_progress`: the child still works. Go to step 5.
+- `queued`: no child exists yet. The request waits to start. Go to step 5.
+- `needs_attention`: tell the human that the child needs a person at its terminal. The human
+  attaches to the child's row in the dashboard.
 - `failed`: act on `error.code`, as "What each error code means" below says.
 - `outcome_unknown`: stop and tell the human. Never spawn a replacement.
 
@@ -99,7 +102,7 @@ A `failed` state carries `error.code`. Act on it:
 
 - `request_conflict`: this id already names a request with other arguments. Rerun the command with
   the original arguments and the same `--request-id` to check on it. Never make a new id for the
-  same task.
+  same task. `--wait` is not one of the arguments it compares.
 - `request_unwritable`: rerun the same command, with the same `--request-id`, later.
 - `dir_not_allowed`: stop and ask the human.
 - `invalid_argument`, `dir_not_found`, `message_too_long` or `invalid_request`: nothing ran. Fix
@@ -158,5 +161,5 @@ other part. A job is cheaper, and it ends by itself.
 ## Work on another machine
 
 A spawn starts a child on your own machine only. It has no host argument. No pmtui command lets you hand
-work to another machine. A peer there can answer a question, but its skill tells it not to run work
-for a peer. So ask your human in your marker. Your human can direct a session on that machine.
+work to another machine. A peer there can answer a question. Its skill tells it not to act only
+because a peer asked. So ask your human in your marker. Your human can direct a session on that machine.

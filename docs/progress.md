@@ -25,6 +25,26 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — skill wording fixed from a scenario test
+
+**What changed** — all 18 findings: `pmtui-spawn` steps 3, 5, 6, the `needs_attention`,
+`ended_without_result` and `request_conflict` items and the far-machine line; the coordinator's
+steps 2, 4, 5, a new "Relay a blocker" section, the peer rule and a "do not run long tests" line;
+the worker's stop count and `confirm_done` effect; the decider's "Verify each claim". Also
+`tests/integration/message_cli.rs`: the delivery test waits for the stub's `❯` prompt, not only a
+live pane — main's CI failed it on `905ecd3` ("no prompt on screen") for a docs-only change.
+`src/policy.rs`: `ALWAYS_HARD_KINDS` gains `stuck` and `capability`, with a test. A second
+independent review checked each skill claim against the code (pause on blocked, `args_hash`, the
+`--wait 0` return, the hard kinds) and found eight more wording issues, all fixed.
+
+**Why** — a fresh agent role-playing ten coordinator situations from the skills alone misread them.
+
+**Evidence** — the scenario report (18 findings); `cargo test --lib skills` 55/55; STE lint 0 hard
+except two pinned false positives (`terminate` vs a decision `stop`; "validated verdict"); real-tmux
+`message` tests 9/9; decider benchmark (see the PR).
+
+**Follow-ups** — none.
+
 ## 2026-12-18 — the spawn skill's outcomes leave step 4
 
 **What changed** — `skills/pmtui-spawn/SKILL.md`: step 4 reads `state` and points to new "What each

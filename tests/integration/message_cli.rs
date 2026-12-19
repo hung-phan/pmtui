@@ -118,8 +118,14 @@ fn a_message_reaches_the_other_sessions_pane_with_its_envelope() {
     let script = write_script(dir.path(), "peer.sh", ECHOING_COMPOSER_STUB);
     let peer_session = start_stub_pane(socket.name(), "peer", &peer_root, &script);
     let agent = TmuxDriver::with_socket(socket.name());
+    // UP MEANS THE PROMPT IS DRAWN, not only that the pane exists: a send that lands first is
+    // refused as "no prompt on screen", which CI hit on a slow runner.
     let up = wait_until(Duration::from_secs(10), || {
         agent.is_alive(&peer_session).unwrap_or(false)
+            && agent
+                .capture_tail(&peer_session, 40)
+                .unwrap_or_default()
+                .contains('\u{276f}')
     });
 
     let (code, said) = run_message(
@@ -145,7 +151,7 @@ fn a_message_reaches_the_other_sessions_pane_with_its_envelope() {
     });
     let pane = agent.capture_tail(&peer_session, 400).unwrap_or_default();
 
-    assert!(up, "the peer's stub pane never came up");
+    assert!(up, "the peer's stub pane never drew its prompt:\n{pane}");
     assert_eq!(code, 0, "exit code; said: {said}");
     assert!(said.contains("delivered"), "receipt: {said}");
     assert!(echoed, "nothing was submitted to the peer's pane:\n{pane}");
