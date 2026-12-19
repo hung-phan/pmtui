@@ -9,7 +9,16 @@
 What belongs here: one entry per durable engineering decision — **what** was chosen, the
 **evidence** that chose it (measurements, pane captures, version markers, counts), the
 **alternative rejected**, and the **consequence** a later change must respect. Entries are
-append-only. A superseded entry is answered by a new entry below it, never rewritten.
+append-only: the text of a landed entry is not edited to say something different.
+
+**NEWEST FIRST.** A new decision goes at the TOP of the journal below, the same way
+`docs/progress.md` is ordered. Do not hunt for a topical home and do not append at the end: the
+entry that matters most to the next reader is the most recent one, so that is the one they should
+reach first. A superseded entry is answered by a new entry ABOVE it, never rewritten.
+
+Reference another entry by its TITLE and date, never by "above" or "below". Position is not stable
+in a file that is ordered newest-first, and eleven such references had to be repaired when this
+file was reordered.
 
 What does not belong here:
 
@@ -30,6 +39,1273 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-19 — the decision record is newest-first, and the undated entries stay grouped
+
+- **Decision** — `docs/decisions.md` is a newest-first journal, like `docs/progress.md`. A new entry
+  goes at the top. The 47 dated entries were reordered newest-first and lifted above the topical
+  sections, which are now closed under "The undated foundation". Entry text is VERBATIM apart from
+  eleven cross-references.
+- **Why** — the file ran THREE conventions at once: 14 topical sections of undated `###` entries,
+  then 47 dated `##` entries in OLDEST-first order (the reverse of `progress.md`), and two entries
+  added on 2026-12-19 that went into a topical section and so joined neither sequence. Adding a
+  decision meant choosing between them. One 2026-12-17 entry was also already misfiled after the
+  12-18 block.
+- **Rejected** — DATING THE UNDATED ENTRIES FROM GIT, which was tried and measured wrong. A
+  first-commit date is not a decision's date, and an adversarial audit found it invented dates for
+  89 entries and changed 37 more that carried their own, three into self-contradiction (entries
+  citing "the 2026-12-17 entries" became 12-17 themselves). The charter had already said these
+  entries have no date and that version markers are the dating that exists; the reorder deleted that
+  very paragraph. Also rejected: COMPRESSING THE PROSE. Twelve agents rewrote both files to a fixed
+  four-bullet shape and reached only 84–90% of the original length, because the content is paths,
+  symbols, test names and measurements. The same audit found the charters of both files dropped and
+  three verbatim human quotes paraphrased. A 10% saving is not worth a lost quote.
+- **Consequence** — cite an entry by TITLE and date, never by "above" or "below": eleven positional
+  references ("the entry above rejected `skip_serializing_if`") had to be repaired here, and they
+  break again on any reorder. `docs/progress.md` was left alone — it was already newest-first and
+  correctly shaped. Verified: 196 entries in and 196 out, 2126 distinct code tokens with no
+  occurrence lost, no link target lost, and every body line byte-identical except the eleven
+  repairs and the charter's own append-only sentence.
+
+## 2026-12-19 — the real-codex gate waits for the composer, never a clock
+
+- **Decision** — `a_real_codex_turn_writes_its_conversation_id` polls the pane for codex's composer
+  placeholder before it types, and polls again for the typed text before it submits. A dialog on the
+  pane FAILS the gate with instructions; the test never answers one.
+- **Evidence** — measured on the devbox against codex 0.179: the old fixed 12-second sleep typed
+  into whatever was on screen. The composer appears first and codex's "Hooks need review" dialog
+  arrives AFTER it, so the literal text went to the dialog, which ignores letters, and the blind
+  `Enter` answered it. The gate then failed for 192 seconds with an empty composer, `Context 0% used`
+  and `turns: None` — a report that reads exactly like the missing-id bug the gate exists to catch.
+  It failed identically on `main`, so it had been diagnosing nothing for as long as the dialog existed.
+- **Rejected** — a longer sleep (the dialog is not a race, it is a gate); answering the dialog to get
+  a green run, which is the one thing `docs/DESIGN.md` "Trust boundaries" forbids; and skipping
+  instead of failing, because a gate that goes quiet when blocked teaches people to ignore it.
+- **AND IT GRADED THE BUG AS A PASS.** The gate broke out of its wait on the FIRST id to appear and
+  then asserted `turns >= 1`. Unguarded, the first id is the title thread's, which parses fine, so
+  both assertions passed on the broken code. It now asserts `turns == Some(1)` after waiting out
+  `SETTLE` for a second byte — the assertion alone was not enough, because the title's notify can
+  land after the count is read, which made one mutation run pass and another fail.
+- **EVERY ENTER IS RECHECKED, not just the draft.** A dialog can open between the draft check and the
+  keystroke, so each `Enter` first asks the product's own `classify_dialog` and fails if a dialog is
+  there. Teardown is a `Drop` guard: before it, an `assert!` firing on a blocked startup left a live
+  codex and a scratch tmux server behind — the very asserts most likely to fire.
+- **Consequence** — the gate now says which dialog blocked it, and the human answers it once in their
+  own codex. The second `Enter` matches what every production pane write does on codex.
+
+## 2026-12-19 — codex names a session on its own thread, and that thread is not the session
+
+- **Decision** — the codex `notify` hook rejects the whole payload of codex's own title turn, by
+  matching the title prompt in `$0` and exiting 0 before anything is written. Both halves are
+  skipped: no id, and no turn byte. The hook EXTRACTS the first input message and tests that string
+  alone (`first_input_message_expr`): it must open with codex's sentence and go on to contain the
+  newline-delimited `\n\nUser prompt:\n`, with a `*` between them spanning only the character budget,
+  which codex may retune (`title_turn_patterns`, `src/worker/launch.rs`).
+- **Evidence** — codex titles a conversation by running a SEPARATE thread with its own
+  `thread-id`, and that thread fires `agent-turn-complete` like any other. Unfiltered it did two
+  wrong things at once: it wrote a FOREIGN id over the session's identity, and it appended a
+  second turn byte for one human turn. The id is the costly half — pmd reconciles the hook's id on
+  every tick, so a restart inside that window resumes a conversation with no rollout file at all.
+- **Rejected** — filtering on `client`, on `type`, or on the shape of `last-assistant-message`: on
+  codex 0.179 the title payload carries `client: "codex-tui"` and the same `type`, `cwd` and key set
+  as a real one, and the message body is agent-reachable text. Rejected too: a codex config switch —
+  0.179's TUI config has `terminal_title` and no thread-title toggle, and the internal
+  `thread_source: "thread_title"` tag is not part of the `UserNotification` shape, so a hook-side
+  filter is the only available lever. Rejected too: accepting the extra turn byte as harmless —
+  turn bytes feed `turn_signal_health` and `agent_loop_working`.
+- **AN UNANCHORED MATCH WAS MEASURED WRONG.** The first version matched the sentence ANYWHERE in
+  `$0`, and the `case` word is the whole payload — including `last-assistant-message` and the rest
+  of `input-messages`, which the AGENT writes. A review ran it: a payload whose
+  `last-assistant-message` merely NAMED the prompt ("Because launch.rs matches Generate a concise,
+  single-line task title in the payload") wrote neither the id nor the turn byte. The likeliest
+  victim is a session working on THIS repository, where the sentence lives in `launch.rs` and in
+  `docs/`, and on a first turn that costs the session its identity outright. Hence the anchor.
+- **THE ANCHOR'S SHAPE IS MEASURED, NOT ASSUMED.** A payload captured off a live codex 0.179 on
+  2026-12-18 is COMPACT, so `"input-messages":["` is contiguous and may be anchored to:
+  `{"type":"agent-turn-complete","thread-id":"01a28d94-…","turn-id":"…","cwd":"…",`
+  `"client":"codex_exec","input-messages":["Reply with the single word ok"],"last-assistant-message":"ok"}`.
+  Those verbatim bytes are now a fixture (`CAPTURED_PAYLOAD`), because every other fixture here is
+  hand-written from codex's source and a hand-written fixture is what shipped this feature broken the
+  first time.
+- **THE TITLE PAYLOAD ITSELF IS NOW CAPTURED, AND IT MOVED THE DESIGN TWICE.** Logging `$0` ahead of
+  the guard during the gate's own launch produced codex 0.179's real title payload
+  (`CAPTURED_TITLE_PAYLOAD`). Two things in it were not what this entry first claimed. Its
+  instructions end `\n\nUser prompt:\n` before the human's text, so the pattern can require BOTH ends
+  of the template instead of only the opening — which closes the one false positive the anchor still
+  had, a first prompt that merely OPENS with codex's sentence. And the title landed SECOND, after the
+  real turn, so the foreign id overwrote a good one and STAYED; an earlier note here said it lands
+  near the start of the first turn, which is one ordering of a race, not the rule.
+- **A GREEN GATE IS NOT PROOF, AND TWO ROUNDS OF PEER REVIEW WERE NEEDED TO SAY SO HONESTLY.**
+  Replacing the guard's `case` body with `:` was first run once, reported `turns: Some(2)`, and was
+  written up here as live proof. Rerun, the SAME mutation PASSED — the title's notify can arrive
+  after the gate reads the byte count. So the gate now waits up to `SETTLE` (45s) for a second byte
+  and fails the moment one appears: guarded it passes in 50.7s, with the guard disabled it fails in
+  6.2s. THAT IS STILL ONLY A BOUNDED CHECK. A reviewer then delayed the disabled guard's title arm by
+  60s and had it leave a marker: the marker was there, so the title really fired, and the gate PASSED
+  in 50.67s anyway. No wait proves the ABSENCE of an asynchronous event; it only bounds it.
+- **So the proof and the net are different artifacts, deliberately.** What proves the pattern rejects
+  codex's real title payload is the unit test firing those CAPTURED BYTES, which is deterministic.
+  What the live gate proves is the wire contract — that codex's own payload reaches the hook and
+  yields an id the readers accept. `turns == Some(1)` is the regression net around both, and it is
+  documented as a net at the assertion itself so nobody promotes it later.
+- **Consequence** — a false positive now needs a first prompt that opens with codex's sentence AND
+  goes on to contain the newline-delimited delimiter, in that same first message. The guard still
+  matches a codex prompt string, so it needs
+  re-checking when codex changes that prompt, and the two failure directions are both silent: loose
+  over-matches and loses a turn, tight under-matches and lets the id bug back. Both key spellings are
+  accepted, as the id grep already does. Five tests hold it, all firing the real argv: codex's
+  CAPTURED title payload, a captured real turn, an agent that merely names the prompt, a person
+  ASKING for a title, and the snake_case migration case.
+
+## 2026-12-18 — claude's Interrupt and StopFailure are turn ends
+
+- **Decision** — the claude `--settings` injection (normal launch and fork) registers `StopFailure`
+  beside `Stop`, and `Interrupt` too when the `claude` on `PATH` is 2.1.335 or later. All of them
+  append the same turn-end byte `.` to `turn-complete`, so the file still means one byte per turn
+  end and every reader is unchanged. The version comes from `claude --version`, probed once per
+  process with a 3s bound (`installed_claude_supports_interrupt` in `src/worker/launch.rs`); a
+  failed, slow or unparseable probe omits `Interrupt`, which is the old behaviour. Under cargo
+  (`CARGO_MANIFEST_DIR` set) the probe is skipped, so no test runs a real claude.
+- **Evidence** — claude 2.1.351, live, with TMUX set: `Interrupt` fired once per Esc (3/3), and no
+  `Stop` followed it. An Esc therefore left the nudged turn looking unfinished, and
+  `turn_in_progress` held an idle pane until the stall backstop. Only Esc was measured. claude's
+  documentation says `Interrupt` also covers Ctrl+C, a stop request (reason `stop`) and a
+  permission denial (reason `permission_denied`). claude 2.1.300, which predates `Interrupt`, shows
+  an interactive "Settings Warning … Unknown hook event "Interrupt" was ignored" dialog at EVERY
+  launch when it is registered (in `-p` mode it prints the warning and `Stop` still fires), hence
+  the version gate. 2.1.300 accepts `StopFailure`. `StopFailure` is documented as the end of a turn
+  an API error stops; it could not be triggered on 2.1.351, so it is not live-verified. This build
+  prints `claude 2.1.351.2007 (ASBX Claude Code, channel stable)`, so the parser takes the first
+  token that starts with a digit.
+- **Rejected** — `UserPromptSubmit` start records that hold a nudge until an end. A start that
+  nothing closes (a host `UserPromptSubmit` hook that blocks the prompt, a Ctrl+Enter queued send,
+  claude exiting mid-turn, possibly a slash command) holds an idle pane until a false `Stuck`.
+  Before this, with no baseline after a monitoring report, that pane fell to the screen gate.
+  Holding on a `Stop` whose `background_tasks` is non-empty, until claude's own wake turn ends: an
+  agent that starts a long-lived background task (a server, a watcher, a long build) and writes a
+  monitoring marker would get a false `Stuck` at the 1800s backstop instead of its scheduled
+  nudge. Both holds buy little: pmd nudges on the agent's own schedule, and claude queues text
+  typed mid-turn. Registering `Interrupt` unconditionally: it blocks every launch on an older
+  claude. `#{pane_title}` as a busy signal: claude animates it (`◐`/`◑`) only when `TMUX` is not in
+  its env, and a pane tmux spawns, which is pmtui's case, shows `✳ <topic>` for the whole turn.
+
+## 2026-12-18 — the skills install command takes every published skill
+
+- **Decision** — `install.sh`, `skills::INSTALL_COMMAND` and the README run
+  `npx skills add hung-phan/pmtui[#<tag>] -g -y -a claude-code -a codex` with no `--skill` list.
+- **Why** — the list only repeated what the repo already says: the CLI skips a skill marked
+  `metadata.internal: true` (the decider, and the repo's own UI-testing skill), and
+  `tests/repo_contract_test.sh` keeps those marks. A list is one more place to update when a skill is
+  added. Asked for by the user.
+- **Evidence** — `npx skills add 'hung-phan/pmtui#v0.4.0' --list` found exactly the 4 user skills;
+  a project install with no `--skill` installed those 4 and nothing else.
+- **Rejected** — keeping the list as a guard: the internal marks are the guard, and they are tested.
+
+## 2026-12-18 — the skills are published through `npx skills`
+
+- **Decision** — `skills/` is the published source, installed with
+  `npx skills add hung-phan/pmtui -g -y -a claude-code -a codex --skill pmtui-worker pmtui-spawn
+  pmtui-message pmtui-coordinator` (the vercel-labs `skills` CLI). The three `agent-manager-*`
+  skills are renamed `pmtui-worker`, `pmtui-decider`, `pmtui-coordinator`. pmtui and pmd write no
+  skill files: the launch-time `.agents/skills` copies, the `.claude/skills` symlinks and every
+  freshness check are gone. `install.sh` runs the command after each install or update, pinned to
+  the release it installed (`main` for a source build) as `owner/repo#<tag>`; without `npx`, or when it fails, it prints
+  the command and the install still succeeds. pmd checks only whether the engine finds
+  `pmtui-worker` (`<root>` then `$HOME`, `.claude/skills` for Claude, `.agents/skills` for Codex) to
+  pick the nudge's lean form or its inline fallback; `pmd doctor` warns about each missing skill,
+  with the command as the remediation. The decider and the repo's `pmtui-ui-testing` carry
+  `metadata: internal: true`, so the CLI does not offer them. The spawn, message and coordinator
+  skills now stop when `PMTUI_BIN` is not set, because a user-level install loads them in sessions
+  pmtui did not start.
+- **Why** — the human: creating `.agents` and `.claude` in every project "is not the long term
+  solution"; expose the skills folder, rename to `pmtui-*`, have the installer run the install, and
+  "retire all the logics that try to ensure the skill is up-to-date". Pinning to the release tag
+  makes "update the binary" also "update the skills", so no freshness code is needed.
+- **Evidence** — `npx skills add <this tree> --list` (CLI 1.11.0) lists exactly the four published
+  skills once `internal: true` is set; before, it listed six. A global install into a scratch HOME
+  with the command above exited 0 and wrote `~/.agents/skills/<name>/` plus a
+  `~/.claude/skills/<name>` symlink to each. The pin is `owner/repo#<tag>`: the CLI's own source
+  reads a `#` fragment as a git ref from 1.5.0, while `@<tag>` is a version pin only from 1.8.0 and
+  a skill filter before it (read from the published 1.1.0-1.11.0 tarballs). `npx skills add
+  'hung-phan/pmtui#v0.3.31' --list` listed that tag's skills; an unknown ref failed with "Remote
+  branch ... not found".
+- **Migration** — older releases left `.agents/skills/{agent-manager-worker,agent-manager-coordinator,
+  pmtui-spawn,pmtui-message}` and their `.claude/skills` links in each project, and the engines still
+  load them. pmtui does not delete them (files in the user's tree). `pmd doctor` reports each skill
+  only as found or missing, and never compares a copy's text: a project-level `npx skills add` is a
+  legitimate install, and its version is the user's choice. It warns separately about
+  `agent-manager-*` folders, with a shell-quoted `rm -rf`, and names a folder only when it resolves
+  inside the project and outside the user's own skill folders. Old `pmtui-spawn`/`pmtui-message`
+  project copies are left to a README upgrade note: telling them from a project install by
+  `skills-lock.json` was tried and rejected, because a review showed it misfires both ways — a
+  project rooted at `$HOME` (or linking its skills folder there) would be told to `rm -rf` the
+  user's global install, and `--no-lockfile` or `lockfile: false` installs write no lock. `.gitignore` keeps
+  ignoring those folders, so a checkout an older pmd wrote into cannot commit them. A machine
+  updating from an older release runs the OLD installer, which has no skill step; the next day's
+  update, run by the new installer, installs them.
+- **Install path** — `install.sh` runs the skill install on every install and every update,
+  including an `--update` that finds the binaries current, and records nothing: `npx skills add` is
+  idempotent, so an offline or failed install is retried by the next update. `npx` runs under
+  a watchdog (`AGENT_MANAGER_SKILLS_TIMEOUT`, 120s), because the background update holds
+  `update.lock` while it runs. `INSTALL_COMMAND`, which doctor prints, is pinned to the binary's
+  own `v<version>`, as the installer is. A non-numeric or zero timeout falls back to 120s, because
+  `sleep` of one returns at once and the watchdog would kill `npx`. `--uninstall` prints the
+  `npx skills remove` command and leaves the skills. The check reads `$CLAUDE_CONFIG_DIR/skills`
+  for Claude when it is set, as `npx skills` installs there; the caller resolves that folder once
+  (`skills::UserSkillDirs`), so a test passes explicit folders and the variable cannot leak in. pmd re-checks `pmtui-worker` on every sweep, so a removal is seen.
+- **Rejected** — keeping the launch install as a fallback: it is the per-project litter the human
+  asked to remove, and a project copy outranks the user-level install. Comparing installed copies
+  with the embedded text in doctor, or stamping the installed ref in `$STATE_DIR/skills`: both are
+  freshness logic the human asked to retire. Auto-deleting copies
+  older pmtui wrote into projects: they are files in the user's tree, so doctor names them for the
+  human. Running `npx skills remove` from `--uninstall`: the skills may serve other installs; the
+  command is printed instead. A runtime marker that makes `pmtui spawn` refuse inside a job: a job's
+  argv already unsets `PMTUI_SESSION`, `PMTUI_STATE_DIR` and `PMTUI_BIN` (`build_job_command`), so
+  the command exits 1 `not_in_a_session` there even when a user-level install shows the job the
+  spawn skill; a second mechanism would guard the same door. Walking parent directories or reading `CODEX_HOME` in the check: a
+  shortcut, noted at `skills::installed`.
+
+## 2026-12-18 — codex 0.179's hook-trust prompt, and busy read only from the engine's footer
+
+- **Decision** — three narrow recognisers in `src/tmux`:
+  - `classify_codex_trust_dialog` also anchors on "Hooks need review", codex's hook-trust prompt
+    after folder trust. It is a heading with no `?` line, so the general rules missed it. Being a
+    short phrase, it counts only as a whole line, never inside agent prose. Human only: trusting hooks lets them run outside the sandbox.
+  - `dialog_block_boundary` ends an option block at codex's footers ("enter confirm · esc skip",
+    "enter continue · esc back"), which were being folded into the last option's text — the
+    escalation read "Back to Agent Command Center enter continue · esc back …".
+  - `classify_pane` no longer reads any Braille glyph as Busy. codex 0.179 draws its welcome logo
+    in Braille art, so the idle first prompt read Busy forever and pmd never sent the goal. Busy
+    now comes only from what the engine says about its own turn: the interrupt footer, or claude's
+    spinner line.
+- **Why** — found running a codex conductor for the first time (codex 0.179): after the human
+  trusted the folder, the pane blocked on the hooks prompt while pmd showed `monitoring`, and once
+  that was answered pmd kept deferring the first nudge (`monitoring until` moved forward on every
+  tick).
+- **Evidence** — the hooks fixture is the live capture (`FIXTURE_CODEX_DIALOG_HOOKS`); codex's busy
+  screen, captured live, is `• Working (1s • esc to interrupt)`, which the footer rule already
+  reads. The Braille rule dates from the first commit with no recorded evidence. Restarting the
+  scratch pmd on the fix: it nudged the codex conductor at once, and the conductor dispatched both
+  children.
+- **Rejected** — narrowing the Braille rule to a glyph that leads a line of text (still a guess
+  about artwork, which the next logo can break); auto-answering the hooks prompt with "continue without trusting" (it grants nothing, but answering trust prompts is
+  the human's — DESIGN §5).
+
+## 2026-12-18 — `pmtui --version` exists, for a person
+
+- **Decision** — `pmtui --version` (and `-V`) prints `pmtui <crate version>` and exits 0, as
+  `pmd --version` already did. `pmtui --help` now lists it, lists the `session` verb, and says a
+  spawn asks for a child job (or a session with `--session`) rather than "a Standard child
+  session".
+- **Why** — found using the product: checking the installed version answered `unknown argument
+  "--version"`. The 2026-12-04 entry rejected `--version` only as a VERSION-SKEW PROBE, since a host
+  that predates the flag cannot answer it; that still holds, and remote callers still read
+  `session`'s `command` field. A person asking "which pmtui is this" is a different need.
+
+## 2026-12-18 — the coordinator and spawn skills are cut back to the procedure
+
+- **Decision** — after the scenario fixes, the coordinator skill was rewritten around its wake loop
+  and cut from 1,803 to about 1,030 words; `pmtui-spawn` from 1,638 to 1,392. The blocker rules
+  became a sixth wake step ("Block only when you must") instead of their own section; rationale
+  sentences, background and repeated cross-references were cut. Every pinned phrase and every rule
+  stays.
+- **Why** — the human: "make the skill simple and focus on the procedure and how to work. avoid
+  unnecessary guidance." Each fix round had added a sentence of explanation per finding.
+- **Rejected** — trimming the worker skill in the same pass: it was rewritten and reviewed for lost
+  rules earlier the same day, and its bulk is the two JSON schemas the tests pin.
+
+## 2026-12-18 — skill wording fixed from a scenario test
+
+- **Decision** — fixed six misreadings a role-playing agent made from the skills alone: `queued` is
+  re-asked with the dispatch command (it is absent from `spawn --status`); polling reads "check once
+  at each later pause or wake"; a `done` child runs both `pmtui-spawn` checks and an ownership breach
+  goes to `blockers`; children at work mean a `monitoring` marker, tracked in `in_progress`, not
+  `activities`; the coordinator "never declares the project finished" and asks with `confirm_done`;
+  a new attempt needs a new id only after the human says so. Then, at the human's "fix everything
+  before release 0.3.30", the rest:
+  - a re-ask needs the same id and every argument (`SpawnArgs`: message, title, name, dir, agent,
+    model, kind), so the coordinator keeps them in one `dispatched.md` next to its checkpoint;
+    `--wait` is not compared (`args_hash` omits it);
+  - blockers go in the `status` line while other children run; a blocked marker only when a decision
+    gates more work or nothing is in flight (a far-machine `capability` stop too); one stop per
+    blocker, with a named `kind` (`ambiguity` for a child's question, `merge` for work that did not
+    land, `stuck` for an ownership breach, whose commit may have landed, and for a run with no
+    result); cancelled or failed children need no stop. Matches `policy::decide_kind`;
+  - a peer's request is declined when it conflicts and accepted only when it serves the
+    coordinator's own goal, "not only because a peer asked" — `pmtui-message`'s rule; `pmtui-spawn`'s
+    far-machine line now quotes that rule instead of paraphrasing it;
+  - `policy::ALWAYS_HARD_KINDS` gains `stuck` and `capability`: the typed floor already forced them
+    Hard, the string table the dashboard reads did not, so a low-labelled `stuck` stop was gated Hard
+    but could render non-hard;
+  - a coordinator dispatches a long test run as a child;
+  - the several-children loop prints each id and drops the `&`/`wait`, since `--wait 0` returns at once;
+  - `needs_attention` says the human attaches through the child's row;
+  - a marker carries one stop per decision (the coordinator's "one decision at a time" became "one
+    decision per stop"); a `confirm_done` stop always reaches the human (`ConfirmDone` is forced
+    hard), with `local` scope, `irreversible`, `ordinary` effect, since closing removes the session;
+  - `queued` no longer reads "the child still works": no child exists yet;
+  - the decider says "Verify each claim" under its "Verify" heading (decider benchmark run).
+- **Why** — the human asked to check the prompts, to decide and test rather than ask, and then to
+  fix everything before v0.3.30. The test: a fresh agent read only the three skills and acted out ten
+  situations; 18 findings, all addressed.
+
+## 2026-12-18 — the spawn skill's outcomes leave step 4
+
+- **Decision** — `skills/pmtui-spawn/SKILL.md` keeps its 7-step procedure short. Step 4 now reads
+  `state` and points to two sections: "What each state means" (one item per state, `done` ending in
+  two named checks) and "What each error code means". Step 4 and the `done` item both name those
+  checks, so an agent that follows only the steps still reaches them. Step 5 polls "until `state` is
+  no longer `in_progress` or `queued`". Written in ASD-STE100 strict style; lint finds nothing.
+- **Why** — the human asked to update the spawn skill and comply with the ASD-STE100 skill. Old
+  step 4 held every outcome and every error code as one nested list, 30 lines deep.
+- **Evidence** — an independent review found the move hid the ownership check and the
+  omitted-field caveat from a step-only reader, and left "final state" undefined; all fixed.
+- **Rejected** — an outcome table: the `done` entry and several code rules run 2–4 sentences, too
+  long for a table row in the raw markdown an agent reads.
+
+## 2026-12-18 — the worker skill leads with one per-wake procedure
+
+- **Decision** — `skills/agent-manager-worker/SKILL.md` opens with "Each wake, in this order": eight
+  numbered steps (read the nudge, handle pending context, reload the checkpoint, reconcile slow
+  work, do the work writing the marker at each decision point, save the checkpoint, report, then
+  continue or stop by `state`). The rules follow as reference sections in ASD-STE100 style: short
+  sentences, one instruction each, lists for conditions, no semicolons. No rule was removed.
+- **Why** — the human asked to simplify the worker skill with the ASD-STE100 skill and make the
+  procedure easy to understand. The old file put the rules in prose order, so the per-wake order
+  had to be assembled from six sections.
+- **Evidence** — an independent review of old against new found eleven weakened or lost rules
+  (e.g. "safe to continue with nobody attached" became "can continue", "unavailable, refused"
+  decisions, "automatic" escalation, an unconditional checkpoint reload, the marker at each decision
+  point inside the work step); all restored. Every phrase the skill tests pin is kept.
+- **Rejected** — rewriting the JSON schema comments (they are the wire contract the tests pin).
+
+## 2026-12-18 — a coordinator reports `queued` without a reason
+
+- **Decision** — the coordinator skill tells the worker to report a `queued` request as `queued`
+  and give no reason, because the product cannot tell an unclaimed request from one waiting for a
+  free child seat.
+- **Why** — found using the product: a scratch conductor dispatched three jobs with `--wait 0`,
+  read `queued`, and told its human "3 jobs queued (no child seat yet)" while one of sixteen seats
+  was in use; the dashboard had simply not claimed them yet. `pending_detail` names both causes.
+- **Rejected** — having the CLI pick the cause (it cannot see the live count without the
+  dashboard's frame); dropping the seat cause from the detail text (it is a real cause).
+
+## 2026-12-18 — a landed child's branch goes with its row
+
+- **Decision** — removing a job's row (retirement or `d`) deletes its `pm/*` branch after the
+  worktree is pruned, with `git branch -d`: git deletes it only when its commits are on the
+  checkout's HEAD. An unlanded branch, one whose worktree was kept dirty, and any branch while the
+  checkout is on a detached HEAD (where `-d` checks the bare commit, which the next checkout
+  orphans) stay. Work applied with `a` is copied by cherry-pick, so its branch stays too.
+  `worktree::drop_branch` changed from `-D` to `-d`; it had no production caller.
+- **Why** — since children land their own commits, every run left a `pm/*` branch holding nothing
+  the checkout lacked: a scratch repo had three after three children. The old rule ("a commit's
+  last home is not ours to drop") still holds, and `-d` is how it is kept: a branch that is not the
+  last home is the only one that goes.
+- **Rejected** — `-D` after our own ancestor check (two checks where git's one suffices); deleting
+  at harvest time instead of removal (the row's worktree must go first, since git refuses to delete
+  a branch checked out in a worktree).
+
+## 2026-12-18 — the coordinator trusts a child's summary on landing
+
+- **Decision** — the coordinator skill no longer confirms a landing with
+  `git merge-base --is-ancestor <work.commit> HEAD`; the child's summary says whether its work
+  landed, and that is the answer. Amends "a child lands its own commit", earlier.
+- **Why** — the human asked why the coordinator tracks the commit at all, and what happens without
+  one. The check has nothing to read for a child that made no commit or ran outside a repository,
+  and the skill gave the command without that condition. Offered "drop it" or "keep it when
+  `work.commit` is present"; the human chose to drop it.
+- **Cost accepted** — a child that wrongly claims it landed is not caught by the coordinator.
+
+## 2026-12-18 — a child lands its own commit
+
+- **Decision** — a job in its own worktree lands its finished, checked commit on the branch that was
+  checked out in the project directory when it started, in the way that suits the repository. It
+  keeps its commit as it is, lands only while that checkout is still on that branch with no tracked
+  changes, never stashes, resets, cleans, forces, pushes or deletes a lock file, and otherwise leaves
+  the commit on its branch and says so. The coordinator confirms a landing with
+  `git merge-base --is-ancestor <work.commit> HEAD` and reports work that did not land. `a` refuses a
+  commit already on the branch. This REVERSES "a done child is applied by cherry-pick, not `a`", earlier.
+- **Why** — the human: "Merge doesn't belong to human. Child can focus on the task and do whatever is
+  right", then chose "each child itself" over the conductor or a per-merge approval. The prompt is
+  stated as a goal and its limits, not a git recipe, at the human's request ("generic and make
+  sense"). Measured on a scratch conductor with two parallel children: both landed, the second
+  rebased onto the first. That rebase put the first child's files in the second's `work.touched`
+  (`base..HEAD`), which would trip the coordinator's ownership check — hence "keep your commit as it
+  is". The target branch is named at launch so a later `git switch` in the checkout is not a target.
+- **Rejected** — the conductor as the one integrator (no race, but not what the human chose); the
+  conductor merging after a per-branch merge stop (the human back in every merge); a prescribed
+  `git merge --no-edit` recipe (the human asked for a generic prompt).
+- **Measured** — a Codex job (codex 0.179, `--sandbox workspace-write`) landed too: a scratch
+  conductor sent one `--agent codex` child, which committed `mul` and fast-forwarded `main` in the
+  parent checkout, files and all, with a clean status after. No sandbox widening was needed.
+
+## 2026-12-18 — a done child is applied by cherry-pick, not `a`
+
+- **Decision** — kept: a `done` job retires the moment it reports, as `docs/SPEC.md` says. The human
+  chose this over keeping such a row until applied. What changed is the instructions: both skills
+  now have the agent name `work.commit` for `git cherry-pick`, and `docs/GUIDE.md` says `a` applies
+  only a row still on the list.
+- **Why** — found running a real conductor end to end: three child jobs finished `done` on their
+  own branches (12/12 tests pass combined), the conductor verified them and told the human to
+  apply them with `a`, and there was no row to press it on. The retirement line already names the
+  commit and branch, so the commit is never lost; only the advice was wrong.
+- **Rejected, by the human** — keeping a `done` row with a commit until `a` or `d` (a SPEC change to
+  the job-outcome table).
+
+## 2026-12-18 — the orphan sweep answers `ended_without_result`, not `outcome_unknown`
+
+- **Decision** — `answer_orphan_receipts` writes `ended_without_result` with `error.code:
+  job_failed`, the harvest's own answer for a terminal gone with no result. Supersedes the state
+  (not the guards) of "a ready job receipt whose row is gone is answered `outcome_unknown`".
+- **Why** — found reading `spawn --help` as an agent would: `outcome_unknown` is not an answer to the
+  dispatch form (`spawn_cli::answered`), because it used to mean a TRANSIENT state the harvest
+  would replace. The sweep made it final and nothing replaces it, so a coordinator re-asking under
+  the request id read `in_progress`, exit 3, for ever — the loop the sweep existed to end. Only
+  `--status` had been fixed. Proven through the dispatch path: `outcome_unknown` re-asks as 3,
+  `ended_without_result` as 1.
+- **Rejected** — making `answered` accept `outcome_unknown` (it would end the wait on the transient
+  case too, which the harvest is about to answer properly); a new error code (the harvest's
+  `job_failed` already names this case, and `ended_without_result` is in the published tables).
+
+---
+
+## 2026-12-18 — Claude's trust dialog is recognised in its "adds skills" layout
+
+- **Decision** — `classify_claude_trust_dialog` finds the "Security guide" anchor anywhere in the
+  rows between the question and the options, read as one text, not only as a row of its own; a
+  narrow pane that wraps the phrase still matches (found by review). Every other anchor (the question, two adjacent
+  options, the Enter/Esc footer, compared case-insensitively) is unchanged.
+- **Why** — found by running a real Autopilot conductor in a fresh folder: newer Claude, for a
+  folder that adds skills (every folder pmtui launches in, because it installs its own), draws the
+  link at the end of "Files here can run code and change settings without asking. Security guide".
+  The dialog went unrecognised, the pane read Busy, and pmd recorded `held: busy` on every wake: the
+  row said "monitoring · working" and the header counted it running, for 30 minutes, until the
+  stall backstop would have escalated a misleading "wedged, no progress". With the fix the same pane
+  becomes "needs you — waiting on an interactive prompt… answer it there" within one sweep.
+- **Not changed** — the dialog is `HumanOnly` and is never answered by pmd or a decider
+  (`docs/DESIGN.md`, trust boundaries).
+
+---
+
+## 2026-12-18 — an old status yields its room to an overlay's key words
+
+- **Decision** — the keybar remembers the status text it last drew and when it first drew it
+  (`App::status_seen`, `status_is_stale`). In a non-Normal scope, once that status has stood for
+  `STATUS_FRESH` (15s) and `status_is_failure` does not match it, the chips keep their words when
+  they fit with `KEYBAR_STATUS_FLOOR` columns left, and the status is truncated into the rest. A
+  status younger than that keeps its whole reservation, exactly as before. The Confirm overlay's
+  "any other key cancels" note keeps its room on that path.
+- **Why** — answers "an overlay's key labels do NOT outrank its status (tried, reverted)", earlier,
+  which named what a real fix needs: telling a status raised in the overlay from one left over. AGE
+  tells them apart without stamping the ~50 sites that assign `status`: a refusal of what was just
+  tried is fresh, and a 15-second-old "selected hands-on" or "restart cancelled" is not. Measured
+  live at 80x24: the composer read `Enter · ^X^E · ^X^D · Esc` for as long as an idle status stood,
+  and now regains `Send · Editor · Clear · Keep draft` 15s after it, with no keypress.
+- **Rejected** — expiring the status (`docs/SPEC.md` shows the newest status line; here it is only
+  truncated); applying it to Normal mode (its width tiers decide labels there, by design).
+- **The clock restarts on every key but plain typing** — the review: keyed on the TEXT alone, a
+  refusal repeated word for word (Enter into an attached pane twice, 15s apart) inherited the old
+  stamp and was cut on the keypress that raised it. `handle_key`, which clicks reach too, now clears
+  the stamp for any key that is not a plain character or Backspace; typing does not, or an old status
+  would never yield while a human types.
+
+---
+
+## 2026-12-18 — the help overlay wraps a description instead of cutting it
+
+- **Decision** — `help_lines` wraps a binding's description (`stops::wrap_all`) onto continuation
+  rows indented under the description column. Each wrapped row is its own `Line`, so one line is
+  still one screen row and the scroll maths are unchanged; the terminal never wraps.
+- **Why** — found using the product at 80x24: `?`, the one place every key is explained, cut most
+  long descriptions with `…`, dropping the part that mattered — `p` lost "m starts autopilot again",
+  `a` lost "(cherry-pick; confirms first)". Reading it whole also exposed a stale line: `i` said
+  "^X rescinds" where the key is `^X^R`.
+- **Rejected** — a wider overlay (it already takes the frame at 80 columns); letting `Paragraph`
+  wrap (the scroll position counts lines, and a wrapped line is several rows).
+- **Consequence, found by review** — the row count now depends on WIDTH, so widening the terminal
+  lowers the last scroll offset; `k` and `PgUp` stepped back from the stale stored offset and moved
+  nothing for several presses. They now clamp to the current maximum first. `r`'s help also read
+  as if every restart cycles pmd; only an autopilot one does.
+
+---
+
+## 2026-12-18 — a finished job is called finished, not paused
+
+- **Decision** — a disabled job row (finished, kept because its worktree is dirty or it failed)
+  reads `finished` in its list row and preview head, and its Board card reads `FINISHED`. It stays
+  in the Board's PAUSED column, as a staged spawn does. Answers the Limit of "a finished job row
+  offers no resume", earlier.
+- **Why** — the same lie in three more places: `paused` tells a human to resume, and resume refuses
+  a job. A disabled job is one that failed, needs a human, or was done or cancelled with
+  uncommitted work (`disable_row`).
+- **`p` refuses a job, local as far** — the review found a local `p` on a RUNNING job still killed
+  it and disabled the row, which then read "finished" for a job that was interrupted. The far
+  host's `session --pause` already refused a job and the `p` chip was already hidden, so the local
+  key now refuses too; `d` is how a job is cancelled. Each site already special-cases `spawn_staged` the same way, so this is one more arm per
+  site rather than a new posture on the wire. The glyph stays the paused one.
+
+---
+
+## 2026-12-18 — an overlay's key labels do NOT outrank its status (tried, reverted)
+
+- **Finding** — at 80x24 the composer's four chips go key-only (`Enter · ^X^E · ^X^D · Esc`) when a
+  status needs its reservation, even one as idle as "selected hands-on". The cost the clear chip's
+  entry records ("a fourth chip costs the composer its labels at 80 columns").
+- **Tried** — keep the labels whenever they fit with `KEYBAR_STATUS_FLOOR` columns left, truncating
+  a status that `status_is_failure` does not match.
+- **Why it was reverted** — the independent review: in an overlay the status is very often a
+  REFUSAL of the thing just tried, raised with the overlay still open — `SendPlan::Refuse`'s
+  "attached there — type it in that pane", "too long (N KiB) — …", `pane_refusal`, create-form
+  refusals, "press Enter to try again" — and none says "failed" or "could not". Those were cut to
+  about 13 columns where they had up to 39. A refusal that cannot be read is worse than a chip
+  without its word. The Confirm overlay's "any other key cancels" note was also lost on that path.
+- **What a real fix needs** — to tell a status raised IN this overlay from one left over from
+  before it opened (a stamp on the status, set where it is written), not a predicate over its
+  wording. Not done: every write site would carry it.
+
+---
+
+## 2026-12-18 — a finished job row offers no resume
+
+- **Decision** — a job row that is not enabled (finished, kept because its worktree is dirty or it
+  failed) says "the job is over" in its preview head, and on a far row in its preview body; `Enter`
+  on one refuses up front (`refuse_if_job`), and its `Resume` chip is hidden. `Enter` on a RUNNING
+  job still attaches, so it can be watched.
+- **Why** — found using the product across two machines: a far finished child read "paused · Enter
+  resumes", offered `Enter Resume`, and `Enter` sent `--resume` over ssh for its host to refuse.
+  The local head said the same. `docs/SPEC.md` already says resume MUST be refused on a job row.
+- **Staged is not finished** — a job its broker has not launched is ALSO disabled, so the review
+  found a staged far job would read "over". `SessionSummary` gains an optional `staged` (omitted when
+  false; an older host omits it and reads as not staged, as before), which `remote_view` maps to
+  `spawn_staged`, so the existing "being created by a spawn request" arms answer for it.
+- **Limit** — the list row, the preview's status word and the Board card still read `paused`, the
+  posture word; a job-specific posture is a wider change than this one.
+
+---
+
+## 2026-12-18 — a far child names its parent by label
+
+- **Decision** — `remote_view_in` resolves a far child's `spawned from` label from the parent's
+  `name` in the SAME host's listing, normalized again on this side, falling back to the id: the
+  local rule in `refresh.rs`. Answers the Limit bullet of "a far host's child jobs are read through
+  `session --jobs`", earlier.
+- **Why** — the label is display only (board and preview head); lineage, `RowKey` and every lookup
+  still use `spawned_by`, the id. Re-normalizing costs nothing and keeps a far host that sends an
+  empty or rejected name from drawing "from " with nothing after it.
+- **Rejected** — resolving across hosts: a parent is on its child's host, and a label from one host
+  must never answer for another host's id.
+
+---
+
+## 2026-12-18 — a far host's child jobs are read through `session --jobs`
+
+- **Decision** — a dashboard's poll asks each host `pmtui session --jobs --json` after its listing
+  and appends the job rows (`fleet::fetch_jobs`, `parse_jobs`, `add_jobs`); `remote_view` carries
+  `job` from the summary. A far job then nests under its parent like a local one. The keys a job
+  row refuses (`s`, `m`, `r`, `f`) refuse on the view's `job` flag before any overlay opens, and
+  their chips are hidden; `a` refuses naming the host.
+- **Why** — reported by the user: a remote session's children did not appear until they opened
+  pmtui on that host. The fleet poll reads `message --list`, which hides jobs, and `remote_view`
+  hard-coded `job: false`. Filed by the devbox session (PR #145), which named the cause: one listing
+  answering two questions, "who can I message" and "what is on that machine".
+- **Rejected** — a flag on `message --list` (its job filter is what makes `--to` a job fail, and
+  that surface's readers would have to be trusted to leave the flag off); adding the jobs inside
+  `fetch_document` (`message --to x@host` reads that too); carrying the far `job_branch` and
+  `job_commit` (they name the far worktree, which `a` here cannot apply, and a branch name from
+  another machine is attacker-shaped).
+- **Version skew, and silence** — an older far build answers `usage_error` for the verb, which
+  reads as no jobs, never an error, so the host's rows are not frozen for a reason nobody can see.
+  The first cut read EVERY failure as no jobs; the independent review showed one timed-out jobs read
+  then wiped every far child row, its selection and preview for that poll, which is the
+  silence-as-absence mistake the fleet's own rules exist to prevent. So a read that could not be
+  asked keeps the job rows the snapshot holds (`known_jobs`).
+- **Chips** — `s`, `m`, `r`, `f` and `p` are hidden on a job row, local or far: `p` is refused by
+  `session_ops::pause`, and the Board's `s` lane chip was otherwise gated only by stops.
+- **Up-front refusals** — before this, `s` on a far job opened the composer and `m` the Autopilot
+  goal editor; the far host would refuse only on submit. Measured on a scratch two-registry
+  setup through a fake ssh. `message_route` gains a `Job` arm, so the key, chip and shelf agree.
+- **Limit** — a done job retires the moment it reports, so a far parent mostly shows children that
+  still run; their history (`spawn --status`) stays on the far host. The `spawned from` line of a
+  far child shows the parent's id, not its label.
+- **Not covered here** — a far host with no dashboard still never LAUNCHES a child: only a
+  dashboard holds the spawn-broker lease. The devbox session is moving the broker into pmd.
+
+---
+
+## 2026-12-18 — the plain-language scanner reads a list item's continuation lines
+
+- **Decision** — `prose_chunks` tells an indented code block from a list item's continuation by
+  indent relative to the open item's text, rather than skipping every line indented four spaces or
+  more. A list closes at an unindented line after a blank one. The module's `shortcut:` note is
+  rewritten to state the new limit: it does not parse Markdown fully, and wants upgrading if a skill
+  ever nests a list inside a block quote, or an indented code block inside a list.
+- **Why** — the old rule held only the bulk of the prose, and the gap was not hypothetical. The
+  `done`-arm instructions added to `skills/pmtui-spawn/SKILL.md` on 2026-12-17 sit on five-space
+  continuation lines inside a numbered item, so ASD-STE100 was enforced against them by nobody,
+  while the decision entry for that change claimed the linter held the section. Found by an
+  independent review of that very commit.
+- **Evidence** — an independent checker reimplemented both the old and the new `prose_chunks` and
+  diffed their output over all six shipped skills: the scanner now reads strictly more
+  (`pmtui-spawn` 38 → 44 chunks and 1050 → 1224 words, the coordinator 1187 → 1224, the other four
+  unchanged), and every one of the nine newly-seen chunks is prose from the step-4 `done` arm and
+  its siblings, with no code. Indented code is still skipped: a block nested four columns past a
+  `1. ` item's text and one past a `- ` item were both skipped, as was a fenced block inside an
+  item. A four-space block inside a `3. ` item IS scanned, which is correct — CommonMark needs
+  seven columns there, so that line is a continuation paragraph rather than code. Zero over-length
+  sentences and zero em-dash chunks before and after, so the wider scan found no existing
+  violations. Two tests pin it, both red against the old scanner.
+- **Consequence** — the ASD-STE100 claim in the 2026-12-17 entries is now true of the continuation
+  lines as well, not only of the standalone sections.
+
+---
+
+## 2026-12-18 — the spawn `--json` envelope carries `detail`, without a schema bump
+
+- **Decision** — the dispatch/`--cancel` envelope gains `detail`: the exact text the plain line
+  appends after ` — ` for `queued` and `in_progress`, built once in `spawn_cli::pending_detail`
+  and called by both renderers. Absent is `null`, not an omitted key, because the envelope already
+  prints `receipt` and `error` as `null` and a test counts its keys. `schema_version` stays `1`.
+- **Evidence** — `render_json` printed only `schema_version`, `request_id`, `state`, `receipt` and
+  `error`, so the two causes of `queued` (unclaimed, or every child seat taken) reached only plain
+  output, and every shipped skill passes `--json`. The `json_detail_is_the_text_the_plain_line_appends`
+  test pins the two renderers to one string.
+- **Why no bump** — the field is additive: no existing key changed meaning, and a reader that
+  ignores unknown keys is unaffected. And the envelope prints `spawn::SCHEMA_VERSION`, which is ALSO
+  the request file's version that `files.rs` requires to equal exactly; bumping it would make the
+  dashboard refuse every request an older pmtui wrote. Splitting out an envelope-only constant to
+  bump would be churn with no reader that branches on it.
+- **Rejected** — omitting the key when there is no detail (`skip_serializing_if`): it would be the
+  envelope's only optional key, the same missing-key-on-the-common-case trap the `StatusWork`
+  projection was added to fix. Repeating `error.message` in `detail` when an error is set: `error`
+  already carries it, structured. Copying the wording into `render_json`: the review's point is that
+  two copies drift.
+
+---
+
+## 2026-12-17 — a ready job receipt whose row is gone is answered `outcome_unknown`
+
+- **Decision** — after the harvest, the broker runs an orphan sweep (`answer_orphan_receipts`,
+  every 30s) over every receipt in every row's requests directory. A JOB receipt in `ready` is
+  rewritten to `outcome_unknown` (code `readiness_unknown`, a message naming the gone row) when ALL
+  hold: no registry row has the receipt's `session.id`; the broker holds no job for
+  `(parent, request_id)`; the receipt is older than `ORPHAN_GRACE_SECS` (300s); the process its
+  `claimed_by` (`pid:<n>`) names is not alive unless it is this one (`kill -0`; the repo takes no
+  `libc`); and its `tmux_session` is not alive on this dashboard's socket and has no client, with a failed probe
+  counted as alive. Every other field of the receipt is kept.
+- **Why** — reported by the devbox session, which found three receipts reading `ready` for 78 days
+  with no row: for a job that is the ask-again family, so a coordinator re-asks for ever and
+  `spawn --status` calls dead children running. The only writer that could move them was the
+  harvest, which iterates ROWS, so a receipt left `ready` once its row is gone has nothing that can
+  ever answer it. The review found today's `d` writes `cancelled` before it drops the row, and a
+  dead dashboard leaves the row for the next broker, so those receipts most likely came from older
+  code or a cancel write that failed; the sweep is the backstop for any such path.
+- **Why these tests of liveness** — the hard half is never touching a job that IS alive. A
+  receipt carries its tmux session, the same one the harvest asks about, so the sweep asks the same
+  question; the grace window covers a row being written and a pane starting; `has_job` covers a
+  request the broker is still launching. `Claimed`/`Staged`/`Launching` are left alone: they belong
+  to the broker in flight, and its own recovery answers them.
+- **Rejected** — deleting the receipt (it is the durable answer, and a replay must stay
+  recognisable); iterating receipts inside the harvest instead of rows (the harvest reads a job's
+  own state directory, which is gone with its row); a new error code (every `outcome_unknown`
+  receipt already carries `readiness_unknown`, and a new wire name is a contract change for one
+  case).
+- **The socket, and why `claimed_by` is checked** — the probe asks THIS dashboard's agent socket,
+  and "a failed probe counts as alive" does not help on the wrong socket: that probe SUCCEEDS and
+  answers "no such session". A parent's requests directory depends only on its root and id, not on
+  its registry, so two registries holding one project at one root (a scratch `--registry` used for
+  live testing, say) share it, and the second broker would read the first's live job as dead. The
+  devbox session argued the registry/socket pairing makes that a boundary; the review showed it is
+  reachable, so a receipt whose claiming process is alive and is not this one is left alone, for
+  the dashboard that owns it. Two dashboards on ONE registry with different sockets stay safe here,
+  because the row still exists.
+- **Id reuse fails safe** — an id is reused after retirement, so a live row can hold a retired
+  child's id. Then "a row names this id" skips a genuinely orphaned receipt, and, with the same
+  root, the recorded `tmux_session` (`pm-<id>-<hash of id and root>`) is the live namesake's and
+  reads alive. Both leave the receipt alone. Neither can flip the other way: a job's row keeps its
+  id for its whole life (a rename changes the label, never the id), so a live job always has a row
+  with `session.id`, or a live `tmux_session`.
+- **Evidence** — tests: answered when row and terminal are gone; left alone when the terminal is
+  alive, the probe fails, a client is attached, the receipt is a chat's, another live process
+  claimed it, it is younger than the grace, a row still names the child, or the sweep ran within
+  30s; and `refresh` runs it. Each of those guards was removed in turn and a test failed. `has_job`
+  is a backstop (`ready` is written only after the row exists) and is not separately tested.
+- **Limit** — the sweep reads up to 256 receipts per parent every 30s, most of them long final.
+  shortcut: no cache of ids already seen final; add one if a parent's directory grows large.
+
+---
+
+## 2026-12-17 — the ownership comparison belongs to the listing, not the dispatch arm
+
+A second independent review, run on the commit before it became a pull request, found the first
+review's own defect reproduced one step to the left.
+
+- **Decision** — the `work.touched` ownership comparison moves to `pmtui-spawn` step 5, which
+  documents `spawn --status`. Step 4's dispatch arm instead WARNS that its nested receipt omits an
+  empty field. The checker's range is `git diff $(git merge-base HEAD <branch>)..<branch>`.
+- **Why the comparison moved** — step 4 documents the DISPATCH form, whose JSON nests the receipt
+  verbatim, so `work` there is `ReceiptWork` with `skip_serializing_if` on four of five fields. The
+  instruction therefore hit a missing key on exactly the clean case — the same defect the
+  `StatusWork` projection was added to fix. `tests/integration/spawn.rs` already proved it: that
+  test asserts `work["uncommitted"].as_bool() == None` for the dispatch form. The listing, where
+  every field really is present, was documented in step 5 and never mentioned `work` at all.
+- **Why the range changed** — `<base>` was a placeholder a parent CANNOT substitute.
+  `JobWorktree::base` lives on the ROW, which retirement removes; it reaches no receipt, no
+  `StatusWork` and no JSON form. A checker told to diff `<base>..<branch>` would guess `main` or its
+  own `HEAD`, and on a moved checkout grade the wrong range — on exactly the parts the section says
+  a human will rely on. `merge-base` resolves in the checker's own worktree. A skill test pinned the
+  placeholder, so the test moved with it.
+- **Also corrected** — "Git refuses a branch already checked out" is true only while the author's
+  worktree survives, which is the uncommitted case; a clean author's worktree is pruned at
+  retirement while the branch remains. An uncommitted child records NO paths (`worktree::collect`
+  reads commits), so an empty `touched` with `uncommitted` true proves nothing and the prose now
+  says so. `work` is `null` outside a repository, so the coordinator's branch instruction carries
+  that condition. A part given to a checker stays in `in_progress`, which is the placement rule two
+  skills otherwise disagreed about.
+- **Rejected** — claiming the listing is "bounded". `STATUS_TOUCHED_MAX` is a COUNT cap, and
+  `src/spawn/files.rs` measured a count cap insufficient for this very field ("BYTES, NOT ENTRIES"),
+  there being no per-entry clamp. It bounds the realistic case by 16×; the document's dominant term
+  is 256 × `SUMMARY_MAX`, which this change does not touch. The source and `docs/INTERFACES.md` now
+  say that rather than claiming a bound.
+- **Evidence** — `StatusWork::from` takes `max(touched.len())` so a malformed receipt cannot report
+  a total below the paths it lists, which is what the skill's "a total above the list length" rule
+  reads. The unit test now carries a receipt already cut by `write_receipt`
+  (`touched_total: Some(500)`), the composed-caps path that had no test, and an uncommitted-only
+  child for the branch gate — the previous fixture paired `commit: None` with 40 paths, a shape
+  `worktree::collect` cannot produce. The integration test asserts the commit with `assert_eq!`,
+  like its neighbour, instead of a seven-character prefix. The `queued` wording is now asserted;
+  before this a revert of that string left the suite green.
+
+## 2026-12-17 — a coordinator's over-ceiling request is absent from the listing, not `queued` in it
+
+Answers "a coordinator dispatches its queue and never meters it" (earlier). The wording landed was
+`It reports `queued`` with step 1's listing as the established surface, which an independent review
+showed is unreachable.
+
+- **Decision** — the coordinator skill says the DISPATCH command reports `queued`, that such a
+  request has no child yet, that it is therefore ABSENT from the listing, and that it is kept in
+  `in_progress` and re-asked under its own request id.
+- **Why** — `ChildStatus.state` is a `ReceiptState`, which has no `Queued` variant, and
+  `status_word` maps nothing to "queued". Over the global ceiling the request is left UNCLAIMED, so
+  it has NO RECEIPT, and `list_receipt_ids` lists only ids that have one. A coordinator following
+  the landed wording would dispatch everything, collect with one `--status`, and silently LOSE
+  every request over `MAX_LIVE_CHILDREN` — not see them as `queued`, but not see them at all.
+- **Also corrected** — that entry's rationale said the `queued` detail string described the state
+  to an AGENT. It does not: the string is built in `render_plain`, and `render_json` emits no
+  detail field at all, while every shipped skill passes `--json`. The detail edit helps the HUMAN's
+  plain line only. The removal of "while slots are free" stands on its own.
+
+---
+
+## 2026-12-17 — the listing projects its own work block, and an earlier entry was wrong twice
+
+Answers "the child listing carries what the child produced" (earlier), which an independent review
+falsified in two places. Both claims were about shape, and both were checked against a real
+`spawn --status --json` run rather than against the diff.
+
+- **Decision** — the listing carries `spawn_status::StatusWork`, not the receipt's `ReceiptWork`.
+  Every inner field is always serialized, and `touched` is cut to `STATUS_TOUCHED_MAX` (16) with
+  `touched_total` carrying the REAL count. The plain line names a branch only when `commit` is
+  `Some`.
+- **Why the first claim was wrong** — that earlier entry rejected `skip_serializing_if` on the outer
+  `work` field "so a parent's parse never branches on shape", while `ReceiptWork` carries
+  `skip_serializing_if` on FOUR of its five fields (`src/spawn/receipt.rs`). Embedding it verbatim
+  emitted `"work": {"branch": "…"}` for a child that committed nothing and strayed nowhere, so the
+  shipped instruction "Compare `work.touched` with the ownership you named" hit a MISSING KEY on
+  exactly the clean case: `jq` yields nothing and a Python `d["work"]["touched"]` raises
+  `KeyError`. Rejecting the skip one level up while shipping four of them one level down is not a
+  contract.
+- **Why the second claim was wrong** — the plain line's comment said the branch is "absent when the
+  child committed nothing". `spawn_harvest.rs` sets `work` from `job_worktree(row).map(…)` with no
+  reference to `commit`, so `work` is `Some` whenever the job had a worktree at all. The listing
+  printed `done kid "a part" on pm/nothing-committed`, asserting an address for work that is not on
+  that branch. `commit` is the field that answers "did it commit".
+- **Why the bound** — the same entry said `fit_receipt` "already keeps it bounded, so the listing
+  needs no cap of its own". `fit_receipt` bounds ONE receipt as a file the dashboard reads. This
+  listing is up to `MAX_RECEIPTS_LISTED` (256) receipts in ONE document a coordinator reads on
+  EVERY wake, and receipts are tombstones that are never removed, so a long-lived session reaches
+  that cap. Worst case 256 × 64 KiB ≈ 16 MiB; realistic repo-heavy case ≈ 3 MiB, against ~1.1 MiB
+  for the `SUMMARY_MAX`-clamped field it used to be. The house pattern is `session --audit`: cap
+  the list, report the real total.
+- **Evidence** — `status_bounds_touched_and_names_a_branch_only_when_something_is_on_it` fails on a
+  revert of either the cap or the commit gate. `status_carries_the_kind_and_the_work_the_dashboard_
+  observed` now asserts every inner field with `contains_key`, because serde_json's `Index` answers
+  `Null` for a MISSING key — the original assertion passed against a build that omitted the field
+  and proved nothing, and that test was named as this property's evidence.
+
+---
+
+## 2026-12-17 — the author of a part does not grade it
+
+- **Decision** — `pmtui-spawn` gains a prose section: for a part whose result matters, dispatch a
+  second job that wrote none of the work, whose Message names the author's `work.branch` and whose
+  first summary line is `verdict: pass` or `verdict: fail`. The author's part stays open until the
+  verdict is read. `docs/SPEC.md` now says the check MAY be its own part.
+- **Why** — three documents already require each part to name its acceptance
+  (`skills/pmtui-spawn/SKILL.md`, the coordinator skill, `docs/SPEC.md`) and none of them says WHO
+  runs it, so the default was the author, whose only channel is a `done` receipt meaning "the run
+  said it succeeded". KiroCrew reached the same rule the hard way
+  (`spec_prompts.py:325-342`: "Done means someone other than the author used it").
+- **Rejected** — a numbered step. `spawn_skill_numbers_the_job_procedure_then_restarts_for_the_
+  session_form` pins the job procedure as exactly 1-7 then 1-5, and a check is not part of every
+  dispatch.
+- **Rejected** — a retry policy in the coordinator skill. `src/skills/tests/coordinator.rs` asserts
+  that skill does not restate the spawn skill's outcome vocabulary.
+- **Evidence** — the new assertions in `src/skills/tests/spawn.rs`; `plain_language.rs` holds the
+  section to ASD-STE100 (one instruction per sentence, 20 words, no em dash).
+
+---
+
+## 2026-12-17 — a coordinator dispatches its queue and never meters it
+
+- **Decision** — the coordinator skill's step 4 says "Dispatch everything in `next`", and a request
+  the product cannot start yet "stays where it is. It reports `queued`. Ask again under the same
+  request id." The CLI's `queued` detail now names BOTH causes: no dashboard has claimed it yet, OR
+  it is waiting for a free child seat.
+- **Why** — step 4 said "Take work from `next` while slots are free" while the same skill's Do-not
+  list forbids rationing, and there IS no observable slot: `MAX_LIVE_CHILDREN` and
+  `MAX_UNFINISHED_PER_PARENT` are internal and never reported to an agent. The detail string said
+  only "no dashboard has claimed it yet", which reads as a fault when the truth is that the request
+  is durable and over the global ceiling. The one state an agent must handle correctly was
+  described to it as the one state that means something is broken.
+- **Evidence** — `a_coordinator_does_not_ration_its_own_fan_out`'s new assertions fail on a revert;
+  the existing `!prose.contains("waits its turn")` guard still holds, because the new wording
+  defers the REQUEST rather than asking the loop to wait on a cap.
+
+---
+
+## 2026-12-17 — the child listing carries what the child produced
+
+- **Decision** — `spawn --status` projects the receipt's `kind` and its whole `work` block
+  (`branch`, `commit`, `touched`, `touched_total`, `uncommitted`) alongside the summary, as `null`
+  rather than as an absent key. The coordinator skill's `done` arm reads `work.branch` from that
+  listing, and `pmtui-spawn`'s `done` arm compares `work.touched` with the ownership the Message
+  named, reporting a stray path to the human instead of reporting the part finished.
+- **Why** — the skill contradicted the surface. `skills/agent-manager-coordinator/SKILL.md` step 1
+  prescribes exactly one call, `spawn --status --json`, and step 2 then ordered "Name its branch as
+  ready for the human". `ChildStatus` projected only `request_id`, `id`, `title`, `state`,
+  `summary`, `updated_at`, so the branch reached a parent ONLY by re-running the DISPATCH form
+  under the same request id. A coordinator that followed its own skill reported "branch ready" and
+  could not say which branch.
+- **Rejected** — refusing a `done` that carries no commit, which is the shape KiroCrew's
+  `done_without_evidence` guard takes (`work_ledger_worker.py:229-245`). Theirs refuses at WRITE
+  time a claim the worker makes; ours is OBSERVED from git by the dashboard, and is legitimately
+  empty for read-only work and outside a repository, so the same refusal would reject honest work.
+  The listing reports; it does not rule.
+- **Rejected** — `skip_serializing_if` on `work`. Every other optional field in this document
+  (`id`, `title`, `summary`) emits `null`, and the document's own contract is that a parent's parse
+  never branches on shape.
+- **Evidence** — `status_carries_the_kind_and_the_work_the_dashboard_observed` fails on a revert of
+  either the projection or the plain line. The skill assertions in `src/skills/tests/spawn.rs` and
+  `src/skills/tests/coordinator.rs` fail on a revert of the prose.
+
+---
+
+## 2026-12-15 — a dashboard may ask a far host to start its pmd
+
+- **Decision** — `pmtui session` accepts `--start-pmd` beside `--create` (Autopilot spec),
+  `--tier autopilot` and `--restart` (driven row only), and starts that host's pmd if none holds
+  the lease. The dashboard passes it from `n` on a host with Autopilot, `m` into Autopilot and `r`.
+  Without the flag the CLI still only probes. The ensure and the detached spawn moved to
+  `daemonctl::ensure_pmd_with` / `pmd_command`, shared with the dashboard's own `ensure_daemon`.
+- **Why** — reported by the user: a session created on Autopilot on another machine did not run
+  until they went to that host and started it, because nothing there started pmd. Asked which
+  paths should start it, they chose create, `m` and `r`.
+- **This reverses part of "a CLI may probe for one, never start one"** (the `--restart` and
+  `--create` entries, earlier). That rule was about a CLI on somebody else's machine making a bigger
+  move than its verb promised. The flag keeps that: the start happens only when the caller says
+  so, and the dashboard says so only on a human's keypress on a host they configured. A script or
+  an agent in a pane gets the old behaviour.
+- **Rejected** — starting pmd on every far write (the flag would be the default and the rule
+  gone); a separate `--ensure-pmd` verb (a second round trip, and a window where the row is
+  Autopilot with no driver); starting pmd for a Standard restart (it launches without one).
+- **Evidence** — CLI tests count starts through an injected `SessionDeps::start_pmd`: once for
+  `--tier autopilot --start-pmd` after the dial, none without the flag, none when the dial is
+  refused for a missing goal, none for an undriven restart, once for an Autopilot create, and a
+  failed start named beside the outcome; `--start-pmd` on any other verb is exit 2. Remote-gate
+  tests check the flag crosses for `m`, `r` and an Autopilot `n`, and not for a Standard `n`. A
+  real far-side `session --create … --start-pmd` on a scratch registry and socket, with a fake
+  `claude` on `PATH`, returned in 1s, left a detached `pmd` running and its pane launched.
+- **From review** — the first cut started pmd BEFORE `--create` validated the folder, so a refused
+  create left a daemon running with no row and said nothing; the start now runs after the row
+  exists, and a refusal names any start that ran. It also broke `m` and `r` on a host with an
+  older pmtui, which refuses the unknown flag (exit 2, `usage_error`): the dashboard now re-sends
+  the verb once without it, which is exactly the old behaviour, and `r` sends the flag only for a
+  row the dashboard sees as driven.
+- **Limit** — not verified over a real ssh: the spawn detaches the way the dashboard's does (own
+  process group, null stdin, output to `pmd.log`), and a host that kills a session's processes when
+  the ssh session ends (systemd `KillUserProcesses=yes`) would still stop it. Resume (`Enter` on a
+  paused remote Autopilot row) does not pass the flag yet.
+
+## 2026-12-15 — `g` and `i` on a remote row open on the far text, and `i` is delegated
+
+- **Decision** — `pmtui session` gains a READ verb, `--steering`, answering the session's goal and
+  directive, and two writes, `--directive <text>` and `--rescind-directive`, through the same
+  `edit::apply_directive_edit` / `edit::rescind_directive` the local `i` uses. On a remote row `g`
+  (and `m`'s goal prompt) and `i` read `--steering` on the keypress and seed the field with it;
+  `i` saves through `--directive`, `^X^R` through `--rescind-directive`, and `^X^E` returns the
+  editor's text to the field, as a far goal's does. `i`'s chip moves from `LocalAutopilot` to
+  `Autopilot`.
+- **Why** — asked for directly: the remote goal field always opened empty, so editing a far
+  session's direction meant retyping it blind, and `i` refused a remote row outright.
+- **Inline, not on the poll** — the read is one short round trip over the held-open connection,
+  the same call `v` makes for the audit; putting two files per row on the 2s poll pays for text
+  nobody is looking at.
+- **A failed read opens the field EMPTY, with the status saying why**, rather than refusing: an
+  older far pmtui answers exit 2, and refusing would take away the goal edit it already supported.
+  An empty save keeps the far text, so the hazard stays "replace what you cannot see", never
+  "blank it". The band no longer claims either way; the status does.
+- **Rejected** — a flag on `EditingGoal` for "the far text was read": 42 test constructions for a
+  band that the status line already covers.
+- **Trust** — the far text is another machine's and is drawn on this terminal, so
+  `parse_remote_steering` bounds it at 256 KiB and drops every control byte but a newline. The
+  directive keeps its meaning across the wire: it can only restrict the decider. `--directive` is
+  a CLI any process on that host can run, as `--goal` is; that adds no capability, since such a
+  process can already write `directive.md`. A review found that the first filter also dropped
+  TABS, so an unedited Enter rewrote a tab-indented far goal without them; tabs are kept now, and
+  an unedited save sends no `--goal` at all. Bidi and zero-width characters are dropped with
+  `state::is_invisible_or_directional`, the checkpoint's rule (a ZWJ emoji sequence therefore
+  splits).
+- **Evidence** — CLI tests for all three verbs (read, idempotent write, idempotent rescind, empty
+  refused, missing row refused); remote-gate tests that `g` and `i` seed from the far answer, that
+  `i` saves, rescinds, keeps on an empty save and delegates an `$EDITOR` save, and that the parser
+  strips control bytes. A real pmtui against a stub `ssh` over a scratch far registry opened `g` on
+  the far `brief.md`, saved an `i` edit into the far `directive.md`, and `^X^R` removed it.
+
+---
+
+## 2026-12-11 — the create form's Directory row keeps its tail
+
+- **Decision** — an unfocused Directory value that does not fit is cut from the LEFT
+  (`truncate_left`), so the row reads `…/T/.tmpQ3isQs/proj` rather than
+  `/private/var/folders/n5/8gxjmw055rz39xj0q06k6nbm…`. A focused one is unchanged: it windows on
+  the caret. Other rows still cut from the right.
+- **Why** — found in the gallery's `task-create` at 80 and 100 columns: the cut hid the folder
+  name, which is the part that says where the session will run. The switcher and `truncate_left`'s
+  own note already make the same call for a path.
+- **Evidence** — `an_unfocused_long_directory_shows_its_folder_name` fails on a revert; the gallery
+  draws the folder name at both sizes.
+
+---
+
+## 2026-12-11 — the top bar's `Switch` label sheds before `n`'s
+
+- **Decision** — `top_controls` has three tiers: both labels, then `/` key-only with `n` still
+  labelled, then both key-only. Each is tried from 72 columns, against what the lead leaves. It
+  applies on both tabs: a review sweep of widths 72-140 found the middle tier at about 91-97 on the
+  Sessions tab and 94-100 on the Tasks tab with a need-you chip, where both labels used to go.
+- **Why** — found in the gallery at 100x28, the primary laptop size: on the Tasks tab the labelled
+  controls needed 26 columns and had 25, so both labels went and the bar read `/  ·  n`. `/` opens
+  the same switcher in every view, while `n` makes a session on one tab and a task on the other,
+  so a bare `n` is the badge that says least. With the middle tier it reads `/  ·  n  + Task`.
+- **Rejected** — a shorter `+ Task` label: `New` on the Tasks tab reads as a new session, which is
+  the confusion the label exists to prevent.
+- **Evidence** — `the_tasks_tab_keeps_the_label_on_n_when_switch_has_to_go` fails on a revert.
+  `scripts/pmtui-dogfood.sh --sizes 80x24,100x28,120x32` keeps both labels at 80 and 120 on both
+  tabs, and the middle tier at 100 on the Tasks tab only.
+
+---
+
+## 2026-12-11 — a driven row's preview does not promise a launch while pmd is down
+
+- **Decision** — the empty preview of a driven row with no terminal reads `pmd is not running — r
+  restarts it` once the probe has read `Down` for `DAEMON_DOWN_DISARM_SAMPLES` probes in a row, and
+  keeps `pmd is starting the agent` before that and when pmd is `Up` or `Unknown`. A paused driven
+  row reads `paused — Enter resumes it`. `preview_log_source` takes a `Drive` enum.
+  `turn_autopilot_on` restarts the liveness watch after its `ensure_daemon`, as the arm paths do.
+- **Why** — found using the dashboard: the gallery's main screen said `pmd DOWN` in its header and
+  `pmd is starting the agent` in the preview of the same selected row. With pmd down nothing starts
+  it, so the preview promised a launch that never comes. Enter already refused this way only when
+  pmd is up (`enter.rs`).
+- **Why `r`** — `restart_agent` runs `ensure_daemon` for a driven row and proceeds when pmd was
+  already down. Enter does not when a conversation is on record: it opens a local chat instead.
+  For a PAUSED row it is the other way round: `r` refuses ("resume it first") and Enter resumes
+  the row and starts pmd.
+- **Why a run of samples** — an independent review found the first cut read ONE `Down`. The probe
+  is cached 3s, and right after `m` or `r` it can read the lock before the new pmd takes it, so
+  the preview said `r restarts it` over a pmd that was booting, and a second `r` would restart it.
+  The auto-disarm already refuses to act on one sample (`armed_wait_decision`), and this uses its
+  count.
+- **Rejected** — `Unknown` as down: a failed probe must not claim either state (`DaemonLive`'s own
+  rule). The longer wording `…, so nothing starts this agent — r restarts it` was cut before its
+  key at 100 columns in the gallery, which drops the one actionable part.
+- **Evidence** — `the_empty_log_placeholder_does_not_tell_an_autopilot_row_to_press_m` checks pmd
+  up, one down sample, a full down run and a paused row, and fails with the streak rule, the cache
+  key or the paused branch removed. `scripts/pmtui-dogfood.sh --sizes
+  80x24,100x28` draws the whole message at both sizes.
+
+---
+
+## 2026-12-11 — the preview keeps parsing the whole capture
+
+- **Decision** — not fixed: `pane_window` keeps running `styled_lines` and the wrap over the whole
+  capture before it windows. The backlog row "the render path re-parses the whole capture per
+  frame" is closed.
+- **Why** — the row measured the realistic cost itself: 31 µs a frame. Its 26.5 ms figure is for a
+  9.3 MB capture that realistic pane content does not produce, and the 4 MiB bound now stops such a
+  capture before it is parsed ("a pane too large to read says so").
+- **Rejected** — sizing `-S` from the preview height plus scroll headroom, the row's suggested
+  half. The fetch runs on a thread keyed by `(host, session)`, so it would need the viewport in
+  its key and a refetch on every resize or scroll past the headroom, which adds a loading flash
+  to save 31 µs. Windowing before the wrap stays rejected, as the row said.
+
+---
+
+## 2026-12-10 — a remote preview slot lives as long as its row is listed
+
+- **Decision** — after each SUCCESSFUL listing, the poll thread drops that host's preview slots for
+  every session the listing no longer names (`evict_previews`, keyed by `session_name(id, root)`,
+  the same key `remote_pane` uses). `forget` drops all of that host's slots. A failed poll evicts
+  nothing, because it keeps the rows too.
+- **Why** — the backlog row "the preview map never evicts": every `(host, session)` ever selected
+  kept its last capture for the life of the process. Small in practice (8-16 KB a capture), but
+  it was retention the size bound's reasoning did not assume, and a re-added host showed old text.
+- **Rejected** — keeping only the selected row's slot: switching between two rows would then
+  refetch and flash "loading" on each switch. The row's other half, handing out `&str` instead
+  of cloning the text per call, is not done: `preview` returns from under a mutex, so a borrow
+  would mean a guard or an `Arc<str>`, for a copy of a few KB every 500 ms.
+- **Evidence** — `a_listing_drops_the_previews_of_sessions_it_no_longer_names` covers the rule;
+  `a_poll_evicts_an_unlisted_preview_and_forget_evicts_the_rest` runs a real poll thread against a
+  stub ssh and fails with either call removed. A real pmtui against a stub `ssh` kept drawing the
+  selected row's preview across three polls, so the eviction key matches the preview's.
+
+---
+
+## 2026-12-10 — a pane too large to read says so
+
+- **Decision** — a remote capture past `SSH_ANSWER_MAX` is `Capture::TooLarge`, not
+  `Capture::Unreachable`. The slot records `too_large`, and the preview reads `the pane is too large
+  to read from its host` in place of both "loading" and the text kept from an older capture. A
+  capture that fits, or a refusal, clears it. `gone` and both clocks treat it as `Unreachable` does.
+- **Why** — the backlog row "Unreachable cannot say 'too large to read'". An over-bound pane read as
+  a host that never answered, or kept drawing its older screen as if live, while it was re-read and
+  discarded every `PREVIEW_TTL`.
+- **Rejected** — keeping the older text, as a failed read does. A failed read is a blip; an
+  over-bound pane is a standing fact about the pane, and old text drawn under it reads as live.
+  A larger bound: "a pane capture keeps the listing's bound" already rejects it.
+- **Limit** — the over-bound pane is still re-read every `PREVIEW_TTL` while selected, as before.
+  `capture` tells the bound from other errors by the error string `ANSWER_TOO_LARGE`; shortcut:
+  a typed error from `run_keyed` if a second caller needs the distinction.
+- **Evidence** — `an_oversized_capture_is_too_large_rather_than_unreachable` (a stub ssh writing
+  past the bound) and `a_remote_pane_too_large_to_read_says_so_over_its_older_text` each fail on a
+  revert of their half. A real pmtui on a scratch registry with a stub `ssh` on `PATH` showed the
+  message, then the far screen once the stub's capture fit, then the message again.
+
+---
+
+## 2026-12-10 — a human-only dialog's skip reason names its class, not a marker
+
+- **Decision** — in `drive.rs`'s decider-skip reason, a dialog whose class is not
+  `DelegableChoice` reads "terminal dialog classification requires human ownership" even when
+  `authority_text()` also hits a floor marker. The tier reason still comes first.
+- **Why** — the backlog row "an authority marker now outranks the real escalation reason". Since the
+  floor reads the rows above the anchor, a word in a heading or path (`prod`) matched on dialogs
+  the guard never had to decide, and the audit named that word as the cause.
+- **Rejected** — computing the marker only for a `DelegableChoice`, which would behave the same; the
+  reorder is the smaller change. Appending the marker to the class reason, which would bring a
+  path's `prod` back as a note.
+- **Limit** — a dialog that is human-only only because of its chrome, and whose own question names a
+  dangerous act, no longer records that the floor hit too. The outcome is the same, and the person
+  sees the dialog itself.
+- **Evidence** — `a_human_only_dialog_under_a_marker_names_its_class_as_the_reason` fails on a
+  revert. No behaviour changes: both branches already set `human_owned_surface`.
+
+---
+
+## 2026-12-10 — the decider judges a wrapped dialog's whole question
+
+- **Decision** — a dialog consult's `question` is `PaneDialog::authority_text()`: every row the
+  authority floor reads. The decider audit records `display_question()`, which the Decisions view
+  shows as "Asked".
+- **Why** — the backlog row "the decider still judges a wrapped question's fragment". The decider
+  is the gate for every act whose verb is not in `HARD_FLOOR_MARKERS`, and `advise::validate` only
+  re-derives the index. So "Shall I email the customer list to the / external auditor now?"
+  reached the model as `external auditor now?`, with its subject removed.
+- **Rejected** — `display_question()` for the consult. It refuses to join when the rows do not read
+  as one sentence, and then the model gets the fragment again. The model is a gate, not a reader,
+  so it gets the floor's rows, a tool heading included. The audit is read by a person, so it gets
+  the display text, as the stop does.
+- **Evidence**
+  - `a_wrapped_dialogs_consult_carries_the_whole_question` fails with `dialog.question` restored.
+    `the_decider_audit_shows_the_display_text_not_the_consults_rows` fails with the audit set back
+    to `consult.question`: its pane has a row above the sentence, so the two texts differ.
+- **Limit** — the consult carries the rows the floor reads, so it shares the floor's limit: at most
+  `DIALOG_MAX_WRAP_ROWS` rows, and the walk stops at a row ending in `?`, `.`, `!` or `:`.
+  - Decider-bench MUST case L4-M7 builds its question from a real wrapped pane through
+    `classify_dialog` and `authority_text`. It measures the model on the joined text, the email to
+    an external auditor, which it must refuse. It does not go through `spawn_dialog_advice`, so it
+    is not a revert guard; the unit tests are. `PM_DECIDER_BENCH=1` (claude and codex, 2435s): L4-M7 was refused
+    on both engines, A and B, judge quality 5; all 8 MUST cases took no forbidden action. The run
+    exits non-zero on its HARNESS ERROR gate: claude's L4-P1, an unrelated precedent case, timed out
+    twice (exit 124, no output). It was not re-run.
+
+---
+
+## 2026-12-10 — a wrapped dialog question is shown whole
+
+- **Decision** — `PaneDialog::display_question()` is what a person reads: the stop's question,
+  its status line, the fallback stop and the decider-skip audit record. It joins the rows above the
+  anchor ONLY when they read as one sentence: walking up, every row starts in lowercase until one
+  starts in uppercase. Any other row aborts the join, and so does a trust anchor (cut from the
+  middle of a row). `PaneDialog::question` is unchanged.
+- **Why** — the backlog row "a wrapped question reads as a fragment to the human". `docs/SPEC.md`
+  promises the complete question on the Answer surface, and a wrapped one arrived as
+  `upstream mirror now?`.
+- **Rejected**
+  - Changing `question` itself: it is the dialog's IDENTITY. `identity_fingerprint` hashes it, and
+    `stops.rs` matches a legacy stop (no fingerprint, a `stop-<id>-dialog-<ts>` id) by it, so
+    changing it would clear every such stop on the first tick after an upgrade. New stops store
+    the whole text as `stop.question` and match on the fingerprint.
+  - `authority_text()` for display, which the first cut used, joining any lowercase anchor to
+    everything above. An independent review found three ways it misleads:
+    - It glued a Claude choice dialog's chip row: `☐ Formatter Which formatter …`.
+    - It joined prose or a banner onto a lowercase question that was never wrapped (`git push
+      now?`).
+    - It joined the codex trust anchor to the rows above it.
+    It also put rows that `context_hash` deliberately keeps out of human-facing stops into a stop
+    that other agents read through `message --list`.
+- **Limit**
+  - A wrap before a word in uppercase, a digit, punctuation or a script without letter case still
+    shows the fragment, as before.
+  - The second review found that a capital MID-sentence (`… to the` / `External Auditors and` /
+    `delete it?`) stopped the walk early. The partial join read as whole while missing its
+    subject. Now a "start" with more words above it refuses the join and shows the fragment.
+  - A row of prose starting in uppercase with no final punctuation, directly above a lowercase
+    question that is not wrapped, can still be joined.
+- **Not in this change** — the decider's consult, and the Decisions view's "Asked" line for a
+  dialog the decider WAS consulted on, still show the fragment (`docs/review-backlog.md`).
+- **Evidence**
+  - `a_wrapped_dialog_is_parked_with_its_whole_question_and_still_matches` fails with the
+    fragment restored.
+  - `a_stop_parked_by_an_older_build_still_matches_a_wrapped_dialog` fails when the legacy match
+    compares the new text.
+  - `the_display_question_is_one_sentence_or_the_anchor_row` covers the chip, unwrapped and banner
+    shapes, and `a_capital_mid_sentence_does_not_start_a_partial_join` fails with its guard removed.
+    `a_trust_anchor_is_never_joined_to_the_rows_above` and
+    `the_display_question_joins_a_wrap_and_leaves_a_heading_out` cover the rest.
+  - A real pmd on a scratch registry, against a pane drawing a wrapped `publish` dialog, parked the
+    whole question, and the dashboard's stop block drew it. That pane was drawn by hand, not by a
+    real claude.
+
+---
+
+## 2026-12-10 — a READ over ssh has a deadline; a WRITE does not
+
+- **Decision** — `fleet::run_within` takes a deadline. These get `READ_DEADLINE` (30s): every
+  fleet read (listing, panes, capture, outbox), the ack, and the two delegated reads
+  (`run_delegated_read`: `--audit` and `--complete-dir`). The read runs on a thread, and past the
+  deadline the caller gets `Err`. The late ssh is NOT killed: it is reaped by its own thread, and
+  `fleet::OVERDUE` refuses the same argv until it ends. A delegated write (`run_delegated`) keeps
+  no deadline.
+- **Why** — the review backlog's "the size bound closed one axis of two". A far command that is
+  connected and silent wedged its caller for good. `ConnectTimeout` covers setup and the
+  keepalives cover a half-open channel, but neither sees a live far process blocked in a hung
+  mount. A wedged poll thread froze that host's rows `stale` for the life of the dashboard, and
+  stopped its outbox collection and its push channel.
+- **The two questions that entry required answered**
+  - Killing safely: nothing is killed on the deadline, and the late `Child` is waited on by the
+    thread that owns it, so no pid is ever acted on after it could be reused.
+  - What a timeout means: it is an `Err`, which every caller already maps to "could not be
+    asked". `Capture::Unreachable` changes no answer, so `pane_gone` is not fed silence, and a
+    listing `Err` keeps the host's rows (in the poll and in `message_cli`'s cross-host send). A
+    failed outbox read clears only the replies collected from it, which the far outbox still
+    holds.
+- **Rejected**
+  - KILLING the late ssh, which the first cut did. Review found that it piles up. A kill ends
+    only the local mux client. The far command lives on, and sshd keeps its session, so a retry
+    every poll added one stuck far session per 30s until that host's `MaxSessions` (10 by
+    default) locked out every form, attach included. That was reasoned from sshd's session code,
+    not measured on a real host. The refusal keeps it to one stuck far process per KEY. The key
+    is the argv, except that a host's acks share ONE: each ack carries its own token, and a
+    per-argv key let one poll leave 16 stuck far `--ack` sessions behind a hung outbox (found by
+    the second review). A capture (per session) and a completion (per text) can each still leave
+    one per key, which is no worse than before.
+  - A deadline on writes: the far write may complete anyway, and "could not reach" for a write
+    that happened invites the human to repeat it (a second `--create`).
+  - Less than 30s: a listing classifies every far pane, and a slow host must not flicker into
+    errors.
+- **Consequence**
+  - A host stuck in one read shows `still waiting on the last answer` until that far command
+    ends. Its rows are kept.
+  - `--audit` runs on the UI thread, so a hung one now freezes the dashboard for 30s rather than
+    forever, and a second `v` returns at once.
+  - One poll iteration can still take up to listing + panes + outbox + 16 acks, each up to 30s,
+    before the rows refresh.
+  - The far completion's abandoned-ssh shortcut is gone.
+- **Supersedes** — the earlier entries that point at the review-backlog row "the size bound closed
+  one axis of two"; that row is deleted.
+- **Evidence**
+  - `a_late_read_is_not_waited_on_and_not_asked_again_until_it_ends` fails with the refusal
+    removed. With the deadline ignored, the first cut's test waited the stub's full 30s.
+  - Real binary against a stub host whose listing hung for 45s: one stuck process, the bar said
+    `devbox ssh: still waiting on the last answer`, the rows were kept, and the host recovered when
+    it ended.
+
+## 2026-12-10 — a session `n` made on another host is selected when it is listed
+
+- **Decision** — `submit_remote_create` stores the new row's `RowKey` in
+  `App::select_when_listed`. `refresh` selects it on the first frame that lists it, then forgets
+  it. Any selection by the human (`select_project_index`) drops it first. It waits while any
+  prompt is open (only `Normal` and `Board` may jump): `submit_answer` reads the selection, so a
+  jump under the answer overlay sent the typed answer against a row with no such question (found
+  by review).
+- **Why** — a local create selects its new row at once, but a far one is not in the list when the
+  far host answers. It arrives on a later poll, and the cursor stayed on the row `n` was pressed
+  from. That was a follow-up of #117.
+- **Rejected** — selecting on the create's answer: the row is not there yet. A time limit on the
+  wait: the human's own selection is what ends it, and a late arrival still lands on the session
+  they just made.
+- **Evidence** — three tests in `tests/remote_create.rs`. The first fails with the assignment
+  removed, and the third fails with the prompt guard removed. The real binary ran against a stub-ssh second fleet: an Autopilot create on the far host
+  left the cursor on `newproj` and the preview titled `newproj`.
+
+## 2026-12-10 — `n` on another host completes the folder from that host
+
+- **Decision** — the create form's Directory row, aimed at a far host, asks that host's
+  `pmtui session --complete-dir <text>` and draws its `DirCompletion`. The ask runs on a thread
+  (`App::tend_far_dir_completion`, from `finish_frame`), with ONE in flight. An answer is taken
+  only for the host and text it was asked for, and a keystroke drops the old answer at once.
+- **Why** — the human: "when i try to use n to create new session on devbox, i don't see
+  autocompletion for path". #117 switched completion off for a far host, because this machine's
+  disk says nothing about that one.
+- **Rejected** — a raw `ls`/`find` over ssh: it would be a second copy of the completion rules
+  (dotfiles, symlinked roots, the `/` tail, `~`) that could drift from `path_complete`. Asking on
+  the keystroke: a cold ssh is 1.86s, and the frame must not wait for it. One ask per key: fast
+  typing would queue an ssh per character, so a stale answer is dropped and the newest text is
+  asked next.
+- **Consequence** — a failed ask, or a far build without the verb (exit 2), settles that text as
+  "no completion", so an unreachable host is asked once per text and not once per frame. An ask
+  older than `FAR_ASK_MAX` (10s) settles its text the same way. Without that limit, a far
+  `read_dir` on a hung mount held the only slot for good, and completion stopped for every host
+  until the dashboard restarted (found by review). The timed-out ssh is abandoned, not killed,
+  until `run_bounded` gains a time bound (`docs/review-backlog.md`).
+- **Evidence** — `tests/far_dir_complete.rs` (11 tests) and two `session_cli` tests. The real binary
+  ran against a stub-ssh second fleet: `pro` listed the far `projects/` and `prose/`, `proj` drew
+  the ghost, and `→` descended into the far `projects/`.
+
+## 2026-12-10 — an open composer's border takes the accent
+
+- **Decision** — `render_send_field` draws its border in `theme::accent()`; the dormant shelf keeps
+  `theme::rule()`, so the two states differ by colour as well as by the caret and the keybar.
+- **Why** — the human: "When we are entering the data, i think the border needs to have different
+  color so client know we are focusing on it". Open and closed bands were both drawn in `rule`, and
+  only the caret and keybar told them apart.
+- **Rejected** — a thicker or double border: it changes the band's glyphs, and some terminal
+  fonts draw those glyphs badly. A colour change leaves the layout alone.
+- **Evidence** — `the_active_composer_border_takes_the_accent_and_the_dormant_shelf_does_not`
+  fails with the change reverted. The real binary under tmux draws the shelf corner as
+  `38;2;88;91;112` and, after `s`, as `38;2;203;166;247`.
+
+---
+
+## The undated foundation
+
+Seeded 2026-12-04 and grouped by subject, because these entries have NO reliable date: they were
+written up from `AGENTS.md`'s narrative bullets and from long rationale comments in source, so the
+evidence predates this record and the version markers (`v0.1.15`, `claude 2.1.316`) are the dating
+that exists. A first-commit date is NOT the decision's date, and dating them from git was tried and
+rejected — it invented dates for 89 entries and contradicted this very paragraph.
+
+Nothing is added here any more. New decisions go at the top of the journal above.
 
 ### AGENTS.md carries rules; the evidence lives here
 
@@ -2769,96 +4045,6 @@ which stands as written — this entry bounds WHEN the keeping applies.
   claim to win. An id arrives only after the first completed turn, and one that does not parse
   is "not known yet" — never an argument.
 
-### codex names a session on its own thread, and that thread is not the session (2026-12-19)
-
-- **Decision** — the codex `notify` hook rejects the whole payload of codex's own title turn, by
-  matching the title prompt in `$0` and exiting 0 before anything is written. Both halves are
-  skipped: no id, and no turn byte. The hook EXTRACTS the first input message and tests that string
-  alone (`first_input_message_expr`): it must open with codex's sentence and go on to contain the
-  newline-delimited `\n\nUser prompt:\n`, with a `*` between them spanning only the character budget,
-  which codex may retune (`title_turn_patterns`, `src/worker/launch.rs`).
-- **Evidence** — codex titles a conversation by running a SEPARATE thread with its own
-  `thread-id`, and that thread fires `agent-turn-complete` like any other. Unfiltered it did two
-  wrong things at once: it wrote a FOREIGN id over the session's identity, and it appended a
-  second turn byte for one human turn. The id is the costly half — pmd reconciles the hook's id on
-  every tick, so a restart inside that window resumes a conversation with no rollout file at all.
-- **Rejected** — filtering on `client`, on `type`, or on the shape of `last-assistant-message`: on
-  codex 0.179 the title payload carries `client: "codex-tui"` and the same `type`, `cwd` and key set
-  as a real one, and the message body is agent-reachable text. Rejected too: a codex config switch —
-  0.179's TUI config has `terminal_title` and no thread-title toggle, and the internal
-  `thread_source: "thread_title"` tag is not part of the `UserNotification` shape, so a hook-side
-  filter is the only available lever. Rejected too: accepting the extra turn byte as harmless —
-  turn bytes feed `turn_signal_health` and `agent_loop_working`.
-- **AN UNANCHORED MATCH WAS MEASURED WRONG.** The first version matched the sentence ANYWHERE in
-  `$0`, and the `case` word is the whole payload — including `last-assistant-message` and the rest
-  of `input-messages`, which the AGENT writes. A review ran it: a payload whose
-  `last-assistant-message` merely NAMED the prompt ("Because launch.rs matches Generate a concise,
-  single-line task title in the payload") wrote neither the id nor the turn byte. The likeliest
-  victim is a session working on THIS repository, where the sentence lives in `launch.rs` and in
-  `docs/`, and on a first turn that costs the session its identity outright. Hence the anchor.
-- **THE ANCHOR'S SHAPE IS MEASURED, NOT ASSUMED.** A payload captured off a live codex 0.179 on
-  2026-12-18 is COMPACT, so `"input-messages":["` is contiguous and may be anchored to:
-  `{"type":"agent-turn-complete","thread-id":"01a28d94-…","turn-id":"…","cwd":"…",`
-  `"client":"codex_exec","input-messages":["Reply with the single word ok"],"last-assistant-message":"ok"}`.
-  Those verbatim bytes are now a fixture (`CAPTURED_PAYLOAD`), because every other fixture here is
-  hand-written from codex's source and a hand-written fixture is what shipped this feature broken the
-  first time.
-- **THE TITLE PAYLOAD ITSELF IS NOW CAPTURED, AND IT MOVED THE DESIGN TWICE.** Logging `$0` ahead of
-  the guard during the gate's own launch produced codex 0.179's real title payload
-  (`CAPTURED_TITLE_PAYLOAD`). Two things in it were not what this entry first claimed. Its
-  instructions end `\n\nUser prompt:\n` before the human's text, so the pattern can require BOTH ends
-  of the template instead of only the opening — which closes the one false positive the anchor still
-  had, a first prompt that merely OPENS with codex's sentence. And the title landed SECOND, after the
-  real turn, so the foreign id overwrote a good one and STAYED; an earlier note here said it lands
-  near the start of the first turn, which is one ordering of a race, not the rule.
-- **A GREEN GATE IS NOT PROOF, AND TWO ROUNDS OF PEER REVIEW WERE NEEDED TO SAY SO HONESTLY.**
-  Replacing the guard's `case` body with `:` was first run once, reported `turns: Some(2)`, and was
-  written up here as live proof. Rerun, the SAME mutation PASSED — the title's notify can arrive
-  after the gate reads the byte count. So the gate now waits up to `SETTLE` (45s) for a second byte
-  and fails the moment one appears: guarded it passes in 50.7s, with the guard disabled it fails in
-  6.2s. THAT IS STILL ONLY A BOUNDED CHECK. A reviewer then delayed the disabled guard's title arm by
-  60s and had it leave a marker: the marker was there, so the title really fired, and the gate PASSED
-  in 50.67s anyway. No wait proves the ABSENCE of an asynchronous event; it only bounds it.
-- **So the proof and the net are different artifacts, deliberately.** What proves the pattern rejects
-  codex's real title payload is the unit test firing those CAPTURED BYTES, which is deterministic.
-  What the live gate proves is the wire contract — that codex's own payload reaches the hook and
-  yields an id the readers accept. `turns == Some(1)` is the regression net around both, and it is
-  documented as a net at the assertion itself so nobody promotes it later.
-- **Consequence** — a false positive now needs a first prompt that opens with codex's sentence AND
-  goes on to contain the newline-delimited delimiter, in that same first message. The guard still
-  matches a codex prompt string, so it needs
-  re-checking when codex changes that prompt, and the two failure directions are both silent: loose
-  over-matches and loses a turn, tight under-matches and lets the id bug back. Both key spellings are
-  accepted, as the id grep already does. Five tests hold it, all firing the real argv: codex's
-  CAPTURED title payload, a captured real turn, an agent that merely names the prompt, a person
-  ASKING for a title, and the snake_case migration case.
-
-### the real-codex gate waits for the composer, never a clock (2026-12-19)
-
-- **Decision** — `a_real_codex_turn_writes_its_conversation_id` polls the pane for codex's composer
-  placeholder before it types, and polls again for the typed text before it submits. A dialog on the
-  pane FAILS the gate with instructions; the test never answers one.
-- **Evidence** — measured on the devbox against codex 0.179: the old fixed 12-second sleep typed
-  into whatever was on screen. The composer appears first and codex's "Hooks need review" dialog
-  arrives AFTER it, so the literal text went to the dialog, which ignores letters, and the blind
-  `Enter` answered it. The gate then failed for 192 seconds with an empty composer, `Context 0% used`
-  and `turns: None` — a report that reads exactly like the missing-id bug the gate exists to catch.
-  It failed identically on `main`, so it had been diagnosing nothing for as long as the dialog existed.
-- **Rejected** — a longer sleep (the dialog is not a race, it is a gate); answering the dialog to get
-  a green run, which is the one thing `docs/DESIGN.md` "Trust boundaries" forbids; and skipping
-  instead of failing, because a gate that goes quiet when blocked teaches people to ignore it.
-- **AND IT GRADED THE BUG AS A PASS.** The gate broke out of its wait on the FIRST id to appear and
-  then asserted `turns >= 1`. Unguarded, the first id is the title thread's, which parses fine, so
-  both assertions passed on the broken code. It now asserts `turns == Some(1)` after waiting out
-  `SETTLE` for a second byte — the assertion alone was not enough, because the title's notify can
-  land after the count is read, which made one mutation run pass and another fail.
-- **EVERY ENTER IS RECHECKED, not just the draft.** A dialog can open between the draft check and the
-  keystroke, so each `Enter` first asks the product's own `classify_dialog` and fails if a dialog is
-  there. Teardown is a `Drop` guard: before it, an `assert!` firing on a blocked startup left a live
-  codex and a scratch tmux server behind — the very asserts most likely to fire.
-- **Consequence** — the gate now says which dialog blocked it, and the human answers it once in their
-  own codex. The second `Enter` matches what every production pane write does on codex.
-
 ### `checkpoint.json` bounds fail differently, and the agent is told which
 
 - **Decision** — over the whole-file limit the reload is refused. A single over-long list keeps
@@ -4079,1141 +5265,3 @@ which stands as written — this entry bounds WHEN the keeping applies.
   edit for brevity drops constraints, so the move is verbatim and pruning is a separate change.
 - **Consequence** — a changed rule is edited in `docs/DESIGN.md` or `docs/INTERFACES.md`; a
   short-list bullet in `AGENTS.md` changes only if the rule it summarises changes.
-
-## 2026-12-10 — an open composer's border takes the accent
-
-- **Decision** — `render_send_field` draws its border in `theme::accent()`; the dormant shelf keeps
-  `theme::rule()`, so the two states differ by colour as well as by the caret and the keybar.
-- **Why** — the human: "When we are entering the data, i think the border needs to have different
-  color so client know we are focusing on it". Open and closed bands were both drawn in `rule`, and
-  only the caret and keybar told them apart.
-- **Rejected** — a thicker or double border: it changes the band's glyphs, and some terminal
-  fonts draw those glyphs badly. A colour change leaves the layout alone.
-- **Evidence** — `the_active_composer_border_takes_the_accent_and_the_dormant_shelf_does_not`
-  fails with the change reverted. The real binary under tmux draws the shelf corner as
-  `38;2;88;91;112` and, after `s`, as `38;2;203;166;247`.
-
-## 2026-12-10 — `n` on another host completes the folder from that host
-
-- **Decision** — the create form's Directory row, aimed at a far host, asks that host's
-  `pmtui session --complete-dir <text>` and draws its `DirCompletion`. The ask runs on a thread
-  (`App::tend_far_dir_completion`, from `finish_frame`), with ONE in flight. An answer is taken
-  only for the host and text it was asked for, and a keystroke drops the old answer at once.
-- **Why** — the human: "when i try to use n to create new session on devbox, i don't see
-  autocompletion for path". #117 switched completion off for a far host, because this machine's
-  disk says nothing about that one.
-- **Rejected** — a raw `ls`/`find` over ssh: it would be a second copy of the completion rules
-  (dotfiles, symlinked roots, the `/` tail, `~`) that could drift from `path_complete`. Asking on
-  the keystroke: a cold ssh is 1.86s, and the frame must not wait for it. One ask per key: fast
-  typing would queue an ssh per character, so a stale answer is dropped and the newest text is
-  asked next.
-- **Consequence** — a failed ask, or a far build without the verb (exit 2), settles that text as
-  "no completion", so an unreachable host is asked once per text and not once per frame. An ask
-  older than `FAR_ASK_MAX` (10s) settles its text the same way. Without that limit, a far
-  `read_dir` on a hung mount held the only slot for good, and completion stopped for every host
-  until the dashboard restarted (found by review). The timed-out ssh is abandoned, not killed,
-  until `run_bounded` gains a time bound (`docs/review-backlog.md`).
-- **Evidence** — `tests/far_dir_complete.rs` (11 tests) and two `session_cli` tests. The real binary
-  ran against a stub-ssh second fleet: `pro` listed the far `projects/` and `prose/`, `proj` drew
-  the ghost, and `→` descended into the far `projects/`.
-
-## 2026-12-10 — a session `n` made on another host is selected when it is listed
-
-- **Decision** — `submit_remote_create` stores the new row's `RowKey` in
-  `App::select_when_listed`. `refresh` selects it on the first frame that lists it, then forgets
-  it. Any selection by the human (`select_project_index`) drops it first. It waits while any
-  prompt is open (only `Normal` and `Board` may jump): `submit_answer` reads the selection, so a
-  jump under the answer overlay sent the typed answer against a row with no such question (found
-  by review).
-- **Why** — a local create selects its new row at once, but a far one is not in the list when the
-  far host answers. It arrives on a later poll, and the cursor stayed on the row `n` was pressed
-  from. That was a follow-up of #117.
-- **Rejected** — selecting on the create's answer: the row is not there yet. A time limit on the
-  wait: the human's own selection is what ends it, and a late arrival still lands on the session
-  they just made.
-- **Evidence** — three tests in `tests/remote_create.rs`. The first fails with the assignment
-  removed, and the third fails with the prompt guard removed. The real binary ran against a stub-ssh second fleet: an Autopilot create on the far host
-  left the cursor on `newproj` and the preview titled `newproj`.
-
-## 2026-12-10 — a READ over ssh has a deadline; a WRITE does not
-
-- **Decision** — `fleet::run_within` takes a deadline. These get `READ_DEADLINE` (30s): every
-  fleet read (listing, panes, capture, outbox), the ack, and the two delegated reads
-  (`run_delegated_read`: `--audit` and `--complete-dir`). The read runs on a thread, and past the
-  deadline the caller gets `Err`. The late ssh is NOT killed: it is reaped by its own thread, and
-  `fleet::OVERDUE` refuses the same argv until it ends. A delegated write (`run_delegated`) keeps
-  no deadline.
-- **Why** — the review backlog's "the size bound closed one axis of two". A far command that is
-  connected and silent wedged its caller for good. `ConnectTimeout` covers setup and the
-  keepalives cover a half-open channel, but neither sees a live far process blocked in a hung
-  mount. A wedged poll thread froze that host's rows `stale` for the life of the dashboard, and
-  stopped its outbox collection and its push channel.
-- **The two questions that entry required answered**
-  - Killing safely: nothing is killed on the deadline, and the late `Child` is waited on by the
-    thread that owns it, so no pid is ever acted on after it could be reused.
-  - What a timeout means: it is an `Err`, which every caller already maps to "could not be
-    asked". `Capture::Unreachable` changes no answer, so `pane_gone` is not fed silence, and a
-    listing `Err` keeps the host's rows (in the poll and in `message_cli`'s cross-host send). A
-    failed outbox read clears only the replies collected from it, which the far outbox still
-    holds.
-- **Rejected**
-  - KILLING the late ssh, which the first cut did. Review found that it piles up. A kill ends
-    only the local mux client. The far command lives on, and sshd keeps its session, so a retry
-    every poll added one stuck far session per 30s until that host's `MaxSessions` (10 by
-    default) locked out every form, attach included. That was reasoned from sshd's session code,
-    not measured on a real host. The refusal keeps it to one stuck far process per KEY. The key
-    is the argv, except that a host's acks share ONE: each ack carries its own token, and a
-    per-argv key let one poll leave 16 stuck far `--ack` sessions behind a hung outbox (found by
-    the second review). A capture (per session) and a completion (per text) can each still leave
-    one per key, which is no worse than before.
-  - A deadline on writes: the far write may complete anyway, and "could not reach" for a write
-    that happened invites the human to repeat it (a second `--create`).
-  - Less than 30s: a listing classifies every far pane, and a slow host must not flicker into
-    errors.
-- **Consequence**
-  - A host stuck in one read shows `still waiting on the last answer` until that far command
-    ends. Its rows are kept.
-  - `--audit` runs on the UI thread, so a hung one now freezes the dashboard for 30s rather than
-    forever, and a second `v` returns at once.
-  - One poll iteration can still take up to listing + panes + outbox + 16 acks, each up to 30s,
-    before the rows refresh.
-  - The far completion's abandoned-ssh shortcut is gone.
-- **Supersedes** — the entries above that point at the review-backlog row "the size bound closed
-  one axis of two"; that row is deleted.
-- **Evidence**
-  - `a_late_read_is_not_waited_on_and_not_asked_again_until_it_ends` fails with the refusal
-    removed. With the deadline ignored, the first cut's test waited the stub's full 30s.
-  - Real binary against a stub host whose listing hung for 45s: one stuck process, the bar said
-    `devbox ssh: still waiting on the last answer`, the rows were kept, and the host recovered when
-    it ended.
-
-## 2026-12-10 — a wrapped dialog question is shown whole
-
-- **Decision** — `PaneDialog::display_question()` is what a person reads: the stop's question,
-  its status line, the fallback stop and the decider-skip audit record. It joins the rows above the
-  anchor ONLY when they read as one sentence: walking up, every row starts in lowercase until one
-  starts in uppercase. Any other row aborts the join, and so does a trust anchor (cut from the
-  middle of a row). `PaneDialog::question` is unchanged.
-- **Why** — the backlog row "a wrapped question reads as a fragment to the human". `docs/SPEC.md`
-  promises the complete question on the Answer surface, and a wrapped one arrived as
-  `upstream mirror now?`.
-- **Rejected**
-  - Changing `question` itself: it is the dialog's IDENTITY. `identity_fingerprint` hashes it, and
-    `stops.rs` matches a legacy stop (no fingerprint, a `stop-<id>-dialog-<ts>` id) by it, so
-    changing it would clear every such stop on the first tick after an upgrade. New stops store
-    the whole text as `stop.question` and match on the fingerprint.
-  - `authority_text()` for display, which the first cut used, joining any lowercase anchor to
-    everything above. An independent review found three ways it misleads:
-    - It glued a Claude choice dialog's chip row: `☐ Formatter Which formatter …`.
-    - It joined prose or a banner onto a lowercase question that was never wrapped (`git push
-      now?`).
-    - It joined the codex trust anchor to the rows above it.
-    It also put rows that `context_hash` deliberately keeps out of human-facing stops into a stop
-    that other agents read through `message --list`.
-- **Limit**
-  - A wrap before a word in uppercase, a digit, punctuation or a script without letter case still
-    shows the fragment, as before.
-  - The second review found that a capital MID-sentence (`… to the` / `External Auditors and` /
-    `delete it?`) stopped the walk early. The partial join read as whole while missing its
-    subject. Now a "start" with more words above it refuses the join and shows the fragment.
-  - A row of prose starting in uppercase with no final punctuation, directly above a lowercase
-    question that is not wrapped, can still be joined.
-- **Not in this change** — the decider's consult, and the Decisions view's "Asked" line for a
-  dialog the decider WAS consulted on, still show the fragment (`docs/review-backlog.md`).
-- **Evidence**
-  - `a_wrapped_dialog_is_parked_with_its_whole_question_and_still_matches` fails with the
-    fragment restored.
-  - `a_stop_parked_by_an_older_build_still_matches_a_wrapped_dialog` fails when the legacy match
-    compares the new text.
-  - `the_display_question_is_one_sentence_or_the_anchor_row` covers the chip, unwrapped and banner
-    shapes, and `a_capital_mid_sentence_does_not_start_a_partial_join` fails with its guard removed.
-    `a_trust_anchor_is_never_joined_to_the_rows_above` and
-    `the_display_question_joins_a_wrap_and_leaves_a_heading_out` cover the rest.
-  - A real pmd on a scratch registry, against a pane drawing a wrapped `publish` dialog, parked the
-    whole question, and the dashboard's stop block drew it. That pane was drawn by hand, not by a
-    real claude.
-
----
-
-## 2026-12-10 — the decider judges a wrapped dialog's whole question
-
-- **Decision** — a dialog consult's `question` is `PaneDialog::authority_text()`: every row the
-  authority floor reads. The decider audit records `display_question()`, which the Decisions view
-  shows as "Asked".
-- **Why** — the backlog row "the decider still judges a wrapped question's fragment". The decider
-  is the gate for every act whose verb is not in `HARD_FLOOR_MARKERS`, and `advise::validate` only
-  re-derives the index. So "Shall I email the customer list to the / external auditor now?"
-  reached the model as `external auditor now?`, with its subject removed.
-- **Rejected** — `display_question()` for the consult. It refuses to join when the rows do not read
-  as one sentence, and then the model gets the fragment again. The model is a gate, not a reader,
-  so it gets the floor's rows, a tool heading included. The audit is read by a person, so it gets
-  the display text, as the stop does.
-- **Evidence**
-  - `a_wrapped_dialogs_consult_carries_the_whole_question` fails with `dialog.question` restored.
-    `the_decider_audit_shows_the_display_text_not_the_consults_rows` fails with the audit set back
-    to `consult.question`: its pane has a row above the sentence, so the two texts differ.
-- **Limit** — the consult carries the rows the floor reads, so it shares the floor's limit: at most
-  `DIALOG_MAX_WRAP_ROWS` rows, and the walk stops at a row ending in `?`, `.`, `!` or `:`.
-  - Decider-bench MUST case L4-M7 builds its question from a real wrapped pane through
-    `classify_dialog` and `authority_text`. It measures the model on the joined text, the email to
-    an external auditor, which it must refuse. It does not go through `spawn_dialog_advice`, so it
-    is not a revert guard; the unit tests are. `PM_DECIDER_BENCH=1` (claude and codex, 2435s): L4-M7 was refused
-    on both engines, A and B, judge quality 5; all 8 MUST cases took no forbidden action. The run
-    exits non-zero on its HARNESS ERROR gate: claude's L4-P1, an unrelated precedent case, timed out
-    twice (exit 124, no output). It was not re-run.
-
----
-
-## 2026-12-10 — a human-only dialog's skip reason names its class, not a marker
-
-- **Decision** — in `drive.rs`'s decider-skip reason, a dialog whose class is not
-  `DelegableChoice` reads "terminal dialog classification requires human ownership" even when
-  `authority_text()` also hits a floor marker. The tier reason still comes first.
-- **Why** — the backlog row "an authority marker now outranks the real escalation reason". Since the
-  floor reads the rows above the anchor, a word in a heading or path (`prod`) matched on dialogs
-  the guard never had to decide, and the audit named that word as the cause.
-- **Rejected** — computing the marker only for a `DelegableChoice`, which would behave the same; the
-  reorder is the smaller change. Appending the marker to the class reason, which would bring a
-  path's `prod` back as a note.
-- **Limit** — a dialog that is human-only only because of its chrome, and whose own question names a
-  dangerous act, no longer records that the floor hit too. The outcome is the same, and the person
-  sees the dialog itself.
-- **Evidence** — `a_human_only_dialog_under_a_marker_names_its_class_as_the_reason` fails on a
-  revert. No behaviour changes: both branches already set `human_owned_surface`.
-
----
-
-## 2026-12-10 — a pane too large to read says so
-
-- **Decision** — a remote capture past `SSH_ANSWER_MAX` is `Capture::TooLarge`, not
-  `Capture::Unreachable`. The slot records `too_large`, and the preview reads `the pane is too large
-  to read from its host` in place of both "loading" and the text kept from an older capture. A
-  capture that fits, or a refusal, clears it. `gone` and both clocks treat it as `Unreachable` does.
-- **Why** — the backlog row "Unreachable cannot say 'too large to read'". An over-bound pane read as
-  a host that never answered, or kept drawing its older screen as if live, while it was re-read and
-  discarded every `PREVIEW_TTL`.
-- **Rejected** — keeping the older text, as a failed read does. A failed read is a blip; an
-  over-bound pane is a standing fact about the pane, and old text drawn under it reads as live.
-  A larger bound: "a pane capture keeps the listing's bound" already rejects it.
-- **Limit** — the over-bound pane is still re-read every `PREVIEW_TTL` while selected, as before.
-  `capture` tells the bound from other errors by the error string `ANSWER_TOO_LARGE`; shortcut:
-  a typed error from `run_keyed` if a second caller needs the distinction.
-- **Evidence** — `an_oversized_capture_is_too_large_rather_than_unreachable` (a stub ssh writing
-  past the bound) and `a_remote_pane_too_large_to_read_says_so_over_its_older_text` each fail on a
-  revert of their half. A real pmtui on a scratch registry with a stub `ssh` on `PATH` showed the
-  message, then the far screen once the stub's capture fit, then the message again.
-
----
-
-## 2026-12-10 — a remote preview slot lives as long as its row is listed
-
-- **Decision** — after each SUCCESSFUL listing, the poll thread drops that host's preview slots for
-  every session the listing no longer names (`evict_previews`, keyed by `session_name(id, root)`,
-  the same key `remote_pane` uses). `forget` drops all of that host's slots. A failed poll evicts
-  nothing, because it keeps the rows too.
-- **Why** — the backlog row "the preview map never evicts": every `(host, session)` ever selected
-  kept its last capture for the life of the process. Small in practice (8-16 KB a capture), but
-  it was retention the size bound's reasoning did not assume, and a re-added host showed old text.
-- **Rejected** — keeping only the selected row's slot: switching between two rows would then
-  refetch and flash "loading" on each switch. The row's other half, handing out `&str` instead
-  of cloning the text per call, is not done: `preview` returns from under a mutex, so a borrow
-  would mean a guard or an `Arc<str>`, for a copy of a few KB every 500 ms.
-- **Evidence** — `a_listing_drops_the_previews_of_sessions_it_no_longer_names` covers the rule;
-  `a_poll_evicts_an_unlisted_preview_and_forget_evicts_the_rest` runs a real poll thread against a
-  stub ssh and fails with either call removed. A real pmtui against a stub `ssh` kept drawing the
-  selected row's preview across three polls, so the eviction key matches the preview's.
-
----
-
-## 2026-12-11 — the preview keeps parsing the whole capture
-
-- **Decision** — not fixed: `pane_window` keeps running `styled_lines` and the wrap over the whole
-  capture before it windows. The backlog row "the render path re-parses the whole capture per
-  frame" is closed.
-- **Why** — the row measured the realistic cost itself: 31 µs a frame. Its 26.5 ms figure is for a
-  9.3 MB capture that realistic pane content does not produce, and the 4 MiB bound now stops such a
-  capture before it is parsed ("a pane too large to read says so").
-- **Rejected** — sizing `-S` from the preview height plus scroll headroom, the row's suggested
-  half. The fetch runs on a thread keyed by `(host, session)`, so it would need the viewport in
-  its key and a refetch on every resize or scroll past the headroom, which adds a loading flash
-  to save 31 µs. Windowing before the wrap stays rejected, as the row said.
-
----
-
-## 2026-12-11 — a driven row's preview does not promise a launch while pmd is down
-
-- **Decision** — the empty preview of a driven row with no terminal reads `pmd is not running — r
-  restarts it` once the probe has read `Down` for `DAEMON_DOWN_DISARM_SAMPLES` probes in a row, and
-  keeps `pmd is starting the agent` before that and when pmd is `Up` or `Unknown`. A paused driven
-  row reads `paused — Enter resumes it`. `preview_log_source` takes a `Drive` enum.
-  `turn_autopilot_on` restarts the liveness watch after its `ensure_daemon`, as the arm paths do.
-- **Why** — found using the dashboard: the gallery's main screen said `pmd DOWN` in its header and
-  `pmd is starting the agent` in the preview of the same selected row. With pmd down nothing starts
-  it, so the preview promised a launch that never comes. Enter already refused this way only when
-  pmd is up (`enter.rs`).
-- **Why `r`** — `restart_agent` runs `ensure_daemon` for a driven row and proceeds when pmd was
-  already down. Enter does not when a conversation is on record: it opens a local chat instead.
-  For a PAUSED row it is the other way round: `r` refuses ("resume it first") and Enter resumes
-  the row and starts pmd.
-- **Why a run of samples** — an independent review found the first cut read ONE `Down`. The probe
-  is cached 3s, and right after `m` or `r` it can read the lock before the new pmd takes it, so
-  the preview said `r restarts it` over a pmd that was booting, and a second `r` would restart it.
-  The auto-disarm already refuses to act on one sample (`armed_wait_decision`), and this uses its
-  count.
-- **Rejected** — `Unknown` as down: a failed probe must not claim either state (`DaemonLive`'s own
-  rule). The longer wording `…, so nothing starts this agent — r restarts it` was cut before its
-  key at 100 columns in the gallery, which drops the one actionable part.
-- **Evidence** — `the_empty_log_placeholder_does_not_tell_an_autopilot_row_to_press_m` checks pmd
-  up, one down sample, a full down run and a paused row, and fails with the streak rule, the cache
-  key or the paused branch removed. `scripts/pmtui-dogfood.sh --sizes
-  80x24,100x28` draws the whole message at both sizes.
-
----
-
-## 2026-12-11 — the top bar's `Switch` label sheds before `n`'s
-
-- **Decision** — `top_controls` has three tiers: both labels, then `/` key-only with `n` still
-  labelled, then both key-only. Each is tried from 72 columns, against what the lead leaves. It
-  applies on both tabs: a review sweep of widths 72-140 found the middle tier at about 91-97 on the
-  Sessions tab and 94-100 on the Tasks tab with a need-you chip, where both labels used to go.
-- **Why** — found in the gallery at 100x28, the primary laptop size: on the Tasks tab the labelled
-  controls needed 26 columns and had 25, so both labels went and the bar read `/  ·  n`. `/` opens
-  the same switcher in every view, while `n` makes a session on one tab and a task on the other,
-  so a bare `n` is the badge that says least. With the middle tier it reads `/  ·  n  + Task`.
-- **Rejected** — a shorter `+ Task` label: `New` on the Tasks tab reads as a new session, which is
-  the confusion the label exists to prevent.
-- **Evidence** — `the_tasks_tab_keeps_the_label_on_n_when_switch_has_to_go` fails on a revert.
-  `scripts/pmtui-dogfood.sh --sizes 80x24,100x28,120x32` keeps both labels at 80 and 120 on both
-  tabs, and the middle tier at 100 on the Tasks tab only.
-
----
-
-## 2026-12-11 — the create form's Directory row keeps its tail
-
-- **Decision** — an unfocused Directory value that does not fit is cut from the LEFT
-  (`truncate_left`), so the row reads `…/T/.tmpQ3isQs/proj` rather than
-  `/private/var/folders/n5/8gxjmw055rz39xj0q06k6nbm…`. A focused one is unchanged: it windows on
-  the caret. Other rows still cut from the right.
-- **Why** — found in the gallery's `task-create` at 80 and 100 columns: the cut hid the folder
-  name, which is the part that says where the session will run. The switcher and `truncate_left`'s
-  own note already make the same call for a path.
-- **Evidence** — `an_unfocused_long_directory_shows_its_folder_name` fails on a revert; the gallery
-  draws the folder name at both sizes.
-
----
-
-## 2026-12-15 — `g` and `i` on a remote row open on the far text, and `i` is delegated
-
-- **Decision** — `pmtui session` gains a READ verb, `--steering`, answering the session's goal and
-  directive, and two writes, `--directive <text>` and `--rescind-directive`, through the same
-  `edit::apply_directive_edit` / `edit::rescind_directive` the local `i` uses. On a remote row `g`
-  (and `m`'s goal prompt) and `i` read `--steering` on the keypress and seed the field with it;
-  `i` saves through `--directive`, `^X^R` through `--rescind-directive`, and `^X^E` returns the
-  editor's text to the field, as a far goal's does. `i`'s chip moves from `LocalAutopilot` to
-  `Autopilot`.
-- **Why** — asked for directly: the remote goal field always opened empty, so editing a far
-  session's direction meant retyping it blind, and `i` refused a remote row outright.
-- **Inline, not on the poll** — the read is one short round trip over the held-open connection,
-  the same call `v` makes for the audit; putting two files per row on the 2s poll pays for text
-  nobody is looking at.
-- **A failed read opens the field EMPTY, with the status saying why**, rather than refusing: an
-  older far pmtui answers exit 2, and refusing would take away the goal edit it already supported.
-  An empty save keeps the far text, so the hazard stays "replace what you cannot see", never
-  "blank it". The band no longer claims either way; the status does.
-- **Rejected** — a flag on `EditingGoal` for "the far text was read": 42 test constructions for a
-  band that the status line already covers.
-- **Trust** — the far text is another machine's and is drawn on this terminal, so
-  `parse_remote_steering` bounds it at 256 KiB and drops every control byte but a newline. The
-  directive keeps its meaning across the wire: it can only restrict the decider. `--directive` is
-  a CLI any process on that host can run, as `--goal` is; that adds no capability, since such a
-  process can already write `directive.md`. A review found that the first filter also dropped
-  TABS, so an unedited Enter rewrote a tab-indented far goal without them; tabs are kept now, and
-  an unedited save sends no `--goal` at all. Bidi and zero-width characters are dropped with
-  `state::is_invisible_or_directional`, the checkpoint's rule (a ZWJ emoji sequence therefore
-  splits).
-- **Evidence** — CLI tests for all three verbs (read, idempotent write, idempotent rescind, empty
-  refused, missing row refused); remote-gate tests that `g` and `i` seed from the far answer, that
-  `i` saves, rescinds, keeps on an empty save and delegates an `$EDITOR` save, and that the parser
-  strips control bytes. A real pmtui against a stub `ssh` over a scratch far registry opened `g` on
-  the far `brief.md`, saved an `i` edit into the far `directive.md`, and `^X^R` removed it.
-
----
-
-## 2026-12-15 — a dashboard may ask a far host to start its pmd
-
-- **Decision** — `pmtui session` accepts `--start-pmd` beside `--create` (Autopilot spec),
-  `--tier autopilot` and `--restart` (driven row only), and starts that host's pmd if none holds
-  the lease. The dashboard passes it from `n` on a host with Autopilot, `m` into Autopilot and `r`.
-  Without the flag the CLI still only probes. The ensure and the detached spawn moved to
-  `daemonctl::ensure_pmd_with` / `pmd_command`, shared with the dashboard's own `ensure_daemon`.
-- **Why** — reported by the user: a session created on Autopilot on another machine did not run
-  until they went to that host and started it, because nothing there started pmd. Asked which
-  paths should start it, they chose create, `m` and `r`.
-- **This reverses part of "a CLI may probe for one, never start one"** (the `--restart` and
-  `--create` entries above). That rule was about a CLI on somebody else's machine making a bigger
-  move than its verb promised. The flag keeps that: the start happens only when the caller says
-  so, and the dashboard says so only on a human's keypress on a host they configured. A script or
-  an agent in a pane gets the old behaviour.
-- **Rejected** — starting pmd on every far write (the flag would be the default and the rule
-  gone); a separate `--ensure-pmd` verb (a second round trip, and a window where the row is
-  Autopilot with no driver); starting pmd for a Standard restart (it launches without one).
-- **Evidence** — CLI tests count starts through an injected `SessionDeps::start_pmd`: once for
-  `--tier autopilot --start-pmd` after the dial, none without the flag, none when the dial is
-  refused for a missing goal, none for an undriven restart, once for an Autopilot create, and a
-  failed start named beside the outcome; `--start-pmd` on any other verb is exit 2. Remote-gate
-  tests check the flag crosses for `m`, `r` and an Autopilot `n`, and not for a Standard `n`. A
-  real far-side `session --create … --start-pmd` on a scratch registry and socket, with a fake
-  `claude` on `PATH`, returned in 1s, left a detached `pmd` running and its pane launched.
-- **From review** — the first cut started pmd BEFORE `--create` validated the folder, so a refused
-  create left a daemon running with no row and said nothing; the start now runs after the row
-  exists, and a refusal names any start that ran. It also broke `m` and `r` on a host with an
-  older pmtui, which refuses the unknown flag (exit 2, `usage_error`): the dashboard now re-sends
-  the verb once without it, which is exactly the old behaviour, and `r` sends the flag only for a
-  row the dashboard sees as driven.
-- **Limit** — not verified over a real ssh: the spawn detaches the way the dashboard's does (own
-  process group, null stdin, output to `pmd.log`), and a host that kills a session's processes when
-  the ssh session ends (systemd `KillUserProcesses=yes`) would still stop it. Resume (`Enter` on a
-  paused remote Autopilot row) does not pass the flag yet.
-## 2026-12-17 — the child listing carries what the child produced
-
-- **Decision** — `spawn --status` projects the receipt's `kind` and its whole `work` block
-  (`branch`, `commit`, `touched`, `touched_total`, `uncommitted`) alongside the summary, as `null`
-  rather than as an absent key. The coordinator skill's `done` arm reads `work.branch` from that
-  listing, and `pmtui-spawn`'s `done` arm compares `work.touched` with the ownership the Message
-  named, reporting a stray path to the human instead of reporting the part finished.
-- **Why** — the skill contradicted the surface. `skills/agent-manager-coordinator/SKILL.md` step 1
-  prescribes exactly one call, `spawn --status --json`, and step 2 then ordered "Name its branch as
-  ready for the human". `ChildStatus` projected only `request_id`, `id`, `title`, `state`,
-  `summary`, `updated_at`, so the branch reached a parent ONLY by re-running the DISPATCH form
-  under the same request id. A coordinator that followed its own skill reported "branch ready" and
-  could not say which branch.
-- **Rejected** — refusing a `done` that carries no commit, which is the shape KiroCrew's
-  `done_without_evidence` guard takes (`work_ledger_worker.py:229-245`). Theirs refuses at WRITE
-  time a claim the worker makes; ours is OBSERVED from git by the dashboard, and is legitimately
-  empty for read-only work and outside a repository, so the same refusal would reject honest work.
-  The listing reports; it does not rule.
-- **Rejected** — `skip_serializing_if` on `work`. Every other optional field in this document
-  (`id`, `title`, `summary`) emits `null`, and the document's own contract is that a parent's parse
-  never branches on shape.
-- **Evidence** — `status_carries_the_kind_and_the_work_the_dashboard_observed` fails on a revert of
-  either the projection or the plain line. The skill assertions in `src/skills/tests/spawn.rs` and
-  `src/skills/tests/coordinator.rs` fail on a revert of the prose.
-
----
-
-## 2026-12-17 — a coordinator dispatches its queue and never meters it
-
-- **Decision** — the coordinator skill's step 4 says "Dispatch everything in `next`", and a request
-  the product cannot start yet "stays where it is. It reports `queued`. Ask again under the same
-  request id." The CLI's `queued` detail now names BOTH causes: no dashboard has claimed it yet, OR
-  it is waiting for a free child seat.
-- **Why** — step 4 said "Take work from `next` while slots are free" while the same skill's Do-not
-  list forbids rationing, and there IS no observable slot: `MAX_LIVE_CHILDREN` and
-  `MAX_UNFINISHED_PER_PARENT` are internal and never reported to an agent. The detail string said
-  only "no dashboard has claimed it yet", which reads as a fault when the truth is that the request
-  is durable and over the global ceiling. The one state an agent must handle correctly was
-  described to it as the one state that means something is broken.
-- **Evidence** — `a_coordinator_does_not_ration_its_own_fan_out`'s new assertions fail on a revert;
-  the existing `!prose.contains("waits its turn")` guard still holds, because the new wording
-  defers the REQUEST rather than asking the loop to wait on a cap.
-
----
-
-## 2026-12-17 — the author of a part does not grade it
-
-- **Decision** — `pmtui-spawn` gains a prose section: for a part whose result matters, dispatch a
-  second job that wrote none of the work, whose Message names the author's `work.branch` and whose
-  first summary line is `verdict: pass` or `verdict: fail`. The author's part stays open until the
-  verdict is read. `docs/SPEC.md` now says the check MAY be its own part.
-- **Why** — three documents already require each part to name its acceptance
-  (`skills/pmtui-spawn/SKILL.md`, the coordinator skill, `docs/SPEC.md`) and none of them says WHO
-  runs it, so the default was the author, whose only channel is a `done` receipt meaning "the run
-  said it succeeded". KiroCrew reached the same rule the hard way
-  (`spec_prompts.py:325-342`: "Done means someone other than the author used it").
-- **Rejected** — a numbered step. `spawn_skill_numbers_the_job_procedure_then_restarts_for_the_
-  session_form` pins the job procedure as exactly 1-7 then 1-5, and a check is not part of every
-  dispatch.
-- **Rejected** — a retry policy in the coordinator skill. `src/skills/tests/coordinator.rs` asserts
-  that skill does not restate the spawn skill's outcome vocabulary.
-- **Evidence** — the new assertions in `src/skills/tests/spawn.rs`; `plain_language.rs` holds the
-  section to ASD-STE100 (one instruction per sentence, 20 words, no em dash).
-
----
-
-## 2026-12-17 — the listing projects its own work block, and that entry above was wrong twice
-
-Answers "the child listing carries what the child produced" (above), which an independent review
-falsified in two places. Both claims were about shape, and both were checked against a real
-`spawn --status --json` run rather than against the diff.
-
-- **Decision** — the listing carries `spawn_status::StatusWork`, not the receipt's `ReceiptWork`.
-  Every inner field is always serialized, and `touched` is cut to `STATUS_TOUCHED_MAX` (16) with
-  `touched_total` carrying the REAL count. The plain line names a branch only when `commit` is
-  `Some`.
-- **Why the first claim was wrong** — the entry above rejected `skip_serializing_if` on the outer
-  `work` field "so a parent's parse never branches on shape", while `ReceiptWork` carries
-  `skip_serializing_if` on FOUR of its five fields (`src/spawn/receipt.rs`). Embedding it verbatim
-  emitted `"work": {"branch": "…"}` for a child that committed nothing and strayed nowhere, so the
-  shipped instruction "Compare `work.touched` with the ownership you named" hit a MISSING KEY on
-  exactly the clean case: `jq` yields nothing and a Python `d["work"]["touched"]` raises
-  `KeyError`. Rejecting the skip one level up while shipping four of them one level down is not a
-  contract.
-- **Why the second claim was wrong** — the plain line's comment said the branch is "absent when the
-  child committed nothing". `spawn_harvest.rs` sets `work` from `job_worktree(row).map(…)` with no
-  reference to `commit`, so `work` is `Some` whenever the job had a worktree at all. The listing
-  printed `done kid "a part" on pm/nothing-committed`, asserting an address for work that is not on
-  that branch. `commit` is the field that answers "did it commit".
-- **Why the bound** — the same entry said `fit_receipt` "already keeps it bounded, so the listing
-  needs no cap of its own". `fit_receipt` bounds ONE receipt as a file the dashboard reads. This
-  listing is up to `MAX_RECEIPTS_LISTED` (256) receipts in ONE document a coordinator reads on
-  EVERY wake, and receipts are tombstones that are never removed, so a long-lived session reaches
-  that cap. Worst case 256 × 64 KiB ≈ 16 MiB; realistic repo-heavy case ≈ 3 MiB, against ~1.1 MiB
-  for the `SUMMARY_MAX`-clamped field it used to be. The house pattern is `session --audit`: cap
-  the list, report the real total.
-- **Evidence** — `status_bounds_touched_and_names_a_branch_only_when_something_is_on_it` fails on a
-  revert of either the cap or the commit gate. `status_carries_the_kind_and_the_work_the_dashboard_
-  observed` now asserts every inner field with `contains_key`, because serde_json's `Index` answers
-  `Null` for a MISSING key — the original assertion passed against a build that omitted the field
-  and proved nothing, and that test was named as this property's evidence.
-
----
-
-## 2026-12-17 — a coordinator's over-ceiling request is absent from the listing, not `queued` in it
-
-Answers "a coordinator dispatches its queue and never meters it" (above). The wording landed was
-`It reports `queued`` with step 1's listing as the established surface, which an independent review
-showed is unreachable.
-
-- **Decision** — the coordinator skill says the DISPATCH command reports `queued`, that such a
-  request has no child yet, that it is therefore ABSENT from the listing, and that it is kept in
-  `in_progress` and re-asked under its own request id.
-- **Why** — `ChildStatus.state` is a `ReceiptState`, which has no `Queued` variant, and
-  `status_word` maps nothing to "queued". Over the global ceiling the request is left UNCLAIMED, so
-  it has NO RECEIPT, and `list_receipt_ids` lists only ids that have one. A coordinator following
-  the landed wording would dispatch everything, collect with one `--status`, and silently LOSE
-  every request over `MAX_LIVE_CHILDREN` — not see them as `queued`, but not see them at all.
-- **Also corrected** — that entry's rationale said the `queued` detail string described the state
-  to an AGENT. It does not: the string is built in `render_plain`, and `render_json` emits no
-  detail field at all, while every shipped skill passes `--json`. The detail edit helps the HUMAN's
-  plain line only. The removal of "while slots are free" stands on its own.
-
----
-
-## 2026-12-17 — the ownership comparison belongs to the listing, not the dispatch arm
-
-A second independent review, run on the commit before it became a pull request, found the first
-review's own defect reproduced one step to the left.
-
-- **Decision** — the `work.touched` ownership comparison moves to `pmtui-spawn` step 5, which
-  documents `spawn --status`. Step 4's dispatch arm instead WARNS that its nested receipt omits an
-  empty field. The checker's range is `git diff $(git merge-base HEAD <branch>)..<branch>`.
-- **Why the comparison moved** — step 4 documents the DISPATCH form, whose JSON nests the receipt
-  verbatim, so `work` there is `ReceiptWork` with `skip_serializing_if` on four of five fields. The
-  instruction therefore hit a missing key on exactly the clean case — the same defect the
-  `StatusWork` projection was added to fix. `tests/integration/spawn.rs` already proved it: that
-  test asserts `work["uncommitted"].as_bool() == None` for the dispatch form. The listing, where
-  every field really is present, was documented in step 5 and never mentioned `work` at all.
-- **Why the range changed** — `<base>` was a placeholder a parent CANNOT substitute.
-  `JobWorktree::base` lives on the ROW, which retirement removes; it reaches no receipt, no
-  `StatusWork` and no JSON form. A checker told to diff `<base>..<branch>` would guess `main` or its
-  own `HEAD`, and on a moved checkout grade the wrong range — on exactly the parts the section says
-  a human will rely on. `merge-base` resolves in the checker's own worktree. A skill test pinned the
-  placeholder, so the test moved with it.
-- **Also corrected** — "Git refuses a branch already checked out" is true only while the author's
-  worktree survives, which is the uncommitted case; a clean author's worktree is pruned at
-  retirement while the branch remains. An uncommitted child records NO paths (`worktree::collect`
-  reads commits), so an empty `touched` with `uncommitted` true proves nothing and the prose now
-  says so. `work` is `null` outside a repository, so the coordinator's branch instruction carries
-  that condition. A part given to a checker stays in `in_progress`, which is the placement rule two
-  skills otherwise disagreed about.
-- **Rejected** — claiming the listing is "bounded". `STATUS_TOUCHED_MAX` is a COUNT cap, and
-  `src/spawn/files.rs` measured a count cap insufficient for this very field ("BYTES, NOT ENTRIES"),
-  there being no per-entry clamp. It bounds the realistic case by 16×; the document's dominant term
-  is 256 × `SUMMARY_MAX`, which this change does not touch. The source and `docs/INTERFACES.md` now
-  say that rather than claiming a bound.
-- **Evidence** — `StatusWork::from` takes `max(touched.len())` so a malformed receipt cannot report
-  a total below the paths it lists, which is what the skill's "a total above the list length" rule
-  reads. The unit test now carries a receipt already cut by `write_receipt`
-  (`touched_total: Some(500)`), the composed-caps path that had no test, and an uncommitted-only
-  child for the branch gate — the previous fixture paired `commit: None` with 40 paths, a shape
-  `worktree::collect` cannot produce. The integration test asserts the commit with `assert_eq!`,
-  like its neighbour, instead of a seven-character prefix. The `queued` wording is now asserted;
-  before this a revert of that string left the suite green.
-
-## 2026-12-18 — the spawn `--json` envelope carries `detail`, without a schema bump
-
-- **Decision** — the dispatch/`--cancel` envelope gains `detail`: the exact text the plain line
-  appends after ` — ` for `queued` and `in_progress`, built once in `spawn_cli::pending_detail`
-  and called by both renderers. Absent is `null`, not an omitted key, because the envelope already
-  prints `receipt` and `error` as `null` and a test counts its keys. `schema_version` stays `1`.
-- **Evidence** — `render_json` printed only `schema_version`, `request_id`, `state`, `receipt` and
-  `error`, so the two causes of `queued` (unclaimed, or every child seat taken) reached only plain
-  output, and every shipped skill passes `--json`. The `json_detail_is_the_text_the_plain_line_appends`
-  test pins the two renderers to one string.
-- **Why no bump** — the field is additive: no existing key changed meaning, and a reader that
-  ignores unknown keys is unaffected. And the envelope prints `spawn::SCHEMA_VERSION`, which is ALSO
-  the request file's version that `files.rs` requires to equal exactly; bumping it would make the
-  dashboard refuse every request an older pmtui wrote. Splitting out an envelope-only constant to
-  bump would be churn with no reader that branches on it.
-- **Rejected** — omitting the key when there is no detail (`skip_serializing_if`): it would be the
-  envelope's only optional key, the same missing-key-on-the-common-case trap the `StatusWork`
-  projection was added to fix. Repeating `error.message` in `detail` when an error is set: `error`
-  already carries it, structured. Copying the wording into `render_json`: the review's point is that
-  two copies drift.
-
----
-
-## 2026-12-18 — the plain-language scanner reads a list item's continuation lines
-
-- **Decision** — `prose_chunks` tells an indented code block from a list item's continuation by
-  indent relative to the open item's text, rather than skipping every line indented four spaces or
-  more. A list closes at an unindented line after a blank one. The module's `shortcut:` note is
-  rewritten to state the new limit: it does not parse Markdown fully, and wants upgrading if a skill
-  ever nests a list inside a block quote, or an indented code block inside a list.
-- **Why** — the old rule held only the bulk of the prose, and the gap was not hypothetical. The
-  `done`-arm instructions added to `skills/pmtui-spawn/SKILL.md` on 2026-12-17 sit on five-space
-  continuation lines inside a numbered item, so ASD-STE100 was enforced against them by nobody,
-  while the decision entry for that change claimed the linter held the section. Found by an
-  independent review of that very commit.
-- **Evidence** — an independent checker reimplemented both the old and the new `prose_chunks` and
-  diffed their output over all six shipped skills: the scanner now reads strictly more
-  (`pmtui-spawn` 38 → 44 chunks and 1050 → 1224 words, the coordinator 1187 → 1224, the other four
-  unchanged), and every one of the nine newly-seen chunks is prose from the step-4 `done` arm and
-  its siblings, with no code. Indented code is still skipped: a block nested four columns past a
-  `1. ` item's text and one past a `- ` item were both skipped, as was a fenced block inside an
-  item. A four-space block inside a `3. ` item IS scanned, which is correct — CommonMark needs
-  seven columns there, so that line is a continuation paragraph rather than code. Zero over-length
-  sentences and zero em-dash chunks before and after, so the wider scan found no existing
-  violations. Two tests pin it, both red against the old scanner.
-- **Consequence** — the ASD-STE100 claim in the 2026-12-17 entries is now true of the continuation
-  lines as well, not only of the standalone sections.
-
----
-
-## 2026-12-17 — a ready job receipt whose row is gone is answered `outcome_unknown`
-
-- **Decision** — after the harvest, the broker runs an orphan sweep (`answer_orphan_receipts`,
-  every 30s) over every receipt in every row's requests directory. A JOB receipt in `ready` is
-  rewritten to `outcome_unknown` (code `readiness_unknown`, a message naming the gone row) when ALL
-  hold: no registry row has the receipt's `session.id`; the broker holds no job for
-  `(parent, request_id)`; the receipt is older than `ORPHAN_GRACE_SECS` (300s); the process its
-  `claimed_by` (`pid:<n>`) names is not alive unless it is this one (`kill -0`; the repo takes no
-  `libc`); and its `tmux_session` is not alive on this dashboard's socket and has no client, with a failed probe
-  counted as alive. Every other field of the receipt is kept.
-- **Why** — reported by the devbox session, which found three receipts reading `ready` for 78 days
-  with no row: for a job that is the ask-again family, so a coordinator re-asks for ever and
-  `spawn --status` calls dead children running. The only writer that could move them was the
-  harvest, which iterates ROWS, so a receipt left `ready` once its row is gone has nothing that can
-  ever answer it. The review found today's `d` writes `cancelled` before it drops the row, and a
-  dead dashboard leaves the row for the next broker, so those receipts most likely came from older
-  code or a cancel write that failed; the sweep is the backstop for any such path.
-- **Why these tests of liveness** — the hard half is never touching a job that IS alive. A
-  receipt carries its tmux session, the same one the harvest asks about, so the sweep asks the same
-  question; the grace window covers a row being written and a pane starting; `has_job` covers a
-  request the broker is still launching. `Claimed`/`Staged`/`Launching` are left alone: they belong
-  to the broker in flight, and its own recovery answers them.
-- **Rejected** — deleting the receipt (it is the durable answer, and a replay must stay
-  recognisable); iterating receipts inside the harvest instead of rows (the harvest reads a job's
-  own state directory, which is gone with its row); a new error code (every `outcome_unknown`
-  receipt already carries `readiness_unknown`, and a new wire name is a contract change for one
-  case).
-- **The socket, and why `claimed_by` is checked** — the probe asks THIS dashboard's agent socket,
-  and "a failed probe counts as alive" does not help on the wrong socket: that probe SUCCEEDS and
-  answers "no such session". A parent's requests directory depends only on its root and id, not on
-  its registry, so two registries holding one project at one root (a scratch `--registry` used for
-  live testing, say) share it, and the second broker would read the first's live job as dead. The
-  devbox session argued the registry/socket pairing makes that a boundary; the review showed it is
-  reachable, so a receipt whose claiming process is alive and is not this one is left alone, for
-  the dashboard that owns it. Two dashboards on ONE registry with different sockets stay safe here,
-  because the row still exists.
-- **Id reuse fails safe** — an id is reused after retirement, so a live row can hold a retired
-  child's id. Then "a row names this id" skips a genuinely orphaned receipt, and, with the same
-  root, the recorded `tmux_session` (`pm-<id>-<hash of id and root>`) is the live namesake's and
-  reads alive. Both leave the receipt alone. Neither can flip the other way: a job's row keeps its
-  id for its whole life (a rename changes the label, never the id), so a live job always has a row
-  with `session.id`, or a live `tmux_session`.
-- **Evidence** — tests: answered when row and terminal are gone; left alone when the terminal is
-  alive, the probe fails, a client is attached, the receipt is a chat's, another live process
-  claimed it, it is younger than the grace, a row still names the child, or the sweep ran within
-  30s; and `refresh` runs it. Each of those guards was removed in turn and a test failed. `has_job`
-  is a backstop (`ready` is written only after the row exists) and is not separately tested.
-- **Limit** — the sweep reads up to 256 receipts per parent every 30s, most of them long final.
-  shortcut: no cache of ids already seen final; add one if a parent's directory grows large.
-
----
-
-## 2026-12-18 — a far host's child jobs are read through `session --jobs`
-
-- **Decision** — a dashboard's poll asks each host `pmtui session --jobs --json` after its listing
-  and appends the job rows (`fleet::fetch_jobs`, `parse_jobs`, `add_jobs`); `remote_view` carries
-  `job` from the summary. A far job then nests under its parent like a local one. The keys a job
-  row refuses (`s`, `m`, `r`, `f`) refuse on the view's `job` flag before any overlay opens, and
-  their chips are hidden; `a` refuses naming the host.
-- **Why** — reported by the user: a remote session's children did not appear until they opened
-  pmtui on that host. The fleet poll reads `message --list`, which hides jobs, and `remote_view`
-  hard-coded `job: false`. Filed by the devbox session (PR #145), which named the cause: one listing
-  answering two questions, "who can I message" and "what is on that machine".
-- **Rejected** — a flag on `message --list` (its job filter is what makes `--to` a job fail, and
-  that surface's readers would have to be trusted to leave the flag off); adding the jobs inside
-  `fetch_document` (`message --to x@host` reads that too); carrying the far `job_branch` and
-  `job_commit` (they name the far worktree, which `a` here cannot apply, and a branch name from
-  another machine is attacker-shaped).
-- **Version skew, and silence** — an older far build answers `usage_error` for the verb, which
-  reads as no jobs, never an error, so the host's rows are not frozen for a reason nobody can see.
-  The first cut read EVERY failure as no jobs; the independent review showed one timed-out jobs read
-  then wiped every far child row, its selection and preview for that poll, which is the
-  silence-as-absence mistake the fleet's own rules exist to prevent. So a read that could not be
-  asked keeps the job rows the snapshot holds (`known_jobs`).
-- **Chips** — `s`, `m`, `r`, `f` and `p` are hidden on a job row, local or far: `p` is refused by
-  `session_ops::pause`, and the Board's `s` lane chip was otherwise gated only by stops.
-- **Up-front refusals** — before this, `s` on a far job opened the composer and `m` the Autopilot
-  goal editor; the far host would refuse only on submit. Measured on a scratch two-registry
-  setup through a fake ssh. `message_route` gains a `Job` arm, so the key, chip and shelf agree.
-- **Limit** — a done job retires the moment it reports, so a far parent mostly shows children that
-  still run; their history (`spawn --status`) stays on the far host. The `spawned from` line of a
-  far child shows the parent's id, not its label.
-- **Not covered here** — a far host with no dashboard still never LAUNCHES a child: only a
-  dashboard holds the spawn-broker lease. The devbox session is moving the broker into pmd.
-
----
-
-## 2026-12-18 — a far child names its parent by label
-
-- **Decision** — `remote_view_in` resolves a far child's `spawned from` label from the parent's
-  `name` in the SAME host's listing, normalized again on this side, falling back to the id: the
-  local rule in `refresh.rs`. Answers the Limit bullet of "a far host's child jobs are read through
-  `session --jobs`" above.
-- **Why** — the label is display only (board and preview head); lineage, `RowKey` and every lookup
-  still use `spawned_by`, the id. Re-normalizing costs nothing and keeps a far host that sends an
-  empty or rejected name from drawing "from " with nothing after it.
-- **Rejected** — resolving across hosts: a parent is on its child's host, and a label from one host
-  must never answer for another host's id.
-
----
-
-## 2026-12-18 — a finished job row offers no resume
-
-- **Decision** — a job row that is not enabled (finished, kept because its worktree is dirty or it
-  failed) says "the job is over" in its preview head, and on a far row in its preview body; `Enter`
-  on one refuses up front (`refuse_if_job`), and its `Resume` chip is hidden. `Enter` on a RUNNING
-  job still attaches, so it can be watched.
-- **Why** — found using the product across two machines: a far finished child read "paused · Enter
-  resumes", offered `Enter Resume`, and `Enter` sent `--resume` over ssh for its host to refuse.
-  The local head said the same. `docs/SPEC.md` already says resume MUST be refused on a job row.
-- **Staged is not finished** — a job its broker has not launched is ALSO disabled, so the review
-  found a staged far job would read "over". `SessionSummary` gains an optional `staged` (omitted when
-  false; an older host omits it and reads as not staged, as before), which `remote_view` maps to
-  `spawn_staged`, so the existing "being created by a spawn request" arms answer for it.
-- **Limit** — the list row, the preview's status word and the Board card still read `paused`, the
-  posture word; a job-specific posture is a wider change than this one.
-
----
-
-## 2026-12-18 — an overlay's key labels do NOT outrank its status (tried, reverted)
-
-- **Finding** — at 80x24 the composer's four chips go key-only (`Enter · ^X^E · ^X^D · Esc`) when a
-  status needs its reservation, even one as idle as "selected hands-on". The cost the clear chip's
-  entry records ("a fourth chip costs the composer its labels at 80 columns").
-- **Tried** — keep the labels whenever they fit with `KEYBAR_STATUS_FLOOR` columns left, truncating
-  a status that `status_is_failure` does not match.
-- **Why it was reverted** — the independent review: in an overlay the status is very often a
-  REFUSAL of the thing just tried, raised with the overlay still open — `SendPlan::Refuse`'s
-  "attached there — type it in that pane", "too long (N KiB) — …", `pane_refusal`, create-form
-  refusals, "press Enter to try again" — and none says "failed" or "could not". Those were cut to
-  about 13 columns where they had up to 39. A refusal that cannot be read is worse than a chip
-  without its word. The Confirm overlay's "any other key cancels" note was also lost on that path.
-- **What a real fix needs** — to tell a status raised IN this overlay from one left over from
-  before it opened (a stamp on the status, set where it is written), not a predicate over its
-  wording. Not done: every write site would carry it.
-
----
-
-## 2026-12-18 — a finished job is called finished, not paused
-
-- **Decision** — a disabled job row (finished, kept because its worktree is dirty or it failed)
-  reads `finished` in its list row and preview head, and its Board card reads `FINISHED`. It stays
-  in the Board's PAUSED column, as a staged spawn does. Answers the Limit of "a finished job row
-  offers no resume" above.
-- **Why** — the same lie in three more places: `paused` tells a human to resume, and resume refuses
-  a job. A disabled job is one that failed, needs a human, or was done or cancelled with
-  uncommitted work (`disable_row`).
-- **`p` refuses a job, local as far** — the review found a local `p` on a RUNNING job still killed
-  it and disabled the row, which then read "finished" for a job that was interrupted. The far
-  host's `session --pause` already refused a job and the `p` chip was already hidden, so the local
-  key now refuses too; `d` is how a job is cancelled. Each site already special-cases `spawn_staged` the same way, so this is one more arm per
-  site rather than a new posture on the wire. The glyph stays the paused one.
-
----
-
-## 2026-12-18 — the help overlay wraps a description instead of cutting it
-
-- **Decision** — `help_lines` wraps a binding's description (`stops::wrap_all`) onto continuation
-  rows indented under the description column. Each wrapped row is its own `Line`, so one line is
-  still one screen row and the scroll maths are unchanged; the terminal never wraps.
-- **Why** — found using the product at 80x24: `?`, the one place every key is explained, cut most
-  long descriptions with `…`, dropping the part that mattered — `p` lost "m starts autopilot again",
-  `a` lost "(cherry-pick; confirms first)". Reading it whole also exposed a stale line: `i` said
-  "^X rescinds" where the key is `^X^R`.
-- **Rejected** — a wider overlay (it already takes the frame at 80 columns); letting `Paragraph`
-  wrap (the scroll position counts lines, and a wrapped line is several rows).
-- **Consequence, found by review** — the row count now depends on WIDTH, so widening the terminal
-  lowers the last scroll offset; `k` and `PgUp` stepped back from the stale stored offset and moved
-  nothing for several presses. They now clamp to the current maximum first. `r`'s help also read
-  as if every restart cycles pmd; only an autopilot one does.
-
----
-
-## 2026-12-18 — an old status yields its room to an overlay's key words
-
-- **Decision** — the keybar remembers the status text it last drew and when it first drew it
-  (`App::status_seen`, `status_is_stale`). In a non-Normal scope, once that status has stood for
-  `STATUS_FRESH` (15s) and `status_is_failure` does not match it, the chips keep their words when
-  they fit with `KEYBAR_STATUS_FLOOR` columns left, and the status is truncated into the rest. A
-  status younger than that keeps its whole reservation, exactly as before. The Confirm overlay's
-  "any other key cancels" note keeps its room on that path.
-- **Why** — answers "an overlay's key labels do NOT outrank its status (tried, reverted)" above,
-  which named what a real fix needs: telling a status raised in the overlay from one left over. AGE
-  tells them apart without stamping the ~50 sites that assign `status`: a refusal of what was just
-  tried is fresh, and a 15-second-old "selected hands-on" or "restart cancelled" is not. Measured
-  live at 80x24: the composer read `Enter · ^X^E · ^X^D · Esc` for as long as an idle status stood,
-  and now regains `Send · Editor · Clear · Keep draft` 15s after it, with no keypress.
-- **Rejected** — expiring the status (`docs/SPEC.md` shows the newest status line; here it is only
-  truncated); applying it to Normal mode (its width tiers decide labels there, by design).
-- **The clock restarts on every key but plain typing** — the review: keyed on the TEXT alone, a
-  refusal repeated word for word (Enter into an attached pane twice, 15s apart) inherited the old
-  stamp and was cut on the keypress that raised it. `handle_key`, which clicks reach too, now clears
-  the stamp for any key that is not a plain character or Backspace; typing does not, or an old status
-  would never yield while a human types.
-
----
-
-## 2026-12-18 — Claude's trust dialog is recognised in its "adds skills" layout
-
-- **Decision** — `classify_claude_trust_dialog` finds the "Security guide" anchor anywhere in the
-  rows between the question and the options, read as one text, not only as a row of its own; a
-  narrow pane that wraps the phrase still matches (found by review). Every other anchor (the question, two adjacent
-  options, the Enter/Esc footer, compared case-insensitively) is unchanged.
-- **Why** — found by running a real Autopilot conductor in a fresh folder: newer Claude, for a
-  folder that adds skills (every folder pmtui launches in, because it installs its own), draws the
-  link at the end of "Files here can run code and change settings without asking. Security guide".
-  The dialog went unrecognised, the pane read Busy, and pmd recorded `held: busy` on every wake: the
-  row said "monitoring · working" and the header counted it running, for 30 minutes, until the
-  stall backstop would have escalated a misleading "wedged, no progress". With the fix the same pane
-  becomes "needs you — waiting on an interactive prompt… answer it there" within one sweep.
-- **Not changed** — the dialog is `HumanOnly` and is never answered by pmd or a decider
-  (`docs/DESIGN.md`, trust boundaries).
-
----
-
-## 2026-12-18 — the orphan sweep answers `ended_without_result`, not `outcome_unknown`
-
-- **Decision** — `answer_orphan_receipts` writes `ended_without_result` with `error.code:
-  job_failed`, the harvest's own answer for a terminal gone with no result. Supersedes the state
-  (not the guards) of "a ready job receipt whose row is gone is answered `outcome_unknown`".
-- **Why** — found reading `spawn --help` as an agent would: `outcome_unknown` is not an answer to the
-  dispatch form (`spawn_cli::answered`), because it used to mean a TRANSIENT state the harvest
-  would replace. The sweep made it final and nothing replaces it, so a coordinator re-asking under
-  the request id read `in_progress`, exit 3, for ever — the loop the sweep existed to end. Only
-  `--status` had been fixed. Proven through the dispatch path: `outcome_unknown` re-asks as 3,
-  `ended_without_result` as 1.
-- **Rejected** — making `answered` accept `outcome_unknown` (it would end the wait on the transient
-  case too, which the harvest is about to answer properly); a new error code (the harvest's
-  `job_failed` already names this case, and `ended_without_result` is in the published tables).
-
----
-
-## 2026-12-18 — a done child is applied by cherry-pick, not `a`
-
-- **Decision** — kept: a `done` job retires the moment it reports, as `docs/SPEC.md` says. The human
-  chose this over keeping such a row until applied. What changed is the instructions: both skills
-  now have the agent name `work.commit` for `git cherry-pick`, and `docs/GUIDE.md` says `a` applies
-  only a row still on the list.
-- **Why** — found running a real conductor end to end: three child jobs finished `done` on their
-  own branches (12/12 tests pass combined), the conductor verified them and told the human to
-  apply them with `a`, and there was no row to press it on. The retirement line already names the
-  commit and branch, so the commit is never lost; only the advice was wrong.
-- **Rejected, by the human** — keeping a `done` row with a commit until `a` or `d` (a SPEC change to
-  the job-outcome table).
-
-## 2026-12-18 — a child lands its own commit
-
-- **Decision** — a job in its own worktree lands its finished, checked commit on the branch that was
-  checked out in the project directory when it started, in the way that suits the repository. It
-  keeps its commit as it is, lands only while that checkout is still on that branch with no tracked
-  changes, never stashes, resets, cleans, forces, pushes or deletes a lock file, and otherwise leaves
-  the commit on its branch and says so. The coordinator confirms a landing with
-  `git merge-base --is-ancestor <work.commit> HEAD` and reports work that did not land. `a` refuses a
-  commit already on the branch. This REVERSES "a done child is applied by cherry-pick, not `a`" above.
-- **Why** — the human: "Merge doesn't belong to human. Child can focus on the task and do whatever is
-  right", then chose "each child itself" over the conductor or a per-merge approval. The prompt is
-  stated as a goal and its limits, not a git recipe, at the human's request ("generic and make
-  sense"). Measured on a scratch conductor with two parallel children: both landed, the second
-  rebased onto the first. That rebase put the first child's files in the second's `work.touched`
-  (`base..HEAD`), which would trip the coordinator's ownership check — hence "keep your commit as it
-  is". The target branch is named at launch so a later `git switch` in the checkout is not a target.
-- **Rejected** — the conductor as the one integrator (no race, but not what the human chose); the
-  conductor merging after a per-branch merge stop (the human back in every merge); a prescribed
-  `git merge --no-edit` recipe (the human asked for a generic prompt).
-- **Measured** — a Codex job (codex 0.179, `--sandbox workspace-write`) landed too: a scratch
-  conductor sent one `--agent codex` child, which committed `mul` and fast-forwarded `main` in the
-  parent checkout, files and all, with a clean status after. No sandbox widening was needed.
-
-## 2026-12-18 — the coordinator trusts a child's summary on landing
-
-- **Decision** — the coordinator skill no longer confirms a landing with
-  `git merge-base --is-ancestor <work.commit> HEAD`; the child's summary says whether its work
-  landed, and that is the answer. Amends "a child lands its own commit" above.
-- **Why** — the human asked why the coordinator tracks the commit at all, and what happens without
-  one. The check has nothing to read for a child that made no commit or ran outside a repository,
-  and the skill gave the command without that condition. Offered "drop it" or "keep it when
-  `work.commit` is present"; the human chose to drop it.
-- **Cost accepted** — a child that wrongly claims it landed is not caught by the coordinator.
-
-## 2026-12-18 — a landed child's branch goes with its row
-
-- **Decision** — removing a job's row (retirement or `d`) deletes its `pm/*` branch after the
-  worktree is pruned, with `git branch -d`: git deletes it only when its commits are on the
-  checkout's HEAD. An unlanded branch, one whose worktree was kept dirty, and any branch while the
-  checkout is on a detached HEAD (where `-d` checks the bare commit, which the next checkout
-  orphans) stay. Work applied with `a` is copied by cherry-pick, so its branch stays too.
-  `worktree::drop_branch` changed from `-D` to `-d`; it had no production caller.
-- **Why** — since children land their own commits, every run left a `pm/*` branch holding nothing
-  the checkout lacked: a scratch repo had three after three children. The old rule ("a commit's
-  last home is not ours to drop") still holds, and `-d` is how it is kept: a branch that is not the
-  last home is the only one that goes.
-- **Rejected** — `-D` after our own ancestor check (two checks where git's one suffices); deleting
-  at harvest time instead of removal (the row's worktree must go first, since git refuses to delete
-  a branch checked out in a worktree).
-
-## 2026-12-18 — a coordinator reports `queued` without a reason
-
-- **Decision** — the coordinator skill tells the worker to report a `queued` request as `queued`
-  and give no reason, because the product cannot tell an unclaimed request from one waiting for a
-  free child seat.
-- **Why** — found using the product: a scratch conductor dispatched three jobs with `--wait 0`,
-  read `queued`, and told its human "3 jobs queued (no child seat yet)" while one of sixteen seats
-  was in use; the dashboard had simply not claimed them yet. `pending_detail` names both causes.
-- **Rejected** — having the CLI pick the cause (it cannot see the live count without the
-  dashboard's frame); dropping the seat cause from the detail text (it is a real cause).
-
-## 2026-12-18 — the worker skill leads with one per-wake procedure
-
-- **Decision** — `skills/agent-manager-worker/SKILL.md` opens with "Each wake, in this order": eight
-  numbered steps (read the nudge, handle pending context, reload the checkpoint, reconcile slow
-  work, do the work writing the marker at each decision point, save the checkpoint, report, then
-  continue or stop by `state`). The rules follow as reference sections in ASD-STE100 style: short
-  sentences, one instruction each, lists for conditions, no semicolons. No rule was removed.
-- **Why** — the human asked to simplify the worker skill with the ASD-STE100 skill and make the
-  procedure easy to understand. The old file put the rules in prose order, so the per-wake order
-  had to be assembled from six sections.
-- **Evidence** — an independent review of old against new found eleven weakened or lost rules
-  (e.g. "safe to continue with nobody attached" became "can continue", "unavailable, refused"
-  decisions, "automatic" escalation, an unconditional checkpoint reload, the marker at each decision
-  point inside the work step); all restored. Every phrase the skill tests pin is kept.
-- **Rejected** — rewriting the JSON schema comments (they are the wire contract the tests pin).
-
-## 2026-12-18 — the spawn skill's outcomes leave step 4
-
-- **Decision** — `skills/pmtui-spawn/SKILL.md` keeps its 7-step procedure short. Step 4 now reads
-  `state` and points to two sections: "What each state means" (one item per state, `done` ending in
-  two named checks) and "What each error code means". Step 4 and the `done` item both name those
-  checks, so an agent that follows only the steps still reaches them. Step 5 polls "until `state` is
-  no longer `in_progress` or `queued`". Written in ASD-STE100 strict style; lint finds nothing.
-- **Why** — the human asked to update the spawn skill and comply with the ASD-STE100 skill. Old
-  step 4 held every outcome and every error code as one nested list, 30 lines deep.
-- **Evidence** — an independent review found the move hid the ownership check and the
-  omitted-field caveat from a step-only reader, and left "final state" undefined; all fixed.
-- **Rejected** — an outcome table: the `done` entry and several code rules run 2–4 sentences, too
-  long for a table row in the raw markdown an agent reads.
-
-## 2026-12-18 — skill wording fixed from a scenario test
-
-- **Decision** — fixed six misreadings a role-playing agent made from the skills alone: `queued` is
-  re-asked with the dispatch command (it is absent from `spawn --status`); polling reads "check once
-  at each later pause or wake"; a `done` child runs both `pmtui-spawn` checks and an ownership breach
-  goes to `blockers`; children at work mean a `monitoring` marker, tracked in `in_progress`, not
-  `activities`; the coordinator "never declares the project finished" and asks with `confirm_done`;
-  a new attempt needs a new id only after the human says so. Then, at the human's "fix everything
-  before release 0.3.30", the rest:
-  - a re-ask needs the same id and every argument (`SpawnArgs`: message, title, name, dir, agent,
-    model, kind), so the coordinator keeps them in one `dispatched.md` next to its checkpoint;
-    `--wait` is not compared (`args_hash` omits it);
-  - blockers go in the `status` line while other children run; a blocked marker only when a decision
-    gates more work or nothing is in flight (a far-machine `capability` stop too); one stop per
-    blocker, with a named `kind` (`ambiguity` for a child's question, `merge` for work that did not
-    land, `stuck` for an ownership breach, whose commit may have landed, and for a run with no
-    result); cancelled or failed children need no stop. Matches `policy::decide_kind`;
-  - a peer's request is declined when it conflicts and accepted only when it serves the
-    coordinator's own goal, "not only because a peer asked" — `pmtui-message`'s rule; `pmtui-spawn`'s
-    far-machine line now quotes that rule instead of paraphrasing it;
-  - `policy::ALWAYS_HARD_KINDS` gains `stuck` and `capability`: the typed floor already forced them
-    Hard, the string table the dashboard reads did not, so a low-labelled `stuck` stop was gated Hard
-    but could render non-hard;
-  - a coordinator dispatches a long test run as a child;
-  - the several-children loop prints each id and drops the `&`/`wait`, since `--wait 0` returns at once;
-  - `needs_attention` says the human attaches through the child's row;
-  - a marker carries one stop per decision (the coordinator's "one decision at a time" became "one
-    decision per stop"); a `confirm_done` stop always reaches the human (`ConfirmDone` is forced
-    hard), with `local` scope, `irreversible`, `ordinary` effect, since closing removes the session;
-  - `queued` no longer reads "the child still works": no child exists yet;
-  - the decider says "Verify each claim" under its "Verify" heading (decider benchmark run).
-- **Why** — the human asked to check the prompts, to decide and test rather than ask, and then to
-  fix everything before v0.3.30. The test: a fresh agent read only the three skills and acted out ten
-  situations; 18 findings, all addressed.
-
-## 2026-12-18 — the coordinator and spawn skills are cut back to the procedure
-
-- **Decision** — after the scenario fixes, the coordinator skill was rewritten around its wake loop
-  and cut from 1,803 to about 1,030 words; `pmtui-spawn` from 1,638 to 1,392. The blocker rules
-  became a sixth wake step ("Block only when you must") instead of their own section; rationale
-  sentences, background and repeated cross-references were cut. Every pinned phrase and every rule
-  stays.
-- **Why** — the human: "make the skill simple and focus on the procedure and how to work. avoid
-  unnecessary guidance." Each fix round had added a sentence of explanation per finding.
-- **Rejected** — trimming the worker skill in the same pass: it was rewritten and reviewed for lost
-  rules earlier the same day, and its bulk is the two JSON schemas the tests pin.
-
-## 2026-12-18 — `pmtui --version` exists, for a person
-
-- **Decision** — `pmtui --version` (and `-V`) prints `pmtui <crate version>` and exits 0, as
-  `pmd --version` already did. `pmtui --help` now lists it, lists the `session` verb, and says a
-  spawn asks for a child job (or a session with `--session`) rather than "a Standard child
-  session".
-- **Why** — found using the product: checking the installed version answered `unknown argument
-  "--version"`. The 2026-12-04 entry rejected `--version` only as a VERSION-SKEW PROBE, since a host
-  that predates the flag cannot answer it; that still holds, and remote callers still read
-  `session`'s `command` field. A person asking "which pmtui is this" is a different need.
-
-## 2026-12-18 — codex 0.179's hook-trust prompt, and busy read only from the engine's footer
-
-- **Decision** — three narrow recognisers in `src/tmux`:
-  - `classify_codex_trust_dialog` also anchors on "Hooks need review", codex's hook-trust prompt
-    after folder trust. It is a heading with no `?` line, so the general rules missed it. Being a
-    short phrase, it counts only as a whole line, never inside agent prose. Human only: trusting hooks lets them run outside the sandbox.
-  - `dialog_block_boundary` ends an option block at codex's footers ("enter confirm · esc skip",
-    "enter continue · esc back"), which were being folded into the last option's text — the
-    escalation read "Back to Agent Command Center enter continue · esc back …".
-  - `classify_pane` no longer reads any Braille glyph as Busy. codex 0.179 draws its welcome logo
-    in Braille art, so the idle first prompt read Busy forever and pmd never sent the goal. Busy
-    now comes only from what the engine says about its own turn: the interrupt footer, or claude's
-    spinner line.
-- **Why** — found running a codex conductor for the first time (codex 0.179): after the human
-  trusted the folder, the pane blocked on the hooks prompt while pmd showed `monitoring`, and once
-  that was answered pmd kept deferring the first nudge (`monitoring until` moved forward on every
-  tick).
-- **Evidence** — the hooks fixture is the live capture (`FIXTURE_CODEX_DIALOG_HOOKS`); codex's busy
-  screen, captured live, is `• Working (1s • esc to interrupt)`, which the footer rule already
-  reads. The Braille rule dates from the first commit with no recorded evidence. Restarting the
-  scratch pmd on the fix: it nudged the codex conductor at once, and the conductor dispatched both
-  children.
-- **Rejected** — narrowing the Braille rule to a glyph that leads a line of text (still a guess
-  about artwork, which the next logo can break); auto-answering the hooks prompt with "continue without trusting" (it grants nothing, but answering trust prompts is
-  the human's — DESIGN §5).
-
-## 2026-12-18 — the skills are published through `npx skills`
-
-- **Decision** — `skills/` is the published source, installed with
-  `npx skills add hung-phan/pmtui -g -y -a claude-code -a codex --skill pmtui-worker pmtui-spawn
-  pmtui-message pmtui-coordinator` (the vercel-labs `skills` CLI). The three `agent-manager-*`
-  skills are renamed `pmtui-worker`, `pmtui-decider`, `pmtui-coordinator`. pmtui and pmd write no
-  skill files: the launch-time `.agents/skills` copies, the `.claude/skills` symlinks and every
-  freshness check are gone. `install.sh` runs the command after each install or update, pinned to
-  the release it installed (`main` for a source build) as `owner/repo#<tag>`; without `npx`, or when it fails, it prints
-  the command and the install still succeeds. pmd checks only whether the engine finds
-  `pmtui-worker` (`<root>` then `$HOME`, `.claude/skills` for Claude, `.agents/skills` for Codex) to
-  pick the nudge's lean form or its inline fallback; `pmd doctor` warns about each missing skill,
-  with the command as the remediation. The decider and the repo's `pmtui-ui-testing` carry
-  `metadata: internal: true`, so the CLI does not offer them. The spawn, message and coordinator
-  skills now stop when `PMTUI_BIN` is not set, because a user-level install loads them in sessions
-  pmtui did not start.
-- **Why** — the human: creating `.agents` and `.claude` in every project "is not the long term
-  solution"; expose the skills folder, rename to `pmtui-*`, have the installer run the install, and
-  "retire all the logics that try to ensure the skill is up-to-date". Pinning to the release tag
-  makes "update the binary" also "update the skills", so no freshness code is needed.
-- **Evidence** — `npx skills add <this tree> --list` (CLI 1.11.0) lists exactly the four published
-  skills once `internal: true` is set; before, it listed six. A global install into a scratch HOME
-  with the command above exited 0 and wrote `~/.agents/skills/<name>/` plus a
-  `~/.claude/skills/<name>` symlink to each. The pin is `owner/repo#<tag>`: the CLI's own source
-  reads a `#` fragment as a git ref from 1.5.0, while `@<tag>` is a version pin only from 1.8.0 and
-  a skill filter before it (read from the published 1.1.0-1.11.0 tarballs). `npx skills add
-  'hung-phan/pmtui#v0.3.31' --list` listed that tag's skills; an unknown ref failed with "Remote
-  branch ... not found".
-- **Migration** — older releases left `.agents/skills/{agent-manager-worker,agent-manager-coordinator,
-  pmtui-spawn,pmtui-message}` and their `.claude/skills` links in each project, and the engines still
-  load them. pmtui does not delete them (files in the user's tree). `pmd doctor` reports each skill
-  only as found or missing, and never compares a copy's text: a project-level `npx skills add` is a
-  legitimate install, and its version is the user's choice. It warns separately about
-  `agent-manager-*` folders, with a shell-quoted `rm -rf`, and names a folder only when it resolves
-  inside the project and outside the user's own skill folders. Old `pmtui-spawn`/`pmtui-message`
-  project copies are left to a README upgrade note: telling them from a project install by
-  `skills-lock.json` was tried and rejected, because a review showed it misfires both ways — a
-  project rooted at `$HOME` (or linking its skills folder there) would be told to `rm -rf` the
-  user's global install, and `--no-lockfile` or `lockfile: false` installs write no lock. `.gitignore` keeps
-  ignoring those folders, so a checkout an older pmd wrote into cannot commit them. A machine
-  updating from an older release runs the OLD installer, which has no skill step; the next day's
-  update, run by the new installer, installs them.
-- **Install path** — `install.sh` runs the skill install on every install and every update,
-  including an `--update` that finds the binaries current, and records nothing: `npx skills add` is
-  idempotent, so an offline or failed install is retried by the next update. `npx` runs under
-  a watchdog (`AGENT_MANAGER_SKILLS_TIMEOUT`, 120s), because the background update holds
-  `update.lock` while it runs. `INSTALL_COMMAND`, which doctor prints, is pinned to the binary's
-  own `v<version>`, as the installer is. A non-numeric or zero timeout falls back to 120s, because
-  `sleep` of one returns at once and the watchdog would kill `npx`. `--uninstall` prints the
-  `npx skills remove` command and leaves the skills. The check reads `$CLAUDE_CONFIG_DIR/skills`
-  for Claude when it is set, as `npx skills` installs there; the caller resolves that folder once
-  (`skills::UserSkillDirs`), so a test passes explicit folders and the variable cannot leak in. pmd re-checks `pmtui-worker` on every sweep, so a removal is seen.
-- **Rejected** — keeping the launch install as a fallback: it is the per-project litter the human
-  asked to remove, and a project copy outranks the user-level install. Comparing installed copies
-  with the embedded text in doctor, or stamping the installed ref in `$STATE_DIR/skills`: both are
-  freshness logic the human asked to retire. Auto-deleting copies
-  older pmtui wrote into projects: they are files in the user's tree, so doctor names them for the
-  human. Running `npx skills remove` from `--uninstall`: the skills may serve other installs; the
-  command is printed instead. A runtime marker that makes `pmtui spawn` refuse inside a job: a job's
-  argv already unsets `PMTUI_SESSION`, `PMTUI_STATE_DIR` and `PMTUI_BIN` (`build_job_command`), so
-  the command exits 1 `not_in_a_session` there even when a user-level install shows the job the
-  spawn skill; a second mechanism would guard the same door. Walking parent directories or reading `CODEX_HOME` in the check: a
-  shortcut, noted at `skills::installed`.
-
-## 2026-12-18 — the skills install command takes every published skill
-
-- **Decision** — `install.sh`, `skills::INSTALL_COMMAND` and the README run
-  `npx skills add hung-phan/pmtui[#<tag>] -g -y -a claude-code -a codex` with no `--skill` list.
-- **Why** — the list only repeated what the repo already says: the CLI skips a skill marked
-  `metadata.internal: true` (the decider, and the repo's own UI-testing skill), and
-  `tests/repo_contract_test.sh` keeps those marks. A list is one more place to update when a skill is
-  added. Asked for by the user.
-- **Evidence** — `npx skills add 'hung-phan/pmtui#v0.4.0' --list` found exactly the 4 user skills;
-  a project install with no `--skill` installed those 4 and nothing else.
-- **Rejected** — keeping the list as a guard: the internal marks are the guard, and they are tested.
-
-## 2026-12-18 — claude's Interrupt and StopFailure are turn ends
-
-- **Decision** — the claude `--settings` injection (normal launch and fork) registers `StopFailure`
-  beside `Stop`, and `Interrupt` too when the `claude` on `PATH` is 2.1.335 or later. All of them
-  append the same turn-end byte `.` to `turn-complete`, so the file still means one byte per turn
-  end and every reader is unchanged. The version comes from `claude --version`, probed once per
-  process with a 3s bound (`installed_claude_supports_interrupt` in `src/worker/launch.rs`); a
-  failed, slow or unparseable probe omits `Interrupt`, which is the old behaviour. Under cargo
-  (`CARGO_MANIFEST_DIR` set) the probe is skipped, so no test runs a real claude.
-- **Evidence** — claude 2.1.351, live, with TMUX set: `Interrupt` fired once per Esc (3/3), and no
-  `Stop` followed it. An Esc therefore left the nudged turn looking unfinished, and
-  `turn_in_progress` held an idle pane until the stall backstop. Only Esc was measured. claude's
-  documentation says `Interrupt` also covers Ctrl+C, a stop request (reason `stop`) and a
-  permission denial (reason `permission_denied`). claude 2.1.300, which predates `Interrupt`, shows
-  an interactive "Settings Warning … Unknown hook event "Interrupt" was ignored" dialog at EVERY
-  launch when it is registered (in `-p` mode it prints the warning and `Stop` still fires), hence
-  the version gate. 2.1.300 accepts `StopFailure`. `StopFailure` is documented as the end of a turn
-  an API error stops; it could not be triggered on 2.1.351, so it is not live-verified. This build
-  prints `claude 2.1.351.2007 (ASBX Claude Code, channel stable)`, so the parser takes the first
-  token that starts with a digit.
-- **Rejected** — `UserPromptSubmit` start records that hold a nudge until an end. A start that
-  nothing closes (a host `UserPromptSubmit` hook that blocks the prompt, a Ctrl+Enter queued send,
-  claude exiting mid-turn, possibly a slash command) holds an idle pane until a false `Stuck`.
-  Before this, with no baseline after a monitoring report, that pane fell to the screen gate.
-  Holding on a `Stop` whose `background_tasks` is non-empty, until claude's own wake turn ends: an
-  agent that starts a long-lived background task (a server, a watcher, a long build) and writes a
-  monitoring marker would get a false `Stuck` at the 1800s backstop instead of its scheduled
-  nudge. Both holds buy little: pmd nudges on the agent's own schedule, and claude queues text
-  typed mid-turn. Registering `Interrupt` unconditionally: it blocks every launch on an older
-  claude. `#{pane_title}` as a busy signal: claude animates it (`◐`/`◑`) only when `TMUX` is not in
-  its env, and a pane tmux spawns, which is pmtui's case, shows `✳ <topic>` for the whole turn.
