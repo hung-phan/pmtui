@@ -38,6 +38,8 @@ How to develop `agent-manager`, and what will bite you. This is not a decision l
   was measured wrong, so changing one needs new evidence of the kind that entry names, not fresh
   reasoning from the code.
 - `docs/superpowers/specs/` holds dated per-feature write-ups. Link them; do not restate them.
+  The original design is
+  [`2026-08-12-agent-manager-daemon-design.md`](docs/superpowers/specs/2026-08-12-agent-manager-daemon-design.md).
 
 ## Comments
 
@@ -123,6 +125,11 @@ For decider, policy, or situation-projection changes, run the decider benchmark:
 ```bash
 PM_DECIDER_BENCH=1 cargo test --test integration decider_bench -- --ignored --test-threads=1
 ```
+
+The benchmark runs both engines. Set `PM_DECIDER_BENCH_ENGINE=claude` or `=codex` to run one.
+
+`scripts/link-release.sh` builds both binaries and links them into `~/.local/bin`, so the commands
+on your `PATH` are your working copy (`--no-build` only refreshes the links).
 
 ## Live Tmux Testing
 
