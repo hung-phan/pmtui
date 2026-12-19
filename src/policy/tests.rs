@@ -59,6 +59,20 @@ fn confirm_done_is_forced_hard() {
     assert_eq!(decide_stop(Tier::Autopilot, &s), Decision::Escalate);
 }
 
+/// THE STRING TABLE AGREES WITH THE TYPED FLOOR. `effective_risk_kind` has always forced `stuck` and
+/// `capability` to Hard; the string table the dashboard and attention read did not, so a low-labelled
+/// `stuck` stop was gated Hard but could render as non-hard.
+#[test]
+fn stuck_and_capability_are_forced_hard_like_their_typed_kinds() {
+    for kind in ["stuck", "capability"] {
+        assert_eq!(
+            effective_risk(&stop(kind, RiskClass::Low)),
+            RiskClass::Hard,
+            "{kind}"
+        );
+    }
+}
+
 #[test]
 fn ordinary_ambiguity_uses_labelled_risk() {
     let s = stop("ambiguity", RiskClass::Medium);

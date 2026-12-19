@@ -181,8 +181,8 @@ fn children_land_their_own_work_and_completion_stays_with_the_human() {
         "work that did not land is reported, and nothing is published"
     );
     assert!(
-        prose.contains("Never report the project finished"),
-        "no machine declares a project done"
+        prose.contains("Never declare the project finished") && prose.contains("`confirm_done`"),
+        "no machine declares a project done; it asks, which is not the same as reporting"
     );
 }
 
@@ -261,8 +261,8 @@ fn it_forbids_the_shapes_that_have_no_governor() {
         "the session caveat must read the kind rather than ask the loop to remember"
     );
     assert!(
-        prose.contains("One decision at a time"),
-        "a batched escalation is not an escalation"
+        prose.contains("Give one decision per stop"),
+        "a batched escalation is not an escalation; several stops in one marker are fine"
     );
     assert!(
         prose.contains("Do not sleep, poll in a loop, or hold the turn open"),

@@ -25,6 +25,8 @@ pub const ALWAYS_HARD_KINDS: &[&str] = &[
     "merge",
     "land",
     "confirm_done",
+    "stuck",
+    "capability",
     "credentials",
     "payment",
     "destructive",
