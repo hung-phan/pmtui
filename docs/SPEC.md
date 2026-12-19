@@ -1502,6 +1502,9 @@ happen again. A restart MUST NOT do any of these:
     MUST NOT ask a worker for it: a worker could name the conversation of another session.
   - The product MUST reconcile the identity it learns during its ordinary work, not only when it starts a
     terminal. A session that is running MUST NOT be left without the identity the engine has reported.
+  - An engine MAY run work of its own on a SEPARATE conversation, such as naming the session. Such work
+    reports an identity and the end of a turn exactly like real work does. The product MUST NOT take that
+    identity as the session's, and MUST NOT count that turn as a turn of the session.
 - At most one supervisor drives one fleet. At most one dashboard changes it at a time.
 - A second interactive dashboard MAY replace the current one only after the person confirms. It asks the
   current one to exit, and takes the released lock before it draws. To force an exit needs a separate

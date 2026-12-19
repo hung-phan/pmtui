@@ -98,6 +98,184 @@ fn codex_identity_sink_is_the_paths_sibling() {
     );
 }
 
+/// VERBATIM BYTES FROM A LIVE CODEX, not a transcription: the TITLE turn's own `agent-turn-complete`,
+/// captured off codex 0.179 in the real-codex gate's own launch on 2026-12-19 by appending `$0` to a
+/// log ahead of the guard. It is the payload the guard exists to reject, so the guard is tested
+/// against codex's bytes rather than against anyone's belief about them.
+///
+/// Note what it settles. `client` is `codex-tui`, the SAME as a real turn, so no cheap structural
+/// field separates them. The instructions end with `\n\nUser prompt:\n` before the human's own text,
+/// which is what lets the pattern require both ends of the template. And it arrived SECOND, after
+/// the real turn — so the foreign id overwrote a good one rather than being overwritten by it.
+const CAPTURED_TITLE_PAYLOAD: &str = r#"{"type":"agent-turn-complete","thread-id":"01a28f33-3e4e-7a80-afa3-d35a6f24c31c","turn-id":"01a28f33-3e60-74c3-a69c-249fc089898a","cwd":"/tmp/.tmp7lhP9j","client":"codex-tui","input-messages":["Generate a concise, single-line task title of at most 36 characters and under five words where possible. Start with an imperative verb. Capitalize only the first word unless the user's language, proper nouns, acronyms, or code terms require otherwise. Preserve ticket references exactly. Write in the user's language. Do not use quotes, markdown, or trailing punctuation. Do not answer the request.\n\nUser prompt:\nreply with the single word ok"],"last-assistant-message":"{\"title\":\"Reply with ok\"}"}"#;
+
+/// VERBATIM BYTES FROM A LIVE CODEX, not a transcription: one `agent-turn-complete` payload captured
+/// off codex 0.179 on 2026-12-18 (`client: "codex_exec"`, which is how `codex exec` spells the
+/// `codex-tui` of an interactive run). Every other fixture here is hand-written from codex's source,
+/// and a hand-written fixture is what let the first version of this feature ship broken.
+///
+/// It is what the title-turn anchor rests on: the payload is COMPACT, so `"input-messages":["` is
+/// contiguous and a pattern may anchor to it.
+const CAPTURED_PAYLOAD: &str = r#"{"type":"agent-turn-complete","thread-id":"01a28d94-9336-7522-bd74-573c5dad3d37","turn-id":"01a28d94-9451-7581-a0a8-d3550f859949","cwd":"/tmp/cx-probe/repo","client":"codex_exec","input-messages":["Reply with the single word ok"],"last-assistant-message":"ok"}"#;
+
+/// The anchored title guard must not reject a REAL turn, and the id grep must read real bytes. Both
+/// are asserted against [`CAPTURED_PAYLOAD`] rather than against anything this repository wrote.
+#[test]
+fn a_payload_captured_from_a_live_codex_still_captures_and_is_not_mistaken_for_a_title() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let signal = dir.path().join(".daemon").join("turn-complete");
+    let sink = signal.with_file_name("conversation-id");
+
+    fire_hook(&signal, CAPTURED_PAYLOAD);
+
+    assert_eq!(
+        std::fs::read_to_string(&sink).expect("a live payload writes the id"),
+        "01a28d94-9336-7522-bd74-573c5dad3d37",
+        "the id grep must read a real codex payload, not only a transcribed one"
+    );
+    assert_eq!(
+        std::fs::metadata(&signal)
+            .expect("a live payload writes a byte")
+            .len(),
+        1,
+        "a real turn owes exactly one byte"
+    );
+}
+
+/// THE MATCH MUST NOT CROSS FIELDS. A version of this guard anchored at the start of the payload's
+/// first input but let the `User prompt:` half match ANYWHERE after it. The captured field order puts
+/// `last-assistant-message` after `input-messages`, so an assistant reply quoting codex's template
+/// closed the match across the field boundary and dropped a real turn — the same self-inflicted
+/// footgun as [`an_agent_that_merely_names_the_title_prompt_still_gets_its_turn`], one layer deeper.
+/// The guard now tests the FIRST INPUT MESSAGE alone.
+#[test]
+fn a_reply_that_quotes_the_whole_template_cannot_close_the_match_across_fields() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let signal = dir.path().join(".daemon").join("turn-complete");
+    let sink = signal.with_file_name("conversation-id");
+
+    let payload = serde_json::json!({
+        "type": "agent-turn-complete",
+        "thread-id": "01a28f33-378f-7e60-b9d2-a2f83641534d",
+        "turn-id": "67890",
+        "cwd": "/tmp/project",
+        "client": "codex-tui",
+        "input-messages": ["Generate a concise, single-line task title for PR 186"],
+        "last-assistant-message":
+            "The template reads: Generate a concise, single-line task title of at most 36 \
+             characters ... User prompt: and then the human's text.",
+    })
+    .to_string();
+    fire_hook(&signal, &payload);
+
+    assert_eq!(
+        std::fs::read_to_string(&sink).expect("a real turn writes the id"),
+        "01a28f33-378f-7e60-b9d2-a2f83641534d",
+        "an assistant reply must not be able to complete the title pattern"
+    );
+    assert_eq!(
+        std::fs::metadata(&signal)
+            .expect("a real turn writes a byte")
+            .len(),
+        1,
+        "an assistant reply must not cost the turn byte"
+    );
+}
+
+/// The snake_case key spelling has to be recognised on the TITLE path too, not only on the id path.
+/// Deleting the `input_messages` alternative used to leave every test here green.
+#[test]
+fn the_snake_case_title_payload_is_rejected_too() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let signal = dir.path().join(".daemon").join("turn-complete");
+    let sink = signal.with_file_name("conversation-id");
+
+    let snake = CAPTURED_TITLE_PAYLOAD
+        .replace("\"input-messages\"", "\"input_messages\"")
+        .replace("\"thread-id\"", "\"thread_id\"");
+    assert!(
+        snake.contains("\"input_messages\""),
+        "the substitution must actually apply, or this test proves nothing"
+    );
+    fire_hook(&signal, &snake);
+
+    assert!(
+        !sink.exists() && !signal.exists(),
+        "a snake_case title payload must be rejected whole"
+    );
+}
+
+/// A PERSON MAY WRITE BOTH HALVES IN ONE MESSAGE. Verified against the exact text a reviewer used to
+/// break the bare-words delimiter: one human input carrying codex's opening AND the words "User
+/// prompt:" later in the same string. It lost both the id and the byte, because narrowing to the
+/// first input cannot help when the collision is INSIDE that input. Only the newline-delimited form
+/// separates them, and this pins it.
+#[test]
+fn a_bug_report_that_contains_both_halves_in_one_message_still_gets_its_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let signal = dir.path().join(".daemon").join("turn-complete");
+    let sink = signal.with_file_name("conversation-id");
+
+    let payload = CAPTURED_PAYLOAD.replace(
+        r#""input-messages":["Reply with the single word ok"]"#,
+        r#""input-messages":["Generate a concise, single-line task title for this bug report. User prompt: Dashboard closes on startup."]"#,
+    );
+    assert!(
+        payload.contains("Dashboard closes on startup"),
+        "the substitution must actually apply, or this test proves nothing"
+    );
+    fire_hook(&signal, &payload);
+
+    assert_eq!(
+        std::fs::read_to_string(&sink).expect("a person's own report is a real turn"),
+        "01a28d94-9336-7522-bd74-573c5dad3d37",
+        "a human writing both halves in one message must keep their identity"
+    );
+    assert_eq!(
+        std::fs::metadata(&signal)
+            .expect("a real turn writes a byte")
+            .len(),
+        1,
+        "a human writing both halves in one message must keep their turn byte"
+    );
+}
+
+/// A PERSON MAY ASK FOR A TITLE. Anchoring at the start of the first input message alone was not
+/// enough: a first prompt that OPENS with codex's sentence — "Generate a concise, single-line task
+/// title for PR 186", the kind of thing a session working on this very feature would send — was
+/// swallowed whole, and on a FIRST turn that costs the session the id it would resume from. The
+/// pattern therefore also has to reach codex's own `User prompt:` delimiter, which a human asking
+/// for a title does not write.
+#[test]
+fn a_first_prompt_that_opens_with_the_title_sentence_still_gets_its_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let signal = dir.path().join(".daemon").join("turn-complete");
+    let sink = signal.with_file_name("conversation-id");
+
+    let asking = CAPTURED_PAYLOAD.replace(
+        r#""input-messages":["Reply with the single word ok"]"#,
+        r#""input-messages":["Generate a concise, single-line task title for PR 186"]"#,
+    );
+    assert!(
+        asking.contains("title for PR 186"),
+        "the substitution must actually apply, or this test proves nothing"
+    );
+    fire_hook(&signal, &asking);
+
+    assert_eq!(
+        std::fs::read_to_string(&sink).expect("a person's own request is a real turn"),
+        "01a28d94-9336-7522-bd74-573c5dad3d37",
+        "asking FOR a title is not codex titling a session"
+    );
+    assert_eq!(
+        std::fs::metadata(&signal)
+            .expect("a real turn writes a byte")
+            .len(),
+        1,
+        "asking FOR a title must not cost the turn byte"
+    );
+}
+
 #[test]
 fn the_hook_captures_the_real_thread_id_and_ignores_an_agent_forged_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -252,4 +430,82 @@ fn the_shell_and_the_validator_agree() {
             "the shell captured {captured:?} but the validator says {validated:?} for {candidate:?}"
         );
     }
+}
+
+/// THE TITLE THREAD IS NOT THE SESSION. Unfiltered, its payload did two things: it wrote a FOREIGN
+/// thread-id over the session's identity, and it appended a SECOND turn-complete byte for one turn.
+/// The id matters most — pmd reconciles the hook's id on every tick, so a restart inside that window
+/// resumes a conversation that has no rollout file at all.
+///
+/// Both halves are asserted, and the real payload is fired afterwards to prove the guard rejects
+/// only the title turn rather than disarming the hook.
+#[test]
+fn the_hook_ignores_codex_s_own_title_thread_entirely() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let signal = dir.path().join(".daemon").join("turn-complete");
+    let sink = signal.with_file_name("conversation-id");
+
+    fire_hook(&signal, CAPTURED_TITLE_PAYLOAD);
+    assert!(
+        !sink.exists(),
+        "the title thread's id must not become the session's identity"
+    );
+    assert!(
+        !signal.exists(),
+        "the title thread is not a turn of this session, so it owes no turn byte"
+    );
+
+    fire_hook(
+        &signal,
+        &event("01a28d89-1e2e-7181-9f2a-bbbbbbbbbbbb", "ok"),
+    );
+    assert_eq!(
+        std::fs::read_to_string(&sink).expect("the real turn writes the id"),
+        "01a28d89-1e2e-7181-9f2a-bbbbbbbbbbbb",
+        "the guard must reject only the title turn"
+    );
+    assert_eq!(
+        std::fs::metadata(&signal)
+            .expect("the real turn writes a byte")
+            .len(),
+        1,
+        "exactly one turn byte for one turn"
+    );
+}
+
+/// TALKING ABOUT THE TITLE PROMPT IS NOT BEING IT. The `case` word is the whole payload, which also
+/// carries `last-assistant-message` — text the AGENT writes — so a guard that matched the sentence
+/// anywhere let any agent silence its own turn by naming it. The likeliest such agent works on THIS
+/// repository, where the sentence sits in `launch.rs` and in `docs/`.
+#[test]
+fn an_agent_that_merely_names_the_title_prompt_still_gets_its_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let signal = dir.path().join(".daemon").join("turn-complete");
+    let sink = signal.with_file_name("conversation-id");
+
+    let payload = serde_json::json!({
+        "type": "agent-turn-complete",
+        "thread-id": "01a28d89-1e2e-7181-9f2a-cccccccccccc",
+        "turn-id": "67890",
+        "cwd": "/tmp/project",
+        "client": "codex-tui",
+        "input-messages": ["why did my turn byte go missing?"],
+        "last-assistant-message":
+            "Because launch.rs matches Generate a concise, single-line task title in the payload.",
+    })
+    .to_string();
+    fire_hook(&signal, &payload);
+
+    assert_eq!(
+        std::fs::read_to_string(&sink).expect("a real turn writes the id"),
+        "01a28d89-1e2e-7181-9f2a-cccccccccccc",
+        "the agent's own words must not disown its turn's identity"
+    );
+    assert_eq!(
+        std::fs::metadata(&signal)
+            .expect("a real turn writes a byte")
+            .len(),
+        1,
+        "the agent's own words must not cost it a turn byte"
+    );
 }
