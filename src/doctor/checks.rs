@@ -61,6 +61,7 @@ pub(super) fn registry(path: &Path, checks: &mut Vec<Check>) -> Option<Registry>
 
 pub(super) fn projects(
     registry: &Registry,
+    user_skills: &crate::skills::UserSkillDirs,
     checks: &mut Vec<Check>,
     expected_sessions: &mut BTreeMap<String, usize>,
     expected_supervisors: &mut BTreeMap<String, usize>,
@@ -139,6 +140,7 @@ pub(super) fn projects(
             &ProjectPaths::for_session(&project.root, &project.id),
             engine,
             project.enabled,
+            user_skills,
             checks,
         );
         if let Some(engine) = inspection.decider_engine {
@@ -169,11 +171,10 @@ fn skip_project_files(index: usize, label: &str, checks: &mut Vec<Check>) {
         ("marker", "worker marker"),
         ("checkpoint", "worker checkpoint"),
         ("answers", "answer inbox"),
-        (WORKER_SKILL.check, WORKER_SKILL.noun),
-        (SPAWN_SKILL.check, SPAWN_SKILL.noun),
-        (MESSAGE_SKILL.check, MESSAGE_SKILL.noun),
-        (COORDINATOR_SKILL.check, COORDINATOR_SKILL.noun),
-    ] {
+    ]
+    .into_iter()
+    .chain(SKILLS.iter().map(|skill| (skill.check, skill.noun)))
+    {
         checks.push(Check::skip(
             format!("project.{index}.{name}"),
             format!("{label} {noun} was not checked because the root is missing"),
@@ -193,6 +194,7 @@ fn inspect_project_files(
     paths: &ProjectPaths,
     expected_engine: Engine,
     enabled: bool,
+    user_skills: &crate::skills::UserSkillDirs,
     checks: &mut Vec<Check>,
 ) -> ProjectInspection {
     let mut inspection = ProjectInspection::default();
@@ -303,109 +305,78 @@ fn inspect_project_files(
 
     inspect_driver(index, label, paths, checks);
 
-    inspect_skill(
-        index,
-        label,
-        &WORKER_SKILL,
-        &paths.canonical_worker_skill_file(),
-        checks,
-    );
-    inspect_skill(
-        index,
-        label,
-        &SPAWN_SKILL,
-        &paths.canonical_spawn_skill_file(),
-        checks,
-    );
-    inspect_skill(
-        index,
-        label,
-        &MESSAGE_SKILL,
-        &paths.root.join(crate::skills::MESSAGE_SKILL_REL_PATH),
-        checks,
-    );
-    inspect_skill(
-        index,
-        label,
-        &COORDINATOR_SKILL,
-        &paths.root.join(crate::skills::COORDINATOR_SKILL_REL_PATH),
-        checks,
-    );
+    for skill in SKILLS {
+        let id = format!("project.{index}.{}", skill.check);
+        let noun = skill.noun;
+        checks.push(
+            if crate::skills::installed(&paths.root, user_skills, expected_engine, skill.name) {
+                Check::pass(id, format!("{label} {noun} is installed"))
+            } else {
+                Check::warn(id, format!("{label} {noun} is not installed"))
+                    .with_remediation(crate::skills::INSTALL_COMMAND)
+            },
+        );
+    }
+    inspect_legacy_skills(index, label, &paths.root, user_skills, checks);
     inspection
 }
 
-/// One skill agent-manager ships into a project root, as doctor names and remediates it.
-struct ShippedSkill {
+/// One published skill a managed session uses, as doctor names it.
+struct Skill {
     /// The check-id suffix: `project.<index>.<check>`.
     check: &'static str,
     noun: &'static str,
-    body: &'static str,
-    refresh: &'static str,
-    install: &'static str,
+    name: &'static str,
 }
 
-const WORKER_SKILL: ShippedSkill = ShippedSkill {
-    check: "skill",
-    noun: "worker skill",
-    body: crate::skills::WORKER_SKILL_MD,
-    refresh: "leave Autopilot enabled so pmd can refresh the worker skill",
-    install: "leave Autopilot enabled so pmd can install the worker skill",
-};
-
-/// The spawn skill ships with every launch that names pmtui, so the next start or restart from
-/// pmtui (or a pmd launch beside an installed pmtui) brings it current.
-const SPAWN_SKILL: ShippedSkill = ShippedSkill {
-    check: "spawn_skill",
-    noun: "spawn skill",
-    body: crate::skills::SPAWN_SKILL_MD,
-    refresh: "restart the session from pmtui so its next launch refreshes the spawn skill",
-    install: "start or restart the session from pmtui so its launch installs the spawn skill",
-};
-
-/// Ships under the same gate as the spawn skill, so it is remediated the same way.
-const MESSAGE_SKILL: ShippedSkill = ShippedSkill {
-    check: "message_skill",
-    noun: "message skill",
-    body: crate::skills::MESSAGE_SKILL_MD,
-    refresh: "restart the session from pmtui so its next launch refreshes the message skill",
-    install: "start or restart the session from pmtui so its launch installs the message skill",
-};
-
-/// Ships under the same gate as the spawn and message skills, so it is remediated the same way.
-const COORDINATOR_SKILL: ShippedSkill = ShippedSkill {
-    check: "coordinator_skill",
-    noun: "coordinator skill",
-    body: crate::skills::COORDINATOR_SKILL_MD,
-    refresh: "restart the session from pmtui so its next launch refreshes the coordinator skill",
-    install: "start or restart the session from pmtui so its launch installs the coordinator skill",
-};
-
-/// Compare the canonical copy at `path` with the shipped body: current passes, a stale or missing
-/// copy warns with how to get a current one, and an unreadable one fails.
-fn inspect_skill(
+/// Skill folders an older pmd/pmtui wrote into the project. Claude and Codex still load them.
+fn inspect_legacy_skills(
     index: usize,
     label: &str,
-    skill: &ShippedSkill,
-    path: &Path,
+    root: &Path,
+    user_skills: &crate::skills::UserSkillDirs,
     checks: &mut Vec<Check>,
 ) {
-    let id = format!("project.{index}.{}", skill.check);
-    let noun = skill.noun;
-    checks.push(match fs::read(path) {
-        Ok(data) if data == skill.body.as_bytes() => {
-            Check::pass(id, format!("{label} {noun} is current"))
-        }
-        Ok(_) => {
-            Check::warn(id, format!("{label} {noun} is stale")).with_remediation(skill.refresh)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Check::warn(id, format!("{label} {noun} is missing")).with_remediation(skill.install)
-        }
-        Err(error) => Check::fail(id, format!("{label} {noun} could not be read"))
-            .with_detail(error.to_string())
-            .with_remediation("restore access to the project-local .agents skill directory"),
-    });
+    let found = crate::skills::legacy_project_dirs(root, user_skills);
+    if !found.is_empty() {
+        let shown: Vec<String> = found
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        let quoted: Vec<String> = shown.iter().map(|path| crate::tmux::shq(path)).collect();
+        checks.push(
+            Check::warn(
+                format!("project.{index}.legacy_skills"),
+                format!("{label} holds skills an older pmtui wrote"),
+            )
+            .with_detail(shown.join(", "))
+            .with_remediation(format!("rm -rf {}", quoted.join(" "))),
+        );
+    }
 }
+
+const SKILLS: [Skill; 4] = [
+    Skill {
+        check: "skill",
+        noun: "worker skill",
+        name: crate::skills::WORKER_SKILL_NAME,
+    },
+    Skill {
+        check: "spawn_skill",
+        noun: "spawn skill",
+        name: crate::skills::SPAWN_SKILL_NAME,
+    },
+    Skill {
+        check: "message_skill",
+        noun: "message skill",
+        name: crate::skills::MESSAGE_SKILL_NAME,
+    },
+    Skill {
+        check: "coordinator_skill",
+        noun: "coordinator skill",
+        name: crate::skills::COORDINATOR_SKILL_NAME,
+    },
+];
 
 fn inspect_marker(
     index: usize,

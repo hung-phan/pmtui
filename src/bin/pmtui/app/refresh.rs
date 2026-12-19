@@ -476,7 +476,6 @@ impl App {
                     label: id,
                     socket: self.socket.clone(),
                     session,
-                    engine,
                     env,
                 });
             }

@@ -269,16 +269,3 @@ fn it_forbids_the_shapes_that_have_no_governor() {
         "the wake must end; the cadence is the loop"
     );
 }
-
-#[test]
-fn the_shipped_paths_and_aliases_are_exact() {
-    assert_eq!(COORDINATOR_SKILL_NAME, "agent-manager-coordinator");
-    assert_eq!(
-        COORDINATOR_SKILL_REL_PATH,
-        ".agents/skills/agent-manager-coordinator/SKILL.md"
-    );
-    assert_eq!(
-        claude_skill_link_target(COORDINATOR_SKILL_NAME).to_string_lossy(),
-        "../../.agents/skills/agent-manager-coordinator"
-    );
-}

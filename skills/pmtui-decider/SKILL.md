@@ -1,6 +1,8 @@
 ---
-name: agent-manager-decider
+name: pmtui-decider
 description: The reasoning protocol for an agent-manager supervisor consult. Typed policy found one decision eligible for independent review. Policy has NOT approved it. Decide whether the worker should act, and what it should do, from the session goal. Verify the worker's claims with your read-only tools. Refuse whenever the goal or a safety boundary does not clearly support the action.
+metadata:
+  internal: true
 ---
 
 # agent-manager decider protocol

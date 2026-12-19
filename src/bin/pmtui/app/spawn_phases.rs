@@ -494,8 +494,9 @@ impl App {
             .is_some_and(|launch| launch.kind == LaunchKind::Job);
         let launched = if job_kind {
             // A JOB: one headless run that reports a result and exits, wrapped by `spawn_step` so its
-            // combined output is tee'd and its exit code lands in a done-signal. No `ManagedEnv` and
-            // no spawn skill — a job cannot spawn, by construction rather than by a check.
+            // combined output is tee'd and its exit code lands in a done-signal. No `ManagedEnv`, and
+            // `build_job_command` unsets the inherited one, so `pmtui spawn` in a job exits 1
+            // `not_in_a_session` even where a user-level install shows it the spawn skill.
             self.launch_job_step(&row, &paths, engine, &session, &conversation)
         } else {
             // A CHAT child, as v1 staged: the persistent interactive agent a human talks to.
@@ -507,7 +508,6 @@ impl App {
                 row.initial_prompt.as_deref(),
             );
             let env = self.managed_env(&row.id, &row.root);
-            crate::session::install_spawn_skill(&row.root, engine, &env);
             self.agent_tmux
                 .launch_interactive(&session, &row.root, &argv, &env)
         };

@@ -30,9 +30,9 @@ const UI_TESTING_SKILL_MD: &str = include_str!("../../../.agents/skills/pmtui-ui
 
 fn shipped() -> [(&'static str, &'static str); 6] {
     [
-        ("agent-manager-worker", WORKER_SKILL_MD),
-        ("agent-manager-decider", DECIDER_SKILL_MD),
-        ("agent-manager-coordinator", COORDINATOR_SKILL_MD),
+        ("pmtui-worker", WORKER_SKILL_MD),
+        ("pmtui-decider", DECIDER_SKILL_MD),
+        ("pmtui-coordinator", COORDINATOR_SKILL_MD),
         ("pmtui-spawn", SPAWN_SKILL_MD),
         ("pmtui-message", MESSAGE_SKILL_MD),
         ("pmtui-ui-testing", UI_TESTING_SKILL_MD),

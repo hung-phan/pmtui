@@ -1546,7 +1546,7 @@ fn s_e1_signal_flag_nudge_shape() {
         "E: no signal fired → no block (a steady wake ends after the floor, no filler)"
     );
     assert!(
-        p.to_lowercase().contains("worker skill") || p.contains("agent-manager-worker"),
+        p.to_lowercase().contains("worker skill") || p.contains("pmtui-worker"),
         "E: a skill trigger replaces the inlined protocol"
     );
     assert!(

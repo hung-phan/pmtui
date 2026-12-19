@@ -96,8 +96,9 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 - A spawned child is a JOB: one headless `claude -p` / `codex exec` run that does its task, reports
   a result and EXITS. Its end is the process being gone, never an inference about idleness, and its
   result is the harness's own final payload. A `done` job is retired automatically unless it left
-  uncommitted work; any other outcome keeps its row for a human. A job gets no spawn procedure and
-  no `ManagedEnv`, so it cannot spawn.
+  uncommitted work; any other outcome keeps its row for a human. A job gets no `ManagedEnv`, and its
+  argv unsets the managed variables it would inherit from the tmux server, so `pmtui spawn` in a
+  job exits 1 `not_in_a_session` even when a user-level install shows it the spawn skill.
 - A job in a git repository works in its OWN WORKTREE, on its own branch, and is told to commit
   there, then to LAND that commit itself on the branch the project checkout was on at launch (recorded
   as `LaunchRecord::land_target`), never pushing and never
@@ -543,15 +544,20 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 - `src/bin/pmtui/update.rs`: parsing `install.sh --check` and presenting it; pure, so every awkward
   state is tested without a network. `src/bin/pmtui/app/updates.rs` runs the installer.
 - `src/bin/pmtui/`: dashboard state, actions, rendering, and terminal handoff.
-- `skills/`: the shipped skill TEXT, embedded by `src/skills.rs` and installed into a project root at
-  launch. `agent-manager-worker` is the heartbeat, `pmtui-spawn` is one dispatch,
-  `agent-manager-coordinator` is the standing loop over many wakes. They compose and NONE repeats
+- `skills/`: the published skill TEXT. Users install it with `npx skills add hung-phan/pmtui`
+  (`install.sh` runs it, pinned to the release), and pmtui and pmd write NO skill files: pmd only
+  checks whether the engine finds `pmtui-worker` to pick the nudge's lean or inline form, and
+  `pmd doctor` warns about a missing skill and the folders older releases wrote into a project (`agent-manager-*`, named only where the folder resolves inside the project and outside the
+  user's own skill folders, because doctor prints an `rm -rf` for it). `src/skills.rs` embeds the text for its tests and for
+  the decider, which rides the consult prompt and is marked `internal: true` so the CLI hides it.
+  `pmtui-worker` is the heartbeat, `pmtui-spawn` is one dispatch,
+  `pmtui-coordinator` is the standing loop over many wakes. They compose and NONE repeats
   another — tests assert the coordinator does not restate the spawn skill's outcome vocabulary.
   Write every skill in Simplified Technical English (ASD-STE100): one instruction per sentence, 20
   words at most, no metaphor, no em-dash aside; keep a technical name (wake, nudge, marker, stop,
   job, peer) and DEFINE it on first use. `src/skills/tests/plain_language.rs` enforces sentence
   length and the em dash across all six; when a rule's wording changes, change its test in the same
   commit.
-- `.agents/skills/`: canonical project-local skills; `.claude/skills/` holds compatibility symlinks
-  only. `pmtui-ui-testing` lives only here, and `plain_language.rs` reaches it with `include_str!`.
+- `.agents/skills/`: the repo's own contributor skill, `pmtui-ui-testing` (`internal: true`, so
+  `npx skills` never installs it); `.claude/skills/` holds its symlink only. It lives only here, and `plain_language.rs` reaches it with `include_str!`.
 - Tests live beside code; real terminal acceptance lives in `tests/integration/`.

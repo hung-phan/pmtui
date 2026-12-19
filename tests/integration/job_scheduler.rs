@@ -1350,7 +1350,7 @@ fn a_disposed_decision_lands_on_disk_over_real_tmux() {
 /// the server down. The stub disposes its own marker on the first nudge (clearing the
 /// awaiting-report gate), so the SECOND nudge is the one that carries the echo / signal
 /// block — the shape L2-2/L2-3 assert about.
-fn typed_after_nudges(prefix: &str, id: &str, goal: &str, want_nudges: usize) -> (String, bool) {
+fn typed_after_nudges(prefix: &str, id: &str, goal: &str, want_nudges: usize) -> String {
     let dir = tempfile::tempdir().unwrap();
     let socket = TmuxSocket::new(prefix);
     let driver = TmuxDriver::with_socket(socket.name());
@@ -1391,11 +1391,16 @@ fn typed_after_nudges(prefix: &str, id: &str, goal: &str, want_nudges: usize) ->
     );
     let _ = launched.is_ok() && wait_for_pane_text(&driver, &session, ">");
 
-    // The worker-skill name is pmd-owned. Adoption replaces any old per-skill directory with the
-    // canonical Claude alias without touching sibling project skills.
-    std::fs::create_dir_all(paths.claude_project_skill_dir()).unwrap();
-    std::fs::write(paths.claude_project_skill_file(), "old worker skill").unwrap();
-    std::fs::write(paths.claude_project_skill_dir().join("old-note"), "old").unwrap();
+    // The worker skill is installed in the project, as `npx skills add` would; pmd only looks.
+    let skill = root
+        .join(".claude/skills")
+        .join(agent_manager::skills::WORKER_SKILL_NAME);
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        agent_manager::skills::WORKER_SKILL_MD,
+    )
+    .unwrap();
 
     let mut sched = agent_manager::job_engine::JobScheduler::new(
         id,
@@ -1404,31 +1409,22 @@ fn typed_after_nudges(prefix: &str, id: &str, goal: &str, want_nudges: usize) ->
         agent_manager::registry::Engine::Claude,
         None,
     );
+    sched.set_skills_home(root.join("skills-home"));
     let _ = sweep_until(&mut sched, &driver, Duration::from_secs(60), || {
         std::fs::read_to_string(&typed)
             .map(|s| nudges_in(&s) >= want_nudges)
             .unwrap_or(false)
     });
     let typed_contents = std::fs::read_to_string(&typed).unwrap_or_default();
-    // Milestone E: whether the NATIVE worker SKILL.md landed in the tempdir work_dir. Captured
-    // BEFORE `drop(dir)` removes the tempdir. `ensure_session` installs it on first ADOPTION
-    // (`alive && !installed`) of the pre-launched stub pane, so the FIRST sweep writes it — the
-    // on-disk install does not depend on the (stub, not real claude) engine binary.
-    let skill_landed = paths.canonical_worker_skill_file().exists()
-        && std::fs::symlink_metadata(paths.claude_project_skill_dir())
-            .is_ok_and(|metadata| metadata.file_type().is_symlink())
-        && paths.claude_project_skill_file().exists()
-        && !paths.claude_project_skill_dir().join("old-note").exists();
-
     let _ = driver.terminate(&session);
     drop(socket);
     drop(dir);
-    (typed_contents, skill_landed)
+    typed_contents
 }
 
 /// L2-2 (ACC:E, real tmux): the Milestone-E signal-flag nudge + skill trigger reach the
 /// pane. After E lands, the big static protocol (the full WakeReport schema, the four
-/// operating bullets) MOVES OUT into the `agent-manager-worker` skill and the nudge instead
+/// operating bullets) MOVES OUT into the `pmtui-worker` skill and the nudge instead
 /// carries a skill trigger. This asserts that DESIRED shape over real substrate: `@TYPED@` (the
 /// bytes the stub RECEIVED) must carry the skill trigger and must NOT still inline the full
 /// schema. (A steady wake carries NO "Since last wake" block — it appears only when a signal
@@ -1445,20 +1441,15 @@ fn the_signal_flag_nudge_and_skill_trigger_reach_the_pane() {
         eprintln!("skipping L2-2 signal-flag test: tmux not available");
         return;
     }
-    let (typed, skill_landed) = typed_after_nudges(
+    let typed = typed_after_nudges(
         "pm-l2-signal",
         "l2signal",
         "prove the E signal-flag nudge reaches the pane\n",
         2,
     );
-    // The canonical worker skill lands under .agents and Claude discovers it through .claude.
-    assert!(
-        skill_landed,
-        "the worker skill must land under .agents with a Claude compatibility symlink"
-    );
     // E's spec: the nudge points at the worker skill instead of inlining the protocol.
     assert!(
-        typed.contains("Continue the goal per your /agent-manager-worker skill"),
+        typed.contains("Continue the goal per your /pmtui-worker skill"),
         "the Claude nudge must carry the inline slash-prefixed skill trigger; @TYPED@ held:\n{typed}"
     );
     assert!(
@@ -1509,7 +1500,7 @@ fn the_no_messages_floor_reaches_a_live_nudged_pane() {
     // The floor is UNCONDITIONAL on both branches, so it holds whether or not the skill installed;
     // a GENUINE skill-absent nudge (write-failed / codex) is unit-covered by `s_e5`. Ignore the
     // landing bool here.
-    let (typed, _skill_landed) = typed_after_nudges(
+    let typed = typed_after_nudges(
         "pm-l2-degrade",
         "l2degrade",
         "prove the E degrade keeps the non-negotiable rule\n",

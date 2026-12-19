@@ -219,7 +219,6 @@ impl App {
                         label: id.clone(),
                         socket: self.socket.clone(),
                         session: loop_session,
-                        engine,
                         env,
                     });
                     // The SESSION's name, not the conversation UUID: `{cid}` printed 36 hex characters the
@@ -308,7 +307,6 @@ impl App {
                                                 lease,
                                                 socket: self.socket.clone(),
                                                 session: chat_session,
-                                                engine,
                                                 env,
                                             });
                                         }
@@ -349,7 +347,6 @@ impl App {
                                         label: id.clone(),
                                         socket: self.socket.clone(),
                                         session: chat_session,
-                                        engine,
                                         env,
                                     });
                                     self.status = status;

@@ -46,24 +46,12 @@ impl JobScheduler {
     ) -> Result<EnsureOutcome> {
         let session = self.loop_session();
         let alive = driver.is_alive(&session).unwrap_or(false);
-        // Install the worker skill for THIS session BEFORE the already-up early return, so an
-        // already-alive ADOPTED pane still gets the file on the first sweep — a session pmd did
-        // not itself launch is never left without it. Idempotent: (re)write on a launch so it
-        // stays current with the shipped body. This is a plain file write with NO
-        // ledger/driver.json interaction, so slotting it here preserves the
-        // driver.json-before-ledger write ordering the launch path below relies on. NEVER touches
-        // the user's `AGENTS.md`.
-        // Retry a failed install; once it succeeds the in-memory flag keeps ordinary sweeps free of
-        // repeated file I/O.
-        if !alive || !self.worker_skill_installed {
-            self.install_worker_skill();
-        }
+        // Checked every sweep, before the already-up return, so an adopted pane and a skill
+        // installed or removed later are both seen. A missing skill takes the inline fallback.
+        self.worker_skill_installed = self.worker_skill_found();
         if alive {
             return Ok(EnsureOutcome::AlreadyUp);
         }
-        // The spawn skill ships only with a terminal pmd itself starts, and only when that
-        // terminal names pmtui (`PMTUI_BIN`): an adopted pane keeps its launcher's environment.
-        self.install_spawn_skill();
         // Resolve (and, for a first-time claude session with no id, mint+pin) the
         // conversation id, persisting any mint/adopt onto the ledger below. The
         // returned [`Resume`] distinguishes a fresh mint (CREATE via `--session-id`)
@@ -153,48 +141,19 @@ impl JobScheduler {
         Ok(EnsureOutcome::JustLaunched)
     }
 
-    /// Write the canonical worker `SKILL.md`; Claude additionally gets its exact per-skill alias.
-    /// A failure is retried on a later sweep. NEVER creates/modifies the user's `AGENTS.md`.
-    fn install_worker_skill(&mut self) {
-        let canonical = self.paths.canonical_worker_skill_file();
-        let canonical_parent_ready = canonical
-            .parent()
-            .map(std::fs::create_dir_all)
-            .transpose()
-            .is_ok();
-        let canonical_written = canonical_parent_ready
-            && crate::state::write_text_atomic(&canonical, crate::skills::WORKER_SKILL_MD).is_ok();
-        let engine_ready = match self.engine {
-            crate::registry::Engine::Claude => {
-                crate::skills::ensure_claude_worker_skill_link(&self.paths).is_ok()
+    fn worker_skill_found(&self) -> bool {
+        let user = match &self.skills_home {
+            Some(home) => crate::skills::UserSkillDirs::under(home),
+            None => {
+                crate::skills::UserSkillDirs::from_env(std::env::var_os("HOME").map(Into::into))
             }
-            crate::registry::Engine::Codex => true,
         };
-        self.worker_skill_installed = canonical_written && engine_ready;
-        if !self.worker_skill_installed {
-            eprintln!(
-                "worker-skill native install failed for {} ({})",
-                self.project_id,
-                self.engine.label()
-            );
-        }
-    }
-
-    /// Ship the pmtui-spawn skill with the terminal about to launch when pmd names pmtui in it.
-    /// Best effort: a failure is logged and never blocks the launch; `pmd doctor` reports the
-    /// missing or stale skill. NEVER creates/modifies the user's `AGENTS.md`.
-    fn install_spawn_skill(&self) {
-        if let Err(error) = crate::skills::install_spawn_skill_for_launch(
+        crate::skills::installed(
             &self.work_dir,
+            &user,
             self.engine,
-            &self.managed_env(),
-        ) {
-            eprintln!(
-                "spawn-skill install failed for {} ({}): {error:#}",
-                self.project_id,
-                self.engine.label()
-            );
-        }
+            crate::skills::WORKER_SKILL_NAME,
+        )
     }
 
     /// Resolve how the persistent session anchors its conversation, writing any mint/adopt onto

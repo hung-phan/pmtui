@@ -11,6 +11,7 @@ use crate::job::{
     AgentLoopState, DeciderOutcome, DeciderPolicy, DeciderRun, DeciderTarget, ParkedAdvice,
 };
 use crate::registry::Engine;
+use crate::skills::UserSkillDirs;
 use crate::state::{ProjectPaths, RiskClass};
 use crate::tmux::{session_name, supervisor_session_name};
 
@@ -81,6 +82,7 @@ fn options(dir: &TempDir) -> DoctorOptions {
     DoctorOptions {
         registry: dir.path().join("registry.json"),
         socket: "doctor-test".into(),
+        user_skills: Default::default(),
     }
 }
 
@@ -101,6 +103,23 @@ fn write_registry(path: &Path, projects: Vec<serde_json::Value>) {
     .unwrap();
 }
 
+const SKILLS: [&str; 4] = [
+    crate::skills::WORKER_SKILL_NAME,
+    crate::skills::SPAWN_SKILL_NAME,
+    crate::skills::MESSAGE_SKILL_NAME,
+    crate::skills::COORDINATOR_SKILL_NAME,
+];
+
+fn skill_dir(dir: &Path, engine_dir: &str, name: &str) -> std::path::PathBuf {
+    dir.join(engine_dir).join("skills").join(name)
+}
+
+fn put_skill(dir: &Path, engine_dir: &str, name: &str) {
+    let skill = skill_dir(dir, engine_dir, name);
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "x").unwrap();
+}
+
 fn seed_project(root: &Path, id: &str, engine: Engine) {
     let paths = ProjectPaths::for_session(root, id);
     fs::create_dir_all(paths.state_dir()).unwrap();
@@ -111,21 +130,11 @@ fn seed_project(root: &Path, id: &str, engine: Engine) {
         serde_json::to_vec_pretty(&AgentLoopState::fresh(engine, None, 10)).unwrap(),
     )
     .unwrap();
-    fs::create_dir_all(
-        paths
-            .canonical_worker_skill_file()
-            .parent()
-            .expect("skill has a parent"),
-    )
-    .unwrap();
-    fs::write(
-        paths.canonical_worker_skill_file(),
-        crate::skills::WORKER_SKILL_MD,
-    )
-    .unwrap();
-    crate::skills::install_spawn_skill(&paths, engine).unwrap();
-    crate::skills::install_message_skill(&paths, engine).unwrap();
-    crate::skills::install_coordinator_skill(&paths, engine).unwrap();
+    for engine_dir in [".claude", ".agents"] {
+        for skill in SKILLS {
+            put_skill(root, engine_dir, skill);
+        }
+    }
 }
 
 fn check<'a>(checks: &'a [Check], id: &str) -> &'a Check {
@@ -281,7 +290,7 @@ fn disabled_projects_do_not_require_worker_or_decider_executables() {
 }
 
 #[test]
-fn corrupt_state_stale_skill_and_engine_mismatch_are_reported() {
+fn corrupt_state_missing_skill_and_engine_mismatch_are_reported() {
     let dir = TempDir::new().unwrap();
     let root = dir.path().join("alpha");
     fs::create_dir(&root).unwrap();
@@ -294,7 +303,12 @@ fn corrupt_state_stale_skill_and_engine_mismatch_are_reported() {
     .unwrap();
     fs::write(paths.control(), b"{broken").unwrap();
     fs::write(paths.driver(), b"{broken").unwrap();
-    fs::write(paths.canonical_worker_skill_file(), b"old skill").unwrap();
+    fs::remove_dir_all(skill_dir(
+        &root,
+        ".claude",
+        crate::skills::WORKER_SKILL_NAME,
+    ))
+    .unwrap();
     write_registry(
         &options(&dir).registry,
         vec![project("alpha", &root, true, "claude")],
@@ -325,31 +339,23 @@ fn corrupt_state_stale_skill_and_engine_mismatch_are_reported() {
 }
 
 #[test]
-fn malformed_state_and_missing_or_unreadable_skills_are_reported() {
+fn malformed_state_and_a_missing_skill_are_reported() {
     let dir = TempDir::new().unwrap();
-    let missing_root = dir.path().join("missing-skill");
-    let unreadable_root = dir.path().join("unreadable-skill");
-    for (root, id) in [
-        (&missing_root, "missing-skill"),
-        (&unreadable_root, "unreadable-skill"),
-    ] {
-        fs::create_dir(root).unwrap();
-        seed_project(root, id, Engine::Claude);
-    }
-    let missing_paths = ProjectPaths::for_session(&missing_root, "missing-skill");
-    fs::write(missing_paths.config(), b"{broken").unwrap();
-    fs::write(missing_paths.pmstate(), b"{broken").unwrap();
-    fs::remove_file(missing_paths.canonical_worker_skill_file()).unwrap();
-
-    let unreadable_paths = ProjectPaths::for_session(&unreadable_root, "unreadable-skill");
-    fs::remove_file(unreadable_paths.canonical_worker_skill_file()).unwrap();
-    fs::create_dir(unreadable_paths.canonical_worker_skill_file()).unwrap();
+    let root = dir.path().join("missing-skill");
+    fs::create_dir(&root).unwrap();
+    seed_project(&root, "missing-skill", Engine::Claude);
+    let paths = ProjectPaths::for_session(&root, "missing-skill");
+    fs::write(paths.config(), b"{broken").unwrap();
+    fs::write(paths.pmstate(), b"{broken").unwrap();
+    fs::remove_dir_all(skill_dir(
+        &root,
+        ".claude",
+        crate::skills::WORKER_SKILL_NAME,
+    ))
+    .unwrap();
     write_registry(
         &options(&dir).registry,
-        vec![
-            project("missing-skill", &missing_root, true, "claude"),
-            project("unreadable-skill", &unreadable_root, true, "claude"),
-        ],
+        vec![project("missing-skill", &root, true, "claude")],
     );
 
     let report = inspect_with(&options(&dir), &FakeProbe::healthy(Vec::new()));
@@ -362,69 +368,119 @@ fn malformed_state_and_missing_or_unreadable_skills_are_reported() {
         check(&report.checks, "project.0.state").status,
         CheckStatus::Fail
     );
+    let skill = check(&report.checks, "project.0.skill");
+    assert_eq!(skill.status, CheckStatus::Warn);
+    assert_eq!(skill.summary, "missing-skill worker skill is not installed");
     assert_eq!(
-        check(&report.checks, "project.0.skill").status,
-        CheckStatus::Warn
-    );
-    assert_eq!(
-        check(&report.checks, "project.1.skill").status,
-        CheckStatus::Fail
+        skill.remediation.as_deref(),
+        Some(crate::skills::INSTALL_COMMAND)
     );
 }
 
 #[test]
-fn doctor_reports_a_stale_spawn_skill() {
+fn doctor_finds_a_skill_in_the_project_or_the_home_for_the_row_engine() {
     let dir = TempDir::new().unwrap();
-    let ids = ["current", "stale", "missing", "unreadable"];
+    let home = dir.path().join("home");
     let mut projects = Vec::new();
-    for id in ids {
+    for id in ["project", "home", "other-engine", "missing"] {
         let root = dir.path().join(id);
         fs::create_dir(&root).unwrap();
-        seed_project(&root, id, Engine::Claude);
-        projects.push(project(id, &root, true, "claude"));
+        seed_project(&root, id, Engine::Codex);
+        if id != "project" {
+            fs::remove_dir_all(skill_dir(&root, ".agents", crate::skills::SPAWN_SKILL_NAME))
+                .unwrap();
+        }
+        projects.push(project(id, &root, true, "codex"));
     }
-    let spawn_skill =
-        |id: &str| ProjectPaths::for_session(dir.path().join(id), id).canonical_spawn_skill_file();
-    fs::write(spawn_skill("stale"), b"an older spawn skill").unwrap();
-    fs::remove_file(spawn_skill("missing")).unwrap();
-    fs::remove_file(spawn_skill("unreadable")).unwrap();
-    fs::create_dir(spawn_skill("unreadable")).unwrap();
-    projects.push(project("gone", &dir.path().join("gone"), true, "claude"));
+    put_skill(&dir.path().join("other-engine"), ".claude", SKILLS[1]);
+    projects.push(project("gone", &dir.path().join("gone"), true, "codex"));
     write_registry(&options(&dir).registry, projects);
+    let spawn = |home: Option<&Path>, index: usize| {
+        let mut options = options(&dir);
+        options.user_skills = home.map(UserSkillDirs::under).unwrap_or_default();
+        let report = inspect_with(&options, &FakeProbe::healthy(Vec::new()));
+        check(&report.checks, &format!("project.{index}.spawn_skill")).clone()
+    };
 
-    let report = inspect_with(&options(&dir), &FakeProbe::healthy(Vec::new()));
-
-    let spawn = |index: usize| check(&report.checks, &format!("project.{index}.spawn_skill"));
-    assert_eq!(spawn(0).status, CheckStatus::Pass);
-    assert_eq!(spawn(0).summary, "current spawn skill is current");
-    assert_eq!(spawn(1).status, CheckStatus::Warn);
-    assert_eq!(spawn(1).summary, "stale spawn skill is stale");
-    assert_eq!(spawn(2).status, CheckStatus::Warn);
-    assert_eq!(spawn(2).summary, "missing spawn skill is missing");
-    assert_eq!(spawn(3).status, CheckStatus::Fail);
-    assert_eq!(spawn(3).summary, "unreadable spawn skill could not be read");
+    assert_eq!(spawn(None, 0).status, CheckStatus::Pass);
+    assert_eq!(spawn(None, 0).summary, "project spawn skill is installed");
+    assert_eq!(spawn(None, 1).status, CheckStatus::Warn);
+    put_skill(&home, ".agents", SKILLS[1]);
+    assert_eq!(spawn(Some(&home), 1).status, CheckStatus::Pass);
     assert_eq!(
-        spawn(4).status,
+        spawn(Some(&home), 2).status,
+        CheckStatus::Pass,
+        "the home copy serves every Codex row"
+    );
+    assert_eq!(
+        spawn(None, 2).status,
+        CheckStatus::Warn,
+        "a Claude copy does not serve Codex"
+    );
+    assert_eq!(spawn(None, 3).status, CheckStatus::Warn);
+    assert_eq!(
+        spawn(Some(&home), 4).status,
         CheckStatus::Skip,
         "a missing root skips it"
     );
-    for index in 1..3 {
-        assert!(
-            spawn(index)
-                .remediation
-                .as_deref()
-                .is_some_and(|hint| hint.contains("pmtui")),
-            "a stale or missing spawn skill names the relaunch that ships it: {:?}",
-            spawn(index)
-        );
-    }
-    for index in 0..4 {
-        assert_eq!(
-            check(&report.checks, &format!("project.{index}.skill")).status,
-            CheckStatus::Pass,
-            "the worker skill check is independent of the spawn skill"
-        );
-    }
+}
+
+#[test]
+fn doctor_accepts_any_skill_copy_and_names_the_folders_an_older_pmtui_wrote() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("alpha");
+    fs::create_dir(&root).unwrap();
+    seed_project(&root, "alpha", Engine::Codex);
+    write_registry(
+        &options(&dir).registry,
+        vec![project("alpha", &root, true, "codex")],
+    );
+    let report = || inspect_with(&options(&dir), &FakeProbe::healthy(Vec::new()));
+    assert!(
+        report()
+            .checks
+            .iter()
+            .all(|c| c.id != "project.0.legacy_skills"),
+        "a clean project has no legacy check"
+    );
+
+    let copy = skill_dir(&root, ".agents", crate::skills::SPAWN_SKILL_NAME).join("SKILL.md");
+    fs::write(&copy, "a text from another release").unwrap();
+    let legacy = skill_dir(&root, ".claude", crate::skills::LEGACY_SKILL_NAMES[0]);
+    fs::create_dir_all(&legacy).unwrap();
+    let report = report();
+
+    let spawn = check(&report.checks, "project.0.spawn_skill");
+    assert_eq!(
+        spawn.status,
+        CheckStatus::Pass,
+        "doctor does not compare text"
+    );
+    let old = check(&report.checks, "project.0.legacy_skills");
+    assert_eq!(old.status, CheckStatus::Warn);
+    assert_eq!(
+        old.remediation.as_deref(),
+        Some(format!("rm -rf '{}'", legacy.display()).as_str())
+    );
+}
+
+#[test]
+fn the_legacy_remediation_quotes_each_path() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("it's");
+    fs::create_dir(&root).unwrap();
+    seed_project(&root, "alpha", Engine::Codex);
+    let legacy = skill_dir(&root, ".agents", crate::skills::LEGACY_SKILL_NAMES[0]);
+    fs::create_dir_all(&legacy).unwrap();
+    write_registry(
+        &options(&dir).registry,
+        vec![project("alpha", &root, true, "codex")],
+    );
+    let report = inspect_with(&options(&dir), &FakeProbe::healthy(Vec::new()));
+    let old = check(&report.checks, "project.0.legacy_skills");
+    let quoted = format!("'{}'", legacy.display().to_string().replace('\'', "'\\''"));
+    assert_eq!(old.remediation, Some(format!("rm -rf {quoted}")));
+    assert!(old.remediation.as_deref().unwrap().contains("/it'\\''s/"));
 }
 
 #[test]
@@ -1210,6 +1266,7 @@ fn public_run_is_read_only_when_the_registry_is_absent() {
     let doctor_options = DoctorOptions {
         registry: dir.path().join("missing.json"),
         socket: format!("doctor-native-{}", std::process::id()),
+        user_skills: Default::default(),
     };
 
     let report = super::super::run(&doctor_options);

@@ -242,6 +242,9 @@ fn dispatch(action: CliAction) -> Result<u8> {
             &agent_manager::doctor::DoctorOptions {
                 registry: args.registry,
                 socket: args.socket,
+                user_skills: agent_manager::skills::UserSkillDirs::from_env(
+                    std::env::var_os("HOME").map(Into::into),
+                ),
             },
             args.json,
         ),

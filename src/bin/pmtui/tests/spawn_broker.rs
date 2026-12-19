@@ -1832,9 +1832,10 @@ fn the_broker_clock_is_monotonic_milliseconds() {
     assert!((broker.now_ms)() >= first + 5);
 }
 
-/// A JOB CHILD GETS NO SPAWN SKILL, and no `ManagedEnv` either. "A spawned session cannot spawn" was a
-/// rule a child had to be told and trusted to follow; a job is simply never given the procedure or the
-/// environment variables the command needs, so the depth limit holds by construction.
+/// A JOB CHILD GETS NO `ManagedEnv`. A user-level install can show a job the spawn skill, so the
+/// limit rests on the environment: the job's argv unsets the variables the command needs
+/// (`worker::tests::job`), and `pmtui spawn` without them exits 1 `not_in_a_session`
+/// (`spawn_cli::missing_session_env_is_not_in_a_session_exit_1`).
 #[test]
 fn a_job_child_is_given_no_way_to_spawn() {
     let mut b = broker();
@@ -1844,11 +1845,6 @@ fn a_job_child_is_given_no_way_to_spawn() {
     b.settle();
 
     assert_eq!(b.state(REQ), Some(ReceiptState::Ready), "{}", b.app.status);
-    let paths = ProjectPaths::new(&b.root);
-    assert!(
-        std::fs::read_to_string(paths.canonical_spawn_skill_file()).is_err(),
-        "a job must not be handed the spawn procedure"
-    );
     assert!(
         b.pane.launched_env().is_empty(),
         "a job is launched as a step, with no ManagedEnv to identify itself by"

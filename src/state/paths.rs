@@ -204,51 +204,6 @@ impl ProjectPaths {
     pub fn session(&self) -> PathBuf {
         self.state_dir().join("session.json")
     }
-    /// The canonical skills directory shared by Claude and Codex.
-    pub fn canonical_skills_dir(&self) -> PathBuf {
-        self.root.join(".agents/skills")
-    }
-    /// The canonical project skill file shared by Claude and Codex.
-    pub fn canonical_worker_skill_file(&self) -> PathBuf {
-        self.root.join(crate::skills::WORKER_SKILL_REL_PATH)
-    }
-    /// The project-local Claude configuration directory.
-    pub fn claude_root_dir(&self) -> PathBuf {
-        self.root.join(".claude")
-    }
-    /// Claude's project skills directory.
-    pub fn claude_skills_dir(&self) -> PathBuf {
-        self.root.join(crate::skills::CLAUDE_SKILLS_REL_PATH)
-    }
-    /// Claude's compatibility skill-directory symlink for the worker skill.
-    pub fn claude_project_skill_dir(&self) -> PathBuf {
-        self.claude_skill_dir(crate::skills::WORKER_SKILL_NAME)
-    }
-    /// Claude's compatibility skill-directory symlink for the shipped skill `name`.
-    pub fn claude_skill_dir(&self, name: &str) -> PathBuf {
-        self.claude_skills_dir().join(name)
-    }
-    /// The canonical pmtui-spawn skill file, shared by Claude and Codex and by every session in
-    /// this project root.
-    pub fn canonical_spawn_skill_file(&self) -> PathBuf {
-        self.root.join(crate::skills::SPAWN_SKILL_REL_PATH)
-    }
-    /// Claude's compatibility skill-directory symlink for the pmtui-spawn skill.
-    pub fn claude_spawn_skill_dir(&self) -> PathBuf {
-        self.claude_skill_dir(crate::skills::SPAWN_SKILL_NAME)
-    }
-    /// Claude's project skill file as reached through its compatibility symlink.
-    pub fn claude_project_skill_file(&self) -> PathBuf {
-        self.claude_project_skill_dir().join("SKILL.md")
-    }
-    /// Codex's native repository skill file in the worker cwd.
-    pub fn codex_project_skill_file(&self) -> PathBuf {
-        self.canonical_worker_skill_file()
-    }
-    /// The canonical project skill path for either worker engine.
-    pub fn native_worker_skill_file(&self, _engine: crate::registry::Engine) -> PathBuf {
-        self.canonical_worker_skill_file()
-    }
 }
 
 /// Reduce a session id to a filesystem-safe, readable path-segment PREFIX (ASCII

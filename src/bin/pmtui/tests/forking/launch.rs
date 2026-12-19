@@ -57,26 +57,6 @@ fn a_fork_launches_the_child_terminal_with_the_childs_identity() {
 }
 
 #[test]
-fn a_fork_ships_the_spawn_skill_only_when_its_terminal_names_pmtui() {
-    let spawn_skill =
-        |fixture: &ForkFixture| ProjectPaths::new(&fixture.root).canonical_spawn_skill_file();
-    let mut fixture = fork_fixture(Engine::Codex);
-    fixture.app.fork_selected();
-    assert_forked(&fixture, Engine::Codex);
-    assert!(!spawn_skill(&fixture).exists(), "no PMTUI_BIN, no skill");
-
-    let mut fixture = fork_fixture(Engine::Codex);
-    fixture.app.pmtui_bin = Some(PathBuf::from("/opt/am/pmtui"));
-    fixture.app.fork_selected();
-    assert_forked(&fixture, Engine::Codex);
-    assert_eq!(
-        std::fs::read_to_string(spawn_skill(&fixture)).unwrap(),
-        agent_manager::skills::SPAWN_SKILL_MD,
-        "the child terminal's project root has the skill its PMTUI_BIN can run"
-    );
-}
-
-#[test]
 fn fork_preserves_a_legacy_sessions_visible_work_title() {
     let mut fixture = fork_fixture(Engine::Claude);
     Registry::update(&fixture.registry, |registry| {

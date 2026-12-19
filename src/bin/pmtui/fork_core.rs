@@ -226,7 +226,6 @@ pub(crate) fn fork(deps: &ForkDeps<'_>, source_id: &str) -> Result<Forked, ForkR
         pmtui_bin: deps.pmtui_bin.clone(),
         registry: Some(deps.registry.to_path_buf()),
     };
-    crate::session::install_spawn_skill(&fork.root, engine, &env);
     let launched = deps
         .driver
         .launch_interactive(&fork.session, &fork.root, &argv, &env);

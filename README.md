@@ -83,6 +83,25 @@ runtime and managed launches need **tmux 3.0 or newer**; the installer tells you
 `pmd doctor` reports a tmux that is too old. If `~/.local/bin` is not on your `PATH`, the installer
 prints the one line to add.
 
+The installer also installs the skills your sessions use (`pmtui-worker`, `pmtui-spawn`,
+`pmtui-message`, `pmtui-coordinator`) for Claude Code and Codex, pinned to the same release, when
+`npx` is on your `PATH`. Without `npx` it prints the command instead, and the install still
+succeeds. To install or refresh them yourself:
+
+```bash
+npx skills add hung-phan/pmtui -g -y -a claude-code -a codex \
+  --skill pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator
+```
+
+Drop `-g` to install them into one project instead of your home folder. `pmd doctor` warns about a
+session whose engine cannot find one of them, or that still holds skill folders an older pmtui
+wrote into the project (`agent-manager-*`; delete those). Upgrading from 0.3.32 or older: an older
+pmtui also wrote `pmtui-spawn` and `pmtui-message` into each project it managed, so run
+`npx skills add hung-phan/pmtui` once in those projects, or delete those two folders. A session without `pmtui-worker` still
+runs, on a shorter inline protocol. Every update, including the daily check that finds pmtui
+current, runs the skill install again. `--uninstall` leaves the skills; `npx skills remove -g -y
+pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator` removes them.
+
 Installed commands are thin wrappers that check for updates in the background at most once a day
 and run the real binary immediately, so opening is never blocked. You can also ask from inside the
 dashboard, on the **Updates** row of Settings. Updating, uninstalling, pinning a version and
@@ -167,7 +186,7 @@ autopilot did while you were elsewhere.
 
 **4. One agent that fans work out.** Give one session a goal whose parts are independent, and it
 hands those parts to child jobs itself — that is the `pmtui-spawn` skill, and for a queue that
-outlives one wake, `agent-manager-coordinator` ([both below](#what-the-agent-can-do-for-itself-the-skills)).
+outlives one wake, `pmtui-coordinator` ([both below](#what-the-agent-can-do-for-itself-the-skills)).
 You do not dispatch or merge anything; children work in their own worktrees and land their own commits.
 
 **5. More than one machine.** A laptop and a devbox, one dashboard. Remote sessions join the same
@@ -257,8 +276,9 @@ that failed. Full detail, including the `pmtui.json` the host list lives in:
 
 ## What the agent can do for itself (the skills)
 
-The three sections below are **not commands you type**. Every managed terminal is installed with
-these skills and the environment they need, so the agent in your session reaches for them on its own
+The three sections below are **not commands you type**. The installer installs these skills
+([Install](#install)) and every managed terminal gets the environment they need, so the agent in
+your session reaches for them on its own
 when its work has that shape. You read them to know what your sessions are capable of — and which
 keys stay yours.
 
@@ -301,7 +321,7 @@ being polite to each other runs forever with nobody watching.
 Address a session by its **id**: two can share a display name and two can share a folder, so neither
 identifies one.
 
-### Running a queue: the `agent-manager-coordinator` skill
+### Running a queue: the `pmtui-coordinator` skill
 
 When a goal is bigger than one session can do in sequence and its parts can proceed without you, a
 session runs a **queue** instead of a single task. Nothing to turn on — the skill applies when the
@@ -319,8 +339,8 @@ Two things are worth knowing as the human:
   yours; the coordinator reports one that could not land. Nothing is pushed, and no machine says the
   project is finished.
 
-The skills divide the work and none repeats another: `agent-manager-worker` is the heartbeat,
-`pmtui-spawn` is one dispatch, `pmtui-message` is one peer, and `agent-manager-coordinator` is the
+The skills divide the work and none repeats another: `pmtui-worker` is the heartbeat,
+`pmtui-spawn` is one dispatch, `pmtui-message` is one peer, and `pmtui-coordinator` is the
 loop around them.
 
 ## Learn more
@@ -337,8 +357,9 @@ loop around them.
 ## Build & test (contributing)
 
 Requires a recent stable Rust (edition 2024). The coverage gate also needs `tmux`, `jq`, and
-`cargo-llvm-cov`. Project-local skills are canonical under `.agents/skills/`; the `.claude/skills/`
-entries are symlinks to them, so update only the `.agents` copy.
+`cargo-llvm-cov`. `skills/` is the published skill source (`npx skills add` reads it); the repo's
+own contributor skill is canonical under `.agents/skills/`, and its `.claude/skills/` entry is a
+symlink, so update only the `.agents` copy.
 
 `scripts/link-release.sh` builds both binaries and links them into `~/.local/bin` so the commands
 on your `PATH` are your working copy (`--no-build` refreshes only the symlinks), and
