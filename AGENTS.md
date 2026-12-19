@@ -22,15 +22,20 @@ How to develop `agent-manager`, and what will bite you. This is not a decision l
 | `docs/SPEC.md` | the product's guarantees — the canonical design, present tense |
 | `docs/DESIGN.md` | the design rules the code keeps: ownership, pane input, children, lifecycle, trust, rendering, updates, code organization |
 | `docs/INTERFACES.md` | the `spawn`, `message` and `session` command surfaces: commands, flags, exit codes and their rules |
-| `docs/decisions.md` | every decision, its evidence, and the alternatives rejected (append-only) |
+| `docs/decisions.md` | every decision, its evidence, and the alternatives rejected; newest first (append-only) |
 | `docs/progress.md` | a journal: one entry per landed change, newest first (append-only) |
 | `docs/review-backlog.md` | findings a review confirmed and nobody has fixed yet; tick and delete |
 | `AGENTS.md` | how to develop this project, and the short list of what will bite you |
 
 - Rationale goes in `docs/decisions.md`. Not here, and not in long code comments.
-- When behaviour changes: update `docs/SPEC.md`, append the decision to `docs/decisions.md`, and
-  append an entry to `docs/progress.md` — all in the same change. A changed rule or command
+- When behaviour changes: update `docs/SPEC.md`, add the decision to `docs/decisions.md`, and
+  add an entry to `docs/progress.md` — all in the same change. A changed rule or command
   surface also updates `docs/DESIGN.md` or `docs/INTERFACES.md`.
+- BOTH JOURNALS ARE NEWEST FIRST. A new decision goes at the TOP of `docs/decisions.md`, the same
+  as `docs/progress.md`; do not look for a topical home and do not append at the end. The topical
+  sections under "The undated foundation" are closed — nothing is added there. Cite another entry
+  by its TITLE and date, never by "above" or "below": position is not stable in a file ordered
+  newest-first. → `docs/decisions.md`, "The Charter".
 - A code comment says the WHY a reader at that line needs, in a line or two, and links to
   `docs/decisions.md` for the full rationale. No measurement narratives in source.
 - Before you remove a guard, or re-add one that was removed, read its `docs/decisions.md` entry:
