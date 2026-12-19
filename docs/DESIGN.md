@@ -70,6 +70,9 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   false positive.
 - Do not add a claude recheck arm. It was tried and reverted; re-adding needs a pane capture of
   claude stranding text in its box.
+- Before pmd answers a terminal menu, it proves that the menu is live: it sends one navigation key
+  and requires the highlight to move (`Driver::verify_dialog_interactive`). Quoted menu text in a
+  transcript is not a menu. Only then does it press Enter.
 - Clickable preview titles, create rows, and keybar chips never bypass keyboard preconditions,
   confirmations, or lifecycle routing.
 - Quick-switch results commit by stable session id, and composer input always keeps the existing
