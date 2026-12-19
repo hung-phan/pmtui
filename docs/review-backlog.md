@@ -16,8 +16,17 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (11)
+## observed, not yet diagnosed (12)
 
+- [ ] **claude · Esc returns the prompt as a draft** · `a held session after an attached Esc`
+  - **Claim** — after an Esc mid-turn, claude 2.1.351 puts the interrupted prompt back in its input
+    box. pmd reads that unsent text as a draft and holds every tick (measured: 9 holds), so a
+    session a human interrupted and then left waits until someone clears the box (Ctrl-U); after
+    that pmd nudged 12s later. With `Interrupt` counted as a turn end, the draft is the only hold.
+  - **Why it survives** — clearing text pmd did not type would destroy a human's draft; the
+    conservative hold is the rule (DESIGN §2).
+  - **Fix** — Unknown. Candidates: name the held draft in the row's status so the human sees why,
+    or recognise a draft that is byte-for-byte pmd's own last nudge. Measure first.
 - [ ] **tests/integration/job_scheduler.rs:1030** · `multi-choice select flakes on main too`
   - **Claim** — `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` fails with
     "selection audit missing: … waiting on an interactive prompt in its own session: Which test
