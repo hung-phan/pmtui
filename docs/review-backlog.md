@@ -16,8 +16,20 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (10)
+## observed, not yet diagnosed (11)
 
+- [ ] **tests/integration/job_scheduler.rs:1030** · `multi-choice select flakes on main too`
+  - **Claim** — `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` fails with
+    "selection audit missing: … waiting on an interactive prompt in its own session: Which test
+    layers should I run?": the checkboxes were set (`selected_live`), but the ledger escalated
+    instead of recording the selection.
+  - **Measured 2026-12-18** — `main` at 1676cf2 passed 7/9 runs alone; the codex-hooks-dialog branch
+    passed 4/10, under load from a parallel cargo build. That branch's diff does not change how
+    this screen is classified (no Braille on it; its footer already ended the block through
+    "esc to cancel"), so the gap is read as noise on a pre-existing race.
+  - **Fix** — Unknown. Suspect: the fake keeps drawing the dialog for 5 s after Submit, so a tick
+    that re-reads the same screen may escalate it before the selection is audited. Capture the
+    ledger's transitions on a failing run before changing anything.
 - [ ] **tests/integration/ui_gallery.rs:341** · `one failure, three hypotheses, three negatives`
   - **Claim** — `scripts/pmtui-dogfood.sh --sizes 100x28` once failed "the Session view after
     switching never rendered at 100x28", with the captured pane showing the session list scrolled
