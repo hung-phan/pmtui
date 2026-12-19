@@ -16,7 +16,14 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (13)
+## observed, not yet diagnosed (14)
+
+- [ ] **message · a remote peer named, not its id** · `"gone from the list" hides the id`
+  - **Claim** — `pmtui message --to <name>@<host>` for a live far session whose NAME is `<name>`
+    exits 1 with "<name> is gone from the list". The skill says a name is refused with the id
+    to use; across hosts it is not, so the sender believes the peer is gone. Measured 2026-12-19:
+    the same session took the message at once by its id (`agent-manager@<host>`).
+  - **Fix** — resolve or refuse a cross-host name the way a local one is: name the id.
 
 - [ ] **src/bin/pmtui/tests/takeover.rs:268** · `the cleanup-test lock is sometimes held`
   - **Claim** — `takeover_files_report_path_and_cleanup_errors_without_weakening_the_lock` panics
