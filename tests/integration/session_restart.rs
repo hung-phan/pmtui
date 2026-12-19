@@ -35,7 +35,8 @@ fn seed_claude_transcript(config_dir: &Path, root: &Path) {
     std::fs::write(dir.join(format!("{CID}.jsonl")), "{}\n").unwrap();
 }
 
-/// A `claude` that records the argv it was given and then idles, keeping its pane alive.
+/// A `claude` that records the argv it was given and then idles, keeping its pane alive. It answers
+/// pmtui's `--version` probe like a real one, so the probe is not counted as a launch.
 fn stub_engine(dir: &Path, log: &Path) -> std::path::PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -43,7 +44,7 @@ fn stub_engine(dir: &Path, log: &Path) -> std::path::PathBuf {
     std::fs::write(
         &claude,
         format!(
-            "#!/bin/sh\nprintf 'pid=%s %s\\n' \"$$\" \"$*\" >> '{}'\nprintf 'ready\\n'\nexec cat\n",
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo '2.1.351 (Claude Code)'; exit 0; }}\nprintf 'pid=%s %s\\n' \"$$\" \"$*\" >> '{}'\nprintf 'ready\\n'\nexec cat\n",
             log.display()
         ),
     )

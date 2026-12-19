@@ -34,6 +34,7 @@ mod budget;
 mod dialog_advice;
 mod drive;
 mod fallback;
+mod interrupt_end;
 mod lifecycle;
 mod marker;
 mod marker_prose_cap;

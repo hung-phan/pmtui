@@ -68,6 +68,10 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   (`SendTarget::engine`). Claude's box is found structurally (`claude_draft_in_box`); codex's by a
   glyph, which is a composer only on a codex pane. A glyph predicate is engine-scoped or it is a
   false positive.
+- claude's turn signal counts `Stop`, `StopFailure` and (claude >= 2.1.335 only) `Interrupt` as
+  ends, one byte each. Do not
+  add start or `background_tasks` holds, and do not read `#{pane_title}` for busy (see
+  `docs/decisions.md`, "claude's Interrupt and StopFailure are turn ends").
 - Do not add a claude recheck arm. It was tried and reverted; re-adding needs a pane capture of
   claude stranding text in its box.
 - Before pmd answers a terminal menu, it proves that the menu is live: it sends one navigation key

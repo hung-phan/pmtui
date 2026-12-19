@@ -16,8 +16,16 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (12)
+## observed, not yet diagnosed (13)
 
+- [ ] **src/bin/pmtui/tests/takeover.rs:268** · `the cleanup-test lock is sometimes held`
+  - **Claim** — `takeover_files_report_path_and_cleanup_errors_without_weakening_the_lock` panics
+    "dashboard owns the cleanup-test lock": `takeover::claim` finds its own tempdir-scoped lock
+    contended. Seen twice in about five parallel `cargo test` runs on 2026-12-19; 3/3 alone.
+  - **Why it survives** — the lock path is scoped by a unique tempdir, so a second owner is not
+    obvious. Untested suspects: a lease leaked by the preceding failing `claim`, or a lock fd
+    briefly inherited by a child another test forks.
+  - **Fix** — Unknown. On a failure, log which process holds the lock (`lsof` on the lock path).
 - [ ] **claude · Esc returns the prompt as a draft** · `a held session after an attached Esc`
   - **Claim** — after an Esc mid-turn, claude 2.1.351 puts the interrupted prompt back in its input
     box. pmd reads that unsent text as a draft and holds every tick (measured: 9 holds), so a

@@ -1110,6 +1110,10 @@ against a long tool call that prints nothing. That case makes an idle terminal m
 A turn-end signal is optional, and it MAY be unreliable. A behaviour that a session needs MUST NOT depend
 on it.
 
+On claude, an interrupted turn (a person, another session or a hook can interrupt it) and a turn that an
+error ends also count as turn ends. Without those events such a turn looks unfinished until the
+inactivity limit. The interrupt event is used only with a claude version that knows it.
+
 #### The Ceiling on an Owed Report
 
 While a worker owes a report, the supervisor MUST NOT type into it. An idle terminal can be a long tool call
