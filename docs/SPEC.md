@@ -149,7 +149,7 @@ More than one managed session MAY use one project directory. The product MUST ke
 terminals, control state, reports, decisions and histories separate.
 
 A session MAY have a parent. A fork names the session that it came from. A child job names the session
-whose agent asked for it. A child job MUST NOT be a parent. At most five rows MAY name one parent.
+whose agent asked for it. A child job MUST NOT be a parent.
 
 ### Session Identity for the Worker
 
