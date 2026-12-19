@@ -4982,3 +4982,14 @@ review's own defect reproduced one step to the left.
   unnecessary guidance." Each fix round had added a sentence of explanation per finding.
 - **Rejected** — trimming the worker skill in the same pass: it was rewritten and reviewed for lost
   rules earlier the same day, and its bulk is the two JSON schemas the tests pin.
+
+## 2026-12-18 — `pmtui --version` exists, for a person
+
+- **Decision** — `pmtui --version` (and `-V`) prints `pmtui <crate version>` and exits 0, as
+  `pmd --version` already did. `pmtui --help` now lists it, lists the `session` verb, and says a
+  spawn asks for a child job (or a session with `--session`) rather than "a Standard child
+  session".
+- **Why** — found using the product: checking the installed version answered `unknown argument
+  "--version"`. The 2026-12-04 entry rejected `--version` only as a VERSION-SKEW PROBE, since a host
+  that predates the flag cannot answer it; that still holds, and remote callers still read
+  `session`'s `command` field. A person asking "which pmtui is this" is a different need.

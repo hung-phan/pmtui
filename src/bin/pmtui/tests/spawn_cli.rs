@@ -387,6 +387,27 @@ fn parse_rejects_missing_message_bad_uuid_unknown_agent_and_out_of_range_wait() 
     );
 }
 
+/// A PERSON CAN ASK WHICH pmtui THIS IS. Both spellings print the crate version to stdout and exit 0,
+/// before any dashboard default is resolved; the help names the flag.
+#[test]
+fn version_prints_the_crate_version_and_exits_zero() {
+    let session = Session::new();
+    for flag in ["--version", "-V"] {
+        assert_eq!(parse_action(&argv(&[flag])), Ok(Action::Version));
+        let (code, out, err) = session.dispatch(&[flag], &mut FakeWaiter::new());
+        assert_eq!(code, 0);
+        assert_eq!(out, format!("pmtui {}\n", env!("CARGO_PKG_VERSION")));
+        assert_eq!(err, "");
+    }
+    let (_, _, help) = session.dispatch(&["--help"], &mut FakeWaiter::new());
+    assert!(help.contains("--version"), "{help}");
+    assert!(
+        help.contains("child job"),
+        "spawn makes a job by default: {help}"
+    );
+    assert!(help.contains("pmtui session"), "{help}");
+}
+
 #[test]
 fn json_usage_error_prints_the_envelope_with_exit_2() {
     let session = Session::new();

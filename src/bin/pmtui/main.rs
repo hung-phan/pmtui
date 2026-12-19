@@ -178,6 +178,7 @@ enum Action {
     SpawnHelp,
     MessageHelp,
     SessionHelp,
+    Version,
 }
 
 /// A LISTING'S TWO ARMS, which `--list` and `--outbox` share exactly.
@@ -216,6 +217,14 @@ fn emit_listing<T>(
 /// Parse a whole command line. `spawn` is recognized first and parsed on its own, so a spawn
 /// never resolves the dashboard's defaults (the registry path under `$HOME`).
 fn parse_action(argv: &[String]) -> std::result::Result<Action, spawn_cli::UsageError> {
+    // FOR A PERSON, not a skew probe: a host that predates this flag cannot answer it, which is why
+    // remote callers read `session`'s `command` field instead (docs/decisions.md, 2026-12-04).
+    if argv
+        .first()
+        .is_some_and(|arg| arg == "--version" || arg == "-V")
+    {
+        return Ok(Action::Version);
+    }
     if argv.first().is_some_and(|arg| arg == "spawn") {
         return spawn_cli::parse(&argv[1..])
             .map(|parsed| parsed.map_or(Action::SpawnHelp, Action::Spawn));
@@ -255,13 +264,17 @@ const HELP: &str = concat!(
     "pmtui — agent-manager dashboard\n\n",
     "Usage: pmtui [--registry <path>] [--socket <name>]\n",
     "       pmtui spawn --message <text> [options]\n",
-    "       pmtui message --to <session-id> --message <text>\n\n",
+    "       pmtui message --to <session-id> --message <text>\n",
+    "       pmtui session --id <session-id> <verb>\n",
+    "       pmtui --version\n\n",
     "--registry <path>  registry JSON (default: ~/.config/pmd/registry.json)\n",
     "--socket <name>    private tmux server socket (default: pmd)\n",
-    "spawn              from inside a managed session, ask the dashboard for a Standard child\n",
-    "                   session (see `pmtui spawn --help`)\n",
+    "--version, -V      print this pmtui's version\n",
+    "spawn              from inside a managed session, ask the dashboard for a child job, or a\n",
+    "                   child session with --session (see `pmtui spawn --help`)\n",
     "message            from inside a managed session, send one message to another session's\n",
     "                   agent (see `pmtui message --help`)\n",
+    "session            act on one session, or list or create sessions (see `pmtui session --help`)\n",
 );
 
 fn print_help(out: &mut dyn Write) {
@@ -328,6 +341,10 @@ fn dispatch(
         }
         Ok(Action::Help) => {
             print_help(err);
+            Ok(0)
+        }
+        Ok(Action::Version) => {
+            emit(out, concat!("pmtui ", env!("CARGO_PKG_VERSION"), "\n"));
             Ok(0)
         }
         // A LISTING, not an outcome — exit 0 whenever the registry could be read, like

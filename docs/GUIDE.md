@@ -789,6 +789,9 @@ curl -fsSL https://raw.githubusercontent.com/hung-phan/pmtui/main/install.sh | b
 # ask what is published without changing anything (what the Settings Updates row runs)
 ... | bash -s -- --check
 
+# which version is installed here
+pmtui --version
+
 # update now, or remove everything (your registry and project state are left alone)
 ... | bash -s -- --update
 ... | bash -s -- --uninstall
