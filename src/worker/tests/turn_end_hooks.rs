@@ -4,8 +4,11 @@
 use std::path::Path;
 use std::process::Command;
 
+use std::time::Duration;
+
 use crate::worker::launch::{
     claude_fork_settings, claude_supports_interrupt, claude_turn_hook_settings,
+    interrupt_from_probe, probe_version,
 };
 
 fn hooks(settings: &str) -> serde_json::Value {
@@ -84,4 +87,39 @@ fn the_fork_counts_the_same_turn_ends_beside_its_identity_hook() {
         assert_eq!(hooks.get("Interrupt").is_some(), interrupt, "{hooks}");
         assert!(command(&hooks, "SessionStart").contains("CLAUDE_CODE_SESSION_ID"));
     }
+}
+
+#[test]
+fn the_probe_decides_interrupt_and_never_runs_under_cargo() {
+    let new = || Some("claude 2.1.351.2007 (Claude Code)".to_string());
+    assert!(interrupt_from_probe(false, new));
+    assert!(!interrupt_from_probe(false, || Some(
+        "2.1.300 (Claude Code)".into()
+    )));
+    assert!(!interrupt_from_probe(false, || None));
+    assert!(!interrupt_from_probe(true, || panic!("probed under cargo")));
+}
+
+#[test]
+fn the_version_probe_reads_stdout_and_gives_up_on_failure_or_a_hang() {
+    let dir = tempfile::tempdir().unwrap();
+    let stub = |name: &str, body: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    // A fresh script's first exec can be slow (macOS scans new executables), so only the hang
+    // case uses the short bound.
+    let (enough, short) = (Duration::from_secs(10), Duration::from_millis(300));
+    assert_eq!(
+        probe_version(&stub("ok", "echo \"2.1.351 (Claude Code)\""), enough).as_deref(),
+        Some("2.1.351 (Claude Code)\n")
+    );
+    assert_eq!(probe_version(&stub("fails", "exit 1"), enough), None);
+    assert_eq!(probe_version(&stub("hangs", "exec sleep 30"), short), None);
+    assert_eq!(
+        probe_version(&dir.path().join("absent").to_string_lossy(), short),
+        None
+    );
 }

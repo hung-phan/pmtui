@@ -557,22 +557,31 @@ pub(super) fn claude_supports_interrupt(version: &str) -> bool {
 fn installed_claude_supports_interrupt() -> bool {
     static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SUPPORTED.get_or_init(|| {
-        std::env::var_os("CARGO_MANIFEST_DIR").is_none()
-            && probe_claude_version().is_some_and(|v| claude_supports_interrupt(&v))
+        interrupt_from_probe(std::env::var_os("CARGO_MANIFEST_DIR").is_some(), || {
+            probe_version("claude", std::time::Duration::from_secs(3))
+        })
     })
 }
 
-fn probe_claude_version() -> Option<String> {
+pub(super) fn interrupt_from_probe(
+    under_cargo: bool,
+    probe: impl FnOnce() -> Option<String>,
+) -> bool {
+    !under_cargo && probe().is_some_and(|version| claude_supports_interrupt(&version))
+}
+
+/// `<program> --version`'s stdout, or `None` if it cannot start, fails, or outlives `timeout`.
+pub(super) fn probe_version(program: &str, timeout: std::time::Duration) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
-    let mut child = Command::new("claude")
+    let mut child = Command::new(program)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
