@@ -38,36 +38,8 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    each other. Name the ownership even so. Two children sent to the same file conflict when the
    second one lands.
 
-4. Parse the JSON on stdout even when the exit code is nonzero. `--wait` waited for the child's
-   RESULT, so `state` is usually the answer:
-   - `done`: report `result.summary` to the human. In a git repository the child worked in its own
-     worktree. It then landed its commit on your project folder's branch. Its summary says whether
-     it landed. `work.branch` and `work.commit` name its commit, `work.touched` lists
-     what it changed, and `work.uncommitted` reports changes it never committed. When it did not
-     land, the commit is still on `work.branch`: report the branch and the reason. This form nests
-     the receipt, which OMITS an empty field. So read `work.commit`,
-     `work.touched` and `work.uncommitted` as absent when they are empty here. Step 5 names the form
-     that always carries them.
-   - `needs_human`: relay `result.summary` as the child's question. Do not re-dispatch it.
-   - `ended_without_result`: the run crashed, something killed it, or its row was removed before
-     its result was read. Tell the human, and name `error.message`. Its branch can still hold
-     finished work, so do not dispatch the task again until the human says so. A new attempt needs
-     a new id.
-   - `cancelled`: something stopped it on purpose. Do not retry it in silence.
-   - `in_progress` or `queued`: the child still works. Go to step 5.
-   - `needs_attention`: tell the human that the child needs a person at its terminal.
-   - `failed`: act on `error.code`:
-     - `request_conflict`: this id already names a request with other arguments. Rerun the
-       command with the original arguments and the same `--request-id` to check on it. Never make
-       a new id for the same task.
-     - `request_unwritable`: rerun the same command, with the same `--request-id`, later.
-     - `dir_not_allowed`: stop and ask the human.
-     - `invalid_argument`, `dir_not_found`, `message_too_long` or `invalid_request`: nothing ran.
-       Fix the argument, then retry with a new id.
-     - `job_failed`: the child ran, and it reports that the task failed. Read `result.summary`,
-       then decide. Any retry needs a new id.
-     - Any other code: stop and tell the human the code and its message.
-   - `outcome_unknown`: stop and tell the human. Never spawn a replacement.
+4. Parse the JSON on stdout even when the exit code is nonzero. Read `state`, then do what
+   "What each state means" below says for it. For `done`, also do the two checks after that list.
 5. Use this step only for `in_progress` or `queued`. The child still works, and you cannot know for
    how long. Do your own work. At your next pause, ask about every child in one call:
 
@@ -76,14 +48,9 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    ```
 
    You get one line per child, with its state and what it reported, and no ids to remember. Read it
-   until your child reaches one of the terminal states in step 4. This form always carries every
-   `work` field, so compare `work.touched` with the ownership you named in step 2. Report a path
-   outside it to the human. Do not report the part finished. `work.touched_total` is the real count.
-   A total above the list length means this listing cut the list. A cut list proves nothing. An
-   empty list with `work.uncommitted` true also proves nothing, because an uncommitted child records
-   no paths at all. The dispatch command also works
-   again under the same `--request-id`, and it waits again. Never make a new id for the same task.
-   No clock stops a child. Cancel one when you decide it is no longer worth the wait.
+   until its `state` is no longer `in_progress` or `queued`. The dispatch command also works again under the same
+   `--request-id`, and it waits again. Never make a new id for the same task. No clock stops a
+   child. Cancel one when you decide it is no longer worth the wait.
 6. To stop a child you no longer want, cancel it by id:
 
    ```bash
@@ -93,6 +60,53 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    The command reports `cancel_requested`. Keep checking as in step 5, until the receipt reads
    `cancelled`.
 7. A job cannot spawn. A session can, at any depth. Ask for the children the work needs.
+
+## What each state means
+
+`--wait` waited for the child's RESULT, so `state` is usually the answer.
+
+- `done`: report `result.summary` to the human. In a git repository the child worked in its own
+  worktree. It then landed its commit on your project folder's branch. Its summary says whether
+  it landed. `work.branch` and `work.commit` name its commit. `work.touched` lists what it
+  changed. `work.uncommitted` reports changes it never committed. When it did not land, the
+  commit is still on `work.branch`. Report the branch and the reason. Then do the two checks
+  after this list.
+- `needs_human`: relay `result.summary` as the child's question. Do not dispatch it again.
+- `ended_without_result`: the run crashed, or something killed it, or its row was gone before
+  anyone read its result. Tell the human, and name `error.message`. Its branch can still hold finished
+  work. So do not dispatch the task again until the human says so. A new attempt needs a new id.
+- `cancelled`: something stopped it on purpose. Do not retry it in silence.
+- `in_progress` or `queued`: the child still works. Go to step 5.
+- `needs_attention`: tell the human that the child needs a person at its terminal.
+- `failed`: act on `error.code`, as "What each error code means" below says.
+- `outcome_unknown`: stop and tell the human. Never spawn a replacement.
+
+**Check 1: read the `work` fields by their form.** The dispatch command nests the receipt, which
+OMITS an empty field. So in its output, read `work.commit`, `work.touched` and `work.uncommitted`
+as absent when they are empty. The `--status` form always carries them.
+
+**Check 2: compare what the child touched.** Use `--status` for this. This form always carries every `work`
+field, so compare `work.touched` with the ownership you named in step 2. Report a path outside it
+to the human. Do not report the part finished. `work.touched_total` is the real count:
+
+- A total above the list length means this listing cut the list. A cut list proves nothing.
+- An empty list with `work.uncommitted` true also proves nothing. An uncommitted child records no
+  paths at all.
+
+## What each error code means
+
+A `failed` state carries `error.code`. Act on it:
+
+- `request_conflict`: this id already names a request with other arguments. Rerun the command with
+  the original arguments and the same `--request-id` to check on it. Never make a new id for the
+  same task.
+- `request_unwritable`: rerun the same command, with the same `--request-id`, later.
+- `dir_not_allowed`: stop and ask the human.
+- `invalid_argument`, `dir_not_found`, `message_too_long` or `invalid_request`: nothing ran. Fix
+  the argument, then retry with a new id.
+- `job_failed`: the child ran, and it reports that the task failed. Read `result.summary`, then
+  decide. Any retry needs a new id.
+- Any other code: stop and tell the human the code and its message.
 
 ## Let a second child check the work
 

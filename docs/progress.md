@@ -25,6 +25,22 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — the spawn skill's outcomes leave step 4
+
+**What changed** — `skills/pmtui-spawn/SKILL.md`: step 4 reads `state` and points to new "What each
+state means" and "What each error code means" sections; the two `work` checks are numbered and
+named from step 4 and from the `done` item. Same rules.
+
+**Why** — the human asked to update the spawn skill to ASD-STE100.
+
+**Evidence** — `cargo test --lib skills` 55/55; the bin, doctor and session tests that embed the
+skill; repo contract tests; STE lint 0 findings; independent review (one hidden check, one
+undefined term, one dangling "there"), all fixed. Live: a scratch conductor's child landed `sq`,
+and the conductor ran check 2 through `spawn --status` ("2 of 2 paths, inside ownership") before
+asking for confirm_done.
+
+**Follow-ups** — none.
+
 ## 2026-12-18 — the worker skill leads with one per-wake procedure
 
 **What changed** — `skills/agent-manager-worker/SKILL.md` rewritten: an eight-step "Each wake, in
