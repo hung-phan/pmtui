@@ -3,16 +3,10 @@
 
 use super::*;
 
-fn run_launch_hook(fx: &Fx, event: &str) {
-    let argv = crate::worker::build_standard_command(
-        Engine::Claude,
-        &crate::worker::Resume::Continue("convo-1".into()),
-        Some(&fx.paths.turn_signal()),
-        None,
-    );
-    let at = argv.iter().position(|a| a == "--settings").unwrap();
-    let settings: serde_json::Value = serde_json::from_str(&argv[at + 1]).unwrap();
-    let cmd = settings["hooks"][event][0]["hooks"][0]["command"]
+fn run_interrupt_hook(fx: &Fx) {
+    let settings = crate::worker::claude_turn_hook_settings(&fx.paths.turn_signal(), true);
+    let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    let cmd = settings["hooks"]["Interrupt"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap();
     assert!(
@@ -37,7 +31,7 @@ fn an_interrupted_turn_releases_the_hold_without_the_backstop() {
         "the nudged turn is still running"
     );
 
-    run_launch_hook(&fx, "Interrupt");
+    run_interrupt_hook(&fx);
     fx.clock.advance(BUSY_RECHECK_S);
     tick_confirmed(&mut fx);
     let sent = fx.driver.sent_keys();

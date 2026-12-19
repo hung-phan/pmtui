@@ -294,14 +294,17 @@ pub fn build_loop_command(
                 argv.push("--model".into());
                 argv.push(m.to_string());
             }
-            // TURN-END EVENT: `Stop`/`Interrupt`/`StopFailure` hooks, injected per-launch via
-            // `--settings` (which overrides only these keys, leaving the user's config alone),
-            // append one byte to the per-session turn-complete signal on every finished turn. Its
+            // TURN-END EVENT: `Stop`/`StopFailure` (and `Interrupt` where supported) hooks,
+            // injected per-launch via `--settings` (which overrides only these keys, leaving the
+            // user's config alone), append one byte to the per-session turn-complete signal on every finished turn. Its
             // SIZE is the definitive "the agent went idle since I nudged it" that `classify_pane`
             // cannot give mid-stream.
             if let Some(sig) = turn_signal {
                 argv.push("--settings".into());
-                argv.push(claude_turn_hook_settings(sig));
+                argv.push(claude_turn_hook_settings(
+                    sig,
+                    installed_claude_supports_interrupt(),
+                ));
             }
             match resume {
                 // A freshly-minted id CREATES the pinned conversation.
@@ -388,7 +391,10 @@ pub fn build_standard_command(
             }
             if let Some(sig) = turn_signal {
                 argv.push("--settings".into());
-                argv.push(claude_turn_hook_settings(sig));
+                argv.push(claude_turn_hook_settings(
+                    sig,
+                    installed_claude_supports_interrupt(),
+                ));
             }
             match resume {
                 Resume::Fresh {
@@ -450,7 +456,11 @@ pub fn build_fork_command(
             }
             if turn_signal.is_some() || identity_sink.is_some() {
                 argv.push("--settings".into());
-                argv.push(claude_fork_settings(turn_signal, identity_sink));
+                argv.push(claude_fork_settings(
+                    turn_signal,
+                    identity_sink,
+                    turn_signal.is_some() && installed_claude_supports_interrupt(),
+                ));
             }
             argv.push("--resume".into());
             argv.push(source_id.to_string());
@@ -495,28 +505,101 @@ fn turn_hook_shell(turn_signal: &Path) -> String {
 /// A `--settings` JSON value registering [`turn_hook_shell`] for every claude turn-end event.
 /// Built with `serde_json` so the command string (quotes, `&&`, `>>`) is escaped into the
 /// JSON correctly. Shape:
-/// `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"<cmd>"}]}],"Interrupt":…}}`.
-fn claude_turn_hook_settings(turn_signal: &Path) -> String {
-    serde_json::json!({ "hooks": claude_turn_end_hooks(turn_signal) }).to_string()
+/// `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"<cmd>"}]}],"StopFailure":…}}`.
+pub(crate) fn claude_turn_hook_settings(turn_signal: &Path, interrupt: bool) -> String {
+    serde_json::json!({ "hooks": claude_turn_end_hooks(turn_signal, interrupt) }).to_string()
 }
 
-/// Every claude event that ends a turn. `Stop` does not fire after an Esc (`Interrupt`) or an API
-/// error (`StopFailure`), so without them those turns never counted as ended.
+/// Every claude event that ends a turn. `Stop` does not fire after an interrupt (`Interrupt`) or
+/// an API error (`StopFailure`), so without them those turns never counted as ended.
 /// → docs/decisions.md, "claude's Interrupt and StopFailure are turn ends".
-const CLAUDE_TURN_END_EVENTS: [&str; 3] = ["Stop", "Interrupt", "StopFailure"];
-
-fn claude_turn_end_hooks(turn_signal: &Path) -> serde_json::Map<String, serde_json::Value> {
+fn claude_turn_end_hooks(
+    turn_signal: &Path,
+    interrupt: bool,
+) -> serde_json::Map<String, serde_json::Value> {
     let entry = serde_json::json!([{
         "hooks": [{"type": "command", "command": turn_hook_shell(turn_signal)}]
     }]);
-    CLAUDE_TURN_END_EVENTS
-        .iter()
+    let mut events = vec!["Stop", "StopFailure"];
+    // An older claude shows a blocking "Unknown hook event" dialog at every launch.
+    if interrupt {
+        events.push("Interrupt");
+    }
+    events
+        .into_iter()
         .map(|event| (event.to_string(), entry.clone()))
         .collect()
 }
 
-fn claude_fork_settings(turn_signal: Option<&Path>, identity_sink: Option<&Path>) -> String {
-    let mut hooks = turn_signal.map(claude_turn_end_hooks).unwrap_or_default();
+/// Whether a `claude --version` answer names a build with the `Interrupt` hook (>= 2.1.335).
+/// Anything unparseable is `false`: omitting the hook is main's safe behaviour.
+pub(super) fn claude_supports_interrupt(version: &str) -> bool {
+    // Some builds print a leading name: `claude 2.1.351.2007 (ASBX Claude Code, channel stable)`.
+    let Some(word) = version
+        .split_whitespace()
+        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+    else {
+        return false;
+    };
+    let parts: Option<Vec<u64>> = word.split('.').take(3).map(|p| p.parse().ok()).collect();
+    match parts.as_deref() {
+        Some([major, minor, patch]) => (*major, *minor, *patch) >= (2, 1, 335),
+        _ => false,
+    }
+}
+
+/// [`claude_supports_interrupt`] for the `claude` on `PATH`, probed once per process with a 3s
+/// bound.
+///
+/// shortcut: no probe (so no `Interrupt`) under cargo, which sets `CARGO_MANIFEST_DIR` for
+/// `cargo test`/`cargo run` and the binaries their tests spawn, so no test runs a real claude or
+/// logs a `--version` launch into a stub; upgrade to an injected probe if a test needs the key.
+fn installed_claude_supports_interrupt() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        std::env::var_os("CARGO_MANIFEST_DIR").is_none()
+            && probe_claude_version().is_some_and(|v| claude_supports_interrupt(&v))
+    })
+}
+
+fn probe_claude_version() -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("claude")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(Some(_)) | Err(_) => return None,
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+pub(super) fn claude_fork_settings(
+    turn_signal: Option<&Path>,
+    identity_sink: Option<&Path>,
+    interrupt: bool,
+) -> String {
+    let mut hooks = turn_signal
+        .map(|signal| claude_turn_end_hooks(signal, interrupt))
+        .unwrap_or_default();
     if let Some(identity_sink) = identity_sink {
         hooks.insert(
             "SessionStart".into(),

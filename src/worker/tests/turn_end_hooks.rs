@@ -1,42 +1,56 @@
-//! Every claude event that ends a turn appends the turn-end byte, on both launch shapes.
+//! Every claude event that ends a turn appends the turn-end byte, on both launch shapes, and
+//! `Interrupt` is registered only for a claude that knows it.
 
 use std::path::Path;
 use std::process::Command;
 
-use crate::registry::Engine;
-use crate::worker::{Resume, build_fork_command, build_standard_command};
+use crate::worker::launch::{
+    claude_fork_settings, claude_supports_interrupt, claude_turn_hook_settings,
+};
 
-const END_EVENTS: [&str; 3] = ["Stop", "Interrupt", "StopFailure"];
-
-fn settings_of(argv: &[String]) -> serde_json::Value {
-    let raw = argv
-        .windows(2)
-        .find(|pair| pair[0] == "--settings")
-        .map(|pair| &pair[1])
-        .expect("--settings present");
-    serde_json::from_str(raw).expect("--settings is JSON")
+fn hooks(settings: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(settings).expect("settings are JSON")["hooks"].clone()
 }
 
-fn command<'a>(settings: &'a serde_json::Value, event: &str) -> &'a str {
-    settings["hooks"][event][0]["hooks"][0]["command"]
+fn command<'a>(hooks: &'a serde_json::Value, event: &str) -> &'a str {
+    hooks[event][0]["hooks"][0]["command"]
         .as_str()
-        .unwrap_or_else(|| panic!("{event} command in {settings}"))
+        .unwrap_or_else(|| panic!("{event} command in {hooks}"))
 }
 
-/// An Esc fires `Interrupt` and no `Stop`, so its hook must append the same byte `Stop` does.
 #[test]
-fn the_launch_counts_stop_interrupt_and_stop_failure_as_turn_ends() {
+fn interrupt_needs_claude_2_1_335_or_later() {
+    for yes in [
+        "2.1.351.2007 (Claude Code)",
+        "2.1.335",
+        "2.1.335 (Claude Code)",
+        "3.0.0",
+        "claude 2.1.351.2007 (ASBX Claude Code, channel stable)",
+    ] {
+        assert!(claude_supports_interrupt(yes), "{yes}");
+    }
+    for no in [
+        "2.1.334",
+        "2.1.300 (Claude Code)",
+        "",
+        "garbage",
+        "2.1",
+        "v2.1.351",
+        "claude 2.1.300",
+    ] {
+        assert!(!claude_supports_interrupt(no), "{no:?}");
+    }
+}
+
+/// An interrupt fires `Interrupt` and no `Stop`, so its hook appends the same byte `Stop` does.
+#[test]
+fn every_turn_end_event_appends_the_turn_end_byte() {
     let dir = tempfile::tempdir().unwrap();
     let signal = dir.path().join(".daemon/turn-complete");
-    let settings = settings_of(&build_standard_command(
-        Engine::Claude,
-        &Resume::Continue("cid".into()),
-        Some(&signal),
-        None,
-    ));
-    for (n, event) in END_EVENTS.iter().enumerate() {
+    let hooks = hooks(&claude_turn_hook_settings(&signal, true));
+    for (n, event) in ["Stop", "StopFailure", "Interrupt"].iter().enumerate() {
         let ok = Command::new("sh")
-            .args(["-c", command(&settings, event)])
+            .args(["-c", command(&hooks, event)])
             .status()
             .unwrap()
             .success();
@@ -50,19 +64,24 @@ fn the_launch_counts_stop_interrupt_and_stop_failure_as_turn_ends() {
 }
 
 #[test]
+fn an_older_claude_gets_no_interrupt_key() {
+    let signal = Path::new("/tmp/s/.daemon/turn-complete");
+    let old = hooks(&claude_turn_hook_settings(signal, false));
+    command(&old, "Stop");
+    command(&old, "StopFailure");
+    assert!(old.get("Interrupt").is_none(), "{old}");
+}
+
+#[test]
 fn the_fork_counts_the_same_turn_ends_beside_its_identity_hook() {
-    let settings = settings_of(&build_fork_command(
-        Engine::Claude,
-        "source",
-        Some(Path::new("/tmp/s/.daemon/turn-complete")),
-        Some(Path::new("/tmp/s/.daemon/fork-id")),
-        None,
-    ));
-    for event in END_EVENTS {
-        assert!(
-            command(&settings, event).contains("turn-complete"),
-            "{event}"
-        );
+    let signal = Some(Path::new("/tmp/s/.daemon/turn-complete"));
+    let sink = Some(Path::new("/tmp/s/.daemon/fork-id"));
+    for interrupt in [true, false] {
+        let hooks = hooks(&claude_fork_settings(signal, sink, interrupt));
+        for event in ["Stop", "StopFailure"] {
+            assert!(command(&hooks, event).contains("turn-complete"), "{event}");
+        }
+        assert_eq!(hooks.get("Interrupt").is_some(), interrupt, "{hooks}");
+        assert!(command(&hooks, "SessionStart").contains("CLAUDE_CODE_SESSION_ID"));
     }
-    assert!(command(&settings, "SessionStart").contains("CLAUDE_CODE_SESSION_ID"));
 }
