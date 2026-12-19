@@ -294,10 +294,11 @@ pub fn build_loop_command(
                 argv.push("--model".into());
                 argv.push(m.to_string());
             }
-            // TURN-END EVENT: a `Stop` hook, injected per-launch via `--settings` (which overrides
-            // only these keys, leaving the user's config alone), appends one byte to the
-            // per-session turn-complete signal on every finished turn. Its SIZE is the definitive
-            // "the agent went idle since I nudged it" that `classify_pane` cannot give mid-stream.
+            // TURN-END EVENT: `Stop`/`Interrupt`/`StopFailure` hooks, injected per-launch via
+            // `--settings` (which overrides only these keys, leaving the user's config alone),
+            // append one byte to the per-session turn-complete signal on every finished turn. Its
+            // SIZE is the definitive "the agent went idle since I nudged it" that `classify_pane`
+            // cannot give mid-stream.
             if let Some(sig) = turn_signal {
                 argv.push("--settings".into());
                 argv.push(claude_turn_hook_settings(sig));
@@ -491,29 +492,31 @@ fn turn_hook_shell(turn_signal: &Path) -> String {
     )
 }
 
-/// A `--settings` JSON value registering [`turn_hook_shell`] as claude's `Stop` hook.
+/// A `--settings` JSON value registering [`turn_hook_shell`] for every claude turn-end event.
 /// Built with `serde_json` so the command string (quotes, `&&`, `>>`) is escaped into the
 /// JSON correctly. Shape:
-/// `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"<cmd>"}]}]}}`.
+/// `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"<cmd>"}]}],"Interrupt":…}}`.
 fn claude_turn_hook_settings(turn_signal: &Path) -> String {
-    serde_json::json!({
-        "hooks": {
-            "Stop": [ { "hooks": [ { "type": "command", "command": turn_hook_shell(turn_signal) } ] } ]
-        }
-    })
-    .to_string()
+    serde_json::json!({ "hooks": claude_turn_end_hooks(turn_signal) }).to_string()
+}
+
+/// Every claude event that ends a turn. `Stop` does not fire after an Esc (`Interrupt`) or an API
+/// error (`StopFailure`), so without them those turns never counted as ended.
+/// → docs/decisions.md, "claude's Interrupt and StopFailure are turn ends".
+const CLAUDE_TURN_END_EVENTS: [&str; 3] = ["Stop", "Interrupt", "StopFailure"];
+
+fn claude_turn_end_hooks(turn_signal: &Path) -> serde_json::Map<String, serde_json::Value> {
+    let entry = serde_json::json!([{
+        "hooks": [{"type": "command", "command": turn_hook_shell(turn_signal)}]
+    }]);
+    CLAUDE_TURN_END_EVENTS
+        .iter()
+        .map(|event| (event.to_string(), entry.clone()))
+        .collect()
 }
 
 fn claude_fork_settings(turn_signal: Option<&Path>, identity_sink: Option<&Path>) -> String {
-    let mut hooks = serde_json::Map::new();
-    if let Some(turn_signal) = turn_signal {
-        hooks.insert(
-            "Stop".into(),
-            serde_json::json!([{
-                "hooks": [{"type": "command", "command": turn_hook_shell(turn_signal)}]
-            }]),
-        );
-    }
+    let mut hooks = turn_signal.map(claude_turn_end_hooks).unwrap_or_default();
     if let Some(identity_sink) = identity_sink {
         hooks.insert(
             "SessionStart".into(),

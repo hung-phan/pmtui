@@ -12,6 +12,7 @@ use super::*;
 mod codex_identity;
 mod fork;
 mod job;
+mod turn_end_hooks;
 
 #[test]
 fn turn_hook_kill_switch_parsing_is_shared_and_explicit() {

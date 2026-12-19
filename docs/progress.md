@@ -25,6 +25,24 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — claude's Interrupt and StopFailure count as turn ends
+
+**What changed** — `src/worker/launch.rs` registers claude's `Interrupt` and `StopFailure` hooks
+beside `Stop` in both `--settings` builds. Each appends the existing turn-end byte. The readers are
+unchanged.
+
+**Why** — an Esc fires `Interrupt` and no `Stop`, so the nudged turn looked unfinished until the
+stall backstop. A first version also recorded turn starts and background-task ends. A review found
+that both holds regress real cases, so they were dropped (see decisions.md).
+
+**Evidence** — live hook timelines (claude 2.1.351, see decisions.md). Tests:
+`src/worker/tests/turn_end_hooks.rs` (the three end events on launch and fork, each run in `sh`)
+and `src/job_engine/tests/interrupt_end.rs` (the real `Interrupt` hook command lifts the
+turn-in-progress hold). The ignored tmux suite and the coverage gate were not run. The new hooks
+were not checked against a live claude.
+
+**Follow-ups** — verify `StopFailure` on a live build.
+
 ## 2026-12-18 — the skills install takes every published skill
 
 **What changed** — `install.sh`, `skills::INSTALL_COMMAND` and README drop the `--skill` list;
