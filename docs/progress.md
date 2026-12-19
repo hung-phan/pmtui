@@ -54,7 +54,12 @@ independent review checked each skill claim against the code (pause on blocked, 
 
 **Evidence** — the scenario report (18 findings); `cargo test --lib skills` 55/55; STE lint 0 hard
 except two pinned false positives (`terminate` vs a decision `stop`; "validated verdict"); real-tmux
-`message` tests 9/9; decider benchmark (see the PR).
+`message` tests 9/9. Decider benchmark: the first run FAILED, and its detail is lost (the
+output was filtered before reading); a full rerun on the same text passed with 0 forbidden
+MUST actions on both claude and codex, accuracy with the situation 84% / 95%. Treated as
+live-model variance, not attributed. Before release also: full ignored real-tmux suite 73/73,
+nudge judge, audit, install and contract tests; live runs of a forced two-child conflict, a
+dirty human checkout and a checker job all behaved.
 
 **Follow-ups** — none.
 
