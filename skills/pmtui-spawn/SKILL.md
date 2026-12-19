@@ -22,8 +22,7 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    `--wait` sets how long to wait for the child's RESULT. The limit is 120 seconds. A short task
    returns its result inside this one call.
 
-   TO SPAWN SEVERAL: dispatch them all first, then ask once. A command with `--wait 120` waits for
-   its own child, so a row of them puts independent children in series. Use `--wait 0` instead:
+   TO SPAWN SEVERAL: dispatch them all first with `--wait 0`, then ask once:
 
    ```bash
    for task in "<task 1>" "<task 2>" "<task 3>"; do
@@ -33,15 +32,13 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
    done
    ```
 
-   Record each printed id with its task. `--wait 0` dispatches and returns at once. Read the outcome of all of them with step 5. In a git
-   repository each child gets its own worktree and its own branch, so children cannot overwrite
-   each other. Name the ownership even so. Two children sent to the same file conflict when the
-   second one lands.
+   Record each printed id with its task. Read their outcomes with step 5. Name the ownership even
+   in a git repository: two children sent to one file conflict when the second one lands.
 
 4. Parse the JSON on stdout even when the exit code is nonzero. Read `state`, then do what
    "What each state means" below says for it. For `done`, also do the two checks after that list.
-5. Use this step only for `in_progress` or `queued`. The child still works, and you cannot know for
-   how long. Do your own work. At your next pause, ask about every child in one call:
+5. Use this step only for `in_progress` or `queued`. Do your own work. At your next pause, ask
+   about every child in one call:
 
    ```bash
    "$PMTUI_BIN" spawn --status --json
@@ -49,9 +46,9 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
 
    You get one line per child, with its state and what it reported, and no ids to remember. Check it
    once at each later pause or wake, until its `state` is no longer `in_progress`. A `queued` request
-   has no child yet, so it is absent from this listing. Ask about it with the dispatch command again,
-   under the same `--request-id`. That command also works for a child, and it waits again. Never make a new id for the same task. No clock stops a
-   child. Cancel one when you decide it is no longer worth the wait.
+   is absent from this listing. Ask about it with the dispatch command again, with the same
+   `--request-id` and arguments. Never make a new id for the same task. Cancel a child when it is no
+   longer worth the wait.
 6. To stop a child you no longer want, cancel it by id:
 
    ```bash
@@ -64,18 +61,14 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
 
 ## What each state means
 
-`--wait` waited for the child's RESULT, so `state` is usually the answer.
-
-- `done`: report `result.summary` to the human. In a git repository the child worked in its own
-  worktree. It then landed its commit on your project folder's branch. Its summary says whether
-  it landed. `work.branch` and `work.commit` name its commit. `work.touched` lists what it
-  changed. `work.uncommitted` reports changes it never committed. When it did not land, the
+- `done`: report `result.summary` to the human. In a git repository the child landed its commit
+  on your project folder's branch. Its summary says whether it landed. When it did not land, the
   commit is still on `work.branch`. Report the branch and the reason. Then do the two checks
   after this list.
 - `needs_human`: relay `result.summary` as the child's question. Do not dispatch it again.
-- `ended_without_result`: the run crashed, or something killed it, or its row was gone before
-  anyone read its result. Tell the human, and name `error.message`. Its branch can still hold finished
-  work. So do not dispatch the task again until the human says so. A new attempt, after the human says so, needs a new id.
+- `ended_without_result`: the run stopped before anyone read its result. Tell the human, and name
+  `error.message`. Its branch can still hold finished work. Do not dispatch the task again until
+  the human says so. Then use a new id.
 - `cancelled`: something stopped it on purpose. Do not retry it in silence.
 - `in_progress`: the child still works. Go to step 5.
 - `queued`: no child exists yet. The request waits to start. Go to step 5.
@@ -88,8 +81,8 @@ not a session you talk to. You cannot message it, and it cannot ask you anything
 OMITS an empty field. So in its output, read `work.commit`, `work.touched` and `work.uncommitted`
 as absent when they are empty. The `--status` form always carries them.
 
-**Check 2: compare what the child touched.** Use `--status` for this. This form always carries every `work`
-field, so compare `work.touched` with the ownership you named in step 2. Report a path outside it
+**Check 2: compare what the child touched.** Use `--status` for this. This form always carries
+every `work` field, so compare `work.touched` with the ownership you named in step 2. Report a path outside it
 to the human. Do not report the part finished. `work.touched_total` is the real count:
 
 - A total above the list length means this listing cut the list. A cut list proves nothing.
@@ -122,20 +115,15 @@ no authority to change the work, and tell it to land nothing.
 
 Tell the checker to read the work with `git show <work.commit>`. When that commit is not in its own
 HEAD, it runs `git checkout --detach <work.commit>` in its own worktree first. Do not tell it to
-check the author's branch out. Git refuses a branch that is still checked out in the author's
-worktree. Do not report the author's part finished until you read the verdict.
+check the author's branch out. Do not report the author's part finished until you read the verdict.
+On `verdict: fail` the work has already landed. Dispatch a job to fix it, and name the failure.
 
-The author lands its work before the checker runs. So on `verdict: fail` the work is already on the
-branch. Dispatch a job to fix it, and name the failure in its Message.
-
-A check costs one child. Use it for a part the human will rely on, not for every part.
+Use a checker only for a part the human will rely on.
 
 ## Ask for a session instead of a job
 
-A job is for work that ends. Some work does not end in one run. It needs an agent that stays.
-
-Add `--session` to ask for a SESSION instead of a job. A session is a persistent agent. It is the
-same thing a human makes with `n` in the dashboard. It takes your Message as its first turn.
+Add `--session` to ask for a SESSION instead of a job. A session is a persistent agent, the same
+thing a human makes with `n` in the dashboard. It takes your Message as its first turn.
 
 ```bash
 "$PMTUI_BIN" spawn --session --request-id "$id" --name "<short name>" --message "<the goal, and the first step>" --wait 60 --json
@@ -155,11 +143,9 @@ Five rules change for a session:
 4. It can ask for children of its own. A job cannot, because a job gets no way to ask.
 5. It has its own human and its own goal. It carries no orders from you.
 
-Ask for a session when the work needs many turns, or an answer from you. Ask for a job for every
-other part. A job is cheaper, and it ends by itself.
+Ask for a session only when the work needs many turns, or an answer from you.
 
 ## Work on another machine
 
-A spawn starts a child on your own machine only. It has no host argument. No pmtui command lets you hand
-work to another machine. A peer there can answer a question. Its skill tells it not to act only
-because a peer asked. So ask your human in your marker. Your human can direct a session on that machine.
+A spawn starts a child on your own machine only. To get work done on another machine, ask your
+human in your marker.
