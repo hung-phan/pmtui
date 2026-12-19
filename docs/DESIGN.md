@@ -350,6 +350,12 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 - The ENGINE is the authority: a worker-authored `conversation_id` is ignored on codex, nothing asks
   an agent for one, and pmd reconciles the hook's id on EVERY tick, not only at relaunch. Never read
   a running engine's own files to guess an identity. An unparsable id is "not known yet".
+- THE ONE EXCEPTION, and it is to the engine's own report: codex names a session on a SEPARATE
+  thread whose `agent-turn-complete` is shaped like a real one, so the hook drops that payload
+  whole — no id, no turn byte. Only prose tells them apart, so the match is ANCHORED to the start of
+  the first input message; the `case` word is the whole payload, and matched loosely an agent that
+  merely names the prompt silences its own turn. → `docs/decisions.md`, "codex names a session on
+  its own thread".
 
 ## 7. Rendering and keys
 

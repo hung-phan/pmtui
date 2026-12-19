@@ -2769,6 +2769,73 @@ which stands as written — this entry bounds WHEN the keeping applies.
   claim to win. An id arrives only after the first completed turn, and one that does not parse
   is "not known yet" — never an argument.
 
+### codex names a session on its own thread, and that thread is not the session (2026-12-19)
+
+- **Decision** — the codex `notify` hook rejects the whole payload of codex's own title turn, by
+  matching the title prompt in `$0` and exiting 0 before anything is written. Both halves are
+  skipped: no id, and no turn byte. The match is ANCHORED to the start of the first input message,
+  under either key spelling (`title_turn_patterns`, `src/worker/launch.rs`).
+- **Evidence** — codex titles a conversation by running a SEPARATE thread with its own
+  `thread-id`, and that thread fires `agent-turn-complete` like any other. Unfiltered it did two
+  wrong things at once: it wrote a FOREIGN id over the session's identity, and it appended a
+  second turn byte for one human turn. The id is the costly half — pmd reconciles the hook's id on
+  every tick, so a restart inside that window resumes a conversation with no rollout file at all.
+- **Rejected** — filtering on `client`, on `type`, or on the shape of `last-assistant-message`: on
+  codex 0.179 the title payload carries `client: "codex-tui"` and the same `type`, `cwd` and key set
+  as a real one, and the message body is agent-reachable text. Rejected too: a codex config switch —
+  0.179's TUI config has `terminal_title` and no thread-title toggle, and the internal
+  `thread_source: "thread_title"` tag is not part of the `UserNotification` shape, so a hook-side
+  filter is the only available lever. Rejected too: accepting the extra turn byte as harmless —
+  turn bytes feed `turn_signal_health` and `agent_loop_working`.
+- **AN UNANCHORED MATCH WAS MEASURED WRONG.** The first version matched the sentence ANYWHERE in
+  `$0`, and the `case` word is the whole payload — including `last-assistant-message` and the rest
+  of `input-messages`, which the AGENT writes. A review ran it: a payload whose
+  `last-assistant-message` merely NAMED the prompt ("Because launch.rs matches Generate a concise,
+  single-line task title in the payload") wrote neither the id nor the turn byte. The likeliest
+  victim is a session working on THIS repository, where the sentence lives in `launch.rs` and in
+  `docs/`, and on a first turn that costs the session its identity outright. Hence the anchor.
+- **THE ANCHOR'S SHAPE IS MEASURED, NOT ASSUMED.** A payload captured off a live codex 0.179 on
+  2026-12-18 is COMPACT, so `"input-messages":["` is contiguous and may be anchored to:
+  `{"type":"agent-turn-complete","thread-id":"01a28d94-…","turn-id":"…","cwd":"…",`
+  `"client":"codex_exec","input-messages":["Reply with the single word ok"],"last-assistant-message":"ok"}`.
+  Those verbatim bytes are now a fixture (`CAPTURED_PAYLOAD`), because every other fixture here is
+  hand-written from codex's source and a hand-written fixture is what shipped this feature broken the
+  first time.
+- **AND THE LIVE ENGINE SETTLED THE REST.** What a fixture could not show is whether the title thread
+  really puts its prompt FIRST in `input-messages`, which is all the anchor rests on. Measured by
+  running the real-codex gate with the guard's `case` body replaced by `:` — one real interactive
+  turn then reported `turns: Some(2)`, and with the guard `Some(1)`. So the title turn DOES fire
+  inside one ordinary turn, it DOES add a second byte, and the anchored pattern DOES match codex's
+  own title payload. The gate is discriminating rather than vacuously green.
+- **Consequence** — a false positive now needs the sentence to OPEN the first input message. The
+  guard still matches a codex prompt string, so it needs re-checking when codex changes that prompt,
+  and the two failure directions are both silent: loose over-matches and loses a turn, anchored
+  under-matches and lets the id bug back. Both key spellings are accepted, as the id grep already
+  does. Three tests hold it: the real argv against a real title payload, against a real turn payload,
+  and against an agent that merely names the prompt.
+
+### the real-codex gate waits for the composer, never a clock (2026-12-19)
+
+- **Decision** — `a_real_codex_turn_writes_its_conversation_id` polls the pane for codex's composer
+  placeholder before it types, and polls again for the typed text before it submits. A dialog on the
+  pane FAILS the gate with instructions; the test never answers one.
+- **Evidence** — measured on the devbox against codex 0.179: the old fixed 12-second sleep typed
+  into whatever was on screen. The composer appears first and codex's "Hooks need review" dialog
+  arrives AFTER it, so the literal text went to the dialog, which ignores letters, and the blind
+  `Enter` answered it. The gate then failed for 192 seconds with an empty composer, `Context 0% used`
+  and `turns: None` — a report that reads exactly like the missing-id bug the gate exists to catch.
+  It failed identically on `main`, so it had been diagnosing nothing for as long as the dialog existed.
+- **Rejected** — a longer sleep (the dialog is not a race, it is a gate); answering the dialog to get
+  a green run, which is the one thing `docs/DESIGN.md` "Trust boundaries" forbids; and skipping
+  instead of failing, because a gate that goes quiet when blocked teaches people to ignore it.
+- **AND IT GRADED THE BUG AS A PASS.** The gate broke out of its wait on the FIRST id to appear and
+  then asserted `turns >= 1`. Unguarded, the first id is the title thread's, which parses fine, so
+  both assertions passed on the broken code. It now asserts `turns == Some(1)`: one prompt owes one
+  byte, and the unguarded title turn makes it 2. That single assertion catches both halves without
+  the gate having to read codex's own session files.
+- **Consequence** — the gate now says which dialog blocked it, and the human answers it once in their
+  own codex. The second `Enter` matches what every production pane write does on codex.
+
 ### `checkpoint.json` bounds fail differently, and the agent is told which
 
 - **Decision** — over the whole-file limit the reload is refused. A single over-long list keeps

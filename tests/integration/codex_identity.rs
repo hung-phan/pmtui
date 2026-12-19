@@ -26,6 +26,16 @@ const SESSION: &str = "pm-codex-identity-probe";
 /// failure this test exists to catch is "the file never appears", and a short timeout would report
 /// that same symptom for a merely slow model.
 const DEADLINE: Duration = Duration::from_secs(180);
+/// Codex's own composer placeholder. Its presence is the only honest sign that codex is past
+/// startup and any dialog, and will accept keys.
+const COMPOSER: &str = "Ask Codex to do anything";
+const PROMPT: &str = "reply with the single word ok";
+/// A trust or hook-review dialog on the pane blocks this gate and the test MAY NOT answer it, the
+/// same rule the product keeps. → docs/DESIGN.md, "Trust boundaries".
+const BLOCKED_BY_DIALOG: &str = "If the pane below shows a trust or hook-review dialog, answer it \
+                                 once in your own codex and rerun: this test may not answer it.";
+const READY: Duration = Duration::from_secs(90);
+const TYPED: Duration = Duration::from_secs(10);
 
 fn enabled() -> bool {
     std::env::var("PM_CODEX_IDENTITY").is_ok() && which("codex") && which("tmux")
@@ -55,6 +65,25 @@ fn tmux(args: &[&str]) -> std::process::Output {
         .args(args)
         .output()
         .expect("run tmux")
+}
+
+fn pane_text() -> String {
+    String::from_utf8_lossy(&tmux(&["capture-pane", "-p", "-t", SESSION, "-S", "-60"]).stdout)
+        .to_string()
+}
+
+fn wait_for(limit: Duration, want: impl Fn(&str) -> bool) -> Option<String> {
+    let start = Instant::now();
+    loop {
+        let pane = pane_text();
+        if want(&pane) {
+            return Some(pane);
+        }
+        if start.elapsed() >= limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 #[test]
@@ -103,16 +132,25 @@ fn a_real_codex_turn_writes_its_conversation_id() {
 
     // One trivial turn. What matters is that a turn ENDS, not what it says, so the prompt needs no
     // tools, no approvals and almost no tokens.
-    std::thread::sleep(Duration::from_secs(12));
-    let _ = tmux(&[
-        "send-keys",
-        "-t",
-        SESSION,
-        "-l",
-        "--",
-        "reply with the single word ok",
-    ]);
-    std::thread::sleep(Duration::from_millis(600));
+    //
+    // Wait for the COMPOSER, never a clock: a fixed sleep typed into whatever was on screen, and on
+    // a fresh directory that was codex's trust dialog, which ate the letters while the blind Enter
+    // answered it. → docs/decisions.md, "the real-codex gate waits for the composer".
+    let ready = wait_for(READY, |pane| pane.contains(COMPOSER));
+    assert!(
+        ready.is_some(),
+        "codex never showed its composer within {READY:?}. {BLOCKED_BY_DIALOG}\npane:\n{}",
+        pane_text()
+    );
+    let _ = tmux(&["send-keys", "-t", SESSION, "-l", "--", PROMPT]);
+    assert!(
+        wait_for(TYPED, |pane| pane.contains(PROMPT)).is_some(),
+        "the prompt never reached codex's composer. {BLOCKED_BY_DIALOG}\npane:\n{}",
+        pane_text()
+    );
+    // Codex needs a second Enter, the same as every production pane write does.
+    let _ = tmux(&["send-keys", "-t", SESSION, "Enter"]);
+    std::thread::sleep(Duration::from_millis(400));
     let _ = tmux(&["send-keys", "-t", SESSION, "Enter"]);
 
     let start = Instant::now();
@@ -124,9 +162,7 @@ fn a_real_codex_turn_writes_its_conversation_id() {
         }
         std::thread::sleep(Duration::from_secs(2));
     }
-    let pane =
-        String::from_utf8_lossy(&tmux(&["capture-pane", "-p", "-t", SESSION, "-S", "-60"]).stdout)
-            .to_string();
+    let pane = pane_text();
     let turns = std::fs::metadata(paths.turn_signal()).map(|m| m.len()).ok();
     let _ = tmux(&["kill-session", "-t", SESSION]);
     let _ = tmux(&["kill-server"]);
@@ -146,9 +182,15 @@ fn a_real_codex_turn_writes_its_conversation_id() {
         Some(id.as_str()),
         "the captured id must satisfy the contract its readers enforce: {id:?}"
     );
-    assert!(
-        turns.unwrap_or(0) >= 1,
-        "the same hook must still count the turn: {turns:?}"
+    // EXACTLY ONE, which is also this gate's only live check on the title-turn guard. One prompt is
+    // one turn, and codex names the conversation on a SECOND thread whose `agent-turn-complete`
+    // looks like any other: unguarded it lands first and this reads 2, with the id of a thread that
+    // is not this session. `>= 1` passed either way, so it graded the bug as a pass.
+    assert_eq!(
+        turns,
+        Some(1),
+        "one prompt owes exactly one turn byte; 2 means codex's own title turn was counted: \
+         {turns:?}"
     );
     eprintln!("real codex turn captured conversation id {id}");
 }

@@ -636,6 +636,39 @@ fn session_id_hook_shell(identity_sink: &Path) -> String {
     )
 }
 
+/// The opening of codex's own title prompt, which is how the title turn is told apart. Codex runs a
+/// second thread on a session's FIRST turn to name it, and that thread fires its own
+/// `agent-turn-complete` with its own `thread-id`. Nothing non-prose separates the two: measured on
+/// codex 0.179, both carry `client: "codex-tui"`, the same `type`, `cwd` and key set, and the TITLE
+/// one arrives FIRST. Unfiltered it writes a foreign id over the session's identity AND appends a
+/// second turn byte for one turn.
+///
+/// shortcut: matches a codex prompt string, so re-check it when codex changes that prompt.
+/// → `docs/decisions.md`, "codex names a session on its own thread".
+const TITLE_TURN_PROMPT: &str = "Generate a concise, single-line task title";
+
+/// [`TITLE_TURN_PROMPT`] ANCHORED to the start of the first input message, under either key
+/// spelling, as quoted `case` patterns.
+///
+/// The anchor is the point. The `case` word is the WHOLE payload, which also carries
+/// `last-assistant-message` and the rest of `input-messages` — text the AGENT writes. Matched
+/// loosely, an agent that merely NAMES this prompt silences its own turn, and the likeliest such
+/// agent is one working on this repository, where the sentence sits in this file and in `docs/`.
+/// Measured: a payload whose `last-assistant-message` quoted the sentence wrote neither the id nor
+/// the turn byte. Anchored, a false positive needs the sentence to OPEN the first input message.
+fn title_turn_patterns() -> String {
+    ["input-messages", "input_messages"]
+        .iter()
+        .map(|key| {
+            format!(
+                "*{}*",
+                crate::tmux::shq(&format!("\"{key}\":[\"{TITLE_TURN_PROMPT}"))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 /// The codex half of [`turn_hook_shell`]: append the turn byte, then ALSO record the conversation
 /// id out of the event payload. codex runs `sh -c '<cmd>' '<event-json>'`, so the payload is `$0`.
 ///
@@ -661,7 +694,8 @@ fn codex_turn_hook_shell(turn_signal: &Path) -> String {
     let sink = sink.to_string_lossy();
     let temp = format!("{sink}.tmp");
     format!(
-        "{}; id=$(printf '%s' \"$0\" | grep -oE '\"thread[-_]id\":\"{}\"' | head -n1 | cut -d'\"' -f4); [ -n \"$id\" ] && printf '%s' \"$id\" > {} && mv {} {}",
+        "case \"$0\" in {}) exit 0 ;; esac; {}; id=$(printf '%s' \"$0\" | grep -oE '\"thread[-_]id\":\"{}\"' | head -n1 | cut -d'\"' -f4); [ -n \"$id\" ] && printf '%s' \"$id\" > {} && mv {} {}",
+        title_turn_patterns(),
         turn_hook_shell(turn_signal),
         crate::state::codex_identity::UUID_ERE,
         crate::tmux::shq(&temp),

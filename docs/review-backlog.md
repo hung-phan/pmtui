@@ -243,6 +243,31 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   guard the equivalent case in its sweep, by leaving alone a receipt whose `claimed_by` pid is alive
   and not this process, citing `docs/decisions.md` 2026-12-17; the same guard is available here.
 
+## confirmed by measurement, unfixed (2026-12-19, the fleet suite's own fixtures)
+
+- [ ] **`remote::tests::fleet` goes red under load because its fake `ssh` hits ETXTBSY, not because
+  anything in the product is wrong.** Measured on the devbox: `cargo test` fails 3 of these, and
+  `cargo test remote::tests::fleet` alone still failed 1, with
+  `it says what happened, not 'unreadable listing': ssh: Text file busy (os error 26)`
+  (`src/remote/tests/fleet.rs:884`). The fixtures write a `#!/bin/sh` stub and then exec it, at
+  six-plus near-identical call sites (307, 359, 820, 1436, 1638, 1672, 1707). A sibling test
+  thread's `fork` inherits the still-open write fd in the window before its `exec`, which is
+  exactly `ETXTBSY` at the stub's own exec. No ordering inside one test can close it, because the
+  racing fd belongs to another thread. The victim is RANDOM: three runs picked
+  `an_oversized_listing_is_an_error_rather_than_an_empty_fleet`,
+  `only_a_zero_exit_from_the_far_tmux_is_an_answer_about_panes` and
+  `a_read_inside_its_deadline_answers`, and one full run was clean.
+  WRITE-THEN-`rename` DOES NOT FIX THIS, and an earlier version of this row said it did. `rename`
+  does not change the inode, and the inherited fd refers to the inode, not the path — so the exec of
+  the renamed path still sees a file open for writing. What would work: retry the exec on `ETXTBSY`
+  (wrong here, because the exec is in PRODUCTION `remote::fetch`, and production must not carry a
+  retry for a test artifact), or create each stub ONCE per process rather than per test, which
+  shrinks the window without closing it. There may be no clean fix short of not exec'ing a
+  just-written file, so weigh `#[serial]` on this module against the lost parallelism.
+  This is a TEST-FIXTURE defect only: production never execs a file it just wrote. It is worth
+  fixing because a suite that is red at random on a clean tree trains everyone to read `cargo test`
+  as "the usual fleet failures" and to miss a real one.
+
 ## rejected by the skeptic (5) — do not re-derive
 
 - **None** — Cargo.toml has no [profile.release], so every shipped binary is built with lto=false, codegen-units=16 and no symbol stripping — users download binaries carrying "full debug symbols".
