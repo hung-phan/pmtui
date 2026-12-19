@@ -446,6 +446,36 @@ fn codex_trust_dialog_yields_the_question_and_both_options() {
     );
 }
 
+/// CODEX'S HOOK-TRUST PROMPT follows folder trust and has no `?` line, so the general rules
+/// missed it and pmd read the blocked session as `monitoring` (measured live, codex 0.179).
+/// Trusting hooks lets them run outside the sandbox, so it is a human's call.
+#[test]
+fn codex_hooks_review_prompt_is_a_human_only_dialog() {
+    let d = classify_dialog(FIXTURE_CODEX_DIALOG_HOOKS).expect("hooks prompt recognised");
+    assert_eq!(d.question, "Hooks need review");
+    assert_eq!(
+        d.options,
+        vec![
+            "Review hooks".to_string(),
+            "Trust all and continue".to_string(),
+            "Continue without trusting (hooks won't run)".to_string(),
+        ]
+    );
+    assert_eq!(d.selected_index, Some(0));
+    assert_eq!(d.class, PaneDialogClass::HumanOnly);
+}
+
+#[test]
+fn hooks_need_review_in_agent_prose_is_not_a_dialog() {
+    let prose = concat!(
+        "\u{2022} Two of the codex hooks need review before merge:\n",
+        "  1. notify hook in src/worker/launch.rs\n",
+        "  2. pre-commit hook\n",
+        "\u{203a} Ask Codex to do anything\n",
+    );
+    assert_eq!(classify_dialog(prose), None);
+}
+
 #[test]
 fn claude_workspace_trust_dialog_is_human_only() {
     let d = classify_dialog(FIXTURE_CLAUDE_DIALOG_TRUST).expect("Claude trust dialog recognised");

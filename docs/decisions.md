@@ -4994,6 +4994,32 @@ review's own defect reproduced one step to the left.
   that predates the flag cannot answer it; that still holds, and remote callers still read
   `session`'s `command` field. A person asking "which pmtui is this" is a different need.
 
+## 2026-12-18 — codex 0.179's hook-trust prompt, and busy read only from the engine's footer
+
+- **Decision** — three narrow recognisers in `src/tmux`:
+  - `classify_codex_trust_dialog` also anchors on "Hooks need review", codex's hook-trust prompt
+    after folder trust. It is a heading with no `?` line, so the general rules missed it. Being a
+    short phrase, it counts only as a whole line, never inside agent prose. Human only: trusting hooks lets them run outside the sandbox.
+  - `dialog_block_boundary` ends an option block at codex's footers ("enter confirm · esc skip",
+    "enter continue · esc back"), which were being folded into the last option's text — the
+    escalation read "Back to Agent Command Center enter continue · esc back …".
+  - `classify_pane` no longer reads any Braille glyph as Busy. codex 0.179 draws its welcome logo
+    in Braille art, so the idle first prompt read Busy forever and pmd never sent the goal. Busy
+    now comes only from what the engine says about its own turn: the interrupt footer, or claude's
+    spinner line.
+- **Why** — found running a codex conductor for the first time (codex 0.179): after the human
+  trusted the folder, the pane blocked on the hooks prompt while pmd showed `monitoring`, and once
+  that was answered pmd kept deferring the first nudge (`monitoring until` moved forward on every
+  tick).
+- **Evidence** — the hooks fixture is the live capture (`FIXTURE_CODEX_DIALOG_HOOKS`); codex's busy
+  screen, captured live, is `• Working (1s • esc to interrupt)`, which the footer rule already
+  reads. The Braille rule dates from the first commit with no recorded evidence. Restarting the
+  scratch pmd on the fix: it nudged the codex conductor at once, and the conductor dispatched both
+  children.
+- **Rejected** — narrowing the Braille rule to a glyph that leads a line of text (still a guess
+  about artwork, which the next logo can break); auto-answering the hooks prompt with "continue without trusting" (it grants nothing, but answering trust prompts is
+  the human's — DESIGN §5).
+
 ## 2026-12-18 — the skills are published through `npx skills`
 
 - **Decision** — `skills/` is the published source, installed with
