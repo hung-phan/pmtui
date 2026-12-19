@@ -148,25 +148,3 @@ fn it_bounds_the_conversation_and_says_what_to_do_at_the_limit() {
         "the documented window must match the enforced one"
     );
 }
-
-#[test]
-fn the_shipped_paths_and_aliases_are_exact() {
-    assert_eq!(MESSAGE_SKILL_NAME, "pmtui-message");
-    assert_eq!(
-        MESSAGE_SKILL_REL_PATH,
-        ".agents/skills/pmtui-message/SKILL.md"
-    );
-    assert_eq!(
-        CLAUDE_MESSAGE_SKILL_LINK_REL_PATH,
-        ".claude/skills/pmtui-message"
-    );
-    assert_eq!(
-        CLAUDE_MESSAGE_SKILL_LINK_TARGET,
-        "../../.agents/skills/pmtui-message"
-    );
-    // The alias target is built by the shared helper, so the two cannot drift.
-    assert_eq!(
-        claude_skill_link_target(MESSAGE_SKILL_NAME).to_string_lossy(),
-        CLAUDE_MESSAGE_SKILL_LINK_TARGET
-    );
-}

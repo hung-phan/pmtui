@@ -13,6 +13,9 @@ that agent's next turn. Its answer arrives in your own pane as a turn, at a time
 
 So put everything the peer needs in one message. Then continue your own work.
 
+Use this skill only in a session that pmtui manages. If `PMTUI_BIN` is not set, stop here. Do
+not run the commands below.
+
 ## Step 1: find a peer
 
 ```bash

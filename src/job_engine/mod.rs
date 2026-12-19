@@ -221,11 +221,13 @@ pub struct JobScheduler {
     /// it again would loop; the harness refuses and escalates instead. In-memory, like
     /// every other counter here: losing it after a restart only costs one extra delivery.
     advise_last: Option<(u64, String)>,
-    /// Whether THIS session's worker got its canonical `.agents/skills` copy and any
-    /// engine-compatibility link installed. Set on launch and first adoption; read by the nudge to
-    /// pick the lean skill-available branch. A write failure takes the compact inline degrade.
-    /// In-memory only: a daemon restart re-installs on the first sweep.
+    /// Whether THIS session's engine finds the `pmtui-worker` skill ([`crate::skills::installed`]).
+    /// Checked every sweep; read by the nudge to pick the lean skill branch over
+    /// the compact inline fallback.
     worker_skill_installed: bool,
+    /// The home folder the worker-skill check reads; `None` reads `$HOME`. Tests set it via
+    /// [`JobScheduler::set_skills_home`] so the real home never decides a result.
+    skills_home: Option<PathBuf>,
     /// Override for claude's config dir (the `.claude` directory) used ONLY by the
     /// registry-seed existence probe ([`JobScheduler::seed_conversation_exists`]). `None`
     /// in production (resolved from `CLAUDE_CONFIG_DIR` / `$HOME/.claude` at probe time);
@@ -300,6 +302,7 @@ impl JobScheduler {
             advise_health: AdviseHealth::default(),
             advise_last: None,
             worker_skill_installed: false,
+            skills_home: None,
             claude_home: None,
             pmtui_bin: None,
             registry_path: None,
@@ -329,9 +332,8 @@ impl JobScheduler {
         self.advise_binary = Some(available);
     }
 
-    /// Whether THIS session's worker got its engine-native project skill written, so the nudge may
-    /// take its lean skill-available branch. A write failure takes the compact path-reference
-    /// degrade, which still names the fallback file and keeps the non-negotiable floor.
+    /// Whether THIS session's engine finds the worker skill, so the nudge may take its lean
+    /// branch. A missing skill takes the compact inline fallback, which keeps the floor.
     pub(crate) fn worker_skill_available(&self) -> bool {
         self.worker_skill_installed
     }
@@ -340,6 +342,11 @@ impl JobScheduler {
     /// `FakeDriver` scenario can exercise either nudge branch deterministically.
     pub fn set_worker_skill_available(&mut self, v: bool) {
         self.worker_skill_installed = v;
+    }
+
+    /// Point the worker-skill check at `home` instead of `$HOME` (test/isolation hook).
+    pub fn set_skills_home(&mut self, home: impl Into<PathBuf>) {
+        self.skills_home = Some(home.into());
     }
 
     /// Point the registry-seed existence probe at a specific claude config dir (the

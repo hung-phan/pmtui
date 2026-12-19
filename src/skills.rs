@@ -1,265 +1,77 @@
-//! Skill bodies shipped with agent-manager, embedded at build time (mirrors
-//! `src/prompt.rs`'s `playbook/*.md`). The markdown under `skills/` is the reviewable source
-//! of truth; these consts are how the daemon and dashboard deliver it (worker and spawn: written
-//! natively into the session root's canonical `.agents/skills` directory, plus a Claude per-skill
-//! symlink; decider: appended to the consult system prompt).
+//! Skill bodies shipped with pmtui, embedded at build time so tests can pin their text and the
+//! consult can carry the decider. `skills/` is the published source: users install it with
+//! [`INSTALL_COMMAND`], and pmtui writes no skill files. See docs/decisions.md, "the skills are
+//! published through `npx skills`".
 
-use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::registry::Engine;
-use crate::state::ProjectPaths;
-use crate::tmux::ManagedEnv;
 
-/// The worker loop protocol, as a canonical project skill both engines auto-discover.
-pub const WORKER_SKILL_MD: &str = include_str!("../skills/agent-manager-worker/SKILL.md");
+/// The worker loop protocol, which the nudge points at by [`WORKER_SKILL_NAME`].
+pub const WORKER_SKILL_MD: &str = include_str!("../skills/pmtui-worker/SKILL.md");
 
 /// The supervisor-consult reasoning protocol. Appended to the consult's `--system-prompt`,
 /// because the consult runs `--bare` and so discovers no skills.
-pub const DECIDER_SKILL_MD: &str = include_str!("../skills/agent-manager-decider/SKILL.md");
+pub const DECIDER_SKILL_MD: &str = include_str!("../skills/pmtui-decider/SKILL.md");
 
 /// The worker skill name the nudge triggers by.
-pub const WORKER_SKILL_NAME: &str = "agent-manager-worker";
+pub const WORKER_SKILL_NAME: &str = "pmtui-worker";
 
-/// The canonical worker SKILL.md path relative to a project root. Codex discovers this directly;
-/// Claude reaches the same directory through [`CLAUDE_WORKER_SKILL_LINK_REL_PATH`].
-pub const WORKER_SKILL_REL_PATH: &str = ".agents/skills/agent-manager-worker/SKILL.md";
-
-/// Identical to [`WORKER_SKILL_REL_PATH`]; the two engines share this path.
-pub const CODEX_WORKER_SKILL_REL_PATH: &str = ".agents/skills/agent-manager-worker/SKILL.md";
-
-pub const CLAUDE_SKILLS_REL_PATH: &str = ".claude/skills";
-
-pub const CLAUDE_WORKER_SKILL_LINK_REL_PATH: &str = ".claude/skills/agent-manager-worker";
-
-pub const CLAUDE_WORKER_SKILL_LINK_TARGET: &str = "../../.agents/skills/agent-manager-worker";
-
-/// The procedure an agent inside a managed session follows to hand independent work to a new
-/// Standard session through `"$PMTUI_BIN" spawn`. Shipped by the process that launches the
-/// terminal, only when that launch names pmtui ([`install_spawn_skill_for_launch`]).
+/// The procedure an agent inside a managed session follows to hand independent work to a child
+/// through `"$PMTUI_BIN" spawn`.
 pub const SPAWN_SKILL_MD: &str = include_str!("../skills/pmtui-spawn/SKILL.md");
 
-/// The spawn skill's name, and its directory under `.agents/skills/` and `.claude/skills/`.
 pub const SPAWN_SKILL_NAME: &str = "pmtui-spawn";
 
-/// The canonical spawn SKILL.md path relative to a project root, shared by Claude and Codex.
-pub const SPAWN_SKILL_REL_PATH: &str = ".agents/skills/pmtui-spawn/SKILL.md";
-
-pub const CLAUDE_SPAWN_SKILL_LINK_REL_PATH: &str = ".claude/skills/pmtui-spawn";
-
-pub const CLAUDE_SPAWN_SKILL_LINK_TARGET: &str = "../../.agents/skills/pmtui-spawn";
-
 /// The procedure an agent follows to reach ANOTHER session's agent through
-/// `"$PMTUI_BIN" message`. Shipped alongside the spawn skill, and for the same reason: a command
-/// no agent is told about does not exist.
+/// `"$PMTUI_BIN" message`.
 pub const MESSAGE_SKILL_MD: &str = include_str!("../skills/pmtui-message/SKILL.md");
 
-/// The message skill's name, and its directory under `.agents/skills/` and `.claude/skills/`.
 pub const MESSAGE_SKILL_NAME: &str = "pmtui-message";
 
-/// The canonical message SKILL.md path relative to a project root, shared by Claude and Codex.
-pub const MESSAGE_SKILL_REL_PATH: &str = ".agents/skills/pmtui-message/SKILL.md";
+/// The standing loop that turns `pmtui spawn` into a queue a session runs over many wakes.
+pub const COORDINATOR_SKILL_MD: &str = include_str!("../skills/pmtui-coordinator/SKILL.md");
 
-pub const CLAUDE_MESSAGE_SKILL_LINK_REL_PATH: &str = ".claude/skills/pmtui-message";
+pub const COORDINATOR_SKILL_NAME: &str = "pmtui-coordinator";
 
-pub const CLAUDE_MESSAGE_SKILL_LINK_TARGET: &str = "../../.agents/skills/pmtui-message";
+/// The command that installs the published skills for both engines, pinned to this binary's
+/// release so the skill text matches the commands it names. `install.sh` runs the same command.
+pub const INSTALL_COMMAND: &str = concat!(
+    "npx skills add hung-phan/pmtui@v",
+    env!("CARGO_PKG_VERSION"),
+    " -g -y -a claude-code -a codex --skill pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator"
+);
 
-/// The standing loop that turns `pmtui spawn` into a queue a session runs over many wakes: the
-/// worker skill owns the heartbeat, the spawn skill owns one dispatch. Same gate as the others.
-pub const COORDINATOR_SKILL_MD: &str = include_str!("../skills/agent-manager-coordinator/SKILL.md");
+/// Skill folders older pmd/pmtui wrote into each project root, by names nothing reads now.
+pub const LEGACY_SKILL_NAMES: [&str; 2] = ["agent-manager-worker", "agent-manager-coordinator"];
 
-/// The coordinator skill's name, and its directory under `.agents/skills/` and `.claude/skills/`.
-pub const COORDINATOR_SKILL_NAME: &str = "agent-manager-coordinator";
-
-/// The canonical coordinator SKILL.md path relative to a project root.
-pub const COORDINATOR_SKILL_REL_PATH: &str = ".agents/skills/agent-manager-coordinator/SKILL.md";
-
-/// Relative target from `.claude/skills/` to the canonical directory of the skill `name`.
-pub fn claude_skill_link_target(name: &str) -> PathBuf {
-    Path::new("../../.agents/skills").join(name)
-}
-
-/// Whether Claude reaches the canonical `.agents` skill `name` through a safe compatibility link.
-fn claude_skill_link_is_current(paths: &ProjectPaths, name: &str) -> bool {
-    if is_symlink(&paths.claude_root_dir()) {
-        return false;
-    }
-    if is_symlink(&paths.claude_skills_dir()) {
-        return false;
-    }
-    std::fs::read_link(paths.claude_skill_dir(name))
-        .is_ok_and(|target| target == claude_skill_link_target(name))
-}
-
-/// [`ensure_claude_skill_link`] for the worker skill.
-pub fn ensure_claude_worker_skill_link(paths: &ProjectPaths) -> io::Result<()> {
-    ensure_claude_skill_link(paths, WORKER_SKILL_NAME)
-}
-
-/// Ensure Claude discovers the canonical skill `name` through its exact per-skill alias
-/// `.claude/skills/<name>` → `../../.agents/skills/<name>`, without maintaining a second copy.
-///
-/// The launching process owns that exact alias path and replaces any previous file, directory, or
-/// stale link there. A symlinked or non-directory `.claude` or `.claude/skills` is refused, and
-/// parent Claude configuration and sibling skills are never modified.
-pub fn ensure_claude_skill_link(paths: &ProjectPaths, name: &str) -> io::Result<()> {
-    if claude_skill_link_is_current(paths, name) {
-        return Ok(());
-    }
-
-    let claude_root = paths.claude_root_dir();
-    match std::fs::symlink_metadata(&claude_root) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(path_conflict(
-                "symlinked Claude project directory",
-                &claude_root,
-            ));
-        }
-        Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => {
-            return Err(path_conflict(
-                "non-directory Claude project path",
-                &claude_root,
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            std::fs::create_dir_all(&claude_root)?;
-        }
-        Err(error) => return Err(error),
-    }
-
-    let skills_dir = paths.claude_skills_dir();
-    match std::fs::symlink_metadata(&skills_dir) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(path_conflict(
-                "noncanonical Claude skills symlink",
-                &skills_dir,
-            ));
-        }
-        Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => {
-            return Err(path_conflict(
-                "non-directory Claude skills path",
-                &skills_dir,
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            std::fs::create_dir(&skills_dir)?;
-        }
-        Err(error) => return Err(error),
-    }
-
-    let link = paths.claude_skill_dir(name);
-    match std::fs::symlink_metadata(&link) {
-        Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(&link)?,
-        Ok(_) => std::fs::remove_file(&link)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-
-    // Direct creation is atomic and fails without overwriting if another path appears first.
-    std::os::unix::fs::symlink(claude_skill_link_target(name), &link).map_err(|error| {
-        path_io_error(&format!("create Claude {name} skill symlink"), &link, error)
-    })?;
-    Ok(())
-}
-
-/// Install the spawn skill in `paths.root`: write the canonical
-/// `.agents/skills/pmtui-spawn/SKILL.md` (atomically, replacing a stale copy) and, for Claude,
-/// ensure its exact `.claude/skills/pmtui-spawn` alias. NEVER creates or modifies the user's
-/// `AGENTS.md`, and never touches the worker skill or any sibling skill.
-pub fn install_spawn_skill(paths: &ProjectPaths, engine: Engine) -> anyhow::Result<()> {
-    install_skill(
-        paths,
-        engine,
-        SPAWN_SKILL_NAME,
-        SPAWN_SKILL_REL_PATH,
-        SPAWN_SKILL_MD,
-    )
-}
-
-/// Install the coordinator skill in `paths.root`, exactly as [`install_spawn_skill`] does for its own.
-pub fn install_coordinator_skill(paths: &ProjectPaths, engine: Engine) -> anyhow::Result<()> {
-    install_skill(
-        paths,
-        engine,
-        COORDINATOR_SKILL_NAME,
-        COORDINATOR_SKILL_REL_PATH,
-        COORDINATOR_SKILL_MD,
-    )
-}
-
-/// Install the message skill in `paths.root`, exactly as [`install_spawn_skill`] does for its own.
-pub fn install_message_skill(paths: &ProjectPaths, engine: Engine) -> anyhow::Result<()> {
-    install_skill(
-        paths,
-        engine,
-        MESSAGE_SKILL_NAME,
-        MESSAGE_SKILL_REL_PATH,
-        MESSAGE_SKILL_MD,
-    )
-}
-
-/// Write one canonical `.agents/skills/<name>/SKILL.md` and, for Claude, ensure its exact
-/// `.claude/skills/<name>` alias. NEVER creates or modifies the user's `AGENTS.md`, and never
-/// touches a sibling skill.
-fn install_skill(
-    paths: &ProjectPaths,
-    engine: Engine,
-    name: &str,
-    rel_path: &str,
-    body: &str,
-) -> anyhow::Result<()> {
-    crate::state::write_text_atomic(&paths.root.join(rel_path), body)?;
-    if engine == Engine::Claude {
-        ensure_claude_skill_link(paths, name)?;
-    }
-    Ok(())
-}
-
-/// The shared pre-launch installer every pmtui and pmd launch site calls just before
-/// `launch_interactive`: install the spawn skill into `root` for a terminal about to start with
-/// `env`, but only when `env` names pmtui (`PMTUI_BIN`). The skill's command runs `"$PMTUI_BIN"`,
-/// so a launch without it gets nothing and returns `Ok(())`.
-///
-/// Callers treat a failure as non-fatal: the launch proceeds, and `pmd doctor` reports the
-/// missing or stale skill.
-pub fn install_spawn_skill_for_launch(
-    root: &Path,
-    engine: Engine,
-    env: &ManagedEnv,
-) -> anyhow::Result<()> {
-    if env.pmtui_bin.is_none() {
-        return Ok(());
-    }
-    let paths = ProjectPaths::new(root);
-    install_spawn_skill(&paths, engine)?;
-    // All three run `"$PMTUI_BIN"`, so they ship together under the same gate.
-    install_message_skill(&paths, engine)?;
-    install_coordinator_skill(&paths, engine)
-}
-
-fn is_symlink(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
-}
-
-fn path_conflict(kind: &str, path: &Path) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        format!("refusing to replace {kind}: {}", path.display()),
-    )
-}
-
-fn path_io_error(action: &str, path: &Path, error: io::Error) -> io::Error {
-    io::Error::new(
-        error.kind(),
-        format!("{action} at {}: {error}", path.display()),
-    )
+/// Whether `engine` finds the skill `name` in the project `root` or the user's `home`.
+/// Claude's home folder is `$CLAUDE_CONFIG_DIR` when set, as `npx skills` installs there.
+/// shortcut: skips parent directories and `CODEX_HOME`; widen it if a real install is reported
+/// missing.
+pub fn installed(root: &Path, home: Option<&Path>, engine: Engine, name: &str) -> bool {
+    let (project, global) = match engine {
+        Engine::Claude => (
+            root.join(".claude/skills"),
+            std::env::var_os("CLAUDE_CONFIG_DIR")
+                .filter(|dir| !dir.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| home.map(|home| home.join(".claude")))
+                .map(|dir| dir.join("skills")),
+        ),
+        Engine::Codex => (
+            root.join(".agents/skills"),
+            home.map(|home| home.join(".agents/skills")),
+        ),
+    };
+    std::iter::once(project)
+        .chain(global)
+        .any(|dir| dir.join(name).join("SKILL.md").is_file())
 }
 
 #[cfg(test)]
-#[path = "skills/tests/freshness.rs"]
-mod freshness_tests;
+#[path = "skills/tests/installed.rs"]
+mod installed_tests;
 
 #[cfg(test)]
 #[path = "skills/tests/worker_protocol.rs"]

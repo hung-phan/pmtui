@@ -83,9 +83,10 @@ the Page keys.
 
 ### Handing work to a new session
 
-Every terminal that pmtui or pmd launches with `PMTUI_BIN` in its environment first gets the
-`pmtui-spawn` skill in the project root, so the agent inside knows how to ask for a child
-session. The skill is a short procedure: spawn only independent work, write a self-contained
+Every terminal that pmtui or pmd launches gets `PMTUI_BIN` in its environment, and the
+`pmtui-spawn` skill (installed by the installer or `npx skills add`, see the
+[README](../README.md#install)) tells the agent inside how to ask for a child session. The skill
+stops at once in a session without `PMTUI_BIN`. The skill is a short procedure: spawn only independent work, write a self-contained
 Message, run `pmtui spawn` with one generated request id, and act on the JSON `state` even on
 a nonzero exit. A child job cannot spawn its own children, sixteen children run at once across the
 whole dashboard and the next one waits its turn, and neither process ever creates or edits your
@@ -463,7 +464,7 @@ path if `pmtui` is not on that host's non-login `PATH`, since the poll runs
 ### When something looks wrong
 
 Run `pmd doctor`. It checks the pmd version, registry identity, project roots, per-session
-config and state, worker and spawn-skill freshness, required executables, notification
+config and state, whether each session's engine finds the pmtui skills, required executables, notification
 availability, worker markers, orphaned state directories, and the tmux socket (including
 whether tmux is new enough for managed launches). Doctor never starts, stops, repairs, or
 types into a session. Results are `PASS`, `WARN`, `FAIL`, or `SKIP`; warnings exit `0`,
@@ -795,6 +796,9 @@ pmtui --version
 # update now, or remove everything (your registry and project state are left alone)
 ... | bash -s -- --update
 ... | bash -s -- --uninstall
+
+# --uninstall leaves the skills; remove them with
+npx skills remove -g -y pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator
 ```
 
 Run `install.sh --help` for the full flag list.

@@ -8,6 +8,9 @@ description: Dispatch one independent part of your task to a child job. A child 
 A child is a JOB. It is one agent run. It does the task, it reports a result, and it exits. It is
 not a session you talk to. You cannot message it, and it cannot ask you anything.
 
+Use this skill only in a session that pmtui manages. If `PMTUI_BIN` is not set, stop here. Do
+not run the commands below.
+
 1. Spawn only independent work that can proceed without you. Do the rest yourself.
 2. Write the Message as a complete spec. Name the target. Name the change. Name the constraints.
    Name the ownership, which is the set of files the child may edit. Name the observable acceptance.

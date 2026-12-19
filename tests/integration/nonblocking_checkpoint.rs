@@ -190,7 +190,6 @@ fn run_finite_wake_case(engine: Engine) {
         );
     let final_checkpoint = state::read_checkpoint(&paths.checkpoint()).ok().flatten();
     let phase_text = std::fs::read_to_string(&phase).unwrap_or_default();
-    let skill_landed = paths.native_worker_skill_file(engine).exists();
 
     let _ = driver.terminate(&session);
     drop(socket);
@@ -216,10 +215,6 @@ fn run_finite_wake_case(engine: Engine) {
         ["runaway stopped at hard deadline".to_string()]
     );
     assert_eq!(phase_text.trim(), "2", "{engine:?}: expected two wakes");
-    assert!(
-        skill_landed,
-        "{engine:?}: native worker skill was not installed"
-    );
 }
 
 #[test]

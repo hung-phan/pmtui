@@ -111,6 +111,14 @@ fn setup_with(
     // dir and returns None (the optimistic-resume state machine every prior test asserts).
     let claude_home = root.join("claude-home");
     sched.set_claude_home(&claude_home);
+    // The worker skill is installed in the project for both engines, and the real home is never
+    // read, so a test sees the lean nudge unless it removes the skill.
+    sched.set_skills_home(root.join("skills-home"));
+    for dir in [".claude/skills", ".agents/skills"] {
+        let skill = root.join(dir).join(crate::skills::WORKER_SKILL_NAME);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), crate::skills::WORKER_SKILL_MD).unwrap();
+    }
     Fx {
         _dir: dir,
         paths,

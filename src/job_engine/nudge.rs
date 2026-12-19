@@ -320,7 +320,7 @@ pub struct LoopNudgePromptInput<'a> {
 /// The harness-owned NUDGE typed into the persistent session each cadence tick.
 ///
 /// The stable loop protocol — the WakeReport schema and the operating bullets — lives in the
-/// `agent-manager-worker` skill, not here. This emits the GOAL, an UNCONDITIONAL skill trigger
+/// `pmtui-worker` skill, not here. This emits the GOAL, an UNCONDITIONAL skill trigger
 /// (so the agent re-invokes the skill after an in-REPL compaction pmd cannot see), a verbatim
 /// echo of the agent's own status/plan, the non-negotiable floor on EVERY path, the marker
 /// path, and a "Since last wake" block of FIXED lines toggled by `since`.
@@ -413,7 +413,7 @@ pub fn loop_nudge_prompt_for_engine(input: LoopNudgePromptInput<'_>, engine: Eng
 
     // Both engines can discover the canonical skill from natural-language context. Claude's
     // inline reference keeps its familiar slash-prefixed name; Codex receives the generic name
-    // because it has no Claude slash-command surface. If installation failed, neither engine is
+    // because it has no Claude slash-command surface. If the skill is not installed, neither engine is
     // pointed at a procedure it cannot load; the compact inline fallback remains executable.
     let trigger = match (engine, skill_available) {
         (Engine::Claude, true) => format!(
@@ -421,12 +421,11 @@ pub fn loop_nudge_prompt_for_engine(input: LoopNudgePromptInput<'_>, engine: Eng
              in context; it holds your full loop protocol and the machine-report (WakeReport) \
              schema. Do whatever needs attention right now."
         ),
-        (Engine::Codex, true) => {
-            "Continue the goal per your `agent-manager-worker` skill — re-read it now if it isn't \
+        (Engine::Codex, true) => format!(
+            "Continue the goal per your `{WORKER_SKILL_NAME}` skill — re-read it now if it isn't \
              in context; it holds your full loop protocol and the machine-report (WakeReport) \
              schema. Do whatever needs attention right now."
-                .to_string()
-        }
+        ),
         (_, false) => {
             "Continue the goal and follow the inline fallback below because the native worker \
              skill is unavailable. Do whatever needs attention right now."
@@ -461,8 +460,7 @@ pub fn loop_nudge_prompt_for_engine(input: LoopNudgePromptInput<'_>, engine: Eng
         met, write a `blocked` marker with a `confirm_done` stop, and never treat the goal as \
         finished without human confirmation.";
 
-    // The compact degrade — added only when the native skill is NOT known-installed. It never
-    // introduces a compatibility copy; the canonical skill remains the only source.
+    // The compact degrade — added only when the worker skill is NOT known-installed.
     let degrade = if skill_available {
         String::new()
     } else {

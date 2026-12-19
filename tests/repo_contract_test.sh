@@ -12,6 +12,18 @@ test "$(readlink .claude/skills/pmtui-ui-testing)" = "../../.agents/skills/pmtui
 cmp -s \
   .agents/skills/pmtui-ui-testing/SKILL.md \
   .claude/skills/pmtui-ui-testing/SKILL.md
+# `npx skills add hung-phan/pmtui` installs every SKILL.md it finds that is not marked internal.
+for internal in skills/pmtui-decider/SKILL.md .agents/skills/pmtui-ui-testing/SKILL.md; do
+  sed -n '2,/^---$/p' "$internal" | grep -qx '  internal: true'
+done
+for published in worker spawn message coordinator; do
+  grep -qx "name: pmtui-$published" "skills/pmtui-$published/SKILL.md"
+  if sed -n '2,/^---$/p' "skills/pmtui-$published/SKILL.md" | grep -q 'internal:'; then
+    echo "skills/pmtui-$published must stay installable" >&2
+    exit 1
+  fi
+done
+test "$(find skills -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 5
 
 if grep -R -nE 'uses: [^#]+@(v[0-9]+|main|master|stable)([[:space:]]|$)' .github/workflows; then
   echo "workflow actions must be pinned to immutable SHAs" >&2

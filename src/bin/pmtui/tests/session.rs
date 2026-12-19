@@ -392,7 +392,6 @@ fn chat_launch_error_clears_attach_marker_without_terminal_handoff() {
         label: "bot".into(),
         socket,
         session: "pmtui-session-chat-error-target".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     };
 
@@ -432,7 +431,6 @@ fn chat_refuses_a_running_wake_and_cleans_attach_marker() {
         label: "bot".into(),
         socket,
         session: "pmtui-session-running-wake-target".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     };
 
@@ -462,7 +460,6 @@ fn chat_restores_the_terminal_when_foreground_attach_fails() {
         label: "bot".into(),
         socket: "pm-test".into(),
         session: "pm-bot".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     };
     let pane = FakePane::default().with(|inner| inner.fail_attach = true);
@@ -498,7 +495,6 @@ fn chat_create_and_attach_run_through_the_injected_driver_and_handoff() {
         label: "bot".into(),
         socket: "pm-test".into(),
         session: session.into(),
-        engine: Engine::Claude,
         env: chat_env.clone(),
     };
     let chat_pane = FakePane::default();
@@ -533,7 +529,6 @@ fn chat_create_and_attach_run_through_the_injected_driver_and_handoff() {
         lease,
         socket: "pm-test".into(),
         session: "pm-created".into(),
-        engine: Engine::Claude,
         env: create_env.clone(),
     };
     let create_pane = FakePane::default();
@@ -619,7 +614,6 @@ fn create_chat_preserves_launch_and_terminal_restore_failures() {
             .expect("driver lock"),
         socket: "test-socket".into(),
         session: "pm-launch-fails".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     };
     let failing_driver = FakePane::default().with(|inner| inner.fail_launch = true);
@@ -644,7 +638,6 @@ fn create_chat_preserves_launch_and_terminal_restore_failures() {
             .expect("driver lock"),
         socket: "test-socket".into(),
         session: "pm-restore-fails".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     };
     let mut restore_handoff = RecordingHandoff::failing_restore();
@@ -725,7 +718,6 @@ fn attach_marker_write_failures_stop_before_terminal_handoff() {
         label: "bot".into(),
         socket: "pm-test".into(),
         session: "pm-bot".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     };
     let mut chat_handoff = RecordingHandoff::default();
@@ -745,7 +737,6 @@ fn attach_marker_write_failures_stop_before_terminal_handoff() {
             .expect("create lease should be free"),
         socket: "pm-test".into(),
         session: "pm-created".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     };
     let mut create_handoff = RecordingHandoff::default();
@@ -770,7 +761,6 @@ fn terminal_request_drain_handles_every_request_type() {
         label: "bot".into(),
         socket: app.socket.clone(),
         session: "pm-chat".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     });
     let create_paths = ProjectPaths::for_session(&root, "created");
@@ -783,7 +773,6 @@ fn terminal_request_drain_handles_every_request_type() {
             .expect("create lease should be free"),
         socket: app.socket.clone(),
         session: "pm-created".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     });
     app.pending_attach_loop = Some(("bot".into(), "pm-chat".into()));

@@ -130,6 +130,8 @@ pub struct DoctorReport {
 pub struct DoctorOptions {
     pub registry: PathBuf,
     pub socket: String,
+    /// The user's home, where user-level skills are looked for; `None` checks projects only.
+    pub home: Option<PathBuf>,
 }
 
 impl DoctorReport {
@@ -429,6 +431,7 @@ pub(crate) fn inspect_with(options: &DoctorOptions, probe: &dyn RuntimeProbe) ->
     if let Some(registry) = &registry {
         checks::projects(
             registry,
+            options.home.as_deref(),
             &mut checks,
             &mut expected_sessions,
             &mut expected_supervisors,

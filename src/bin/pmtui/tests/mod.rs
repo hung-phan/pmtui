@@ -162,7 +162,6 @@ mod spawn_broker;
 mod spawn_cli;
 mod spawn_jobs;
 mod spawn_rows;
-mod spawn_skill;
 mod status;
 mod status_log;
 mod stops;
@@ -1404,10 +1403,6 @@ fn reg_with_agent_loop(dir: &Path, id: &str) -> (PathBuf, PathBuf) {
         &AgentLoopState::fresh(Engine::Claude, Some(300), 1000),
     )
     .unwrap();
-    let skill_file = session_paths.canonical_worker_skill_file();
-    std::fs::create_dir_all(skill_file.parent().unwrap()).unwrap();
-    std::fs::write(skill_file, agent_manager::skills::WORKER_SKILL_MD).unwrap();
-    agent_manager::skills::ensure_claude_worker_skill_link(&session_paths).unwrap();
     (reg_path, root)
 }
 

@@ -25,7 +25,6 @@ fn chat_req(label: &str) -> ChatReq {
         label: label.into(),
         socket: "pm-test".into(),
         session: "pm-chat".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     }
 }
@@ -40,7 +39,6 @@ fn create_chat_req(root: &Path, label: &str) -> CreateChatReq {
         lease,
         socket: "pm-test".into(),
         session: "pm-create".into(),
-        engine: Engine::Claude,
         env: tmux::ManagedEnv::default(),
     }
 }

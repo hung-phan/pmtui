@@ -547,200 +547,50 @@ fn seed_with_an_existing_transcript_resumes_not_creates() {
     );
 }
 
-// --- worker-skill native install (Milestone E, Task 4) -------------------
+// --- worker-skill check ---------------------------------------------------
 
 #[test]
-fn ensure_session_installs_the_worker_skill_natively_for_claude() {
-    let mut fx = setup(Tier::Autopilot, Engine::Claude, Some(300));
-    let sess = loop_session(&fx);
-    fx.sched.tick(&fx.driver, &fx.clock).unwrap(); // JustLaunched
-    // The body is canonical under .agents/skills and Claude reads it through its compatibility
-    // symlink.
-    let canonical = fx.paths.canonical_worker_skill_file();
-    let body =
-        std::fs::read_to_string(&canonical).expect("skill installed in <work_dir>/.agents/skills");
-    assert_eq!(
-        body,
-        crate::skills::WORKER_SKILL_MD,
-        "byte-for-byte the shipped body"
-    );
-    assert!(
-        std::fs::symlink_metadata(fx.paths.claude_project_skill_dir())
-            .unwrap()
-            .file_type()
-            .is_symlink(),
-        "Claude's project skill directory is a compatibility symlink"
-    );
-    assert_eq!(
-        std::fs::read_to_string(fx.paths.claude_project_skill_file()).unwrap(),
-        crate::skills::WORKER_SKILL_MD
-    );
-    // NATIVE discovery — the skills dir is NOT add-dir'd (no reliance on add-dir skill loading).
-    let argv = launched_argv(&fx, &sess).expect("launch argv recorded");
-    let skills_dir = canonical.parent().unwrap().to_string_lossy().into_owned();
-    assert!(
-        !argv.iter().any(|a| a == &skills_dir),
-        "skills dir NOT add-dir'd: {argv:?}"
-    );
-    // a successful native install => available (lean nudge branch).
-    assert!(fx.sched.worker_skill_available());
-    // NEVER the user's AGENTS.md.
-    assert!(!fx.paths.root.join("AGENTS.md").exists());
-}
-
-#[test]
-fn ensure_session_installs_the_native_codex_skill() {
-    let mut fx = setup(Tier::Autopilot, Engine::Codex, Some(300));
-    fx.sched.tick(&fx.driver, &fx.clock).unwrap(); // JustLaunched
-    assert_eq!(
-        std::fs::read_to_string(fx.paths.canonical_worker_skill_file()).unwrap(),
-        crate::skills::WORKER_SKILL_MD,
-        "Codex discovers the native repository skill under .agents/skills"
-    );
-    assert!(
-        fx.sched.worker_skill_available(),
-        "a successful native Codex install takes the lean nudge branch"
-    );
-    // Codex uses .agents/skills and does not need a Claude compatibility link.
-    assert!(!fx.paths.claude_project_skill_dir().exists());
-    assert!(
-        !fx.paths.root.join("AGENTS.md").exists(),
-        "pmd never creates the user's AGENTS.md"
-    );
-}
-
-#[test]
-fn claude_install_overrides_a_legacy_skill_directory() {
-    let mut fx = setup(Tier::Autopilot, Engine::Claude, Some(300));
-    std::fs::create_dir_all(fx.paths.claude_project_skill_file().parent().unwrap()).unwrap();
-    std::fs::write(fx.paths.claude_project_skill_file(), "old skill").unwrap();
-
-    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
-
-    assert_eq!(
-        std::fs::read_to_string(fx.paths.canonical_worker_skill_file()).unwrap(),
-        crate::skills::WORKER_SKILL_MD
-    );
-    assert_eq!(
-        std::fs::read_to_string(fx.paths.claude_project_skill_file()).unwrap(),
-        crate::skills::WORKER_SKILL_MD
-    );
-    assert!(fx.sched.worker_skill_available());
-}
-
-#[test]
-fn claude_install_overrides_the_owned_skill_directory_only() {
-    let mut fx = setup(Tier::Autopilot, Engine::Claude, Some(300));
-    std::fs::create_dir_all(fx.paths.claude_project_skill_dir()).unwrap();
-    let notes = fx.paths.claude_project_skill_dir().join("notes.md");
-    std::fs::write(&notes, "keep me").unwrap();
-
-    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
-
-    assert!(!notes.exists());
-    assert!(fx.sched.worker_skill_available());
-    assert_eq!(
-        std::fs::read_to_string(fx.paths.canonical_worker_skill_file()).unwrap(),
-        crate::skills::WORKER_SKILL_MD,
-        "the canonical copy remains useful to Codex and the fallback"
-    );
-}
-
-#[test]
-fn worker_skill_lands_on_first_adoption_of_an_already_up_pane() {
-    // The real-tmux L2 path: pmd finds a pre-launched pane `AlreadyUp` on the first sweep and
-    // must STILL install the skill (adoption: `alive && !installed`) rather than only on launch.
-    let mut fx = setup(Tier::Autopilot, Engine::Claude, Some(300));
-    let sess = loop_session(&fx);
-    fx.driver.set_alive(&sess, true); // a pane pmd did not itself launch is already up
-    fx.driver.set_tail(&sess, IDLE_PANE);
-    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
-    assert!(
-        std::fs::read_to_string(fx.paths.canonical_worker_skill_file()).is_ok(),
-        "an adopted already-up pane still gets the canonical skill on the first sweep"
-    );
-    assert!(
-        std::fs::symlink_metadata(fx.paths.claude_project_skill_dir())
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert!(fx.sched.worker_skill_available());
-    assert!(
-        fx.driver.launched().is_empty(),
-        "adoption must not relaunch the already-up pane"
-    );
-}
-
-#[test]
-fn pmd_ships_the_spawn_skill_only_with_a_launch_that_names_pmtui() {
+fn ensure_session_finds_the_installed_worker_skill_and_writes_none() {
     for engine in [Engine::Claude, Engine::Codex] {
-        // No pmtui beside pmd: the terminal gets no PMTUI_BIN, so no spawn skill either.
-        let mut fx = setup(Tier::Standard, engine, Some(300));
-        fx.sched.tick(&fx.driver, &fx.clock).unwrap();
-        assert!(
-            !fx.paths.canonical_spawn_skill_file().exists(),
-            "{engine:?}"
-        );
-        assert!(!fx.paths.claude_spawn_skill_dir().exists(), "{engine:?}");
-
-        // pmd names its sibling pmtui: the next launch ships the skill beside the worker skill.
+        let mut fx = setup(Tier::Autopilot, engine, Some(300));
         let sess = loop_session(&fx);
-        fx.sched.set_pmtui_bin(Some(PathBuf::from("/opt/am/pmtui")));
-        fx.driver.set_alive(&sess, false);
-        fx.clock.set(START + LAUNCH_GRACE_S);
-        fx.sched.tick(&fx.driver, &fx.clock).unwrap();
-        assert_eq!(fx.driver.launched().len(), 2, "{engine:?}: relaunched");
-        assert_eq!(
-            std::fs::read_to_string(fx.paths.canonical_spawn_skill_file()).unwrap(),
-            crate::skills::SPAWN_SKILL_MD,
-            "{engine:?}"
-        );
-        assert_eq!(
-            fx.paths.claude_spawn_skill_dir().exists(),
-            engine == Engine::Claude,
-            "{engine:?}: only Claude needs the compatibility alias"
+        fx.sched.tick(&fx.driver, &fx.clock).unwrap(); // JustLaunched
+        assert!(fx.sched.worker_skill_available(), "{engine:?}");
+        let argv = launched_argv(&fx, &sess).expect("launch argv recorded");
+        assert!(
+            !argv.iter().any(|a| a.contains("skills")),
+            "{engine:?}: no skills dir is add-dir'd: {argv:?}"
         );
         assert!(!fx.paths.root.join("AGENTS.md").exists());
     }
 }
 
 #[test]
-fn pmd_never_ships_the_spawn_skill_into_a_pane_it_only_adopts() {
-    // A pane pmd did not launch carries whatever environment its launcher gave it; pmd ships the
-    // skill only with a terminal it starts itself (and names pmtui in).
-    let mut fx = setup(Tier::Autopilot, Engine::Claude, Some(300));
+fn a_missing_worker_skill_takes_the_fallback_and_is_checked_again_on_adoption() {
+    let mut fx = setup(Tier::Autopilot, Engine::Codex, Some(300));
+    let skill = fx
+        .paths
+        .root
+        .join(".agents/skills")
+        .join(crate::skills::WORKER_SKILL_NAME);
+    std::fs::remove_dir_all(&skill).unwrap();
     let sess = loop_session(&fx);
-    fx.sched.set_pmtui_bin(Some(PathBuf::from("/opt/am/pmtui")));
     fx.driver.set_alive(&sess, true);
     fx.driver.set_tail(&sess, IDLE_PANE);
+
     fx.sched.tick(&fx.driver, &fx.clock).unwrap();
-    assert!(fx.driver.launched().is_empty());
+    assert!(!fx.sched.worker_skill_available());
+    assert!(!skill.exists(), "pmd writes no skill file");
+
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "x").unwrap();
+    fx.clock.set(START + 10_000);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
     assert!(
         fx.sched.worker_skill_available(),
-        "the worker skill still lands"
+        "a later install is found"
     );
-    assert!(!fx.paths.canonical_spawn_skill_file().exists());
-}
-
-#[test]
-fn a_failed_spawn_skill_install_never_blocks_the_launch() {
-    let mut fx = setup(Tier::Autopilot, Engine::Codex, Some(300));
-    fx.sched.set_pmtui_bin(Some(PathBuf::from("/opt/am/pmtui")));
-    // A regular file where the canonical skill directory belongs.
-    std::fs::create_dir_all(fx.paths.canonical_skills_dir()).unwrap();
-    std::fs::write(
-        fx.paths
-            .canonical_skills_dir()
-            .join(crate::skills::SPAWN_SKILL_NAME),
-        "blocker",
-    )
-    .unwrap();
-
-    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
-
-    assert_eq!(fx.driver.launched().len(), 1, "the terminal still starts");
-    assert!(fx.sched.worker_skill_available());
+    assert!(fx.driver.launched().is_empty(), "adoption never relaunches");
 }
 
 #[test]

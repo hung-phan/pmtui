@@ -25,6 +25,34 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-18 — the skills install through `npx skills`, and pmtui stops writing them
+
+**What changed** — `skills/agent-manager-{worker,decider,coordinator}` became `skills/pmtui-*`,
+with every reference in code, nudge text, tests and docs. `src/skills.rs` keeps only the embedded
+text, the names, `INSTALL_COMMAND` and `installed()`; the install, symlink and freshness code, its
+`ProjectPaths` helpers, the launch-site callers in pmtui and pmd, and their tests are deleted.
+pmd checks `installed()` for `pmtui-worker` on every sweep where it used to write it. `pmd doctor`
+reports each of the four skills as installed or missing (`DoctorOptions::home`), never comparing
+a copy's text, and warns about `agent-manager-*` folders an older pmtui wrote
+(`project.N.legacy_skills`). `install.sh` gained `install_skills`, run after every install under a
+120s watchdog, and on every update, including one that finds the binaries current (no record is
+kept); `--uninstall` prints
+the `npx skills remove` command. `INSTALL_COMMAND` is pinned to `v<CARGO_PKG_VERSION>`.
+`metadata: internal: true` hides `pmtui-decider` and `pmtui-ui-testing` from the CLI. The spawn,
+message and coordinator skills stop without `PMTUI_BIN`. `.gitignore` keeps ignoring the copies
+older releases wrote into a checkout.
+
+**Why** — the human asked to stop creating `.agents` and `.claude` in projects and to publish the
+skills folder instead (decisions.md, "the skills are published through `npx skills`").
+
+**Evidence** — `cargo build --locked`, `cargo fmt --all -- --check`,
+`cargo clippy --all-targets -- -D warnings`, `cargo test`, `bash tests/install_sh_test.sh` (new
+cases drive a fake `npx` on `PATH`), `bash tests/repo_contract_test.sh`. `npx skills add <tree>
+--list` listed the four published skills; a scratch-HOME global install exited 0. NOT run: the
+coverage gate, `cargo audit`, the ignored tmux integration suite and the nudge judge.
+
+**Follow-ups** — run the ignored integration suite and the nudge judge.
+
 ## 2026-12-18 — `pmtui --version`, and a help text that matches the product
 
 **What changed** — `src/bin/pmtui/main.rs`: `--version`/`-V` prints the version; `--help` lists it

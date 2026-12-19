@@ -1,7 +1,4 @@
-//! The skill files themselves: where they are linked from, and what the harness writes.
-//!
-//! Moved out of `skills.rs`, beside this module's other tests. Wired with `#[path]` like its
-//! siblings here, so the module keeps its name and nothing in the body changed.
+//! The skill files themselves: their frontmatter and the rules each body must carry.
 
 use super::*;
 
@@ -123,28 +120,6 @@ fn worker_skill_carries_the_non_negotiables_and_the_full_schema() {
 }
 
 #[test]
-fn worker_skill_name_and_relpath_are_stable() {
-    assert_eq!(WORKER_SKILL_NAME, "agent-manager-worker");
-    assert_eq!(
-        WORKER_SKILL_REL_PATH,
-        ".agents/skills/agent-manager-worker/SKILL.md"
-    );
-    assert_eq!(
-        CODEX_WORKER_SKILL_REL_PATH,
-        ".agents/skills/agent-manager-worker/SKILL.md"
-    );
-    assert_eq!(CLAUDE_SKILLS_REL_PATH, ".claude/skills");
-    assert_eq!(
-        CLAUDE_WORKER_SKILL_LINK_REL_PATH,
-        ".claude/skills/agent-manager-worker"
-    );
-    assert_eq!(
-        CLAUDE_WORKER_SKILL_LINK_TARGET,
-        "../../.agents/skills/agent-manager-worker"
-    );
-}
-
-#[test]
 fn decider_skill_formalizes_the_consult_ladder() {
     let s = DECIDER_SKILL_MD;
     assert!(s.starts_with("---\n"), "has YAML frontmatter");
@@ -165,4 +140,20 @@ fn decider_skill_formalizes_the_consult_ladder() {
     // It must not weaken the read-only, two-writers rule.
     assert!(s.contains("READ-ONLY"));
     assert!(s.contains("cannot write"));
+}
+
+/// These skills are installed for the user, so they also load in sessions pmtui did not start.
+#[test]
+fn the_pmtui_command_skills_stop_outside_a_managed_session() {
+    for (name, md) in [
+        ("spawn", SPAWN_SKILL_MD),
+        ("message", MESSAGE_SKILL_MD),
+        ("coordinator", COORDINATOR_SKILL_MD),
+    ] {
+        let prose = md.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            prose.contains("If `PMTUI_BIN` is not set, stop here."),
+            "{name}"
+        );
+    }
 }

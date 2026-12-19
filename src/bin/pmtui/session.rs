@@ -134,8 +134,6 @@ pub(crate) struct ChatReq {
     pub(crate) socket: String,
     /// The unified `pm-…` terminal. Ctrl+q detaches without ending its process.
     pub(crate) session: String,
-    /// The row's engine, so a launch ships the spawn skill in the form that engine discovers.
-    pub(crate) engine: Engine,
     /// Who the terminal belongs to, applied to it if this request launches it
     /// ([`App::managed_env`]).
     pub(crate) env: tmux::ManagedEnv,
@@ -157,19 +155,8 @@ pub(crate) struct CreateChatReq {
     pub(crate) socket: String,
     /// The unified `pm-…` terminal.
     pub(crate) session: String,
-    /// The row's engine (see [`ChatReq::engine`]).
-    pub(crate) engine: Engine,
     /// Who the terminal belongs to ([`App::managed_env`]).
     pub(crate) env: tmux::ManagedEnv,
-}
-
-/// Ship the pmtui-spawn skill into `root` before pmtui launches a terminal there with `env`
-/// ([`agent_manager::skills::install_spawn_skill_for_launch`]: nothing when `env` names no pmtui).
-///
-/// Fail-open: a failed install never blocks the launch, and pmtui cannot print over its live
-/// dashboard, so `pmd doctor` is where a missing or stale spawn skill surfaces.
-pub(crate) fn install_spawn_skill(root: &Path, engine: Engine, env: &tmux::ManagedEnv) {
-    let _ = agent_manager::skills::install_spawn_skill_for_launch(root, engine, env);
 }
 
 /// Build the argv for a **real interactive** engine REPL resuming a session's conversation by id —
@@ -307,7 +294,6 @@ pub(crate) fn chat_with_handoff(
         anyhow::bail!("a wake just started — try again in a moment");
     }
     // Idempotent by unified session name: an existing process is attached, not relaunched.
-    install_spawn_skill(&req.root, req.engine, &req.env);
     driver.launch_interactive(&req.session, &req.root, &req.argv, &req.env)?;
     on_started();
 
@@ -359,7 +345,6 @@ pub(crate) fn create_chat_with_handoff(
     let session = req.session;
 
     // Idempotent by unified session name: an existing process is attached, not relaunched.
-    install_spawn_skill(&root, req.engine, &req.env);
     driver.launch_interactive(&session, &root, &argv, &req.env)?;
     on_started();
 

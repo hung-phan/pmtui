@@ -549,6 +549,34 @@ verify_install() {
   fi
 }
 
+# install_skills <tag or empty>: install the published skills for Claude Code and Codex, pinned to
+# the release just installed (empty = main). Never fails the install: without npx, on an npx error,
+# or after SKILLS_TIMEOUT seconds, it prints the command to run instead. npx is idempotent, so every
+# install and update runs it, including one that finds the binaries current.
+SKILLS="pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator"
+SKILLS_TIMEOUT="${AGENT_MANAGER_SKILLS_TIMEOUT:-120}"
+install_skills() {
+  local cmd pid watchdog rc=1
+  # shellcheck disable=SC2086  # $SKILLS is a word list on purpose
+  set -- skills add "$REPO${1:+@$1}" -g -y -a claude-code -a codex --skill $SKILLS
+  cmd="npx $*"
+  if have npx; then
+    info "Installing the pmtui skills with npx (up to ${SKILLS_TIMEOUT}s)…"
+    DISABLE_TELEMETRY=1 npx -y "$@" </dev/null >/dev/null 2>&1 &
+    pid=$!
+    # A hung npx must not hold the update lock: the background update waits on this call.
+    ( sleep "$SKILLS_TIMEOUT"; pkill -P "$pid"; kill "$pid" ) >/dev/null 2>&1 &
+    watchdog=$!
+    if wait "$pid"; then rc=0; else rc=$?; fi
+    kill "$watchdog" 2>/dev/null || true
+  fi
+  if [ "$rc" -eq 0 ]; then
+    ok "Installed the pmtui skills for Claude Code and Codex."
+  else
+    warn "the pmtui skills are not installed; run: $cmd"
+  fi
+}
+
 do_install() {
   banner
   detect_platform
@@ -609,6 +637,10 @@ do_install() {
   [ "$NO_WRAPPER" -eq 1 ] || info "Auto-update-on-open is on (opt out with AGENT_MANAGER_NO_UPDATE=1)."
   path_advice
   verify_install
+  case "$marker" in
+    source@*) install_skills "" ;;
+    *) install_skills "$marker" ;;
+  esac
   [ "$QUIET" -eq 1 ] || cat <<EOF
 
 ${C_BLD}Get started:${C_RST}
@@ -686,12 +718,16 @@ do_update() {
           local head up
           head="$(git -C "$src" rev-parse HEAD 2>/dev/null || echo x)"
           up="$(git -C "$src" rev-parse '@{u}' 2>/dev/null || git -C "$src" rev-parse origin/HEAD 2>/dev/null || echo y)"
-          [ "$head" = "$up" ] && { info "Already up to date."; return 0; }
+          [ "$head" = "$up" ] && { info "Already up to date."; install_skills ""; return 0; }
         fi
         FROM_SOURCE=1
         ;;
       *)
-        [ -n "$remote" ] && [ "$remote" = "$cur" ] && { info "Already up to date ($cur)."; return 0; }
+        [ -n "$remote" ] && [ "$remote" = "$cur" ] && {
+          info "Already up to date ($cur)."
+          install_skills "$cur"
+          return 0
+        }
         ;;
     esac
   fi
@@ -724,6 +760,7 @@ do_uninstall() {
   rm -rf "$STATE_DIR" "$CACHE_DIR" 2>/dev/null || true
   rmdir "$LIBEXEC_DIR" 2>/dev/null || true
   ok "agent-manager uninstalled."
+  info "The pmtui skills stay installed; remove them with: npx skills remove -g -y $SKILLS"
 }
 
 main() {

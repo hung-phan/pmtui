@@ -507,7 +507,6 @@ impl App {
                 row.initial_prompt.as_deref(),
             );
             let env = self.managed_env(&row.id, &row.root);
-            crate::session::install_spawn_skill(&row.root, engine, &env);
             self.agent_tmux
                 .launch_interactive(&session, &row.root, &argv, &env)
         };

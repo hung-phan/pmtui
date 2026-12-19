@@ -1,5 +1,5 @@
 ---
-name: agent-manager-coordinator
+name: pmtui-coordinator
 description: Run a session as a coordinator. Hold a queue of work, send independent parts to child jobs, collect their results each wake, and report. Stand up a child session instead for a part that needs a conversation. Invoke when your goal is larger than one session can do in order, and its parts can proceed without you. Not for doing the work yourself, and not for supervising other sessions, because a peer has its own human.
 ---
 
@@ -10,6 +10,9 @@ You do not supervise other sessions, because a peer has its own human.
 
 Your worker skill holds the wake loop: your marker, your checkpoint, and your report. `pmtui-spawn`
 holds one dispatch. Read `pmtui-spawn` before your first dispatch. This skill holds the queue.
+
+Use this skill only in a session that pmtui manages. If `PMTUI_BIN` is not set, stop here. Do
+not run the commands below.
 
 ## Your queue lives in your checkpoint
 

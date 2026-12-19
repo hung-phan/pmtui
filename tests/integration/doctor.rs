@@ -164,18 +164,6 @@ fn doctor_is_read_only_across_files_terminals_and_notifications() {
     let done_signal = paths.done_signal(1);
     fs::create_dir_all(done_signal.parent().expect("done signal has a parent")).unwrap();
     fs::write(done_signal, b"done sentinel").unwrap();
-    fs::create_dir_all(
-        paths
-            .canonical_worker_skill_file()
-            .parent()
-            .expect("skill has a parent"),
-    )
-    .unwrap();
-    fs::write(
-        paths.canonical_worker_skill_file(),
-        agent_manager::skills::WORKER_SKILL_MD,
-    )
-    .unwrap();
 
     let registry = dir.path().join("registry.json");
     fs::write(

@@ -763,15 +763,15 @@ fn loop_nudge_prompt_invokes_the_worker_skill_in_the_engines_native_form() {
     };
 
     let claude = loop_nudge_prompt_for_engine(input(true), Engine::Claude);
-    assert!(!claude.starts_with("/agent-manager-worker"));
-    assert!(claude.contains("Continue the goal per your /agent-manager-worker skill"));
+    assert!(!claude.starts_with("/pmtui-worker"));
+    assert!(claude.contains("Continue the goal per your /pmtui-worker skill"));
 
     let codex = loop_nudge_prompt_for_engine(input(true), Engine::Codex);
-    assert!(!codex.contains("/agent-manager-worker"));
-    assert!(codex.contains("`agent-manager-worker` skill"));
+    assert!(!codex.contains("/pmtui-worker"));
+    assert!(codex.contains("`pmtui-worker` skill"));
 
     let claude_without_skill = loop_nudge_prompt_for_engine(input(false), Engine::Claude);
-    assert!(!claude_without_skill.contains("/agent-manager-worker"));
+    assert!(!claude_without_skill.contains("/pmtui-worker"));
     assert!(claude_without_skill.contains("follow the inline fallback below"));
     assert!(claude_without_skill.contains("If your worker skill is not loaded"));
     for required in [
