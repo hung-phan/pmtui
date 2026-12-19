@@ -397,6 +397,8 @@ fn dialog_block_boundary(line: &str) -> bool {
     trimmed.is_empty()
         || lower.contains("esc to cancel")
         || lower.starts_with("press enter to")
+        // codex 0.179's footers: "enter confirm · esc skip", "enter continue · esc back".
+        || (lower.starts_with("enter ") && lower.contains("esc "))
         || trimmed
             .chars()
             .all(|c| matches!(c, '─' | '━' | '═' | '-' | ' '))
@@ -411,6 +413,9 @@ fn dialog_block_boundary(line: &str) -> bool {
 /// for codex rewording it.
 pub(super) const CODEX_TRUST_QUESTION: &str = "do you trust the contents of this directory?";
 const CODEX_TRUST_FOLDER_QUESTION: &str = "trust this folder?";
+/// codex's hook-trust prompt, shown after folder trust. A short phrase, not a sentence, so it
+/// counts only as the WHOLE line (its heading), never mid-line in agent prose.
+const CODEX_HOOKS_REVIEW: &str = "hooks need review";
 const CLAUDE_TRUST_QUESTION: &str =
     "quick safety check: is this a project you created or one you trust?";
 
@@ -433,11 +438,17 @@ fn classify_codex_trust_dialog(window: &[&str]) -> Option<PaneDialog> {
     for q in (0..window.len()).rev() {
         let trimmed = window[q].trim();
         let lower = trimmed.to_ascii_lowercase();
-        let Some((at, anchor)) = [CODEX_TRUST_QUESTION, CODEX_TRUST_FOLDER_QUESTION]
-            .into_iter()
-            .filter_map(|anchor| lower.find(anchor).map(|at| (at, anchor)))
-            .min_by_key(|(at, _)| *at)
-        else {
+        let Some((at, anchor)) = [
+            CODEX_TRUST_QUESTION,
+            CODEX_TRUST_FOLDER_QUESTION,
+            CODEX_HOOKS_REVIEW,
+        ]
+        .into_iter()
+        .filter_map(|anchor| match anchor {
+            CODEX_HOOKS_REVIEW => (lower == anchor).then_some((0, anchor)),
+            _ => lower.find(anchor).map(|at| (at, anchor)),
+        })
+        .min_by_key(|(at, _)| *at) else {
             continue;
         };
         let collected = collect_dialog_options(window, q);

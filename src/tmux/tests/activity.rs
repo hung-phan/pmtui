@@ -47,11 +47,19 @@ fn classify_busy_on_ctrl_c_to_interrupt_hint() {
     );
 }
 
+/// BUSY IS THE ENGINE'S OWN FOOTER, never decoration: codex 0.179 reads `• Working (1s • esc to
+/// interrupt)` above its composer while it works, and the idle screen is the same composer without
+/// that line, under whatever welcome art the release draws.
 #[test]
-fn classify_busy_on_braille_spinner_even_above_a_prompt() {
-    // A Braille spinner glyph in the tail wins over a trailing bare prompt: without the
-    // spinner rule this would classify Idle, so Busy proves the glyph rule fired.
-    assert_eq!(classify_pane("\u{28FB} crunching\n❯ "), PaneActivity::Busy);
+fn codex_busy_footer_is_busy_and_its_absence_is_idle() {
+    let composer = "\u{203a} Ask Codex to do anything\n";
+    assert_eq!(
+        classify_pane(&format!(
+            "\u{2022} Working (1s \u{2022} esc to interrupt)\n{composer}"
+        )),
+        PaneActivity::Busy
+    );
+    assert_eq!(classify_pane(composer), PaneActivity::Idle);
 }
 
 #[test]

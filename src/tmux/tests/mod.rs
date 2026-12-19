@@ -333,6 +333,17 @@ const FIXTURE_CODEX_DIALOG_APPROVAL: &str = concat!(
     "  Press enter to confirm or esc to cancel\n",
 );
 
+/// codex 0.179's hook-trust prompt, captured live after "Trust and continue" on a new folder.
+const FIXTURE_CODEX_DIALOG_HOOKS: &str = concat!(
+    "  Hooks need review\n",
+    "  7 hooks are new or changed.\n",
+    "  Hooks can run outside the sandbox after you trust them.\n",
+    "\u{203a} 1. Review hooks\n",
+    "  2. Trust all and continue\n",
+    "  3. Continue without trusting (hooks won't run)\n",
+    "  enter confirm \u{b7} esc skip\n",
+);
+
 /// Live codex capture of the STARTUP TRUST DIALOG — which fires even under
 /// `-a never -s workspace-write` (and under
 /// `--dangerously-bypass-approvals-and-sandbox`), so a fresh codex pane can sit on a

@@ -28,8 +28,8 @@ pub(super) const PANE_TAIL_LINES: usize = 16;
 /// Order matters and must not change: Busy signals are tested FIRST, because the prompt is drawn
 /// mid-response too (and is never the last line — a statusline footer sits below it), so only a
 /// busy signal can prevent a false Idle.
-///   1. Busy on `esc to interrupt`/`ctrl+c to interrupt`, a Braille spinner glyph, or an
-///      in-progress spinner line ([`is_busy_spinner_line`]).
+///   1. Busy on `esc to interrupt`/`ctrl+c to interrupt`, or an in-progress spinner line
+///      ([`is_busy_spinner_line`]). Never on decoration: codex draws its welcome logo in Braille.
 ///   2. Else Idle if any line is an EMPTY prompt ([`is_empty_prompt_row`]). A claude box holding
 ///      text is not Idle: plain text cannot tell Claude's dim hint from a draft, and a nudge typed
 ///      onto a draft submits both — [`classify_pane_styled`](super::classify_pane_styled) can tell.
@@ -56,9 +56,6 @@ pub(super) fn classify_with(capture: &str, prompt_row: fn(&[&str], usize) -> boo
     for &line in window {
         let lower = line.to_ascii_lowercase();
         if lower.contains("esc to interrupt") || lower.contains("ctrl+c to interrupt") {
-            return PaneActivity::Busy;
-        }
-        if line.chars().any(|c| matches!(c, '\u{2800}'..='\u{28FF}')) {
             return PaneActivity::Busy;
         }
         if is_busy_spinner_line(line) {
