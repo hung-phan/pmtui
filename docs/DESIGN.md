@@ -352,10 +352,11 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   a running engine's own files to guess an identity. An unparsable id is "not known yet".
 - THE ONE EXCEPTION, and it is to the engine's own report: codex names a session on a SEPARATE
   thread whose `agent-turn-complete` is shaped like a real one, so the hook drops that payload
-  whole — no id, no turn byte. Only prose tells them apart, so the match is ANCHORED to the start of
-  the first input message; the `case` word is the whole payload, and matched loosely an agent that
-  merely names the prompt silences its own turn. → `docs/decisions.md`, "codex names a session on
-  its own thread".
+  whole — no id, no turn byte. Only prose tells them apart, so the match is anchored to the start of
+  the EXTRACTED first input message and required to reach the newline-delimited `\n\nUser prompt:\n`
+  inside it. Tested against the whole payload instead, an assistant reply closes the match across the
+  field boundary; tested with the bare words, one human message carrying both halves does. The two
+  threads RACE, so order separates nothing and the title's id can overwrite a good one. → `docs/decisions.md`, "codex names a session on its own thread".
 
 ## 7. Rendering and keys
 

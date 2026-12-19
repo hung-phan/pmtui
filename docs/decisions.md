@@ -2773,8 +2773,10 @@ which stands as written — this entry bounds WHEN the keeping applies.
 
 - **Decision** — the codex `notify` hook rejects the whole payload of codex's own title turn, by
   matching the title prompt in `$0` and exiting 0 before anything is written. Both halves are
-  skipped: no id, and no turn byte. The match is ANCHORED to the start of the first input message,
-  under either key spelling (`title_turn_patterns`, `src/worker/launch.rs`).
+  skipped: no id, and no turn byte. The hook EXTRACTS the first input message and tests that string
+  alone (`first_input_message_expr`): it must open with codex's sentence and go on to contain the
+  newline-delimited `\n\nUser prompt:\n`, with a `*` between them spanning only the character budget,
+  which codex may retune (`title_turn_patterns`, `src/worker/launch.rs`).
 - **Evidence** — codex titles a conversation by running a SEPARATE thread with its own
   `thread-id`, and that thread fires `agent-turn-complete` like any other. Unfiltered it did two
   wrong things at once: it wrote a FOREIGN id over the session's identity, and it appended a
@@ -2801,18 +2803,35 @@ which stands as written — this entry bounds WHEN the keeping applies.
   Those verbatim bytes are now a fixture (`CAPTURED_PAYLOAD`), because every other fixture here is
   hand-written from codex's source and a hand-written fixture is what shipped this feature broken the
   first time.
-- **AND THE LIVE ENGINE SETTLED THE REST.** What a fixture could not show is whether the title thread
-  really puts its prompt FIRST in `input-messages`, which is all the anchor rests on. Measured by
-  running the real-codex gate with the guard's `case` body replaced by `:` — one real interactive
-  turn then reported `turns: Some(2)`, and with the guard `Some(1)`. So the title turn DOES fire
-  inside one ordinary turn, it DOES add a second byte, and the anchored pattern DOES match codex's
-  own title payload. The gate is discriminating rather than vacuously green.
-- **Consequence** — a false positive now needs the sentence to OPEN the first input message. The
-  guard still matches a codex prompt string, so it needs re-checking when codex changes that prompt,
-  and the two failure directions are both silent: loose over-matches and loses a turn, anchored
-  under-matches and lets the id bug back. Both key spellings are accepted, as the id grep already
-  does. Three tests hold it: the real argv against a real title payload, against a real turn payload,
-  and against an agent that merely names the prompt.
+- **THE TITLE PAYLOAD ITSELF IS NOW CAPTURED, AND IT MOVED THE DESIGN TWICE.** Logging `$0` ahead of
+  the guard during the gate's own launch produced codex 0.179's real title payload
+  (`CAPTURED_TITLE_PAYLOAD`). Two things in it were not what this entry first claimed. Its
+  instructions end `\n\nUser prompt:\n` before the human's text, so the pattern can require BOTH ends
+  of the template instead of only the opening — which closes the one false positive the anchor still
+  had, a first prompt that merely OPENS with codex's sentence. And the title landed SECOND, after the
+  real turn, so the foreign id overwrote a good one and STAYED; an earlier note here said it lands
+  near the start of the first turn, which is one ordering of a race, not the rule.
+- **A GREEN GATE IS NOT PROOF, AND TWO ROUNDS OF PEER REVIEW WERE NEEDED TO SAY SO HONESTLY.**
+  Replacing the guard's `case` body with `:` was first run once, reported `turns: Some(2)`, and was
+  written up here as live proof. Rerun, the SAME mutation PASSED — the title's notify can arrive
+  after the gate reads the byte count. So the gate now waits up to `SETTLE` (45s) for a second byte
+  and fails the moment one appears: guarded it passes in 50.7s, with the guard disabled it fails in
+  6.2s. THAT IS STILL ONLY A BOUNDED CHECK. A reviewer then delayed the disabled guard's title arm by
+  60s and had it leave a marker: the marker was there, so the title really fired, and the gate PASSED
+  in 50.67s anyway. No wait proves the ABSENCE of an asynchronous event; it only bounds it.
+- **So the proof and the net are different artifacts, deliberately.** What proves the pattern rejects
+  codex's real title payload is the unit test firing those CAPTURED BYTES, which is deterministic.
+  What the live gate proves is the wire contract — that codex's own payload reaches the hook and
+  yields an id the readers accept. `turns == Some(1)` is the regression net around both, and it is
+  documented as a net at the assertion itself so nobody promotes it later.
+- **Consequence** — a false positive now needs a first prompt that opens with codex's sentence AND
+  goes on to contain the newline-delimited delimiter, in that same first message. The guard still
+  matches a codex prompt string, so it needs
+  re-checking when codex changes that prompt, and the two failure directions are both silent: loose
+  over-matches and loses a turn, tight under-matches and lets the id bug back. Both key spellings are
+  accepted, as the id grep already does. Five tests hold it, all firing the real argv: codex's
+  CAPTURED title payload, a captured real turn, an agent that merely names the prompt, a person
+  ASKING for a title, and the snake_case migration case.
 
 ### the real-codex gate waits for the composer, never a clock (2026-12-19)
 
@@ -2830,9 +2849,13 @@ which stands as written — this entry bounds WHEN the keeping applies.
   instead of failing, because a gate that goes quiet when blocked teaches people to ignore it.
 - **AND IT GRADED THE BUG AS A PASS.** The gate broke out of its wait on the FIRST id to appear and
   then asserted `turns >= 1`. Unguarded, the first id is the title thread's, which parses fine, so
-  both assertions passed on the broken code. It now asserts `turns == Some(1)`: one prompt owes one
-  byte, and the unguarded title turn makes it 2. That single assertion catches both halves without
-  the gate having to read codex's own session files.
+  both assertions passed on the broken code. It now asserts `turns == Some(1)` after waiting out
+  `SETTLE` for a second byte — the assertion alone was not enough, because the title's notify can
+  land after the count is read, which made one mutation run pass and another fail.
+- **EVERY ENTER IS RECHECKED, not just the draft.** A dialog can open between the draft check and the
+  keystroke, so each `Enter` first asks the product's own `classify_dialog` and fails if a dialog is
+  there. Teardown is a `Drop` guard: before it, an `assert!` firing on a blocked startup left a live
+  codex and a scratch tmux server behind — the very asserts most likely to fire.
 - **Consequence** — the gate now says which dialog blocked it, and the human answers it once in their
   own codex. The second `Enter` matches what every production pane write does on codex.
 

@@ -638,35 +638,60 @@ fn session_id_hook_shell(identity_sink: &Path) -> String {
 
 /// The opening of codex's own title prompt, which is how the title turn is told apart. Codex runs a
 /// second thread on a session's FIRST turn to name it, and that thread fires its own
-/// `agent-turn-complete` with its own `thread-id`. Nothing non-prose separates the two: measured on
-/// codex 0.179, both carry `client: "codex-tui"`, the same `type`, `cwd` and key set, and the TITLE
-/// one arrives FIRST. Unfiltered it writes a foreign id over the session's identity AND appends a
-/// second turn byte for one turn.
+/// `agent-turn-complete` with its own `thread-id`. Nothing non-prose separates the two: in a payload
+/// captured off codex 0.179 both carry `client: "codex-tui"` and the same `type`, `cwd` and key set.
+/// ORDER IS NOT A DISCRIMINATOR EITHER, and not a comfort: the two threads race, and in the captured
+/// run the title landed SECOND, so its foreign id overwrote a good one and stayed.
 ///
 /// shortcut: matches a codex prompt string, so re-check it when codex changes that prompt.
 /// → `docs/decisions.md`, "codex names a session on its own thread".
 const TITLE_TURN_PROMPT: &str = "Generate a concise, single-line task title";
 
-/// [`TITLE_TURN_PROMPT`] ANCHORED to the start of the first input message, under either key
-/// spelling, as quoted `case` patterns.
+/// The delimiter codex puts between its title instructions and the user's own prompt, used as the
+/// pattern's far end so the match needs BOTH halves of the real template.
 ///
-/// The anchor is the point. The `case` word is the WHOLE payload, which also carries
-/// `last-assistant-message` and the rest of `input-messages` — text the AGENT writes. Matched
-/// loosely, an agent that merely NAMES this prompt silences its own turn, and the likeliest such
-/// agent is one working on this repository, where the sentence sits in this file and in `docs/`.
-/// Measured: a payload whose `last-assistant-message` quoted the sentence wrote neither the id nor
-/// the turn byte. Anchored, a false positive needs the sentence to OPEN the first input message.
+/// NEWLINE-DELIMITED, exactly as the captured payload writes it (`...Do not answer the request.` then
+/// a blank line, then this, then the prompt). The bare words were not enough: a single human message
+/// reading "Generate a concise, single-line task title for this bug report. User prompt: Dashboard
+/// closes on startup." satisfied both ends inside ONE input string and lost its turn. Codex's own
+/// JSON keeps these as the two characters `\` and `n`, so this is matched literally, and a person
+/// would have to type a blank line before the words to collide with it.
+const TITLE_TURN_DELIMITER: &str = r"\n\nUser prompt:\n";
+
+/// Pulls the FIRST input message out of the payload, so the title test can be applied to that string
+/// alone. Either key spelling. An absent or empty list yields the empty string, which matches nothing
+/// and so leaves the payload to be processed as a real turn.
+///
+/// `[^"]*` ends at the first quote, and JSON writes any quote inside the string as `\"`, so a prompt
+/// containing one is TRUNCATED here. That is harmless: every test below anchors at the START of this
+/// string, and truncating its tail cannot create a prefix that was not already there.
+fn first_input_message_expr() -> &'static str {
+    r#"printf '%s' "$0" | sed -n 's/.*"input[-_]messages":\["\([^"]*\)".*/\1/p'"#
+}
+
+/// The `case` patterns that identify codex's title turn, applied to the FIRST INPUT MESSAGE rather
+/// than to the payload.
+///
+/// THAT NARROWING IS THE WHOLE POINT, and two earlier versions were measured wrong without it. The
+/// `case` word used to be the entire payload, which also carries `last-assistant-message` and later
+/// `input-messages` elements — text the AGENT writes:
+///
+/// 1. Matched anywhere, an agent that merely NAMED this prompt silenced its own turn, and the
+///    likeliest such agent works on this repository, where the sentence sits in this file and in
+///    `docs/`.
+/// 2. Anchored to the start of the payload's first input but still free to find
+///    [`TITLE_TURN_DELIMITER`] anywhere after it, the wildcard escaped the input list entirely: the
+///    captured field order puts `last-assistant-message` AFTER the inputs, so an assistant reply
+///    quoting "User prompt:" closed the match and dropped a real turn.
+///
+/// Against one extracted string both ends are honest: the prefix is codex's own opening, and the
+/// wildcard between it and the delimiter spans only the character budget, which codex may retune.
 fn title_turn_patterns() -> String {
-    ["input-messages", "input_messages"]
-        .iter()
-        .map(|key| {
-            format!(
-                "*{}*",
-                crate::tmux::shq(&format!("\"{key}\":[\"{TITLE_TURN_PROMPT}"))
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("|")
+    format!(
+        "{}*{}*",
+        crate::tmux::shq(TITLE_TURN_PROMPT),
+        crate::tmux::shq(TITLE_TURN_DELIMITER)
+    )
 }
 
 /// The codex half of [`turn_hook_shell`]: append the turn byte, then ALSO record the conversation
@@ -694,7 +719,8 @@ fn codex_turn_hook_shell(turn_signal: &Path) -> String {
     let sink = sink.to_string_lossy();
     let temp = format!("{sink}.tmp");
     format!(
-        "case \"$0\" in {}) exit 0 ;; esac; {}; id=$(printf '%s' \"$0\" | grep -oE '\"thread[-_]id\":\"{}\"' | head -n1 | cut -d'\"' -f4); [ -n \"$id\" ] && printf '%s' \"$id\" > {} && mv {} {}",
+        "first=$({}); case \"$first\" in {}) exit 0 ;; esac; {}; id=$(printf '%s' \"$0\" | grep -oE '\"thread[-_]id\":\"{}\"' | head -n1 | cut -d'\"' -f4); [ -n \"$id\" ] && printf '%s' \"$id\" > {} && mv {} {}",
+        first_input_message_expr(),
         title_turn_patterns(),
         turn_hook_shell(turn_signal),
         crate::state::codex_identity::UUID_ERE,

@@ -29,10 +29,12 @@ This is a JOURNAL, not a specification. It records what happened and when.
 
 **What changed** — `codex_turn_hook_shell` (`src/worker/launch.rs`) now opens with a `case` guard on
 `$0`: a payload carrying codex's title prompt exits 0 before the turn byte and before the id grep.
-The pattern is ANCHORED to the start of the first input message, under both key spellings
-(`title_turn_patterns`). `src/worker/tests/codex_identity.rs` adds a real title payload and asserts
-BOTH halves are skipped, a real turn payload to prove the guard did not disarm the hook, and an
-agent payload that merely names the prompt. `docs/DESIGN.md` §6 records the exception. The real-codex gate
+The pattern is anchored to the start of the first input message AND required to reach codex's own
+newline-delimited `\n\nUser prompt:\n`, tested against the EXTRACTED first input message rather than
+the payload, under both key spellings (`first_input_message_expr`, `title_turn_patterns`).
+`src/worker/tests/codex_identity.rs` fires codex's CAPTURED title payload and asserts both halves are
+skipped, a captured real turn to prove the guard did not disarm the hook, an agent payload that
+merely names the prompt, and a person ASKING for a title. `docs/DESIGN.md` §6 records the exception. The real-codex gate
 (`tests/integration/codex_identity.rs`) waits for codex's composer and for its own typed text
 instead of sleeping 12 seconds, and fails naming any dialog rather than answering it.
 
@@ -44,9 +46,9 @@ a conversation with no rollout file.
 **Evidence** — `cargo build --locked`, `cargo fmt --all -- --check`,
 `cargo clippy --all-targets -- -D warnings`, `cargo audit`, `tests/install_sh_test.sh` and
 `tests/repo_contract_test.sh` all clean. 12 `codex_identity` unit tests pass, and they execute the
-REAL notify argv, so they are behavioural rather than string checks. Two of them fire a payload
-captured VERBATIM off a live codex 0.179, which is what shows the anchor can line up at all: the
-real payload is compact, so `"input-messages":["` is contiguous. Both guards are
+REAL notify argv, so they are behavioural rather than string checks. Two of them fire payloads
+captured VERBATIM off a live codex 0.179 — a real turn and the title turn itself — which is what
+shows the pattern lines up with codex's bytes rather than with a belief about them. Both guards are
 mutation-verified: deleting the `case` arm reddens the title-thread test, and widening the pattern
 back to an unanchored match reddens the new naming test.
 
@@ -74,12 +76,31 @@ and the blind `Enter` answered it. With the new wait the gate reported the real 
 instead of a phantom missing-id bug in 193s. pmtui itself already classifies that dialog
 (`CODEX_HOOKS_REVIEW`, `src/tmux/dialog.rs:418`), so no product gap was found behind it.
 
-A GREEN GATE IS NOT ENOUGH ON ITS OWN, because `turns == Some(1)` would also pass if the title turn
-never fired. Measured by rerunning the gate with the guard's `case` body replaced by `:`: one real
-interactive turn reported `turns: Some(2)`, and `Some(1)` with the guard. That is the live proof the
-fixtures could not give — the title turn fires inside one ordinary turn, and the ANCHORED pattern
-matches codex's own title payload, so the anchor's one remaining assumption is no longer an
-assumption.
+A GREEN GATE IS NOT PROOF, and two rounds of peer review (the `pmtui-codex` session, asked through
+`pmtui message`) were needed before this file said so honestly. The first mutation run — guard's
+`case` body replaced by `:` — reported `turns: Some(2)` and was written up as live proof. RERUN, THE
+SAME MUTATION PASSED: the title's notify can arrive after the gate reads the byte count. The gate now
+waits up to `SETTLE` (45s) for a second byte and fails the moment one appears; measured both ways,
+guarded it passes in 50.72s and with the guard disabled it fails in 6.21s. THAT IS STILL A BOUNDED
+CHECK: the reviewer then delayed a disabled guard's title arm by 60s with a marker, the marker
+appeared — so the title really fired — and the gate passed in 50.67s regardless. No wait proves the
+absence of an asynchronous event. The deterministic proof is the unit test firing codex's CAPTURED
+title bytes; the live gate proves the wire contract; `turns == Some(1)` is the net around both, and
+is labelled as a net at the assertion.
+
+THE TITLE PAYLOAD IS NOW CAPTURED, which is the durable proof instead. Logging `$0` ahead of the
+guard during the gate's own launch produced codex 0.179's real title payload, and it moved the design
+twice. Its instructions end `\n\nUser prompt:\n`, so the pattern now requires BOTH ends of the
+template rather than only the opening — closing the last false positive, a first prompt that merely
+OPENS with codex's sentence, which is the kind of thing a session working on this feature would send.
+And the title landed SECOND, so the foreign id overwrote a good one and STAYED; the earlier note that
+it lands near the start of the first turn described one ordering of a race. Those bytes are now
+`CAPTURED_TITLE_PAYLOAD`, and the title test fires codex's own payload instead of a hand-written one.
+
+Two more from the same review: every `Enter` in the gate now rechecks the pane through the product's
+own `classify_dialog` before pressing, because a dialog can open between the draft check and the
+keystroke; and teardown became a `Drop` guard, since an `assert!` firing on a blocked startup left a
+live codex and a scratch tmux server running.
 
 A hand-rolled `codex -c notify=…` probe was ALSO tried, to capture the title payload verbatim, and
 was abandoned on purpose: a bare launch asks "Trust this folder?", and answering that is the one
