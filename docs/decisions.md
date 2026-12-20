@@ -39,6 +39,27 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-20 — a past escalation says how many decisions it carried
+
+- **Decision** — `project_situation` appends "(and N more decisions in the same escalation)" to a
+  history line whose `DecisionRecord` carries more than one stop id. The first question is still the
+  only text shown.
+- **Why** — `summary` holds only the FIRST question of a multi-stop escalation, so a decider read one
+  history line as one decision and was told less than pmd had already handled.
+- **AND THE BACKLOG ROW THAT ASKED FOR THIS WAS WRONG ABOUT THE FIX.** It said a decider sees only
+  the first question "even though `DecisionRecord.asked` now identifies each one", implying the rest
+  could simply be rendered. They cannot: `asked` holds FINGERPRINTS, deliberately, because storing
+  the question text there would bypass the 2,000-character history detail cap across up to
+  `DECISIONS_SLICE_MAX` entries — the same reason recorded in "a repeat is recognised per decision".
+  The text is not available to print at all.
+- **Rejected** — storing the questions so they can be shown, which re-opens the bound that entry
+  closed. Also rejected: printing the fingerprints, which tell a reader nothing. Also rejected:
+  leaving it, because the misreading is silent and runs in the decider's favour — it believes less
+  was handled than was.
+- **Consequence** — the count comes from `stop_ids`, which was already there, so nothing new is
+  stored. A single-stop escalation says nothing extra. Mutation-verified: forcing the sibling count
+  to zero reddens `a_past_multi_stop_escalation_projects_how_many_decisions_it_carried`.
+
 ## 2026-12-20 — a typed human-owned effect outranks the risk label
 
 - **Decision** — a draft whose effect `requires_human()` is promoted to `StopKind::Capability`

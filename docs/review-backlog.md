@@ -302,9 +302,6 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   normal answer path answers THE FIRST DISPLAYED STOP (`:75`) — so a human answering two stops in the
   UI is still unproven end to end. The scheduler half of this row is done; this is the half that is
   not.
-- [ ] **The situation projection quotes only the first historical question.**
-  `src/job_engine/supervisor.rs:912` reads `summary`, so a decider sees only the first question of a
-  past multi-stop escalation even though `DecisionRecord.asked` now identifies each one.
 
 ## rejected by the skeptic (5) — do not re-derive
 

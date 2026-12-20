@@ -916,8 +916,20 @@ pub fn project_situation(next: &AgentLoopState) -> String {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
+            // THE COUNT, because `summary` is only the FIRST question of a multi-stop escalation
+            // and reading one line as one decision understates what was already handled.
+            // `asked` identifies each decision but holds FINGERPRINTS, not text (storing the text
+            // would bypass the history detail cap), so the honest projection is the first question
+            // plus how many travelled with it.
+            // → `docs/decisions.md`, "a past escalation says how many decisions it carried".
+            let siblings = d.stop_ids.len().saturating_sub(1);
+            let also = match siblings {
+                0 => String::new(),
+                1 => " (and 1 more decision in the same escalation)".to_string(),
+                n => format!(" (and {n} more decisions in the same escalation)"),
+            };
             lines.push(format!(
-                "- earlier this run pmd handled ({}): {summary}",
+                "- earlier this run pmd handled ({}): {summary}{also}",
                 d.kind.as_str()
             ));
         }

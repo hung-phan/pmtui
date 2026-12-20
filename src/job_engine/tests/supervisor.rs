@@ -2168,3 +2168,38 @@ fn environment_fallbacks_and_path_probe_run_in_an_isolated_process() {
         .unwrap();
     assert!(path_missing.success(), "PATH-missing child failed");
 }
+
+/// A PAST ESCALATION SAYS HOW MANY DECISIONS IT CARRIED. `DecisionRecord.summary` holds only the
+/// FIRST question of a multi-stop escalation, so the projection read one history line as one
+/// decision and a decider was told less than pmd had actually handled. `asked` identifies each
+/// decision but holds FINGERPRINTS, not text — storing the text would bypass the history detail cap
+/// — so the honest projection is the first question plus the number that travelled with it.
+#[test]
+fn a_past_multi_stop_escalation_projects_how_many_decisions_it_carried() {
+    let mut led = AgentLoopState::fresh(Engine::Claude, None, START);
+    led.decisions.push(DecisionRecord::at(
+        10,
+        Some(1),
+        DecisionKind::Escalated,
+        Some("SOLO-sentinel".into()),
+        vec!["stop-a".into()],
+    ));
+    led.decisions.push(DecisionRecord::at(
+        20,
+        Some(2),
+        DecisionKind::Escalated,
+        Some("BATCH-sentinel".into()),
+        vec!["stop-b".into(), "stop-c".into(), "stop-d".into()],
+    ));
+
+    let s = project_situation(&led);
+    assert!(
+        s.contains("BATCH-sentinel (and 2 more decisions in the same escalation)"),
+        "a three-stop escalation must say the other two travelled with it: {s}"
+    );
+    assert!(
+        s.lines()
+            .any(|l| l.contains("SOLO-sentinel") && !l.contains("more decision")),
+        "a single-stop escalation must NOT claim siblings it never had: {s}"
+    );
+}

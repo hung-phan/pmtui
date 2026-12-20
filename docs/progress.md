@@ -25,6 +25,27 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-20 — a past escalation says how many decisions it carried
+
+**What changed** — `project_situation` (`src/job_engine/supervisor.rs`) appends "(and N more
+decisions in the same escalation)" when a history record carries more than one stop id.
+
+**Why** — `summary` holds only the first question of a multi-stop escalation, so a decider read one
+history line as one decision and believed less had been handled than had been.
+
+**THE BACKLOG ROW I WROTE FOR THIS WAS WRONG ABOUT THE FIX.** It said the rest could be shown
+"even though `DecisionRecord.asked` now identifies each one". They cannot be shown: `asked` holds
+fingerprints on purpose, because storing the text would bypass the history detail cap — the bound
+set in the entry two above this one. The text is not there to print. The count is what can be told
+honestly, and it costs no new storage.
+
+**Evidence** — `a_past_multi_stop_escalation_projects_how_many_decisions_it_carried` asserts the
+three-stop case says "and 2 more" and that a single-stop line claims no siblings. Mutation-verified:
+forcing the count to zero reddens it. 1381 lib tests pass.
+
+**Follow-ups** — none for this entry. The two rows that remain in `docs/review-backlog.md` for this
+area both need the human: the `advice_queue` sequencing, and the dashboard half of the batch cover.
+
 ## 2026-12-20 — a typed human-owned effect outranks the risk label
 
 **What changed** — `src/policy.rs` gains `is_worker_uncertainty`, one exhaustive match that
