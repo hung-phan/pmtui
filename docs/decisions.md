@@ -39,6 +39,82 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-20 — a typed human-owned effect outranks the risk label
+
+- **Decision** — a draft whose effect `requires_human()` is promoted to `StopKind::Capability`
+  whenever its kind reports worker uncertainty, with no regard for `risk_class`. The promotion is
+  scoped by `policy::is_worker_uncertainty`, one exhaustive match that `decide_kind` reads too.
+- **Why** — the promotion was guarded on `labelled_effective != Hard`, so ONE draft routed two
+  opposite ways on its label alone. An `ambiguity` carrying a `requires_human()` effect became
+  `Capability` and escalated when labelled `low` or `medium`, and kept the uncertainty kind when
+  labelled `hard` — which `decide_kind` AUTO-FLOWS under Autopilot. A worker that marked its
+  STRONGEST concern therefore reached the human LESS often, which inverts what the label is for. The
+  effect axes state that an action needs human authority; a risk label is evidence, not a veto.
+- **Found by a peer review of documentation.** Writing down which kinds reach a human is what
+  exposed it: the rule could not be stated truthfully, because it was not true.
+- **Rejected** — promoting EVERY `requires_human()` draft, which was the first fix and broke four
+  tests: a `publish` draft became `Capability`, replacing a specific request with a vague one. The
+  five human-owned kinds already force Hard and need no promotion. Also rejected: making a
+  Hard-labelled `ambiguity` escalate instead, which would remove the Autopilot review the tier exists
+  to provide for ordinary uncertainty.
+- **Consequence** — ordinary uncertainty with no human-owned effect still auto-flows under Autopilot.
+  A human-owned kind KEEPS its specific kind: the five already force Hard on both tiers at every
+  label, and promoting one would only replace "publish" with the vaguer "capability", while the typed
+  effect still reaches the decider-skip audit and the draft fingerprint.
+  `is_worker_uncertainty` matches exhaustively, so a new `StopKind` fails to compile until someone
+  decides which side it is on, and the skill's own drift test reads the same function and the same
+  `StopKind::ALL`. A review noted that a HAND-WRITTEN list in that test would have let a ninth kind
+  pass it even after production forced the classification, so the enumeration is now shared and
+  guarded beside the enum; measured, a ninth variant fails to compile in `pmstate` and in `policy`. No
+  `docs/decisions.md` entry justified the `!= Hard` clause; it arrived with the initial import.
+  Mutation-verified: restoring the guard reddens
+  `a_hard_label_does_not_cancel_a_human_owned_effect`, which drives all three labels.
+
+## 2026-12-20 — the batch guarantee is proved at a real pane, not only at the scheduler
+
+- **Decision** — `one_marker_with_two_decisions_is_delivered_once_with_both_answers`
+  (`tests/integration/job_scheduler.rs`) drives a real tmux pane with a shell `claude` that records
+  every line it receives. It asserts three things from WHAT THE AGENT RECEIVED: one report carrying
+  two stops parks as ONE batch; answering one decision delivers NOTHING and does not put that answer
+  on the pane; closing the batch produces EXACTLY ONE more delivery, carrying both answers.
+- **Why** — the guarantee was pinned only by `job_engine/tests/stops.rs:94`, against a seeded ledger
+  and a `FakeDriver`. That proves what the scheduler believed it sent. It cannot prove that a real
+  worker's report produces one batch, that a partial answer types nothing at the pane, or that the
+  text reaches the agent. Every defect this area shipped was found by a peer READING a diff, which is
+  not a test strategy.
+- **Rejected** — asserting on `sent_keys` from the driver, which is the `FakeDriver` assertion one
+  layer up and still never touches tmux. Also rejected: counting deliveries from the ledger's events,
+  which is the harness's own account of itself; the count comes from the agent's transcript instead.
+- **Consequence** — the stub pins the delivery opener ("You are a long-running agent") as the
+  countable unit, so a change to the nudge preamble will fail this test rather than silently stop
+  counting. Mutation-verified: disabling the `still_blocking` hold in `on_blocked` makes the agent
+  receive two deliveries instead of one, and the test reports it at the pane.
+
+## 2026-12-20 — the worker skill names the kinds that reach a human
+
+- **Decision** — `skills/pmtui-worker/SKILL.md` names both groups: `publish`, `merge`,
+  `confirm_done`, `stuck` and `capability` reach the human at every tier, and `ambiguity`,
+  `expert_needed` and `worker_stuck` are answered by a decider under Autopilot. It also says that
+  `risk_class` does NOT move a stop between the groups.
+  `the_skill_names_the_kinds_that_reach_a_human_and_the_kinds_that_do_not` pins the text to
+  `policy::effective_risk_kind` so the two cannot drift.
+- **Why** — MEASURED ON THIS PROJECT, BY THIS AGENT. A worker asked its human for a product decision
+  it had itself called human-only in the same message, and labelled the stop `ambiguity` with
+  `risk_class: "medium"`. `effective_risk_kind` floors that kind at `Medium`, and `decide_kind`
+  routes Medium to the decider under Autopilot, so the supervisor resolved it and the human never
+  saw the question. The skill said "choose a human-owned `kind`" and named none of them, so the
+  agent chose the plainest-sounding word for "I am not sure" and silenced its own escalation.
+- **AND THE LABEL IS NOT A LEVER.** `decide_kind` sends ordinary worker uncertainty to the decider
+  under Autopilot EVEN WHEN the worker labelled it Hard, deliberately: the label is evidence, not
+  authority to interrupt a person. An agent that reads only the `risk_class` guidance concludes the
+  opposite.
+- **Rejected** — making `ambiguity` escalate when the worker labels it Hard, which is the obvious
+  reading of the bug. That is the auto-flow the tier exists to provide, and the neighbouring decision
+  records it as deliberate. The fix belongs in what the worker is told, not in the routing.
+- **Consequence** — the skill now carries a fact that the dashboard and the policy already agreed on
+  and that no shipped text stated. The test fails if a kind is added to either group in `policy.rs`
+  without the skill naming it.
+
 ## 2026-12-20 — a repeat is recognised per decision, and an unidentified record is no evidence
 
 - **Decision** — `DecisionRecord` carries `asked`, one

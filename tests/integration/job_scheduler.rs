@@ -4,6 +4,7 @@
 //! verdict coming back through the real detached-spawn substrate with its control
 //! bytes intact.
 
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -1523,5 +1524,259 @@ fn the_no_messages_floor_reaches_a_live_nudged_pane() {
         typed.matches("sends no messages on your behalf").count(),
         1,
         "the floor must be typed exactly once per nudge (no double-type):\n{typed}"
+    );
+}
+
+/// A shell `claude` that RECORDS EVERY LINE it is given, and reports two decisions in ONE marker on
+/// its first nudge. The transcript is what makes delivery countable: every nudge opens with "You are
+/// a long-running agent", so the test can count deliveries and read what each one carried.
+fn two_stop_reporting_claude_stub(transcript: &Path, count: &Path, marker: &Path) -> String {
+    let blocked = serde_json::json!({
+        "seq": 1,
+        "state": "blocked",
+        "status": "two decisions at once",
+        "next_step": "wait for both answers",
+        "stops": [
+            {"kind": "capability", "risk_class": "hard",
+             "question": "Widen the instance-type cap?", "context_ref": "cap",
+             "options": ["widen", "skip"],
+             "effect": {"scope": "external", "reversibility": "irreversible", "authority": "privileged"}},
+            {"kind": "capability", "risk_class": "hard",
+             "question": "Publish the results?", "context_ref": "publish",
+             "options": ["publish", "skip"],
+             "effect": {"scope": "external", "reversibility": "irreversible", "authority": "privileged"}}
+        ]
+    })
+    .to_string()
+    .replace('\'', "'\\''");
+    format!(
+        "#!/bin/sh\nprintf '> \\n'\nwhile IFS= read -r line; do\n  \
+         printf '%s\\n' \"$line\" >> '{transcript}'\n  \
+         case \"$line\" in\n  'You are a long-running agent'*)\n    \
+         n=$(cat '{count}' 2>/dev/null || echo 0)\n    n=$((n+1))\n    \
+         printf '%s' \"$n\" > '{count}'\n    \
+         if [ \"$n\" = 1 ]; then\n      printf '%s' '{blocked}' > '{marker}.tmp'\n    \
+         else\n      printf '{{\"seq\":%s,\"state\":\"working\",\"status\":\"stub working\"}}' \
+         \"$(date +%s)\" > '{marker}.tmp'\n    fi\n    \
+         mv '{marker}.tmp' '{marker}'\n    ;;\n  esac\n  printf '> \\n'\ndone\n",
+        transcript = transcript.display(),
+        count = count.display(),
+        marker = marker.display(),
+    )
+}
+
+/// ACCEPTANCE (real tmux): ONE marker with TWO decisions is answered INDEPENDENTLY and delivered
+/// ONCE, carrying both answers.
+///
+/// This guarantee had no end-to-end cover. `job_engine/tests/stops.rs` pins it at the scheduler
+/// level against a SEEDED ledger and a `FakeDriver` — it never proves that a real worker's report
+/// produces one batch, that answering one decision types NOTHING at the pane, or that the final
+/// delivery reaches the agent with both answers in it. The bugs this area actually shipped were all
+/// found by a human reading a diff, which is not a test strategy.
+///
+/// What only real tmux establishes here: the answer text reaches the PANE, and the count of
+/// deliveries is counted from what the agent received rather than from what the scheduler believed
+/// it sent.
+///
+/// `#[ignore]`; run with `cargo test --test integration -- --ignored --test-threads=1 \
+/// one_marker_with_two_decisions_is_delivered_once_with_both_answers`.
+#[test]
+#[ignore]
+fn one_marker_with_two_decisions_is_delivered_once_with_both_answers() {
+    // NO SKIP. Every other test here skips when tmux is absent, and a review showed what that
+    // costs: run without tmux on `PATH`, this binary printed "skipping", exited 0 and reported
+    // "1 passed" — a green result that measured nothing, for the one test that exists because the
+    // scheduler-level cover measured nothing either. This gate is mandatory in `AGENTS.md`, so an
+    // absent tmux is a broken environment rather than a reason to pass.
+    assert!(
+        tmux_available(),
+        "this gate needs real tmux; a skip here would report a pass that proves nothing"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let socket = TmuxSocket::new("pm-batch");
+    let driver = TmuxDriver::with_socket(socket.name());
+    let id = "batchrow";
+    let root = dir.path().to_path_buf();
+    let session = session_name(id, &root);
+
+    let paths = ProjectPaths::for_session(&root, id);
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    state::write_json_atomic(
+        &paths.config(),
+        &Config {
+            autonomy: Tier::Autopilot,
+            step_timeout_s: 1800,
+            max_failures: 3,
+            stuck_threshold: 3,
+            coordinator_lease_s: 1860,
+            decider_engine: Engine::Claude,
+            decider_model: None,
+        },
+    )
+    .unwrap();
+    state::write_text_atomic(&paths.brief(), "prove a batch is delivered once\n").unwrap();
+    let mut ledger =
+        agent_manager::job::AgentLoopState::fresh(Engine::Claude, Some(1), SystemClock.now());
+    // Pinned, so `ensure_session` treats the pane launched below as AlreadyUp and nudges it
+    // instead of starting its own.
+    ledger.conversation_id = Some("batch-convo".into());
+    agent_manager::job::save(&paths, &ledger).unwrap();
+
+    let transcript = root.join("transcript.log");
+    let count = root.join("nudges.count");
+    let stub = root.join("claude-stub.sh");
+    std::fs::write(
+        &stub,
+        two_stop_reporting_claude_stub(&transcript, &count, &paths.needs_you()),
+    )
+    .unwrap();
+    let launched = driver.launch_interactive(
+        &session,
+        dir.path(),
+        &["sh".to_string(), stub.display().to_string()],
+        &agent_manager::tmux::ManagedEnv::default(),
+    );
+    let prompt_drawn = launched.is_ok() && wait_for_pane_text(&driver, &session, ">");
+
+    let mut sched = agent_manager::job_engine::JobScheduler::new(
+        id,
+        root.clone(),
+        id,
+        agent_manager::registry::Engine::Claude,
+        None,
+    );
+
+    // ---- the row escalates with BOTH decisions in one batch ----
+    let escalated = sweep_until(&mut sched, &driver, Duration::from_secs(60), || {
+        agent_manager::job::load(&paths)
+            .ok()
+            .flatten()
+            .is_some_and(|l| l.open_stops.len() == 2)
+    });
+    let parked = agent_manager::job::load(&paths).ok().flatten();
+    let ids: Vec<String> = parked
+        .as_ref()
+        .map(|l| l.open_stops.iter().map(|s| s.id.clone()).collect())
+        .unwrap_or_default();
+    let deliveries_at_park = std::fs::read_to_string(&transcript).unwrap_or_default();
+
+    // ---- answer the FIRST decision only ----
+    let mut answered_one = String::new();
+    let mut open_after_first = usize::MAX;
+    if ids.len() == 2 {
+        state::append_answer(
+            &paths,
+            &state::Answer {
+                stop_id: ids[0].clone(),
+                answer: "widen the cap".into(),
+                note: None,
+                answered_by: "user".into(),
+                answered_at: SystemClock.now(),
+            },
+        )
+        .unwrap();
+        // Several sweeps: enough for a delivery to happen if the harness were going to make one.
+        for _ in 0..12 {
+            let _ = sched.tick(&driver, &SystemClock);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        answered_one = std::fs::read_to_string(&transcript).unwrap_or_default();
+        open_after_first = agent_manager::job::load(&paths)
+            .ok()
+            .flatten()
+            .map(|l| l.open_stops.len())
+            .unwrap_or(usize::MAX);
+    }
+
+    // ---- answer the SECOND, which closes the batch ----
+    let mut answered_both = String::new();
+    if ids.len() == 2 {
+        state::append_answer(
+            &paths,
+            &state::Answer {
+                stop_id: ids[1].clone(),
+                answer: "publish them".into(),
+                note: None,
+                answered_by: "user".into(),
+                answered_at: SystemClock.now(),
+            },
+        )
+        .unwrap();
+        let _ = sweep_until(&mut sched, &driver, Duration::from_secs(60), || {
+            std::fs::read_to_string(&transcript)
+                .map(|t| t.contains("publish them"))
+                .unwrap_or(false)
+        });
+        answered_both = std::fs::read_to_string(&transcript).unwrap_or_default();
+    }
+
+    let _ = driver.terminate(&session);
+    let _ = Command::new("tmux")
+        .arg("-L")
+        .arg(socket.name())
+        .arg("kill-server")
+        .status();
+
+    // ---- assertions (the server is already gone) ----
+    launched.expect("launch_interactive should start the stub session");
+    assert!(
+        prompt_drawn,
+        "the stub must paint a prompt before it is driven"
+    );
+    assert!(
+        escalated,
+        "one report carrying two stops must park as ONE batch of two; ledger was {parked:#?}"
+    );
+    // `nudges_in` matches at LINE START, so a delivery that merely QUOTES the preamble inside its
+    // own text cannot inflate the count.
+    let nudges = nudges_in;
+    assert_eq!(
+        nudges(&deliveries_at_park),
+        1,
+        "premise: exactly the first nudge reached the agent before the answers:\n{deliveries_at_park}"
+    );
+
+    // THE GUARANTEE, HALF ONE: answering one decision delivers NOTHING.
+    assert_eq!(
+        nudges(&answered_one),
+        1,
+        "answering one decision of two must NOT wake the agent; transcript:\n{answered_one}"
+    );
+    assert!(
+        !answered_one.contains("widen the cap"),
+        "the first answer must not reach the pane while its sibling is open:\n{answered_one}"
+    );
+    assert_eq!(
+        open_after_first, 1,
+        "the answered stop is retired and the batch stays parked on the other one"
+    );
+
+    // THE GUARANTEE, HALF TWO: closing the batch delivers ONCE, with BOTH answers.
+    assert_eq!(
+        nudges(&answered_both),
+        2,
+        "closing the batch must produce EXACTLY ONE more delivery; transcript:\n{answered_both}"
+    );
+    // BOTH ANSWERS IN THE SAME DELIVERY, not merely both somewhere in the transcript. The text is
+    // split at the SECOND delivery's opening line, so the two answers are asserted against that
+    // delivery's own bytes — a review pointed out that a cumulative `contains` would also pass if
+    // the answers had arrived in two separate nudges.
+    let second = answered_both
+        .split_inclusive('\n')
+        .skip_while(|l| !l.starts_with("You are a long-running agent"))
+        .skip(1)
+        .skip_while(|l| !l.starts_with("You are a long-running agent"))
+        .collect::<String>();
+    assert!(
+        !second.is_empty(),
+        "the second delivery must be locatable in the transcript:\n{answered_both}"
+    );
+    assert!(
+        second.contains("widen the cap"),
+        "the HELD answer must ride the delivery that closed the batch:\n{second}"
+    );
+    assert!(
+        second.contains("publish them"),
+        "and so must the answer that closed it, in the SAME delivery:\n{second}"
     );
 }

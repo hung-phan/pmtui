@@ -295,13 +295,16 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   park. Telling the worker to batch its decisions does nothing here, because the split happens after
   the report is accepted. Deciding this means choosing whether an ordinary sibling waits for the
   human's batch to close, which is a sequencing change in the decider path.
+- [ ] **The batch guarantee has no DASHBOARD cover.**
+  `one_marker_with_two_decisions_is_delivered_once_with_both_answers` proves the delivery contract at
+  a real pane, but it reads the stop ids off the ledger and appends to `answers.json` directly. It
+  never drives the dashboard's selection and submission (`app/prompts.rs:154`, `:290`), and the
+  normal answer path answers THE FIRST DISPLAYED STOP (`:75`) — so a human answering two stops in the
+  UI is still unproven end to end. The scheduler half of this row is done; this is the half that is
+  not.
 - [ ] **The situation projection quotes only the first historical question.**
   `src/job_engine/supervisor.rs:912` reads `summary`, so a decider sees only the first question of a
   past multi-stop escalation even though `DecisionRecord.asked` now identifies each one.
-- [ ] **No end-to-end cover for the batch guarantee.** Nothing in the real-tmux or dashboard suites
-  drives ONE worker marker carrying two stops, answers each independently through the dashboard, and
-  asserts a SINGLE delivery carrying both answers. `job_engine/tests/stops.rs:94` pins it at the
-  scheduler level against a seeded ledger and `FakeDriver` only.
 
 ## rejected by the skeptic (5) — do not re-derive
 

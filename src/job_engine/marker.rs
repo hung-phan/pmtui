@@ -530,10 +530,20 @@ impl JobScheduler {
                         next.report_generation,
                         crate::job_engine::mint_uuid_v4()
                     );
-                    let labelled_effective =
-                        policy::effective_risk_kind(draft.kind, draft.risk_class);
+                    // A TYPED HUMAN-OWNED EFFECT OUTRANKS THE LABEL, and the label used to be able
+                    // to cancel it. The promotion was guarded on `labelled_effective != Hard`, so an
+                    // uncertainty kind carrying the SAME requires_human() effect routed two opposite
+                    // ways: labelled `low` or `medium` it became `Capability` and escalated, while
+                    // labelled `hard` it kept the uncertainty kind and `decide_kind` auto-flowed it
+                    // under Autopilot. A worker that marked its STRONGEST concern therefore reached
+                    // the human LESS often, which inverts what the label is for. The effect axes say
+                    // the action needs human authority; a risk label is evidence, not a veto.
+                    //
+                    // Ordinary uncertainty with no human-owned effect still auto-flows under
+                    // Autopilot, which is the review the tier exists to provide.
+                    // → `docs/decisions.md`, "a typed human-owned effect outranks the risk label".
                     let kind = if draft.effect.requires_human()
-                        && labelled_effective != crate::state::RiskClass::Hard
+                        && policy::is_worker_uncertainty(draft.kind)
                     {
                         StopKind::Capability
                     } else {

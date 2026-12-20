@@ -115,3 +115,69 @@ fn the_checkpoint_bounds_in_the_skill_match_the_enforced_ones() {
         "the key naming what was lost must be named, or a short list looks like a writing error"
     );
 }
+
+/// THE SKILL MUST NAME WHICH KINDS REACH A HUMAN, or an agent picks one that does not. Measured on
+/// this project: a worker asked its human for a product decision, said in the same message that only
+/// a human could make it, and labelled the stop `ambiguity` — which policy floors at `Medium`, so
+/// Autopilot's decider reviewed it and the human never saw the question. The skill said "choose a
+/// human-owned `kind`" and listed none of them.
+///
+/// Bound PER PARAGRAPH and EXHAUSTIVELY, because a first version searched the whole file for each
+/// name: swapping two kinds between the two headings left it green, and a ninth `StopKind` needed no
+/// entry anywhere. Membership comes from `policy::is_worker_uncertainty`, whose own match is
+/// exhaustive, so a new kind fails to compile there before it can go unnamed here.
+/// → `docs/decisions.md`, "the worker skill names the kinds that reach a human".
+#[test]
+fn the_skill_names_the_kinds_that_reach_a_human_and_the_kinds_that_do_not() {
+    use crate::pmstate::StopKind;
+    use crate::policy::is_worker_uncertainty;
+
+    // StopKind::ALL, not a copy of it: a review pointed out that a hand-written list here would let
+    // a ninth kind pass this test even after production forced its classification.
+
+    let md = WORKER_SKILL_MD;
+    // The two paragraphs, located by their own opening words, so a name must appear in the RIGHT one.
+    let human = md
+        .split("**These five kinds go to the human:**")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("the skill must carry the human-owned paragraph");
+    let reviewed = md
+        .split("**These three kinds report your own uncertainty:**")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("the skill must carry the decider-reviewed paragraph");
+
+    for kind in StopKind::ALL {
+        let name = format!("`{}`", kind.wire());
+        if is_worker_uncertainty(kind) {
+            assert!(
+                reviewed.contains(&name),
+                "{kind:?} reports worker uncertainty, so the skill must name it in THAT paragraph"
+            );
+            assert!(
+                !human.contains(&name),
+                "{kind:?} must not be listed among the kinds that always reach the human"
+            );
+        } else {
+            assert!(
+                human.contains(&name),
+                "{kind:?} is human-owned, so the skill must name it in THAT paragraph"
+            );
+            assert!(
+                !reviewed.contains(&name),
+                "{kind:?} must not be listed among the kinds a decider reviews"
+            );
+        }
+    }
+
+    // The trap itself: the label does not move a stop between the groups, but the EFFECT does.
+    assert!(
+        md.contains("`risk_class` does not move your stop from the second group into the first."),
+        "an agent must be told that labelling an ambiguity Hard does NOT reach the human"
+    );
+    assert!(
+        md.contains("THE EFFECT AXES DO MOVE IT."),
+        "and that a human-owned effect promotes the kind, which is the honest lever"
+    );
+}

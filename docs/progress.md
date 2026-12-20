@@ -25,6 +25,82 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-20 — a typed human-owned effect outranks the risk label
+
+**What changed** — `src/policy.rs` gains `is_worker_uncertainty`, one exhaustive match that
+`decide_kind` and `marker.rs` both read. A draft whose effect `requires_human()` is promoted to
+`Capability` whenever its kind reports worker uncertainty, with no regard for `risk_class`.
+
+**Why** — WRITING THE SKILL TEXT IS WHAT EXPOSED IT. The promotion was guarded on
+`labelled_effective != Hard`, so one draft routed two opposite ways on its label alone: an
+`ambiguity` with a `requires_human()` effect escalated when labelled `low` or `medium`, and
+auto-flowed under Autopilot when labelled `hard`. A worker marking its strongest concern reached the
+human LESS often. The rule could not be documented truthfully because it was not true.
+
+**Evidence** — `a_hard_label_does_not_cancel_a_human_owned_effect` drives all three labels and
+asserts the parked kind. Mutation-verified: restoring the `!= Hard` guard reddens it. 1377 lib tests
+pass. The first version of the fix promoted EVERY `requires_human()` draft and broke four tests by
+turning a `publish` into a `Capability`, which is how the scope was found.
+
+A PEER CONFIRMED THE SCOPE and raised one precision point, applied: the skill's drift test iterated
+its OWN hand-written list of the eight kinds, so a ninth added to the production match could have
+passed it unnamed. `StopKind::ALL` now lives beside the enum with an exhaustive guard, and the test
+reads it. Measured: a ninth variant fails to compile in `pmstate` and in `policy`.
+
+**Follow-ups** — none for this entry.
+
+## 2026-12-20 — the batch guarantee is proved at a real pane
+
+**What changed** — `tests/integration/job_scheduler.rs` gains
+`one_marker_with_two_decisions_is_delivered_once_with_both_answers` and a
+`two_stop_reporting_claude_stub` that records every line the agent receives.
+
+**Why** — the guarantee had no end-to-end cover. `job_engine/tests/stops.rs:94` pins it against a
+seeded ledger and a `FakeDriver`, which proves what the scheduler believed it sent and nothing about
+what reached the agent. The four hidden-decision bugs in #189 were all caught by a peer reading the
+diff; that is luck, not coverage.
+
+**Evidence** — passes against real tmux in 9.43s. MUTATION-VERIFIED end to end: disabling the
+`still_blocking` hold in `on_blocked` makes the agent receive 2 deliveries instead of 1, and the test
+fails on the count taken from the agent's own transcript.
+
+A REVIEW FOUND THREE WEAKNESSES IN THE FIRST VERSION OF THIS TEST, all fixed. It counted the
+preamble anywhere in a line rather than at line start, so quoted text could inflate the count; it
+asserted both answers appeared ANYWHERE in the transcript, which would also pass if they had arrived
+in two separate nudges, and now splits out the second delivery and checks that delivery's own bytes;
+and run with tmux absent from `PATH` it printed "skipping", exited 0 and reported "1 passed" — a
+green result measuring nothing, for the one test that exists because the layer below measured
+nothing. It now fails instead of skipping.
+
+**Follow-ups** — the DASHBOARD half of the deleted backlog row is restored: this test reads stop ids
+off the ledger and appends answers directly, so it never drives the dashboard's selection and
+submission, and the normal answer path answers the first displayed stop.
+
+## 2026-12-20 — the worker skill names the kinds that reach a human
+
+**What changed** — `skills/pmtui-worker/SKILL.md` names the five kinds that reach the human
+(`publish`, `merge`, `confirm_done`, `stuck`, `capability`) and the three a decider answers under
+Autopilot (`ambiguity`, `expert_needed`, `worker_stuck`), and states that `risk_class` does not move a
+stop between them. `src/skills/tests/worker_protocol.rs` pins both lists to
+`policy::effective_risk_kind`.
+
+**Why** — I HIT THIS MYSELF, WHICH IS HOW IT WAS FOUND. I asked the human for a product decision,
+said in the same message that only they could make it, and labelled the stop `ambiguity` /
+`medium`. That kind floors at Medium, Medium auto-flows under Autopilot, and the supervisor resolved
+the question against the goal without the human. The skill told me to "choose a human-owned `kind`"
+and listed none, so I picked the word that sounded like uncertainty and silenced my own escalation.
+`risk_class: "hard"` would not have helped: `decide_kind` routes ordinary worker uncertainty to the
+decider under Autopilot even when the worker labels it Hard.
+
+**Evidence** — 5 `worker_protocol` tests and 33 `skills` tests pass. Mutation-verified: removing the
+five kind names from the heading reddens the new test. The ASD-STE100 linter reports nothing in the
+added text; the one hard finding in that file (`terminate` against `stop`, line 193) predates this
+change.
+
+**Follow-ups** — the `advice_queue` path stays filed: the supervisor's resolution was to keep
+automatic decisions fast and accept the extra prompt. The missing end-to-end batch test is still
+open and is next.
+
 ## 2026-12-20 — a repeat is recognised per decision, and an unidentified record is no evidence
 
 **What changed** — `DecisionRecord` gains `asked`, one `StopDraft::decision_fingerprint` per stop id
