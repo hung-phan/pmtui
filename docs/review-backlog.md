@@ -225,6 +225,24 @@ nobody has fixed.
   this means extracting that machine rather than copying it, and a copy will drift. RULED OUT: a
   remote dashboard driving the far broker over ssh. A remote row's writes belong to its host, and
   that would make a second writer of a registry the laptop does not own.
+  - **Sized, not started (2026-12-20)** — EASIER THAN THE ROW IMPLIES IN ONE WAY: `SpawnBroker` is
+    already a struct holding every piece of the machine's own state (`jobs`, `recovered`, `now_ms`,
+    `dirty`, `noted`, `settled`, `lease`, `asked_to_stop`, `harvesting`, the last sweep), and the
+    arbitration already exists — `take_broker_role` takes `lease::spawn_broker_lock_path`, keyed on
+    the REGISTRY, so "pmd brokers when no dashboard holds the lease" is a mechanism to reuse rather
+    than invent.
+    HARDER IN TWO: the machine is ~1,900 lines across `spawning.rs` and `spawn_phases.rs` and
+    reaches its host through about 45 `App`-method call sites — registry writes that each
+    revalidate their row (`update_child`, `wait_for_registry`), tmux (`agent_tmux`, `managed_env`),
+    the child's seed (`create::fresh_launch_bytes`), `refresh`, and the status/log surface. And
+    `refresh` IS RE-ENTRANT: the `harvesting` flag exists because retiring a row calls `refresh`,
+    which calls the harvest again. pmd has no `refresh`, so that re-entrancy has to become explicit
+    rather than be copied across.
+    FIRST STEP, when someone takes it: define what the machine needs from its host as ONE explicit
+    port. That step decides whether the remaining 1,900 lines are mechanical.
+    ORDER THIS AFTER the row below. The broker lease is keyed on the registry path ALONE, which is
+    exactly the filed bug for two dashboards on one registry with different sockets; pmd taking that
+    same lease inherits the same bug class.
 
 ## confirmed by review, unfixed (2026-12-18, two dashboards on one registry)
 
