@@ -286,6 +286,23 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   Not a product defect. It is a gate that grades more leniently than its own comment once claimed,
   and the deterministic cover meanwhile is the unit test firing codex's captured title bytes.
 
+## confirmed by peer review, unfixed (2026-12-20, sequential escalation past the batch)
+
+- [ ] **The `advice_queue` path still surfaces siblings one at a time, and the worker procedure
+  cannot reach it.** For a mixed-policy report, human-owned stops park FIRST while ordinary siblings
+  wait in `advice_queue`. Once the human answers, `src/job_engine/stops.rs:170` schedules a decider
+  review WITHOUT waking the worker, so a sibling can escalate to the human afterwards as its own
+  park. Telling the worker to batch its decisions does nothing here, because the split happens after
+  the report is accepted. Deciding this means choosing whether an ordinary sibling waits for the
+  human's batch to close, which is a sequencing change in the decider path.
+- [ ] **The situation projection quotes only the first historical question.**
+  `src/job_engine/supervisor.rs:912` reads `summary`, so a decider sees only the first question of a
+  past multi-stop escalation even though `DecisionRecord.asked` now identifies each one.
+- [ ] **No end-to-end cover for the batch guarantee.** Nothing in the real-tmux or dashboard suites
+  drives ONE worker marker carrying two stops, answers each independently through the dashboard, and
+  asserts a SINGLE delivery carrying both answers. `job_engine/tests/stops.rs:94` pins it at the
+  scheduler level against a seeded ledger and `FakeDriver` only.
+
 ## rejected by the skeptic (5) — do not re-derive
 
 - **None** — Cargo.toml has no [profile.release], so every shipped binary is built with lto=false, codegen-units=16 and no symbol stripping — users download binaries carrying "full debug symbols".

@@ -511,7 +511,8 @@ impl JobScheduler {
                     }
                     return Ok(Some(tick));
                 }
-                let mut escalating: Vec<OpenStop> = Vec::new();
+                // (stop, decision identity) pairs, so a `retain` cannot desync them.
+                let mut escalating: Vec<(OpenStop, u64)> = Vec::new();
                 let mut auto: Vec<(String, crate::worker::StopDraft)> = Vec::new();
                 for (i, draft) in report.stops.iter().enumerate() {
                     // A UUID, because EVERY OTHER COMPONENT CAN MATCH ACROSS TWO MACHINES.
@@ -585,7 +586,7 @@ impl JobScheduler {
                         );
                     }
                     match decision {
-                        Decision::Escalate => escalating.push(open),
+                        Decision::Escalate => escalating.push((open, draft.decision_fingerprint())),
                         // Co-drafted auto-flow stops are recorded (for the note / the
                         // supervisor consult) but not persisted as open — matches
                         // `phase_engine`'s partition.
@@ -620,13 +621,16 @@ impl JobScheduler {
                                 effect: Some(draft.effect),
                             },
                         );
-                        escalating.push(open_stop(
-                            id,
-                            StopKind::Capability,
-                            draft.context_ref.clone(),
-                            &draft.question,
-                            &draft.options,
-                            now,
+                        escalating.push((
+                            open_stop(
+                                id,
+                                StopKind::Capability,
+                                draft.context_ref.clone(),
+                                &draft.question,
+                                &draft.options,
+                                now,
+                            ),
+                            draft.decision_fingerprint(),
                         ));
                     }
                 }
@@ -691,19 +695,33 @@ impl JobScheduler {
                 // ever outlives that window.
                 let answers: Vec<state::Answer> =
                     state::read_json_or(&self.paths.answers(), Vec::new())?;
-                let answered_before = |question: &str| {
+                let is_answered =
+                    |stop_id: &String| answers.iter().any(|answer| &answer.stop_id == stop_id);
+                // PER DECISION, AND ONLY AGAINST A RECORD THAT IDENTIFIES ITS DECISIONS. `asked`
+                // pairs with `stop_ids` by index, so a repeat is dropped only when THE STOP THAT
+                // ASKED THIS SAME DECISION was answered.
+                //
+                // A RECORD WITHOUT `asked` IS NO EVIDENCE, and comparing its `summary` instead was
+                // measured to hide THREE different new decisions. `summary` holds only the group's
+                // first question, so it cannot speak for the rest; `None == None` matched a blank
+                // question against an options-only request; and a synthetic capability stop, whose
+                // question comes from a PANE rather than from a worker draft, suppressed an
+                // unrelated worker request. None of those records can establish that the choices,
+                // the context, the kind and the effect agree. So an unidentified record is treated
+                // as UNKNOWN: at worst the human is asked once more, which is the direction this
+                // filter must fail in. Reports written before `asked` existed therefore lose
+                // suppression, deliberately.
+                let answered_before = |fingerprint: u64| {
                     next.decisions.iter().any(|decision| {
                         decision.kind == DecisionKind::Escalated
-                            && decision.summary.as_deref() == Some(question)
-                            && decision.stop_ids.iter().any(|stop_id| {
-                                answers.iter().any(|answer| &answer.stop_id == stop_id)
-                            })
+                            && decision.asked.iter().zip(decision.stop_ids.iter()).any(
+                                |(asked, stop_id)| *asked == fingerprint && is_answered(stop_id),
+                            )
                     })
                 };
                 let asked_count = escalating.len();
                 if predates_what_we_told_it {
-                    escalating
-                        .retain(|stop| !stop.question.as_deref().is_some_and(&answered_before));
+                    escalating.retain(|(_, fingerprint)| !answered_before(*fingerprint));
                 }
                 let dropped_repeats = escalating.len() != asked_count;
                 if (answer_owed && !escalating.is_empty())
@@ -728,22 +746,31 @@ impl JobScheduler {
                     // Standard row — so the harness raised a question and disabled the key that
                     // answers it in the same tick. The dial and the park are two independent
                     // facts. `m`/`p`/`d` remain the human's levers.
-                    let ids: Vec<String> = escalating.iter().map(|s| s.id.clone()).collect();
-                    let asked = escalating.first().and_then(|s| s.question.clone());
-                    next.open_stops = escalating;
+                    let ids: Vec<String> = escalating.iter().map(|(s, _)| s.id.clone()).collect();
+                    let asked = escalating.first().and_then(|(s, _)| s.question.clone());
+                    // Paired with `ids` by index, because `asked` records the DECISION each stop
+                    // put to the human and `summary` carries only the first question's text.
+                    let asked_each: Vec<u64> = escalating
+                        .iter()
+                        .map(|(_, fingerprint)| *fingerprint)
+                        .collect();
+                    next.open_stops = escalating.into_iter().map(|(s, _)| s).collect();
                     next.continuations = 0;
                     next.run = JobRun::Blocked {
                         stop_ids: ids.clone(),
                         since: now,
                     };
                     next.record_event(now, AutopilotEventKind::Escalated(asked.clone()));
-                    next.record_decision(DecisionRecord::at(
-                        now,
-                        Some(report.seq),
-                        DecisionKind::Escalated,
-                        asked.clone(),
-                        ids.clone(),
-                    ));
+                    next.record_decision(
+                        DecisionRecord::at(
+                            now,
+                            Some(report.seq),
+                            DecisionKind::Escalated,
+                            asked.clone(),
+                            ids.clone(),
+                        )
+                        .asking(asked_each),
+                    );
                     // The seam captured the PRIOR open stops; refresh the snapshot with the
                     // stops the session now blocks on.
                     if let Some(sit) = next.situation.as_mut() {
@@ -862,31 +889,41 @@ impl JobScheduler {
                     effect: Some(draft.effect),
                 },
             );
-            open.push(open_stop(
-                id.clone(),
-                StopKind::Capability,
-                draft.context_ref.clone(),
-                &draft.question,
-                &draft.options,
-                now,
+            open.push((
+                open_stop(
+                    id.clone(),
+                    StopKind::Capability,
+                    draft.context_ref.clone(),
+                    &draft.question,
+                    &draft.options,
+                    now,
+                ),
+                draft.decision_fingerprint(),
             ));
         }
-        let ids: Vec<String> = open.iter().map(|stop| stop.id.clone()).collect();
-        let asked = open.first().and_then(|stop| stop.question.clone());
-        next.open_stops = open;
+        let ids: Vec<String> = open.iter().map(|(stop, _)| stop.id.clone()).collect();
+        let asked = open.first().and_then(|(stop, _)| stop.question.clone());
+        // THE OTHER MULTI-STOP WRITER. These stops reach the human exactly as a reported escalation
+        // does, so they owe the same per-decision identity; without it a repeat of any but the first
+        // is invisible to the stale-report filter. → `docs/decisions.md`.
+        let asked_each: Vec<u64> = open.iter().map(|(_, fingerprint)| *fingerprint).collect();
+        next.open_stops = open.into_iter().map(|(stop, _)| stop).collect();
         next.continuations = 0;
         next.run = JobRun::Blocked {
             stop_ids: ids.clone(),
             since: now,
         };
         next.record_event(now, AutopilotEventKind::Escalated(asked.clone()));
-        next.record_decision(DecisionRecord::at(
-            now,
-            Some(unresolved.report_seq),
-            DecisionKind::Escalated,
-            asked.clone(),
-            ids.clone(),
-        ));
+        next.record_decision(
+            DecisionRecord::at(
+                now,
+                Some(unresolved.report_seq),
+                DecisionKind::Escalated,
+                asked.clone(),
+                ids.clone(),
+            )
+            .asking(asked_each),
+        );
         if let Some(situation) = next.situation.as_mut() {
             situation.open_stops = ids.clone();
         }

@@ -114,6 +114,13 @@ pub struct DecisionRecord {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop_ids: Vec<String>,
+    /// [`crate::pmstate::OpenStop::decision_fingerprint`] for each of `stop_ids`, by the SAME index.
+    /// `summary` holds only the FIRST question, which made the repeat test in `marker.rs` blind to a
+    /// re-asked second question. Empty on a record written before this field existed, and on every
+    /// non-escalation kind.
+    /// → `docs/decisions.md`, "a repeat is recognised per question, not per group".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<u64>,
 }
 
 impl DecisionRecord {
@@ -132,7 +139,18 @@ impl DecisionRecord {
             kind,
             summary,
             stop_ids,
+            asked: Vec::new(),
         }
+    }
+
+    /// The same record, carrying the decision identity of each of `stop_ids`, by index.
+    pub fn asking(mut self, asked: Vec<u64>) -> Self {
+        debug_assert!(
+            asked.is_empty() || asked.len() == self.stop_ids.len(),
+            "asked fingerprints pair with stop_ids by index"
+        );
+        self.asked = asked;
+        self
     }
 }
 

@@ -1063,6 +1063,27 @@ stays visible. Only the claim that the product waits for a person goes away.
 A session that is idle at its prompt with an open decision still needs a person. A decision on a session
 that the supervisor does drive keeps its place.
 
+**The product holds the answers to one set of decisions until that set is closed.** A worker MAY send
+more than one decision at a time. The product MUST NOT send an answer back to the worker while
+another decision in that same set is open. It MUST send all of the answers together when the set is
+closed. A person who answers one decision therefore does not restart the worker before they answer
+the rest, and the worker reads every answer in one turn.
+
+**A report that the worker wrote before the product last spoke to it MUST NOT re-ask a decision that
+the person has already answered.** This covers the backlog case: a worker keeps working while the
+row waits, so its report can reach the product long after the answer did.
+
+The product recognises the same decision by all of what the worker said about it: the question, the
+choices, the context that it names, the kind and risk it reported, and the typed effect. A decision
+that differs in ANY of those is a DIFFERENT decision, and the product MUST send it to the person. So
+MUST a decision whose history the product cannot identify, because the product MUST NOT suppress a
+decision on a guess. To ask one more time is the safe direction; to hide a request is not.
+
+The product does NOT promise this for a report that the worker writes AFTER the answer reaches it. A
+worker that asks again there is asking again on purpose, and the product sends that question on. The
+product also keeps a bounded history, so a decision that is old enough to leave that history is not
+recognised as one that was answered.
+
 A turn of a worker is finite. Long work MAY enter the monitoring state only if that work:
 
 - another process can observe;
