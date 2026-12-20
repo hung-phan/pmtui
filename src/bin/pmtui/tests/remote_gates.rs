@@ -1671,7 +1671,7 @@ fn a_remote_decision_answered_elsewhere_is_reported() {
     // The far host settled it, so the next poll's row has no stops.
     app.projects[0].stops.clear();
     app.submit_answer();
-    assert!(app.status.contains("already answered"), "{:?}", app.status);
+    assert!(app.status.contains("no longer open"), "{:?}", app.status);
 }
 
 /// A PAUSED REMOTE ROW RESUMES, which is what `Enter` means on a paused row locally — and `p`

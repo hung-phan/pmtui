@@ -84,6 +84,10 @@ pub(crate) enum Scope {
 pub(crate) enum Applies {
     /// Always — needs no selection.
     Always,
+    /// Needs the answer overlay's captured stop to STILL BE OPEN (`Enter` in `Scope::Answer`). When
+    /// a tick retires it under the open overlay the frame says so and sends nothing, so offering
+    /// `Submit` there would name a key that cannot act.
+    StopStillOpen,
     /// Needs at least one row to move between.
     AnyRow,
     /// Needs a selected row that is NOT a native autonomous (`Mode::Auto`) row: pmd
@@ -595,7 +599,9 @@ pub(crate) const BINDINGS: &[Binding] = &[
         help: "Answer overlay: send the typed answer to the agent",
         group: KeyGroup::Overlays,
         scope: Scope::Answer,
-        applies: Applies::Always,
+        // SHEDS when the captured stop is gone: that frame has no question, and Enter on it can
+        // only report that nothing was sent. `Esc` stays, which is the one key that does act.
+        applies: Applies::StopStillOpen,
         rank: 1,
     },
     Binding {

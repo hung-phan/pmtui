@@ -561,6 +561,25 @@ impl App {
         self.projects.get(self.selected)
     }
 
+    /// The stop the OPEN answer overlay belongs to: the one `begin_answer` captured, re-found in
+    /// the CURRENT selection so a shorter option list cannot outlive its cursor.
+    ///
+    /// `render_answer`, the option cursor in `keys.rs` and `submit_answer` ALL read this one
+    /// lookup, because the alternative was measured: the renderer drew `stops.first()` while the
+    /// other two targeted the captured id, so a tick that retired the captured stop put a SIBLING's
+    /// question over the old draft and the reply typed against it was refused and thrown away. Any
+    /// new reader goes through here too. → `docs/decisions.md`.
+    ///
+    /// The `None` arm is unreachable in production — every path into `UiMode::Answering` sets the
+    /// id — and exists only for the test sites that build the mode by hand. → [`App`]'s field.
+    pub(crate) fn answering_stop(&self) -> Option<&state::Stop> {
+        let view = self.selected_view()?;
+        match self.answering_stop_id.as_deref() {
+            Some(id) => view.stops.iter().find(|stop| stop.id == id),
+            None => view.stops.first(),
+        }
+    }
+
     pub(crate) fn move_sel(&mut self, delta: isize) {
         if self.projects.is_empty() {
             return;

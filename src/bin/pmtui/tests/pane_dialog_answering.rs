@@ -213,6 +213,34 @@ fn dashboard_answerable_radio_choice_appends_the_exact_option() {
     assert_eq!(answers[0].answer, "dprint");
 }
 
+/// A CURSOR PAST THE END SENDS THE OPTION THE RENDERER HIGHLIGHTED, not a refusal. `render_answer`
+/// clamps `choice` to the last option, so an unclamped read in the submit refused a dialog whose
+/// chosen option was on screen under the cursor — render and submit disagreeing, which is the defect
+/// this overlay was fixed for. Not reachable through real keys (a pane-dialog stop's option list
+/// never shrinks under its own id), which is why it is asserted here directly.
+#[test]
+fn a_pane_dialog_choice_past_the_end_sends_the_last_option_the_overlay_showed() {
+    let stop = pane_dialog_stop(&["prettier", "dprint"], true);
+    let (_dir, paths, mut app) = blocked_dialog_app(stop);
+    app.mode = UiMode::Answering {
+        input: Field::new(),
+        choice: 7,
+        scroll: 0,
+    };
+
+    app.submit_answer();
+
+    let answers: Vec<Answer> = state::read_json(&paths.answers()).unwrap();
+    assert_eq!(
+        answers
+            .iter()
+            .map(|a| a.answer.as_str())
+            .collect::<Vec<_>>(),
+        vec!["dprint"],
+        "the last option, which is the one the clamped cursor draws"
+    );
+}
+
 #[test]
 fn dashboard_answerable_single_unchecked_checkbox_appends_the_exact_option() {
     let stop = pane_dialog_stop(&["integration tests"], true);

@@ -107,17 +107,7 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         // How many options this stop offers, so ↑↓ can clamp. Read from the SELECTION rather
         // than remembered at open: a refresh can replace the stop under the overlay, and a
         // cursor that outlives a shorter list would send an option that no longer exists.
-        let opts = app
-            .selected_view()
-            .and_then(|view| {
-                let expected = app.answering_stop_id.as_deref();
-                view.stops.iter().find(|stop| match expected {
-                    Some(id) => stop.id == id,
-                    None => true,
-                })
-            })
-            .map(|s| s.options.len())
-            .unwrap_or(0);
+        let opts = app.answering_stop().map(|s| s.options.len()).unwrap_or(0);
         let ceiling = app.scroll_max.get();
         let rendered_top = app.answer_scroll_top.get().min(ceiling);
         // Typing and caret motion (←/→/Home/End/Delete/Backspace) are the SHARED field edits;

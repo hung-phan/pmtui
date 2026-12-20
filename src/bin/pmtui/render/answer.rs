@@ -44,9 +44,53 @@ pub(crate) fn render_answer(
     choice: usize,
     scroll: usize,
 ) {
-    if let Some(v) = app.selected_view()
-        && let Some(stop) = v.stops.first()
-    {
+    if let Some(v) = app.selected_view() {
+        // THE STOP THIS OVERLAY CAPTURED, never `stops.first()`: when a tick retires the captured
+        // stop under an open overlay, drawing the sibling that takes its place puts a question
+        // nobody chose over the old draft while the keys still answer the retired one. Say it is
+        // gone instead. → `docs/decisions.md`.
+        let Some(stop) = app.answering_stop() else {
+            let inner = draw_overlay_frame(
+                f,
+                area,
+                88,
+                overlay_h(3),
+                &format!(
+                    "Answer \u{b7} {}",
+                    crate::render::overlay_title(v.label(), v.host.as_deref(), ANSWER_LABEL_COLS)
+                ),
+                agent_manager::theme::soft(),
+                "esc closes",
+            );
+            // The scroll state belongs to a frame that is no longer drawn, so retire it with the
+            // frame: `keys.rs` and the wheel still write a scroll into this mode, and a stale
+            // non-zero ceiling is a position in content that is not on screen.
+            app.answer_scroll_top.set(0);
+            app.scroll_max.set(0);
+            let text_w = usize::from(inner.width);
+            f.render_widget(
+                Paragraph::new(Text::from(vec![
+                    // "IS GONE" IS WHAT CAN BE SEEN HERE; "was answered" is a claim. The stop is
+                    // absent from the selection, and an answer is only one cause — a park replaces
+                    // `open_stops` wholesale, autopilot going off empties it, an unreadable ledger
+                    // renders no stops, and a removed row moves the selection to a neighbour.
+                    Line::styled(
+                        truncate("that question is no longer open", text_w),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    ),
+                    Line::raw(""),
+                    Line::styled(
+                        truncate(
+                            "nothing was sent \u{b7} esc closes, s re-opens if one is waiting",
+                            text_w,
+                        ),
+                        Style::default().fg(agent_manager::theme::rule()),
+                    ),
+                ])),
+                inner,
+            );
+            return;
+        };
         // THREE regions, and which may scroll is the whole design: the header is PINNED to the top,
         // the middle (question + options) SCROLLS, the input row is PINNED to the bottom. Pinning the
         // input is not cosmetic — this overlay used to clamp the question to two lines precisely

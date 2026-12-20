@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// An open stop carrying the question and the option a human actually reads, so a test can tell
+/// WHICH stop the overlay drew. `open_stop` leaves both empty, and two empty stops render alike.
+fn asked(id: &str, question: &str, option: &str) -> pmstate::OpenStop {
+    pmstate::OpenStop {
+        question: Some(question.into()),
+        options: vec![option.into()],
+        ..open_stop(id, pmstate::StopKind::Capability)
+    }
+}
+
 fn blocked_answer_app() -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
     let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
@@ -427,7 +437,7 @@ fn answer_overlay_never_retargets_input_to_a_replacement_stop() {
     app.submit_answer();
 
     assert!(
-        app.status.contains("already answered"),
+        app.status.contains("no longer open"),
         "stale overlay must refuse instead of answering stop-b: {}",
         app.status
     );
@@ -491,4 +501,140 @@ fn a_contended_answers_inbox_reopens_the_overlay_with_the_text_kept() {
     let answers: Vec<Answer> = state::read_json(&session_paths.answers()).unwrap();
     assert_eq!(answers.len(), 1);
     assert_eq!(answers[0].answer, "use channel b");
+}
+
+/// A TWO-STOP BATCH IS ANSWERABLE FROM THE DASHBOARD, ONE STOP AT A TIME, AND THE SECOND IS
+/// REACHABLE. `begin_answer` targets `view.stops.first()`, and only a pmd tick retires an answered
+/// stop from `open_stops` — so the question was whether a person can reach the sibling at all, or
+/// whether the overlay keeps re-offering the first question until the batch deadlocks.
+///
+/// It is reachable, and this pins the sequence end to end at the dashboard: the first `s` targets
+/// stop-a and writes stop-a's answer; while BOTH are still open a second `s` targets stop-a AGAIN
+/// (the honest consequence of "first displayed", and harmless because the overlay shows that same
+/// question); once the scheduler retires stop-a the next `s` targets stop-b and its answer joins
+/// stop-a's in the same inbox, which is what `on_blocked` needs to close the batch.
+///
+/// AND THE RETIREMENT RACE IN THE MIDDLE IS THE REASON THIS TEST HAS SCREEN ASSERTIONS. The overlay
+/// is held OPEN across the retirement, which is the state that used to draw the SIBLING's question
+/// and options over the first stop's draft. Those two `screen.contains` checks are the only
+/// assertions here that bind the renderer: the rest of the sequence passes either way, and the
+/// submit-side refusal was already pinned by
+/// `answer_overlay_never_retargets_input_to_a_replacement_stop`. → `docs/decisions.md`.
+#[test]
+fn both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
+    let paths = ProjectPaths::for_session(&root, "bot");
+    set_tier(&paths, Tier::Autopilot);
+    let mut ledger = AgentLoopState::fresh(Engine::Claude, Some(300), 1000);
+    ledger.run = job::JobRun::Blocked {
+        stop_ids: vec!["stop-a".into(), "stop-b".into()],
+        since: 1000,
+    };
+    // REAL questions and options, because the defect this pins is which stop's TEXT the overlay
+    // draws: two stops with no question and no options render identically.
+    ledger.open_stops = vec![
+        asked("stop-a", "raise the live-child cap?", "cap"),
+        asked("stop-b", "publish the results?", "publish"),
+    ];
+    job::save(&paths, &ledger).unwrap();
+    let mut app = loop_app(&reg_path);
+
+    // The first `s` takes the first displayed stop.
+    app.begin_answer();
+    assert_eq!(
+        app.answering_stop_id.as_deref(),
+        Some("stop-a"),
+        "the overlay targets the first displayed stop"
+    );
+    if let UiMode::Answering { input, .. } = &mut app.mode {
+        *input = "widen the cap".into();
+    }
+    app.submit_answer();
+    let after_first: Vec<state::Answer> =
+        state::read_json_or(&paths.answers(), Vec::new()).expect("answers inbox");
+    assert_eq!(
+        after_first
+            .iter()
+            .map(|a| a.stop_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["stop-a"],
+        "exactly the first answer is written"
+    );
+
+    // BOTH ARE STILL OPEN until pmd ticks, so `s` offers the SAME question again. That is the
+    // honest consequence of targeting the first displayed stop, and the overlay shows which
+    // question it is.
+    app.refresh();
+    app.begin_answer();
+    assert_eq!(
+        app.answering_stop_id.as_deref(),
+        Some("stop-a"),
+        "while both are open the overlay still offers the first, not a silent jump to the sibling"
+    );
+    if let UiMode::Answering { input, .. } = &mut app.mode {
+        *input = "a draft for A".into();
+    }
+
+    // THE OVERLAY STAYS OPEN ACROSS THE RETIREMENT, which is the race: the scheduler retires an
+    // answered stop WITHOUT nudging (`on_blocked`'s partial branch), so the sibling takes
+    // `stops.first()` under a frame the human is still typing into.
+    ledger.open_stops = vec![asked("stop-b", "publish the results?", "publish")];
+    ledger.run = job::JobRun::Blocked {
+        stop_ids: vec!["stop-b".into()],
+        since: 1000,
+    };
+    job::save(&paths, &ledger).unwrap();
+    app.refresh();
+    assert!(
+        matches!(app.mode, UiMode::Answering { .. }),
+        "the overlay is still up"
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    let screen = screen_text(&terminal);
+    assert!(
+        !screen.contains("publish the results?"),
+        "the SIBLING's question must not appear over A's draft: {screen}"
+    );
+    assert!(
+        screen.contains("that question is no longer open"),
+        "the overlay says the captured stop is gone: {screen}"
+    );
+    // And the keybar sheds `Submit`, because Enter on this frame cannot send anything. A bar that
+    // names a key which only reports a refusal is the dead-key failure this codebase fixes.
+    assert!(
+        !screen.contains("Submit") && screen.contains("Cancel"),
+        "the gone frame offers Esc but not Submit: {screen}"
+    );
+
+    // And Enter on that frame writes nothing new, because there is nothing it could honestly send.
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let after_race: Vec<state::Answer> =
+        state::read_json_or(&paths.answers(), Vec::new()).expect("answers inbox");
+    assert_eq!(after_race.len(), 1, "still only A's answer: {after_race:?}");
+
+    app.begin_answer();
+    assert_eq!(
+        app.answering_stop_id.as_deref(),
+        Some("stop-b"),
+        "with the first retired, the sibling becomes the answerable one"
+    );
+    if let UiMode::Answering { input, .. } = &mut app.mode {
+        *input = "publish them".into();
+    }
+    app.submit_answer();
+
+    // PAIRS, not two independent lists: the defect this file now pins is a reply landing against
+    // the wrong stop, which two separate `contains` checks would pass straight through.
+    let both: Vec<state::Answer> =
+        state::read_json_or(&paths.answers(), Vec::new()).expect("answers inbox");
+    assert_eq!(
+        both.iter()
+            .map(|a| (a.stop_id.as_str(), a.answer.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("stop-a", "widen the cap"), ("stop-b", "publish them")],
+        "both answers reach ONE inbox, each against the question it was typed for"
+    );
 }

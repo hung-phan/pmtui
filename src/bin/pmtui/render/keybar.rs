@@ -125,6 +125,7 @@ fn binding_applies(app: &App, binding: &Binding) -> bool {
     let sel = app.selected_view();
     match binding.applies {
         Applies::Always => true,
+        Applies::StopStillOpen => app.answering_stop().is_some(),
         Applies::AnyRow => !app.projects.is_empty(),
         Applies::NotNative => sel.is_some(),
         Applies::Driven => sel.is_some_and(|v| pmd_drives(v.mode)),
@@ -197,13 +198,16 @@ pub(crate) fn scope_chips(
     BINDINGS
         .iter()
         .filter(|b| b.scope == scope && !b.label.is_empty())
-        // THE `applies` GATE IS CONSULTED FOR BOARD AND GOAL ONLY, and that is deliberate rather
-        // than tidy: every other overlay scope declares `Applies::Always` for every chip, so
+        // THE `applies` GATE IS CONSULTED FOR BOARD, GOAL AND ANSWER ONLY, and that is deliberate
+        // rather than tidy: every other overlay scope declares `Applies::Always` for every chip, so
         // calling it there would be a no-op, and widening it would silently re-gate chips nobody
         // examined. `Goal` joined the list when `^X^E` became local-only — the editor path writes
         // THIS machine's `brief.md`, so on a far goal the chord can only refuse, and a chip for a
-        // key that can only refuse is a lie AND IS CLICKABLE.
-        .filter(|b| !matches!(scope, Scope::Board | Scope::Goal) || binding_applies(app, b))
+        // key that can only refuse is a lie AND IS CLICKABLE. `Answer` joined it on the same rule:
+        // once a tick retires the captured stop, `Submit` can only report that nothing was sent.
+        .filter(|b| {
+            !matches!(scope, Scope::Board | Scope::Goal | Scope::Answer) || binding_applies(app, b)
+        })
         .map(|b| Chip {
             key: b.key,
             label: match (b.key, confirming) {

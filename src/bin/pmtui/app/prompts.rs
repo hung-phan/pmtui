@@ -35,7 +35,13 @@ fn resolve_answer(
         if !input.is_empty() {
             return AnswerResolution::RequireAttach;
         }
-        return match options.get(choice) {
+        // CLAMPED like the marker-stop arm below, so this sends the option the renderer
+        // HIGHLIGHTED: `render_answer` clamps `choice` the same way, and an unclamped read here
+        // refused a dialog whose last option was on screen under the cursor. Not reachable today —
+        // every writer of a pane-dialog stop mints a fresh id and replaces the whole list, so one
+        // id's options never shrink — but render and submit disagreeing is the defect this overlay
+        // was just fixed for. → `docs/decisions.md`.
+        return match options.get(choice.min(options.len().saturating_sub(1))) {
             Some(option) if agent_manager::tmux::dialog_option_is_concrete(option) => {
                 AnswerResolution::Answer(option.clone())
             }
@@ -156,7 +162,22 @@ impl App {
             UiMode::Answering { input, choice, .. } => (input.trim().to_string(), *choice),
             _ => return,
         };
-        let expected_stop_id = self.answering_stop_id.take();
+        // Both dead ends are reachable because the overlay outlives one refresh tick:
+        // the stop can be answered/cleared, or the whole row deleted, while it is open.
+        // Neither wrote anything, so say so — a typed answer that silently evaporates
+        // is the same "it said nothing and nothing happened" failure as a dead key.
+        //
+        // THROUGH `answering_stop`, the SAME lookup the renderer and the keys use. A fourth
+        // hand-rolled copy of it is how the render/submit split arose in the first place: the next
+        // edit to the rule (pinning the row by `(host, id)` is the obvious one) has to reach every
+        // reader or the overlay goes back to drawing one stop and sending another.
+        // The HOST comes from the SAME view as the id and the stop, read with nothing mutating in
+        // between. A re-lookup by id could land on another machine's row of that name.
+        let found = self.answering_stop().cloned().and_then(|stop| {
+            let view = self.selected_view()?;
+            Some((view.id.clone(), view.mode, stop, view.host.clone()))
+        });
+        self.answering_stop_id = None;
         let return_to_board = self.return_to_board_after_answer;
         self.mode = if return_to_board {
             UiMode::Board
@@ -164,20 +185,11 @@ impl App {
             UiMode::Normal
         };
         self.return_to_board_after_answer = false;
-        // Both dead ends are reachable because the overlay outlives one refresh tick:
-        // the stop can be answered/cleared, or the whole row deleted, while it is open.
-        // Neither wrote anything, so say so — a typed answer that silently evaporates
-        // is the same "it said nothing and nothing happened" failure as a dead key.
-        // The HOST comes from the SAME view as the id and the stop. A re-lookup by id could land
-        // on another machine's row of that name and answer the wrong decision.
-        let Some((id, mode, stop, host)) = self.selected_view().and_then(|view| {
-            let stop = match expected_stop_id.as_deref() {
-                Some(expected) => view.stops.iter().find(|stop| stop.id == expected),
-                None => view.stops.first(),
-            }?;
-            Some((view.id.clone(), view.mode, stop.clone(), view.host.clone()))
-        }) else {
-            self.status = "that question is already answered — nothing was sent".into();
+        let Some((id, mode, stop, host)) = found else {
+            // "NO LONGER OPEN", not "already answered": an answer is one cause among several (a
+            // park replaces `open_stops` wholesale, autopilot going off empties it, a removed row
+            // moves the selection), and the overlay's own notice says the same thing.
+            self.status = "that question is no longer open — nothing was sent".into();
             return;
         };
         let name = self.shown_name(host.as_deref(), &id);
