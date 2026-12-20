@@ -75,6 +75,9 @@ not run the commands below.
 - `cancelled`: something stopped it on purpose. Do not retry it in silence.
 - `in_progress`: the child still works. Go to step 5.
 - `queued`: no child exists yet. The request waits to start. Go to step 5.
+- `unclaimed`: only `--status` shows this state. Nothing runs this request. A dashboard must be
+  open on this host to start it. Poll twice. If the state does not change, tell the human that no
+  dashboard is running, and name the `request_id`. Do not wait for it without end.
 - `needs_attention`: tell the human that the child needs a person at its terminal. The human
   attaches to the child's row in the dashboard.
 - `failed`: act on `error.code`, as "What each error code means" below says.

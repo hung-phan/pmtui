@@ -216,8 +216,10 @@ nobody has fixed.
   takes the spawn-broker lease (`App::take_broker_role`, `src/bin/pmtui/app/spawning.rs`); pmd never
   claims a request. So an Autopilot conductor on a host whose dashboard is closed stages its requests
   and nothing ever launches them — measured: two requests sat unclaimed until a dashboard was
-  started, and `spawn --status` answered `children: []` the whole time, because an unclaimed request
-  has no receipt. Confirmed independently by the laptop session, which traced the same path.
+  started. Confirmed independently by the laptop session, which traced the same path.
+  THE HONESTY HALF IS DONE (2026-12-20): `spawn --status` now lists a receipt-less request as
+  `unclaimed` rather than answering `children: []`, so the gap is VISIBLE instead of silent. What
+  remains is the launching half.
   Fix shape: pmd runs the broker when no dashboard holds the lease. NOT SMALL — the broker is a
   non-blocking state machine on the dashboard's event-loop thread (`spawning.rs` module note), so
   this means extracting that machine rather than copying it, and a copy will drift. RULED OUT: a
