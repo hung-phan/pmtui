@@ -61,10 +61,18 @@ touch the user's real projects or their real `pmd` tmux server.
 - **Two tmux servers, and both are scratch.** `tmux -L pmtui-test` hosts the pmtui process, so that
   you can drive it. `--socket pmtuitest-inner` is the private server that pmtui would launch agent
   panes on. Kill both servers in cleanup.
-- **A seeded idle row launches nothing.** A render test with `mode: "agent_loop"` rows and no `pmd`
-  shows the rows and starts no agent. The `n` key creates a session, and `enter` attaches. Both DO
-  launch a real `claude` or `codex` REPL. Press them only to test that path, and clean up the REPLs
-  afterwards.
+- **A seeded idle row launches nothing, but a seeded AUTOPILOT row launches an agent with NO
+  KEYPRESS.** A row with no `config.json`, or one on the standard tier, shows the row and starts no
+  agent. A row whose `config.json` says the autopilot tier is different: `main.rs` calls
+  `ensure_daemon_for_enabled_autopilot` BEFORE the dashboard opens, because autopilot must mean "it
+  runs". pmtui then spawns a detached `pmd`. `pmd` starts a real `claude` or `codex` REPL with
+  `--permission-mode auto` in your scratch directory. Step 6 tells you to seed that tier for a driven
+  row. So this is the most likely way to start an agent you did not ask for.
+  THE DAEMON AND ITS REPL OUTLIVE THE DASHBOARD. Stopping `pmd` never kills a project terminal, so
+  killing the two tmux servers does not stop either one. Measured: three leaked daemons and one live
+  REPL after the dashboards were gone. Kill the daemon by pid in cleanup, and always check.
+- **The `n` key creates a session, and `enter` attaches.** Both launch a real REPL as well. Press
+  them only to test that path.
 
 ## 1. Build the REAL binary
 
@@ -158,10 +166,11 @@ Idle standard rows cover a lot. For a driven state, an attention state or a repo
 files under `$SCRATCH/.project-state/` BEFORE you launch. One writer owns each file, as the README
 table states.
 
-- **An autopilot or driven row.** Write `config.json` with the autopilot tier. Then
-  `daemon::pmd_drives_row` reports the row as driven, and the row shows `[A]`. The row groups under
-  `AUTOPILOT` only while its terminal is live. A row with no terminal stays under
-  `PAUSED / OFFLINE`.
+- **An autopilot or driven row. THIS ONE STARTS A REAL AGENT. See the safety list above.** Write
+  `config.json` with the autopilot tier. Then `daemon::pmd_drives_row` reports the row as driven, and
+  the row shows `[A]`. The row groups under `AUTOPILOT` only while its terminal is live. A row with
+  no terminal stays under `PAUSED / OFFLINE`. The NEEDS-YOU state needs no terminal. A row with
+  seeded stops, no terminal and no `pmd` renders `needs you` and opens the Answer overlay.
 - **An open decision.** Write `stops.json` with a stop that carries a `risk_class`. You then get
   the needs-you badge, the filled row, and the contextual `s` Answer overlay with content.
 - **The agent's `report` section and status chip.** Seed the agent-loop ledger or marker that the
@@ -173,16 +182,23 @@ a unit test that builds the same record, and copy its known-good literal.
 ## 7. Clean up, always
 
 ```bash
-tmux -L pmtuitest-inner kill-server 2>/dev/null   # any agent panes pmtui launched
-tmux -L pmtui-test    kill-server 2>/dev/null      # the pmtui host server
+# 1. The DAEMON first: pmtui starts it for an autopilot row, and it outlives both servers.
+pkill -f "pmd --socket pmtuitest-inner" || true
+# 2. Then the two servers. The inner one holds any agent pane.
+tmux -L pmtuitest-inner kill-server 2>/dev/null
+tmux -L pmtui-test    kill-server 2>/dev/null
 rm -rf "$SCRATCH"
-# If you pressed n/enter and spawned REPLs, confirm none linger:
-pgrep -af 'claude|codex' | grep "$SCRATCH" || true
+# 3. ALWAYS check, whatever you pressed. An autopilot row needs no keypress to start a REPL.
+pgrep -af 'pmd --socket pmtuitest-inner' || echo "no daemon left"
+pgrep -af 'claude|codex' | grep "$SCRATCH" || echo "no REPL left"
 ```
 
 Kill the scratch servers even when pmtui exited already. A detached `new-session` server outlives
 the app. A `pmtui-test` server left running wastes a socket. A `pmtuitest-inner` server left
 running can leave an orphaned `claude` or `codex` REPL.
+
+RUN STEP 3 EVERY TIME. A leaked REPL runs with `--permission-mode auto` and spends real tokens, and
+nothing on your screen says it is there.
 
 ## Gotchas
 
