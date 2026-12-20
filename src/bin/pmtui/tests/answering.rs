@@ -437,7 +437,7 @@ fn answer_overlay_never_retargets_input_to_a_replacement_stop() {
     app.submit_answer();
 
     assert!(
-        app.status.contains("already answered"),
+        app.status.contains("no longer open"),
         "stale overlay must refuse instead of answering stop-b: {}",
         app.status
     );
@@ -514,8 +514,12 @@ fn a_contended_answers_inbox_reopens_the_overlay_with_the_text_kept() {
 /// question); once the scheduler retires stop-a the next `s` targets stop-b and its answer joins
 /// stop-a's in the same inbox, which is what `on_blocked` needs to close the batch.
 ///
-/// The gap this does NOT close: nothing here proves the human can TELL there is a second decision
-/// waiting. → `docs/review-backlog.md`.
+/// AND THE RETIREMENT RACE IN THE MIDDLE IS THE REASON THIS TEST HAS SCREEN ASSERTIONS. The overlay
+/// is held OPEN across the retirement, which is the state that used to draw the SIBLING's question
+/// and options over the first stop's draft. Those two `screen.contains` checks are the only
+/// assertions here that bind the renderer: the rest of the sequence passes either way, and the
+/// submit-side refusal was already pinned by
+/// `answer_overlay_never_retargets_input_to_a_replacement_stop`. → `docs/decisions.md`.
 #[test]
 fn both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn() {
     let dir = tempfile::tempdir().unwrap();
@@ -595,8 +599,14 @@ fn both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn() {
         "the SIBLING's question must not appear over A's draft: {screen}"
     );
     assert!(
-        screen.contains("that question was answered while this was open"),
+        screen.contains("that question is no longer open"),
         "the overlay says the captured stop is gone: {screen}"
+    );
+    // And the keybar sheds `Submit`, because Enter on this frame cannot send anything. A bar that
+    // names a key which only reports a refusal is the dead-key failure this codebase fixes.
+    assert!(
+        !screen.contains("Submit") && screen.contains("Cancel"),
+        "the gone frame offers Esc but not Submit: {screen}"
     );
 
     // And Enter on that frame writes nothing new, because there is nothing it could honestly send.

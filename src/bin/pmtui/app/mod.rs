@@ -116,8 +116,14 @@ pub(crate) struct App {
     /// Board-origin lifecycle/settings actions return to Task view after their
     /// existing confirmation or edit surface completes.
     pub(crate) return_to_board_after_action: bool,
-    /// The exact stop that opened the answer overlay. Kept outside `UiMode` so existing render/test
-    /// construction remains lightweight; production sets it only through `begin_answer`.
+    /// The exact stop that opened the answer overlay, read back through [`App::answering_stop`].
+    ///
+    /// Every production path into `UiMode::Answering` sets it: `begin_answer`'s remote and local
+    /// arms, and `submit_answer`'s three `NeedText`/contended reopens.
+    /// shortcut: kept OUTSIDE `UiMode` so the ~35 test sites that build the mode by hand stay
+    /// lightweight, which is also why `answering_stop` needs a `None` arm at all. Move it into
+    /// `UiMode::Answering` when a path that forgets to set it ever reaches production — the field
+    /// then cannot be forgotten, and the fallback goes with it.
     pub(crate) answering_stop_id: Option<String>,
     /// The LATEST status line, shown on the keybar. Still a single string because ~50 sites assign it
     /// directly; the history lives in the log FILE, which [`App::record_status`] appends to.

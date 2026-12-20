@@ -198,6 +198,9 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   the mode, never by looking it up again. `submit_answer` still reads the selection, taking id,
   host, stop and mode from ONE read SO THEY CANNOT DISAGREE. `refresh` runs on EVERY IDLE TICK,
   which is what makes the race certain rather than theoretical.
+  THE ANSWER OVERLAY'S STOP IS ONE LOOKUP, `App::answering_stop`: the renderer, the option cursor
+  and the submit all read it. Two copies of that lookup is how the overlay came to DISPLAY one stop
+  and SUBMIT another, so a new reader goes through the helper rather than past it.
   → `docs/decisions.md`, "a row is named by `(host, id)`, never by its id alone".
 - A QUEUED ACTION CARRIES ITS ROW. `pending_attach_loop` is `(id, session)`, `pending_fork` is
   `(RowKey, bool)`, and `pending_create_chat` carries its own `label`, because the run is a FRAME

@@ -62,16 +62,28 @@ pub(crate) fn render_answer(
                 agent_manager::theme::soft(),
                 "esc closes",
             );
+            // The scroll state belongs to a frame that is no longer drawn, so retire it with the
+            // frame: `keys.rs` and the wheel still write a scroll into this mode, and a stale
+            // non-zero ceiling is a position in content that is not on screen.
+            app.answer_scroll_top.set(0);
+            app.scroll_max.set(0);
             let text_w = usize::from(inner.width);
             f.render_widget(
                 Paragraph::new(Text::from(vec![
+                    // "IS GONE" IS WHAT CAN BE SEEN HERE; "was answered" is a claim. The stop is
+                    // absent from the selection, and an answer is only one cause — a park replaces
+                    // `open_stops` wholesale, autopilot going off empties it, an unreadable ledger
+                    // renders no stops, and a removed row moves the selection to a neighbour.
                     Line::styled(
-                        truncate("that question was answered while this was open", text_w),
+                        truncate("that question is no longer open", text_w),
                         Style::default().add_modifier(Modifier::BOLD),
                     ),
                     Line::raw(""),
                     Line::styled(
-                        truncate("press esc, then s for the next decision", text_w),
+                        truncate(
+                            "nothing was sent \u{b7} esc closes, s re-opens if one is waiting",
+                            text_w,
+                        ),
                         Style::default().fg(agent_manager::theme::rule()),
                     ),
                 ])),

@@ -43,8 +43,14 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 - **Decision** — `App::answering_stop` is the ONE lookup behind the open overlay: the stop
   `begin_answer` captured, re-found in the current selection. The renderer, the option cursor and
-  `submit_answer` all read it. When the captured stop is gone the overlay says so instead of drawing
-  whatever took `stops.first()`.
+  `submit_answer` all read it, and a new reader goes through it rather than past it. When the
+  captured stop is gone the overlay says so instead of drawing whatever took `stops.first()`, and
+  the keybar sheds `Submit` on that frame — a chip for a key that can only refuse is a lie, and it
+  is clickable.
+- **"Gone", not "answered"** — the notice says "that question is no longer open", and
+  `submit_answer`'s status agrees. An answer is one cause among several: a park replaces
+  `open_stops` wholesale, autopilot going off empties it, an unreadable ledger renders no stops, and
+  a removed row moves the selection to a neighbour.
 - **Why** — a peer review drove the real dashboard and broke the previous arrangement: answer A,
   reopen A, then let the scheduler retire A while the overlay is up. `render/answer.rs` drew
   `stops.first()` while the keys and the submit targeted the captured id, so the frame changed to B
@@ -61,8 +67,20 @@ source. Where an entry has no date, the evidence predates this record; version m
   option. The same entry claimed a row needs a LIVE TERMINAL before open stops surface at all. It
   does not — that fixture has no terminal and no pmd, and renders `needs you` with both stops. What
   the tmux session actually showed was a hand-written ledger fixture that was wrong.
+- **Rejected** — deleting `answering_stop`'s `None` arm, which is unreachable in production (every
+  path into `UiMode::Answering` sets the id, including `submit_answer`'s three reopens). Measured at
+  18 failing tests, every one of which builds the mode by hand. The arm stays with a `shortcut:`
+  note naming the structural fix: move the id INTO `UiMode::Answering`, and the fallback goes with
+  it. Also rejected, for the same reason it was rejected in the entry below: having the overlay skip
+  to the next unanswered stop.
 - **Consequence** — a count would not have fixed anything, and a person who answers and sees the same
   question again is reading an honest frame, not a stale one.
+- **A second review caught the first version of THIS entry claiming the submit already read the
+  helper when it still hand-rolled a byte-identical copy.** Two copies of that lookup is exactly how
+  the defect arose, so the claim mattered more than the duplication: the next edit to the rule
+  (pinning the row by `(host, id)`) would have reached the renderer and not the submit. Fixed, and
+  the test's doc comment now names WHICH of its assertions bind the renderer — only the two
+  `screen.contains` checks do, measured by deleting them and reverting the fix to a green run.
 
 ## 2026-12-20 — a batch is answerable from the dashboard one stop at a time
 
