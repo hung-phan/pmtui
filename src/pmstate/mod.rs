@@ -76,6 +76,43 @@ pub struct OpenStop {
     pub status: StopStatus,
 }
 
+impl StopKind {
+    /// EVERY kind, for the tests and tables that must cover all of them. Kept beside the enum, with
+    /// the exhaustive guard below, so one place answers "what are the kinds?".
+    pub const ALL: [StopKind; 8] = [
+        StopKind::Publish,
+        StopKind::Merge,
+        StopKind::ConfirmDone,
+        StopKind::Stuck,
+        StopKind::Capability,
+        StopKind::Ambiguity,
+        StopKind::ExpertNeeded,
+        StopKind::WorkerStuck,
+    ];
+
+    /// Fails to COMPILE when a variant is added, which is the point: whoever adds the ninth kind is
+    /// sent here, and `ALL` is two lines away. Without this the enumeration drifts silently and
+    /// every table built from it quietly stops covering the new kind — a review caught exactly that
+    /// in the worker-skill drift test, which iterated its own hand-written copy of this list.
+    const fn exhaustive(self) -> &'static str {
+        match self {
+            StopKind::Publish => "publish",
+            StopKind::Merge => "merge",
+            StopKind::ConfirmDone => "confirm_done",
+            StopKind::Stuck => "stuck",
+            StopKind::Capability => "capability",
+            StopKind::Ambiguity => "ambiguity",
+            StopKind::ExpertNeeded => "expert_needed",
+            StopKind::WorkerStuck => "worker_stuck",
+        }
+    }
+
+    /// The wire spelling, which is also what the shipped skills print.
+    pub const fn wire(self) -> &'static str {
+        self.exhaustive()
+    }
+}
+
 impl OpenStop {
     pub fn is_pane_dialog(&self) -> bool {
         self.pane_dialog.is_some() || is_legacy_pane_dialog_id(&self.id)

@@ -58,8 +58,14 @@ source. Where an entry has no date, the evidence predates this record; version m
   Hard-labelled `ambiguity` escalate instead, which would remove the Autopilot review the tier exists
   to provide for ordinary uncertainty.
 - **Consequence** — ordinary uncertainty with no human-owned effect still auto-flows under Autopilot.
+  A human-owned kind KEEPS its specific kind: the five already force Hard on both tiers at every
+  label, and promoting one would only replace "publish" with the vaguer "capability", while the typed
+  effect still reaches the decider-skip audit and the draft fingerprint.
   `is_worker_uncertainty` matches exhaustively, so a new `StopKind` fails to compile until someone
-  decides which side it is on, and the skill's own drift test reads the same function. No
+  decides which side it is on, and the skill's own drift test reads the same function and the same
+  `StopKind::ALL`. A review noted that a HAND-WRITTEN list in that test would have let a ninth kind
+  pass it even after production forced the classification, so the enumeration is now shared and
+  guarded beside the enum; measured, a ninth variant fails to compile in `pmstate` and in `policy`. No
   `docs/decisions.md` entry justified the `!= Hard` clause; it arrived with the initial import.
   Mutation-verified: restoring the guard reddens
   `a_hard_label_does_not_cancel_a_human_owned_effect`, which drives all three labels.

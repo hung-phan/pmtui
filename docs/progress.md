@@ -42,6 +42,11 @@ asserts the parked kind. Mutation-verified: restoring the `!= Hard` guard redden
 pass. The first version of the fix promoted EVERY `requires_human()` draft and broke four tests by
 turning a `publish` into a `Capability`, which is how the scope was found.
 
+A PEER CONFIRMED THE SCOPE and raised one precision point, applied: the skill's drift test iterated
+its OWN hand-written list of the eight kinds, so a ninth added to the production match could have
+passed it unnamed. `StopKind::ALL` now lives beside the enum with an exhaustive guard, and the test
+reads it. Measured: a ninth variant fails to compile in `pmstate` and in `policy`.
+
 **Follow-ups** — none for this entry.
 
 ## 2026-12-20 — the batch guarantee is proved at a real pane

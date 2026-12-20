@@ -132,22 +132,8 @@ fn the_skill_names_the_kinds_that_reach_a_human_and_the_kinds_that_do_not() {
     use crate::pmstate::StopKind;
     use crate::policy::is_worker_uncertainty;
 
-    const ALL: [StopKind; 8] = [
-        StopKind::Publish,
-        StopKind::Merge,
-        StopKind::ConfirmDone,
-        StopKind::Stuck,
-        StopKind::Capability,
-        StopKind::Ambiguity,
-        StopKind::ExpertNeeded,
-        StopKind::WorkerStuck,
-    ];
-    let wire = |kind: StopKind| {
-        serde_json::to_string(&kind)
-            .expect("a stop kind serializes")
-            .trim_matches('"')
-            .to_string()
-    };
+    // StopKind::ALL, not a copy of it: a review pointed out that a hand-written list here would let
+    // a ninth kind pass this test even after production forced its classification.
 
     let md = WORKER_SKILL_MD;
     // The two paragraphs, located by their own opening words, so a name must appear in the RIGHT one.
@@ -162,8 +148,8 @@ fn the_skill_names_the_kinds_that_reach_a_human_and_the_kinds_that_do_not() {
         .and_then(|rest| rest.split("\n\n").next())
         .expect("the skill must carry the decider-reviewed paragraph");
 
-    for kind in ALL {
-        let name = format!("`{}`", wire(kind));
+    for kind in StopKind::ALL {
+        let name = format!("`{}`", kind.wire());
         if is_worker_uncertainty(kind) {
             assert!(
                 reviewed.contains(&name),
