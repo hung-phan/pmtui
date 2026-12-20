@@ -492,3 +492,103 @@ fn a_contended_answers_inbox_reopens_the_overlay_with_the_text_kept() {
     assert_eq!(answers.len(), 1);
     assert_eq!(answers[0].answer, "use channel b");
 }
+
+/// A TWO-STOP BATCH IS ANSWERABLE FROM THE DASHBOARD, ONE STOP AT A TIME, AND THE SECOND IS
+/// REACHABLE. `begin_answer` targets `view.stops.first()`, and only a pmd tick retires an answered
+/// stop from `open_stops` — so the question was whether a person can reach the sibling at all, or
+/// whether the overlay keeps re-offering the first question until the batch deadlocks.
+///
+/// It is reachable, and this pins the sequence end to end at the dashboard: the first `s` targets
+/// stop-a and writes stop-a's answer; while BOTH are still open a second `s` targets stop-a AGAIN
+/// (the honest consequence of "first displayed", and harmless because the overlay shows that same
+/// question); once the scheduler retires stop-a the next `s` targets stop-b and its answer joins
+/// stop-a's in the same inbox, which is what `on_blocked` needs to close the batch.
+///
+/// The gap this does NOT close: nothing here proves the human can TELL there is a second decision
+/// waiting. → `docs/review-backlog.md`.
+#[test]
+fn both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
+    let paths = ProjectPaths::for_session(&root, "bot");
+    set_tier(&paths, Tier::Autopilot);
+    let mut ledger = AgentLoopState::fresh(Engine::Claude, Some(300), 1000);
+    ledger.run = job::JobRun::Blocked {
+        stop_ids: vec!["stop-a".into(), "stop-b".into()],
+        since: 1000,
+    };
+    ledger.open_stops = vec![
+        open_stop("stop-a", pmstate::StopKind::Capability),
+        open_stop("stop-b", pmstate::StopKind::Capability),
+    ];
+    job::save(&paths, &ledger).unwrap();
+    let mut app = loop_app(&reg_path);
+
+    // The first `s` takes the first displayed stop.
+    app.begin_answer();
+    assert_eq!(
+        app.answering_stop_id.as_deref(),
+        Some("stop-a"),
+        "the overlay targets the first displayed stop"
+    );
+    if let UiMode::Answering { input, .. } = &mut app.mode {
+        *input = "widen the cap".into();
+    }
+    app.submit_answer();
+    let after_first: Vec<state::Answer> =
+        state::read_json_or(&paths.answers(), Vec::new()).expect("answers inbox");
+    assert_eq!(
+        after_first
+            .iter()
+            .map(|a| a.stop_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["stop-a"],
+        "exactly the first answer is written"
+    );
+
+    // BOTH ARE STILL OPEN until pmd ticks, so `s` offers the SAME question again. That is the
+    // honest consequence of targeting the first displayed stop, and the overlay shows which
+    // question it is.
+    app.refresh();
+    app.begin_answer();
+    assert_eq!(
+        app.answering_stop_id.as_deref(),
+        Some("stop-a"),
+        "while both are open the overlay still offers the first, not a silent jump to the sibling"
+    );
+    app.mode = UiMode::Normal;
+
+    // The scheduler retires an answered stop WITHOUT nudging (`on_blocked`'s partial branch), which
+    // is what hands the sibling to the human.
+    ledger.open_stops = vec![open_stop("stop-b", pmstate::StopKind::Capability)];
+    ledger.run = job::JobRun::Blocked {
+        stop_ids: vec!["stop-b".into()],
+        since: 1000,
+    };
+    job::save(&paths, &ledger).unwrap();
+    app.refresh();
+
+    app.begin_answer();
+    assert_eq!(
+        app.answering_stop_id.as_deref(),
+        Some("stop-b"),
+        "with the first retired, the sibling becomes the answerable one"
+    );
+    if let UiMode::Answering { input, .. } = &mut app.mode {
+        *input = "publish them".into();
+    }
+    app.submit_answer();
+
+    let both: Vec<state::Answer> =
+        state::read_json_or(&paths.answers(), Vec::new()).expect("answers inbox");
+    assert_eq!(
+        both.iter().map(|a| a.stop_id.as_str()).collect::<Vec<_>>(),
+        vec!["stop-a", "stop-b"],
+        "both answers reach ONE inbox, which is what closes the batch"
+    );
+    assert!(
+        both.iter().any(|a| a.answer == "widen the cap")
+            && both.iter().any(|a| a.answer == "publish them"),
+        "and each carries the prose the human typed: {both:?}"
+    );
+}

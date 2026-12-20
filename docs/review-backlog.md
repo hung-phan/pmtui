@@ -306,6 +306,28 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   What is left, IF a decider need is ever demonstrated: a combined display excerpt built at WRITE
   time from the escalation actually retained, sharing one fixed per-record text budget, with the
   identity fingerprints kept separate. Nobody has shown that need yet.
+- [ ] **A person cannot tell a SECOND decision is waiting.** Answering the first stop of a batch
+  works and the sibling becomes answerable once `on_blocked` retires the first
+  (`both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn` pins the whole sequence). But
+  nothing on the row, the overlay or the keybar says how many decisions are open. Between the answer
+  and the next pmd tick, `s` re-offers the SAME question, because `begin_answer` targets
+  `view.stops.first()` (`app/prompts.rs:74`) and only a tick retires an answered stop. A person who
+  answers, sees "needs you" again and gets the same question back has no way to know whether they
+  are stuck or whether a second decision is behind it.
+  The count is available — `view.stops.len()` — so this is a rendering question, not a plumbing one.
+  Measured as NOT a deadlock: the test drives answer → retire → answer and both answers reach one
+  inbox.
+- [ ] **A multi-stop escalation's later questions are not in the decider's situation, and the obvious
+  fixes are all wrong.** `project_situation` quotes `DecisionRecord.summary`, which is the FIRST
+  question only. Do NOT "just render the rest": `asked` holds fingerprints, and storing the text
+  there would bypass the 2,000-character history detail cap. Do NOT add a bare sibling count either —
+  that was built and reverted, because a review measured it pushing a real context line out of the
+  2,048-byte situation budget for no demonstrated verdict benefit. Do NOT join the per-stop decider
+  runs (which DO carry question and options, capped) back to a `DecisionRecord`: there is no stable
+  `stop_id` join, `seq` is the consult sequence, and timestamps are not unique.
+  What is left, IF a decider need is ever demonstrated: a combined display excerpt built at WRITE
+  time from the escalation actually retained, sharing one fixed per-record text budget, with the
+  identity fingerprints kept separate. Nobody has shown that need yet.
 - [ ] **The batch guarantee has no DASHBOARD cover.**
   `one_marker_with_two_decisions_is_delivered_once_with_both_answers` proves the delivery contract at
   a real pane, but it reads the stop ids off the ledger and appends to `answers.json` directly. It
