@@ -2191,3 +2191,50 @@ fn a_marker_that_is_not_a_regular_file_is_ignored() {
     );
     assert_eq!(ledger(&fx).last_marker_seq, 0);
 }
+
+/// A HARD LABEL MUST NOT CANCEL A HUMAN-OWNED EFFECT. The promotion to `Capability` was guarded on
+/// `labelled_effective != Hard`, so one draft routed two opposite ways on its label alone: an
+/// `ambiguity` carrying a `requires_human()` effect escalated when labelled `low`, and AUTO-FLOWED
+/// when labelled `hard`. A worker marking its strongest concern therefore reached the human LESS
+/// often. Found by a peer review of the skill text that described this routing.
+#[test]
+fn a_hard_label_does_not_cancel_a_human_owned_effect() {
+    let draft = |risk: &str| {
+        serde_json::json!({
+            "seq": 1,
+            "state": "blocked",
+            "stops": [{
+                "kind": "ambiguity",
+                "risk_class": risk,
+                "question": "Rotate the production key?",
+                "options": ["rotate", "skip"],
+                // requires_human(): privileged authority on an irreversible external action.
+                "effect": {"scope": "external", "reversibility": "irreversible",
+                           "authority": "privileged"},
+            }]
+        })
+        .to_string()
+    };
+
+    for risk in ["low", "medium", "hard"] {
+        let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+        fx.driver.set_tail(&sess, IDLE_PANE);
+        write_marker(&fx, &draft(risk));
+        let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+        assert!(
+            matches!(out, JobTick::Escalated(_)),
+            "a human-owned effect must escalate when labelled {risk:?}, got {out:?}"
+        );
+        let parked = ledger(&fx);
+        assert_eq!(
+            parked.open_stops.len(),
+            1,
+            "exactly the one decision is parked when labelled {risk:?}"
+        );
+        assert_eq!(
+            parked.open_stops[0].kind,
+            crate::pmstate::StopKind::Capability,
+            "the typed effect promotes the kind when labelled {risk:?}, whatever the label says"
+        );
+    }
+}

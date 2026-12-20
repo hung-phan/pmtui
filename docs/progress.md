@@ -25,6 +25,25 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-20 — a typed human-owned effect outranks the risk label
+
+**What changed** — `src/policy.rs` gains `is_worker_uncertainty`, one exhaustive match that
+`decide_kind` and `marker.rs` both read. A draft whose effect `requires_human()` is promoted to
+`Capability` whenever its kind reports worker uncertainty, with no regard for `risk_class`.
+
+**Why** — WRITING THE SKILL TEXT IS WHAT EXPOSED IT. The promotion was guarded on
+`labelled_effective != Hard`, so one draft routed two opposite ways on its label alone: an
+`ambiguity` with a `requires_human()` effect escalated when labelled `low` or `medium`, and
+auto-flowed under Autopilot when labelled `hard`. A worker marking its strongest concern reached the
+human LESS often. The rule could not be documented truthfully because it was not true.
+
+**Evidence** — `a_hard_label_does_not_cancel_a_human_owned_effect` drives all three labels and
+asserts the parked kind. Mutation-verified: restoring the `!= Hard` guard reddens it. 1377 lib tests
+pass. The first version of the fix promoted EVERY `requires_human()` draft and broke four tests by
+turning a `publish` into a `Capability`, which is how the scope was found.
+
+**Follow-ups** — none for this entry.
+
 ## 2026-12-20 — the batch guarantee is proved at a real pane
 
 **What changed** — `tests/integration/job_scheduler.rs` gains
@@ -36,14 +55,21 @@ seeded ledger and a `FakeDriver`, which proves what the scheduler believed it se
 what reached the agent. The four hidden-decision bugs in #189 were all caught by a peer reading the
 diff; that is luck, not coverage.
 
-**Evidence** — passes against real tmux in 9.12s. MUTATION-VERIFIED end to end: disabling the
+**Evidence** — passes against real tmux in 9.43s. MUTATION-VERIFIED end to end: disabling the
 `still_blocking` hold in `on_blocked` makes the agent receive 2 deliveries instead of 1, and the test
-fails on the count taken from the agent's own transcript. fmt and clippy clean on the integration
-target.
+fails on the count taken from the agent's own transcript.
 
-**Follow-ups** — the two remaining backlog rows for this area are untouched: the `advice_queue`
-sequencing (filed by the supervisor's decision to keep automatic decisions fast) and the situation
-projection at `supervisor.rs:912`, which still quotes only the first historical question.
+A REVIEW FOUND THREE WEAKNESSES IN THE FIRST VERSION OF THIS TEST, all fixed. It counted the
+preamble anywhere in a line rather than at line start, so quoted text could inflate the count; it
+asserted both answers appeared ANYWHERE in the transcript, which would also pass if they had arrived
+in two separate nudges, and now splits out the second delivery and checks that delivery's own bytes;
+and run with tmux absent from `PATH` it printed "skipping", exited 0 and reported "1 passed" — a
+green result measuring nothing, for the one test that exists because the layer below measured
+nothing. It now fails instead of skipping.
+
+**Follow-ups** — the DASHBOARD half of the deleted backlog row is restored: this test reads stop ids
+off the ledger and appends answers directly, so it never drives the dashboard's selection and
+submission, and the normal answer path answers the first displayed stop.
 
 ## 2026-12-20 — the worker skill names the kinds that reach a human
 

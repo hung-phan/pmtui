@@ -1583,10 +1583,15 @@ fn two_stop_reporting_claude_stub(transcript: &Path, count: &Path, marker: &Path
 #[test]
 #[ignore]
 fn one_marker_with_two_decisions_is_delivered_once_with_both_answers() {
-    if !tmux_available() {
-        eprintln!("skipping batch-delivery test: tmux not available");
-        return;
-    }
+    // NO SKIP. Every other test here skips when tmux is absent, and a review showed what that
+    // costs: run without tmux on `PATH`, this binary printed "skipping", exited 0 and reported
+    // "1 passed" — a green result that measured nothing, for the one test that exists because the
+    // scheduler-level cover measured nothing either. This gate is mandatory in `AGENTS.md`, so an
+    // absent tmux is a broken environment rather than a reason to pass.
+    assert!(
+        tmux_available(),
+        "this gate needs real tmux; a skip here would report a pass that proves nothing"
+    );
     let dir = tempfile::tempdir().unwrap();
     let socket = TmuxSocket::new("pm-batch");
     let driver = TmuxDriver::with_socket(socket.name());
@@ -1722,7 +1727,9 @@ fn one_marker_with_two_decisions_is_delivered_once_with_both_answers() {
         escalated,
         "one report carrying two stops must park as ONE batch of two; ledger was {parked:#?}"
     );
-    let nudges = |t: &str| t.matches("You are a long-running agent").count();
+    // `nudges_in` matches at LINE START, so a delivery that merely QUOTES the preamble inside its
+    // own text cannot inflate the count.
+    let nudges = nudges_in;
     assert_eq!(
         nudges(&deliveries_at_park),
         1,
@@ -1750,12 +1757,26 @@ fn one_marker_with_two_decisions_is_delivered_once_with_both_answers() {
         2,
         "closing the batch must produce EXACTLY ONE more delivery; transcript:\n{answered_both}"
     );
+    // BOTH ANSWERS IN THE SAME DELIVERY, not merely both somewhere in the transcript. The text is
+    // split at the SECOND delivery's opening line, so the two answers are asserted against that
+    // delivery's own bytes — a review pointed out that a cumulative `contains` would also pass if
+    // the answers had arrived in two separate nudges.
+    let second = answered_both
+        .split_inclusive('\n')
+        .skip_while(|l| !l.starts_with("You are a long-running agent"))
+        .skip(1)
+        .skip_while(|l| !l.starts_with("You are a long-running agent"))
+        .collect::<String>();
     assert!(
-        answered_both.contains("widen the cap"),
-        "the held answer must ride the single delivery:\n{answered_both}"
+        !second.is_empty(),
+        "the second delivery must be locatable in the transcript:\n{answered_both}"
     );
     assert!(
-        answered_both.contains("publish them"),
-        "so must the answer that closed the batch:\n{answered_both}"
+        second.contains("widen the cap"),
+        "the HELD answer must ride the delivery that closed the batch:\n{second}"
+    );
+    assert!(
+        second.contains("publish them"),
+        "and so must the answer that closed it, in the SAME delivery:\n{second}"
     );
 }

@@ -60,18 +60,32 @@ pub fn effective_risk_kind(kind: StopKind, labelled: RiskClass) -> RiskClass {
     }
 }
 
+/// THE ONE LIST of kinds that report the worker's own uncertainty rather than claiming human
+/// authority. These are the kinds Autopilot hands to the goal-aware decider, and the only kinds a
+/// typed human-owned effect may PROMOTE — promoting an already human-owned kind would replace a
+/// specific request ("publish") with a vague one ("capability").
+///
+/// Matched exhaustively on purpose: a new [`StopKind`] fails to compile here until someone decides
+/// which side it belongs on. `src/job_engine/marker.rs` and [`decide_kind`] both read it, so the
+/// routing and the promotion cannot drift apart.
+pub fn is_worker_uncertainty(kind: StopKind) -> bool {
+    match kind {
+        StopKind::Ambiguity | StopKind::ExpertNeeded | StopKind::WorkerStuck => true,
+        StopKind::Publish
+        | StopKind::Merge
+        | StopKind::ConfirmDone
+        | StopKind::Stuck
+        | StopKind::Capability => false,
+    }
+}
+
 /// Decide for a typed `(tier, kind, labelled-risk)` triple, applying the
 /// kind-based hard floor. `= decide(tier, effective_risk_kind(kind, labelled))`.
 pub fn decide_kind(tier: Tier, kind: StopKind, labelled: RiskClass) -> Decision {
     // In Autopilot, ordinary worker uncertainty is reviewed by the goal-aware decider even when
     // the worker labelled it Hard. The label remains in the audit; it is evidence, not authority
     // to force a human interruption. Human-owned kinds still take the hard floor below.
-    if tier == Tier::Autopilot
-        && matches!(
-            kind,
-            StopKind::Ambiguity | StopKind::ExpertNeeded | StopKind::WorkerStuck
-        )
-    {
+    if tier == Tier::Autopilot && is_worker_uncertainty(kind) {
         return Decision::AutoFlow;
     }
     decide(tier, effective_risk_kind(kind, labelled))
