@@ -66,6 +66,15 @@ and `submit_answer`'s status now agrees. `App`'s own field comment claimed "prod
 through `begin_answer`", which was false (three reopen sites in `submit_answer` set it too), and that
 sentence was the safety argument for the whole design.
 
+The last of that review's findings was a latent one it could not make reachable and nor could I:
+`resolve_answer`'s pane-dialog arm read `options.get(choice)` unclamped where the marker-stop arm
+beside it and the renderer both clamp, so a cursor past the end refused a dialog whose chosen option
+was on screen under it. Clamped, with
+`a_pane_dialog_choice_past_the_end_sends_the_last_option_the_overlay_showed` asserting it directly,
+because no key sequence reaches that state — a pane-dialog stop's option list never shrinks under
+its own id. Filing it would have left render and submit disagreeing in the one file whose whole
+point this week is that they must not.
+
 **Not taken:** deleting `answering_stop`'s production-dead `None` arm. Measured at 18 failing tests,
 all of which build `UiMode::Answering` by hand, so the branch is kept with a `shortcut:` note naming
 the structural fix (move the id into `UiMode::Answering`) instead.

@@ -67,6 +67,11 @@ source. Where an entry has no date, the evidence predates this record; version m
   option. The same entry claimed a row needs a LIVE TERMINAL before open stops surface at all. It
   does not — that fixture has no terminal and no pmd, and renders `needs you` with both stops. What
   the tmux session actually showed was a hand-written ledger fixture that was wrong.
+- **And the pane-dialog arm clamps too** — `resolve_answer` read `options.get(choice)` unclamped
+  where the marker-stop arm beside it and the renderer both clamp, so a cursor past the end refused
+  a dialog whose chosen option was drawn under it. Unreachable today (a pane-dialog stop's option
+  list never shrinks under its own id), and clamped anyway rather than filed: render and submit
+  disagreeing is the defect this overlay was just fixed for.
 - **Rejected** — deleting `answering_stop`'s `None` arm, which is unreachable in production (every
   path into `UiMode::Answering` sets the id, including `submit_answer`'s three reopens). Measured at
   18 failing tests, every one of which builds the mode by hand. The arm stays with a `shortcut:`

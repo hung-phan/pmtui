@@ -35,7 +35,13 @@ fn resolve_answer(
         if !input.is_empty() {
             return AnswerResolution::RequireAttach;
         }
-        return match options.get(choice) {
+        // CLAMPED like the marker-stop arm below, so this sends the option the renderer
+        // HIGHLIGHTED: `render_answer` clamps `choice` the same way, and an unclamped read here
+        // refused a dialog whose last option was on screen under the cursor. Not reachable today —
+        // every writer of a pane-dialog stop mints a fresh id and replaces the whole list, so one
+        // id's options never shrink — but render and submit disagreeing is the defect this overlay
+        // was just fixed for. → `docs/decisions.md`.
+        return match options.get(choice.min(options.len().saturating_sub(1))) {
             Some(option) if agent_manager::tmux::dialog_option_is_concrete(option) => {
                 AnswerResolution::Answer(option.clone())
             }
