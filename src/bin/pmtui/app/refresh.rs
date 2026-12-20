@@ -561,6 +561,21 @@ impl App {
         self.projects.get(self.selected)
     }
 
+    /// The stop the OPEN answer overlay belongs to: the one `begin_answer` captured, re-found in
+    /// the CURRENT selection so a shorter option list cannot outlive its cursor.
+    ///
+    /// Everything the overlay does reads this ONE lookup, because the alternative was measured:
+    /// the renderer drew `stops.first()` while the keys and `submit_answer` targeted the captured
+    /// id, so a tick that retired the captured stop put a SIBLING's question over the old draft
+    /// and the reply typed against it was refused and thrown away. → `docs/decisions.md`.
+    pub(crate) fn answering_stop(&self) -> Option<&state::Stop> {
+        let view = self.selected_view()?;
+        match self.answering_stop_id.as_deref() {
+            Some(id) => view.stops.iter().find(|stop| stop.id == id),
+            None => view.stops.first(),
+        }
+    }
+
     pub(crate) fn move_sel(&mut self, delta: isize) {
         if self.projects.is_empty() {
             return;

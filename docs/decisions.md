@@ -39,6 +39,31 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-20 — the answer overlay renders the stop it submits, and says when that stop is gone
+
+- **Decision** — `App::answering_stop` is the ONE lookup behind the open overlay: the stop
+  `begin_answer` captured, re-found in the current selection. The renderer, the option cursor and
+  `submit_answer` all read it. When the captured stop is gone the overlay says so instead of drawing
+  whatever took `stops.first()`.
+- **Why** — a peer review drove the real dashboard and broke the previous arrangement: answer A,
+  reopen A, then let the scheduler retire A while the overlay is up. `render/answer.rs` drew
+  `stops.first()` while the keys and the submit targeted the captured id, so the frame changed to B
+  and B's options over A's draft, and Enter answered "that question is already answered — nothing was
+  sent" with only A in `answers.json`. The reply typed against the displayed question was discarded.
+  Mutation-verified both ways: restoring `stops.first()` in the renderer reddens
+  `both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn`, which now holds the overlay OPEN
+  across the retirement and asserts B's question is absent.
+- **Corrects "a batch is answerable from the dashboard one stop at a time" (2026-12-20), twice** —
+  that entry called the remaining gap a missing COUNT. The count was never missing: the preview head
+  already prints "N decisions" (`render/preview/head.rs`) and the stops block reserves a row for
+  every sibling and counts the rest (`render/preview/stop_block.rs`). Measured at 150x45 on the test
+  fixture: "⧗ waiting 57y · 2 decisions", then a `stops` block naming stop-a with its question and
+  option. The same entry claimed a row needs a LIVE TERMINAL before open stops surface at all. It
+  does not — that fixture has no terminal and no pmd, and renders `needs you` with both stops. What
+  the tmux session actually showed was a hand-written ledger fixture that was wrong.
+- **Consequence** — a count would not have fixed anything, and a person who answers and sees the same
+  question again is reading an honest frame, not a stale one.
+
 ## 2026-12-20 — a batch is answerable from the dashboard one stop at a time
 
 - **Decision** — the dashboard answer path is left as it is: `begin_answer` targets

@@ -25,6 +25,38 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-20 — the answer overlay drew one stop and submitted another
+
+**What changed** — `App::answering_stop` (`src/bin/pmtui/app/refresh.rs`) is now the single lookup
+behind the open overlay. `render/answer.rs` draws THAT stop rather than `stops.first()`, and when it
+is gone the overlay says "that question was answered while this was open" instead of drawing the
+sibling that replaced it. `keys.rs` drops its own copy of the lookup.
+`both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn` now gives both stops real questions
+and options, holds the overlay OPEN across the retirement, and compares `(stop_id, answer)` PAIRS.
+
+**Why** — a peer review drove the real dashboard and overturned the "rendering only" conclusion in
+the entry below. Answer A, reopen A, let the scheduler retire A with the overlay up: the frame
+changed to B and B's options over A's draft while the keys still targeted A, and Enter reported "that
+question is already answered — nothing was sent" with only A in `answers.json`. The reply typed
+against the displayed question was thrown away. Before retirement the same divergence let a second
+submit replace A's effective reply instead, since `answers_extra` takes the last entry.
+
+**Evidence** — mutation-verified: putting `stops.first()` back in the renderer reddens the test on
+the new assertion, and the failure output is the defect itself — `stop-b (hard) · capability`,
+`publish the results?`, `1 publish`, over `> a draft for A_`. 1689 bin tests pass; clippy clean.
+`remote::tests::fleet` fails under `cargo test` and passes under `--test-threads=1`, which is the
+ETXTBSY fixture flake already in the backlog, not this change.
+
+**Corrects the entry below, twice.** The count was never missing: the preview head prints "N
+decisions" and the stops block reserves a row per sibling. Rendered on the test fixture at 150x45:
+"⧗ waiting 57y · 2 decisions", then a `stops · press s to answer` block naming stop-a with its
+question and option. And a row does NOT need a live terminal before open stops surface — that
+fixture has no terminal and no pmd, and renders `needs you` with both stops. What I actually saw
+under tmux was my own hand-written ledger fixture being wrong, and I wrote it up as a product rule.
+
+**Follow-ups** — the backlog row is rewritten around the real defect. The `advice_queue` sequencing
+and the decider-situation row are untouched.
+
 ## 2026-12-20 — a batch is answerable from the dashboard one stop at a time
 
 **What changed** — `src/bin/pmtui/tests/answering.rs` gains

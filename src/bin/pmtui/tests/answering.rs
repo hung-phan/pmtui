@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// An open stop carrying the question and the option a human actually reads, so a test can tell
+/// WHICH stop the overlay drew. `open_stop` leaves both empty, and two empty stops render alike.
+fn asked(id: &str, question: &str, option: &str) -> pmstate::OpenStop {
+    pmstate::OpenStop {
+        question: Some(question.into()),
+        options: vec![option.into()],
+        ..open_stop(id, pmstate::StopKind::Capability)
+    }
+}
+
 fn blocked_answer_app() -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
     let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
@@ -517,9 +527,11 @@ fn both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn() {
         stop_ids: vec!["stop-a".into(), "stop-b".into()],
         since: 1000,
     };
+    // REAL questions and options, because the defect this pins is which stop's TEXT the overlay
+    // draws: two stops with no question and no options render identically.
     ledger.open_stops = vec![
-        open_stop("stop-a", pmstate::StopKind::Capability),
-        open_stop("stop-b", pmstate::StopKind::Capability),
+        asked("stop-a", "raise the live-child cap?", "cap"),
+        asked("stop-b", "publish the results?", "publish"),
     ];
     job::save(&paths, &ledger).unwrap();
     let mut app = loop_app(&reg_path);
@@ -556,17 +568,42 @@ fn both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn() {
         Some("stop-a"),
         "while both are open the overlay still offers the first, not a silent jump to the sibling"
     );
-    app.mode = UiMode::Normal;
+    if let UiMode::Answering { input, .. } = &mut app.mode {
+        *input = "a draft for A".into();
+    }
 
-    // The scheduler retires an answered stop WITHOUT nudging (`on_blocked`'s partial branch), which
-    // is what hands the sibling to the human.
-    ledger.open_stops = vec![open_stop("stop-b", pmstate::StopKind::Capability)];
+    // THE OVERLAY STAYS OPEN ACROSS THE RETIREMENT, which is the race: the scheduler retires an
+    // answered stop WITHOUT nudging (`on_blocked`'s partial branch), so the sibling takes
+    // `stops.first()` under a frame the human is still typing into.
+    ledger.open_stops = vec![asked("stop-b", "publish the results?", "publish")];
     ledger.run = job::JobRun::Blocked {
         stop_ids: vec!["stop-b".into()],
         since: 1000,
     };
     job::save(&paths, &ledger).unwrap();
     app.refresh();
+    assert!(
+        matches!(app.mode, UiMode::Answering { .. }),
+        "the overlay is still up"
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+    terminal.draw(|frame| render(frame, &app)).unwrap();
+    let screen = screen_text(&terminal);
+    assert!(
+        !screen.contains("publish the results?"),
+        "the SIBLING's question must not appear over A's draft: {screen}"
+    );
+    assert!(
+        screen.contains("that question was answered while this was open"),
+        "the overlay says the captured stop is gone: {screen}"
+    );
+
+    // And Enter on that frame writes nothing new, because there is nothing it could honestly send.
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let after_race: Vec<state::Answer> =
+        state::read_json_or(&paths.answers(), Vec::new()).expect("answers inbox");
+    assert_eq!(after_race.len(), 1, "still only A's answer: {after_race:?}");
 
     app.begin_answer();
     assert_eq!(
@@ -579,16 +616,15 @@ fn both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn() {
     }
     app.submit_answer();
 
+    // PAIRS, not two independent lists: the defect this file now pins is a reply landing against
+    // the wrong stop, which two separate `contains` checks would pass straight through.
     let both: Vec<state::Answer> =
         state::read_json_or(&paths.answers(), Vec::new()).expect("answers inbox");
     assert_eq!(
-        both.iter().map(|a| a.stop_id.as_str()).collect::<Vec<_>>(),
-        vec!["stop-a", "stop-b"],
-        "both answers reach ONE inbox, which is what closes the batch"
-    );
-    assert!(
-        both.iter().any(|a| a.answer == "widen the cap")
-            && both.iter().any(|a| a.answer == "publish them"),
-        "and each carries the prose the human typed: {both:?}"
+        both.iter()
+            .map(|a| (a.stop_id.as_str(), a.answer.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("stop-a", "widen the cap"), ("stop-b", "publish them")],
+        "both answers reach ONE inbox, each against the question it was typed for"
     );
 }

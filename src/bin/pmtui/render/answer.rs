@@ -44,9 +44,41 @@ pub(crate) fn render_answer(
     choice: usize,
     scroll: usize,
 ) {
-    if let Some(v) = app.selected_view()
-        && let Some(stop) = v.stops.first()
-    {
+    if let Some(v) = app.selected_view() {
+        // THE STOP THIS OVERLAY CAPTURED, never `stops.first()`: when a tick retires the captured
+        // stop under an open overlay, drawing the sibling that takes its place puts a question
+        // nobody chose over the old draft while the keys still answer the retired one. Say it is
+        // gone instead. → `docs/decisions.md`.
+        let Some(stop) = app.answering_stop() else {
+            let inner = draw_overlay_frame(
+                f,
+                area,
+                88,
+                overlay_h(3),
+                &format!(
+                    "Answer \u{b7} {}",
+                    crate::render::overlay_title(v.label(), v.host.as_deref(), ANSWER_LABEL_COLS)
+                ),
+                agent_manager::theme::soft(),
+                "esc closes",
+            );
+            let text_w = usize::from(inner.width);
+            f.render_widget(
+                Paragraph::new(Text::from(vec![
+                    Line::styled(
+                        truncate("that question was answered while this was open", text_w),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    ),
+                    Line::raw(""),
+                    Line::styled(
+                        truncate("press esc, then s for the next decision", text_w),
+                        Style::default().fg(agent_manager::theme::rule()),
+                    ),
+                ])),
+                inner,
+            );
+            return;
+        };
         // THREE regions, and which may scroll is the whole design: the header is PINNED to the top,
         // the middle (question + options) SCROLLS, the input row is PINNED to the bottom. Pinning the
         // input is not cosmetic — this overlay used to clamp the question to two lines precisely

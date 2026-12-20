@@ -142,6 +142,11 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     (`tmux/real.rs` `arm_parent_death`) is Linux-only, and macOS may spawn via `posix_spawn`, which
     has no such window, so this does not yet explain a macOS-only flake. Production is not exposed:
     nothing but a second dashboard's forced takeover probes this lock.
+  - **A neighbour, probably unrelated (2026-12-20)** —
+    `production_force_takeover_terminates_the_revalidated_owner` failed its owner poll at `:190`
+    once, then passed alone. Those 100 polls wait on a SPAWNED HELPER to claim, and that run shared
+    the box with a live tmux dashboard of mine, so the load was self-inflicted and this reads as a
+    timing budget rather than the same mystery. Noted, not diagnosed.
 
 - [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
   - **Claim** — `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` failed once in a
@@ -306,35 +311,6 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   What is left, IF a decider need is ever demonstrated: a combined display excerpt built at WRITE
   time from the escalation actually retained, sharing one fixed per-record text budget, with the
   identity fingerprints kept separate. Nobody has shown that need yet.
-- [ ] **A person cannot tell a SECOND decision is waiting.** Answering the first stop of a batch
-  works and the sibling becomes answerable once `on_blocked` retires the first
-  (`both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn` pins the whole sequence). But
-  nothing on the row, the overlay or the keybar says how many decisions are open. Between the answer
-  and the next pmd tick, `s` re-offers the SAME question, because `begin_answer` targets
-  `view.stops.first()` (`app/prompts.rs:74`) and only a tick retires an answered stop. A person who
-  answers, sees "needs you" again and gets the same question back has no way to know whether they
-  are stuck or whether a second decision is behind it.
-  The count is available — `view.stops.len()` — so this is a rendering question, not a plumbing one.
-  Measured as NOT a deadlock: the test drives answer → retire → answer and both answers reach one
-  inbox.
-- [ ] **A multi-stop escalation's later questions are not in the decider's situation, and the obvious
-  fixes are all wrong.** `project_situation` quotes `DecisionRecord.summary`, which is the FIRST
-  question only. Do NOT "just render the rest": `asked` holds fingerprints, and storing the text
-  there would bypass the 2,000-character history detail cap. Do NOT add a bare sibling count either —
-  that was built and reverted, because a review measured it pushing a real context line out of the
-  2,048-byte situation budget for no demonstrated verdict benefit. Do NOT join the per-stop decider
-  runs (which DO carry question and options, capped) back to a `DecisionRecord`: there is no stable
-  `stop_id` join, `seq` is the consult sequence, and timestamps are not unique.
-  What is left, IF a decider need is ever demonstrated: a combined display excerpt built at WRITE
-  time from the escalation actually retained, sharing one fixed per-record text budget, with the
-  identity fingerprints kept separate. Nobody has shown that need yet.
-- [ ] **The batch guarantee has no DASHBOARD cover.**
-  `one_marker_with_two_decisions_is_delivered_once_with_both_answers` proves the delivery contract at
-  a real pane, but it reads the stop ids off the ledger and appends to `answers.json` directly. It
-  never drives the dashboard's selection and submission (`app/prompts.rs:154`, `:290`), and the
-  normal answer path answers THE FIRST DISPLAYED STOP (`:75`) — so a human answering two stops in the
-  UI is still unproven end to end. The scheduler half of this row is done; this is the half that is
-  not.
 
 ## rejected by the skeptic (5) — do not re-derive
 
