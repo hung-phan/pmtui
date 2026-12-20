@@ -159,3 +159,35 @@ pub struct StopDraft {
     pub context_ref: Option<String>,
     pub risk_class: RiskClass,
 }
+
+impl StopDraft {
+    /// WHAT MAKES THIS THE SAME DECISION, as a bounded value: everything the worker said about it
+    /// that a human would weigh — the question, the choices, the context it names, the kind and risk
+    /// it reported, and the typed effect.
+    ///
+    /// COMPUTED FROM THE DRAFT, BEFORE ROUTING. `policy::effective_risk_kind` reduces several
+    /// drafts to one routing kind, so an `OpenStop` can no longer tell an ordinary request from a
+    /// privileged one — measured by a review, an answered ORDINARY publish then hid a new PRIVILEGED
+    /// publish with the same wording. Identity has to be taken while the distinction still exists.
+    ///
+    /// A hash of a STRUCTURED encoding, not concatenated text: a record keeps one per stop for up to
+    /// [`crate::job::DECISIONS_SLICE_MAX`] entries, so the full text there would bypass the history
+    /// detail cap, and truncating it would merge decisions that differ only in a long suffix. JSON
+    /// rather than a delimiter, so no field value can imitate a boundary.
+    /// → `docs/decisions.md`, "a repeat is recognised per decision".
+    pub fn decision_fingerprint(&self) -> u64 {
+        let identity = serde_json::json!({
+            "question": self.question,
+            "options": self.options,
+            "context_ref": self.context_ref,
+            "kind": self.kind,
+            "risk_class": self.risk_class,
+            "effect": {
+                "scope": self.effect.scope,
+                "reversibility": self.effect.reversibility,
+                "authority": self.effect.authority,
+            },
+        });
+        crate::advise::text_hash(&identity.to_string())
+    }
+}

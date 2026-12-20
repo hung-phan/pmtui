@@ -123,6 +123,22 @@ goal. It does not read `unknown` as permission. It does not read it as an automa
 in the human for an ordinary ambiguity. When the action really needs human authority, choose a human-owned
 `kind`, and set the effect axes explicitly.
 
+**Ask for every decision in one marker.** Before you write a blocked marker, find each decision that
+you need now. Put each of them in that marker as its own stop. The harness keeps each answer. It
+sends you all the answers together when no stop in that marker is open.
+
+Do not ask for one decision, and then ask for a second decision that you knew before. The human then
+stops two times. The first answer can also make your second question out of date.
+
+**Do not include a question that needs a different answer first.** Example: the answer to the first
+question tells you if you need the second question. Ask only the first question. Then examine the
+second question again after the answer comes to you.
+
+A decision that you find after you write the marker is a new decision. Report it.
+
+The harness sends some stops to a decider and not to the human. It uses the kind and the effect of
+each stop to select the reader.
+
 **One decision per stop.** Report independent ordinary decisions as separate stops. The harness
 reviews them one at a time. Do not join unrelated choices into one vague question. Do not mix
 optional privileged/external follow-up work into an otherwise local planning stop. Raise that

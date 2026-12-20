@@ -1821,6 +1821,285 @@ fn a_question_already_answered_is_not_re_asked_from_a_report_that_predates_the_n
     );
 }
 
+/// A PRIVILEGED REQUEST IS NOT THE ORDINARY ONE THAT WAS ANSWERED. Routing reduces several drafts
+/// to one `StopKind`, so by the time a stop exists the typed effect is gone — a review measured an
+/// answered ORDINARY publish suppressing a new PRIVILEGED publish of the same wording, context and
+/// choices. The identity is therefore taken from the DRAFT, while `authority` still differs.
+#[test]
+fn a_privileged_request_is_not_the_ordinary_one_that_was_answered() {
+    const Q: &str = "Publish the packing T2 results?";
+    let stop = |authority: &str| {
+        serde_json::json!({"kind": "ambiguity", "risk_class": "low", "question": Q,
+            "context_ref": "result", "options": ["publish", "skip"],
+            "effect": {"scope": "external", "reversibility": "irreversible", "authority": authority}})
+    };
+    let body = |seq: u64, authority: &str| {
+        serde_json::json!({"seq": seq, "state": "blocked", "stops": [stop(authority)]}).to_string()
+    };
+
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    fx.driver.set_tail(&sess, IDLE_PANE);
+    write_marker(&fx, &body(601, "ordinary"));
+    assert!(matches!(
+        fx.sched.tick(&fx.driver, &fx.clock).unwrap(),
+        JobTick::Escalated(_)
+    ));
+    let answered = ledger(&fx).open_stops[0].id.clone();
+    let answered_at = START + 1;
+    fx.clock.set(answered_at);
+    push_answer(&fx, &answered, None, answered_at);
+    let mut nudged = None;
+    for step in 1..12 {
+        fx.clock.set(answered_at + step);
+        let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+        if let Some(at) = ledger(&fx).nudged_at {
+            nudged = Some(at);
+            break;
+        }
+    }
+    let nudged_at = nudged.expect("an idle pane takes the nudge");
+
+    // Same question, same context, same choices — but it now asks for PRIVILEGED authority.
+    fx.clock.set(nudged_at + 1);
+    write_marker(&fx, &body(602, "privileged"));
+    set_marker_mtime(&fx, nudged_at - 60);
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert!(
+        matches!(out, JobTick::Escalated(_)),
+        "a privileged request must reach the human even after the ordinary one was answered: {out:?}"
+    );
+}
+
+/// AN UNIDENTIFIED RECORD IS NOT EVIDENCE. A record written before `asked` existed, and a synthetic
+/// capability stop whose question comes from a PANE, cannot establish that the choices, the context,
+/// the kind and the effect agree. Comparing their `summary` instead was measured to suppress a new
+/// request three different ways, including `None == None` matching a blank question against an
+/// options-only one. Such a record now suppresses nothing.
+#[test]
+fn a_record_without_a_decision_identity_suppresses_nothing() {
+    const FIRST: &str = "Widen the instance-type cap for the packing T2?";
+    const Q: &str = "Publish the packing T2 results?";
+    let body = |seq: u64, question: &str| {
+        serde_json::json!({"seq": seq, "state": "blocked", "stops": [
+            {"kind": "ambiguity", "risk_class": "low", "question": question,
+             "context_ref": "result", "options": ["publish", "skip"],
+             "effect": {"scope": "external", "reversibility": "irreversible", "authority": "ordinary"}}
+        ]})
+        .to_string()
+    };
+
+    // A real cycle first, so `nudged_at` exists and the stale-report filter actually runs.
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    fx.driver.set_tail(&sess, IDLE_PANE);
+    write_marker(&fx, &body(700, FIRST));
+    assert!(matches!(
+        fx.sched.tick(&fx.driver, &fx.clock).unwrap(),
+        JobTick::Escalated(_)
+    ));
+    let first_id = ledger(&fx).open_stops[0].id.clone();
+    let answered_at = START + 1;
+    fx.clock.set(answered_at);
+    push_answer(&fx, &first_id, None, answered_at);
+    let mut nudged = None;
+    for step in 1..12 {
+        fx.clock.set(answered_at + step);
+        let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+        if let Some(at) = ledger(&fx).nudged_at {
+            nudged = Some(at);
+            break;
+        }
+    }
+    let nudged_at = nudged.expect("an idle pane takes the nudge");
+
+    // A LEGACY-SHAPED answered row for Q: a summary, a stop id, and NO `asked` identity.
+    let mut seeded = ledger(&fx);
+    seeded.decisions.push(job::DecisionRecord::at(
+        START,
+        Some(699),
+        job::DecisionKind::Escalated,
+        Some(Q.to_string()),
+        vec!["stop-legacy-0".into()],
+    ));
+    job::save(&fx.paths, &seeded).unwrap();
+    push_answer(&fx, "stop-legacy-0", None, START);
+    assert!(
+        ledger(&fx)
+            .decisions
+            .iter()
+            .any(|d| d.asked.is_empty() && d.summary.as_deref() == Some(Q)),
+        "premise: an answered history row that identifies nothing"
+    );
+
+    fx.clock.set(nudged_at + 1);
+    write_marker(&fx, &body(701, Q));
+    set_marker_mtime(&fx, nudged_at - 60);
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert!(
+        matches!(out, JobTick::Escalated(_)),
+        "an unidentified history row must not suppress a request: {out:?}"
+    );
+}
+
+/// THE SAME WORDING IS NOT THE SAME REQUEST. Matching a repeat on question TEXT was measured to
+/// HIDE A NEW DECISION: a review re-sent question B with a different `context_ref` and different
+/// options — staging versus production — and the stale-report filter dropped it, leaving
+/// `open_stops` empty and the run `Monitoring`, so a request nobody had answered never reached the
+/// human. Losing a decision is worse than repeating one. The identity is the question, the options,
+/// the context and the kind together.
+#[test]
+fn the_same_question_against_a_different_context_is_a_new_decision() {
+    const A: &str = "Widen the instance-type cap for the packing T2?";
+    const B: &str = "Publish the packing T2 results?";
+    let stop = |q: &str, ctx: &str, opt: &str| {
+        serde_json::json!({"kind": "ambiguity", "risk_class": "low", "question": q,
+            "context_ref": ctx, "options": [opt, "skip"],
+            "effect": {"scope": "external", "reversibility": "irreversible", "authority": "ordinary"}})
+    };
+    let body = |seq: u64, stops: serde_json::Value| {
+        serde_json::json!({"seq": seq, "state": "blocked", "stops": stops}).to_string()
+    };
+
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    fx.driver.set_tail(&sess, IDLE_PANE);
+    write_marker(
+        &fx,
+        &body(
+            501,
+            serde_json::json!([
+                stop(A, "staging-result", "widen"),
+                stop(B, "staging-result", "publish staging")
+            ]),
+        ),
+    );
+    assert!(matches!(
+        fx.sched.tick(&fx.driver, &fx.clock).unwrap(),
+        JobTick::Escalated(_)
+    ));
+    let ids: Vec<String> = ledger(&fx)
+        .open_stops
+        .iter()
+        .map(|s| s.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 2, "premise: both parked in ONE batch");
+
+    let answered_at = START + 1;
+    fx.clock.set(answered_at);
+    push_answer(&fx, &ids[0], None, answered_at);
+    push_answer(&fx, &ids[1], None, answered_at);
+    let mut nudged = None;
+    for step in 1..12 {
+        fx.clock.set(answered_at + step);
+        let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+        if let Some(at) = ledger(&fx).nudged_at {
+            nudged = Some(at);
+            break;
+        }
+    }
+    let nudged_at = nudged.expect("an idle pane takes the nudge");
+
+    // The SAME wording, but for production and offering a different action. Nobody has answered
+    // THIS, so it is news however stale the report that carries it.
+    fx.clock.set(nudged_at + 1);
+    write_marker(
+        &fx,
+        &body(
+            502,
+            serde_json::json!([stop(B, "prod-result", "publish production")]),
+        ),
+    );
+    set_marker_mtime(&fx, nudged_at - 60);
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert!(
+        matches!(out, JobTick::Escalated(_)),
+        "a different request must still reach the human: {out:?}"
+    );
+    assert!(
+        ledger(&fx)
+            .open_stops
+            .iter()
+            .any(|s| s.context_ref.as_deref() == Some("prod-result")),
+        "and it must be parked for them to answer: {:?}",
+        ledger(&fx).open_stops
+    );
+}
+
+/// THE GROUP TEST WAS BLIND TO A SECOND QUESTION. `DecisionRecord.summary` holds only the FIRST
+/// escalated question, so a report re-asking the SECOND one matched nothing and was escalated again,
+/// which is the "same context, asked twice" the human reported. `questions` now pairs with
+/// `stop_ids` by index. → `docs/decisions.md`, "a repeat is recognised per question, not per group".
+#[test]
+fn a_re_asked_second_question_is_recognised_as_the_repeat_it_is() {
+    const A: &str = "Widen the instance-type cap for the packing T2?";
+    const B: &str = "Publish the packing T2 results to the shared bucket?";
+    let two = |seq: u64| {
+        serde_json::json!({
+            "seq": seq,
+            "state": "blocked",
+            "stops": [
+                {"kind": "ambiguity", "risk_class": "low", "question": A, "options": ["widen", "skip"],
+                 "effect": {"scope": "external", "reversibility": "irreversible", "authority": "ordinary"}},
+                {"kind": "ambiguity", "risk_class": "low", "question": B, "options": ["publish", "skip"],
+                 "effect": {"scope": "external", "reversibility": "irreversible", "authority": "ordinary"}},
+            ]
+        })
+        .to_string()
+    };
+    let only_b = |seq: u64| {
+        serde_json::json!({
+            "seq": seq,
+            "state": "blocked",
+            "stops": [{"kind": "ambiguity", "risk_class": "low", "question": B, "options": ["publish", "skip"],
+                 "effect": {"scope": "external", "reversibility": "irreversible", "authority": "ordinary"}}]
+        })
+        .to_string()
+    };
+
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    fx.driver.set_tail(&sess, IDLE_PANE);
+    write_marker(&fx, &two(301));
+    assert!(matches!(
+        fx.sched.tick(&fx.driver, &fx.clock).unwrap(),
+        JobTick::Escalated(_)
+    ));
+    let ids: Vec<String> = ledger(&fx)
+        .open_stops
+        .iter()
+        .map(|s| s.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 2, "premise: both decisions parked in ONE batch");
+
+    // BOTH answered, so the batch completes and the nudge carries both answers.
+    let answered_at = START + 1;
+    fx.clock.set(answered_at);
+    push_answer(&fx, &ids[0], None, answered_at);
+    push_answer(&fx, &ids[1], None, answered_at);
+    let mut nudged = None;
+    for step in 1..12 {
+        fx.clock.set(answered_at + step);
+        let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+        if let Some(at) = ledger(&fx).nudged_at {
+            nudged = Some(at);
+            break;
+        }
+    }
+    let nudged_at = nudged.expect("an idle pane takes the nudge");
+
+    // The backlog re-states the SECOND decision only — the one `summary` never recorded.
+    fx.clock.set(nudged_at + 1);
+    write_marker(&fx, &only_b(302));
+    set_marker_mtime(&fx, nudged_at - 60);
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert!(
+        !matches!(out, JobTick::Escalated(_)),
+        "a second question already answered must not be asked again: {out:?}"
+    );
+    assert!(
+        ledger(&fx).open_stops.is_empty(),
+        "and nothing is parked: {:?}",
+        ledger(&fx).open_stops
+    );
+}
+
 /// AN OVER-SIZED MARKER READS AS ABSENT, rather than into memory in full. The marker is
 /// WORKER-AUTHORED, like `checkpoint.json`, which has had this bound by name all along; this read
 /// had neither a cap nor an `is_file` check. A worker that reports again is nudged normally, so
