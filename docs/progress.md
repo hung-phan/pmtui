@@ -25,26 +25,30 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
-## 2026-12-20 — a past escalation says how many decisions it carried
+## 2026-12-20 — a sibling count was built, measured and reverted
 
-**What changed** — `project_situation` (`src/job_engine/supervisor.rs`) appends "(and N more
-decisions in the same escalation)" when a history record carries more than one stop id.
+**What changed** — nothing in the product. `project_situation` still quotes `summary` alone. This
+entry records a change that was written, reviewed, measured and taken back out.
 
-**Why** — `summary` holds only the first question of a multi-stop escalation, so a decider read one
-history line as one decision and believed less had been handled than had been.
+**Why** — I added "(and N more decisions in the same escalation)" to each history line. A review
+measured it against the compiled projection with 16 short two-stop records: the old history was 1,877
+bytes and carried an older line, "Continue on staging only."; with the suffixes it crossed the
+2,048-byte budget and that line disappeared. Live open stops are appended after the history, so they
+can be pushed out as well. No verdict benefit was ever demonstrated — two batches with the same first
+question and size render identically, and the decider is already told to verify the current choice
+itself. My "the decider believed less had been handled" was a hypothesis I never measured.
 
-**THE BACKLOG ROW I WROTE FOR THIS WAS WRONG ABOUT THE FIX.** It said the rest could be shown
-"even though `DecisionRecord.asked` now identifies each one". They cannot be shown: `asked` holds
-fingerprints on purpose, because storing the text would bypass the history detail cap — the bound
-set in the entry two above this one. The text is not there to print. The count is what can be told
-honestly, and it costs no new storage.
+**Evidence** — the revert restores 57 passing `supervisor` tests, including both pre-existing
+`project_situation` tests. The formatting test went out with the change it pinned.
 
-**Evidence** — `a_past_multi_stop_escalation_projects_how_many_decisions_it_carried` asserts the
-three-stop case says "and 2 more" and that a single-stop line claims no siblings. Mutation-verified:
-forcing the count to zero reddens it. 1381 lib tests pass.
+MY BACKLOG ROW FOR THIS WAS WRONG TWICE, both times mine. First it implied the other questions could
+be rendered from `DecisionRecord.asked`, which holds fingerprints. Then my correction over-reached:
+the text is absent from `DecisionRecord`, not from the product — per-stop decider runs carry question
+and options, capped, and the audit and decision UI render them. They have no stable join back to a
+`DecisionRecord`, so the route is a write-time display excerpt if a need is ever shown, not a join.
 
-**Follow-ups** — none for this entry. The two rows that remain in `docs/review-backlog.md` for this
-area both need the human: the `advice_queue` sequencing, and the dashboard half of the batch cover.
+**Follow-ups** — see `docs/decisions.md`, "a bare count is not worth a byte of the decider's budget",
+for the shape to build if a decider need is demonstrated.
 
 ## 2026-12-20 — a typed human-owned effect outranks the risk label
 
