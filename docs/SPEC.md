@@ -417,6 +417,11 @@ The procedure tells the worker to:
 - ask about a request that waits under the same request id, and never under a new one; and
 - stop and tell the person if an outcome is not known. It MUST NOT spawn a replacement.
 
+The listing of children MUST name a request that nothing claimed. Only a dashboard claims a request,
+so a host whose dashboard is closed holds requests that no process will start. The listing reports
+such a request as `unclaimed`. A request the product cannot read is still absent from the listing,
+because its content is what names its owner.
+
 To install the procedure MUST NOT stop a launch, and MUST NOT change the agent instructions of the person.
 
 ### One Agent Speaks to Another

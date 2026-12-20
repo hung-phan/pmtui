@@ -720,6 +720,10 @@ pub(crate) fn exit_code(out: &CliOutput) -> i32 {
             | ReceiptState::Staged
             | ReceiptState::Launching,
         )
+        // `Unclaimed` CANNOT REACH THE DISPATCH FORM, which reads a receipt it just wrote, and
+        // `read_receipt` refuses a receipt file carrying it. Grouped with `Queued`, which already
+        // means "staged, nothing has taken it", so the two cannot answer differently.
+        | CliState::Receipt(ReceiptState::Unclaimed)
         | CliState::Queued
         | CliState::InProgress
         | CliState::CancelRequested => 3,
@@ -750,7 +754,7 @@ fn state_name(state: CliState) -> &'static str {
         )
         | CliState::InProgress => "in_progress",
         CliState::CancelRequested => "cancel_requested",
-        CliState::Queued => "queued",
+        CliState::Receipt(ReceiptState::Unclaimed) | CliState::Queued => "queued",
         CliState::UsageError => "usage_error",
     }
 }

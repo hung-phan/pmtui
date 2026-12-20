@@ -732,7 +732,8 @@ fn status_refuses_other_arguments_and_an_unmanaged_session() {
 fn every_receipt_state_has_a_plain_status_word() {
     use crate::spawn_status::status_word;
 
-    for (state, word) in [
+    let pairs = [
+        (ReceiptState::Unclaimed, "not picked up yet"),
         (ReceiptState::Claimed, "starting"),
         (ReceiptState::Staged, "starting"),
         (ReceiptState::Launching, "starting"),
@@ -744,7 +745,18 @@ fn every_receipt_state_has_a_plain_status_word() {
         (ReceiptState::Cancelled, "cancelled"),
         (ReceiptState::NeedsAttention, "needs attention"),
         (ReceiptState::OutcomeUnknown, "outcome unknown"),
-    ] {
+    ];
+    // THE LENGTH, AGAINST PRODUCTION'S OWN LIST. This literal is hand-kept, so it silently covered
+    // 11 of 12 states the day `Unclaimed` was added while its name still said EVERY — exactly the
+    // drift `ReceiptState::ALL`'s doc warns about, and what `ErrorCode::ALL`'s pair list solved by
+    // asserting its own length. The sibling test in `src/spawn/tests/receipt.rs` survived only
+    // because `[ReceiptState; 12]` is a compile-time check.
+    assert_eq!(
+        pairs.len(),
+        ReceiptState::ALL.len(),
+        "a state was added to the enum and not to this list"
+    );
+    for (state, word) in pairs {
         assert_eq!(status_word(state), word, "{state:?}");
     }
 }
@@ -2115,4 +2127,258 @@ fn an_orphaned_jobs_answer_ends_the_re_ask_and_outcome_unknown_would_not() {
         CliState::Receipt(ReceiptState::EndedWithoutResult)
     );
     assert_eq!(crate::spawn_cli::exit_code(&answered), 1);
+}
+
+/// A REQUEST NOTHING HAS TAKEN IS REPORTED, NOT OMITTED. Only a pmtui dashboard claims a request,
+/// so on a host whose dashboard is closed one sits here with no receipt beside it — and the listing
+/// used to answer `children: []`, which reads as "you never asked" rather than "nothing is running
+/// it". Measured on a real fleet: two requests waited unclaimed while `--status` said nothing.
+/// → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+#[test]
+fn spawn_status_lists_a_staged_request_that_no_broker_has_claimed() {
+    let session = Session::new();
+    let mut waiter = FakeWaiter::new();
+    session.run(
+        &cli(&[
+            "--message",
+            MESSAGE,
+            "--title",
+            "Fix flaky fork test",
+            "--request-id",
+            REQUEST_ID,
+        ]),
+        &mut waiter,
+    );
+    // The request is on disk and NO receipt is: exactly the state a closed dashboard leaves.
+    assert!(spawn::request_path(&session.requests(), REQUEST_ID).exists());
+    assert!(!spawn::receipt_path(&session.requests(), REQUEST_ID).exists());
+
+    let children = crate::spawn_status::run_status(&session.env()).expect("status");
+
+    assert_eq!(
+        children
+            .iter()
+            .map(|c| (c.request_id.as_str(), c.state, c.title.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![(
+            REQUEST_ID,
+            ReceiptState::Unclaimed,
+            Some("Fix flaky fork test")
+        )],
+        "the staged request is listed, with the title its parent asked for"
+    );
+    let child = &children[0];
+    assert_eq!(
+        (child.id.as_deref(), child.summary.as_deref(), &child.work),
+        (None, None, &None),
+        "nothing has run, so there is no session, no summary and no work: {child:?}"
+    );
+    assert_eq!(
+        (child.kind, child.updated_at),
+        (LaunchKind::Job, CREATED_AT),
+        "the kind and the time come from the REQUEST, the only record there is"
+    );
+    assert_eq!(
+        crate::spawn_status::status_word(child.state),
+        "not picked up yet",
+        "and it does not read as `starting`, because nothing has started it"
+    );
+    assert!(
+        !crate::spawn_status::render_status_plain(&children).contains("has not spawned any"),
+        "the empty-listing line is the lie this fixes"
+    );
+}
+
+/// ONE ENTRY PER REQUEST, never two. Once a broker writes a receipt the request file is still
+/// there, so a listing that added both would double-count every child it has ever launched.
+#[test]
+fn spawn_status_does_not_list_a_request_twice_once_its_receipt_exists() {
+    let session = Session::new();
+    let mut waiter = FakeWaiter::new();
+    session.run(
+        &cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]),
+        &mut waiter,
+    );
+    spawn::write_receipt(
+        &session.requests(),
+        &spawn::SpawnReceipt {
+            schema_version: spawn::SCHEMA_VERSION,
+            request_id: REQUEST_ID.into(),
+            state: ReceiptState::Ready,
+            claimed_by: None,
+            session: None,
+            launch_state: None,
+            error: None,
+            next_action: None,
+            args_hash: None,
+            kind: LaunchKind::Job,
+            result: None,
+            work: None,
+            updated_at: CREATED_AT,
+        },
+    )
+    .expect("receipt");
+
+    let children = crate::spawn_status::run_status(&session.env()).expect("status");
+
+    assert_eq!(
+        children
+            .iter()
+            .map(|c| (c.request_id.as_str(), c.state))
+            .collect::<Vec<_>>(),
+        vec![(REQUEST_ID, ReceiptState::Ready)],
+        "the receipt wins and the request file adds nothing"
+    );
+}
+
+/// THE KIND COMES FROM THE REQUEST, and a `--session` request is the only fixture that proves it:
+/// `Job` is the default, so a hardcoded constant satisfied the job case. A review mutated
+/// `kind: req.args.kind` to a literal `Job` and both earlier tests stayed green.
+#[test]
+fn an_unclaimed_session_request_is_listed_as_a_session_not_a_job() {
+    let session = Session::new();
+    let mut waiter = FakeWaiter::new();
+    session.run(
+        &cli(&[
+            "--message",
+            MESSAGE,
+            "--session",
+            "--request-id",
+            REQUEST_ID,
+        ]),
+        &mut waiter,
+    );
+
+    let children = crate::spawn_status::run_status(&session.env()).expect("status");
+
+    assert_eq!(
+        children
+            .iter()
+            .map(|c| (c.state, c.kind))
+            .collect::<Vec<_>>(),
+        vec![(ReceiptState::Unclaimed, LaunchKind::Chat)],
+        "a session request reads as a session while it waits: {children:?}"
+    );
+}
+
+/// A WAITING REQUEST SURVIVES A DIRECTORY FULL OF TOMBSTONES. Receipts are never removed and
+/// `list_receipt_ids` caps at `MAX_RECEIPTS_LISTED` by lexicographic id, so taking receipts first
+/// and giving requests the remainder meant that past 256 receipts a waiting request NEVER appeared
+/// again — measured by a review, on exactly the long-lived projects most likely to leave one
+/// unclaimed. An unclaimed request is news; a tombstone is history.
+#[test]
+fn a_full_directory_of_receipts_cannot_crowd_out_an_unclaimed_request() {
+    let session = Session::new();
+    let mut waiter = FakeWaiter::new();
+    session.run(
+        &cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]),
+        &mut waiter,
+    );
+    // Ids that sort BELOW the request's, so a receipt-first cap keeps all of them and none of it.
+    for n in 0..spawn::MAX_RECEIPTS_LISTED {
+        let id = format!("0000{n:04x}-0000-4000-8000-000000000000");
+        spawn::write_receipt(
+            &session.requests(),
+            &spawn::SpawnReceipt {
+                schema_version: spawn::SCHEMA_VERSION,
+                request_id: id,
+                state: ReceiptState::Done,
+                claimed_by: None,
+                session: None,
+                launch_state: None,
+                error: None,
+                next_action: None,
+                args_hash: None,
+                kind: LaunchKind::Job,
+                result: None,
+                work: None,
+                updated_at: CREATED_AT - 1,
+            },
+        )
+        .expect("receipt");
+    }
+
+    let children = crate::spawn_status::run_status(&session.env()).expect("status");
+
+    assert!(
+        children.len() <= spawn::MAX_RECEIPTS_LISTED,
+        "the document stays bounded: {}",
+        children.len()
+    );
+    assert!(
+        children
+            .iter()
+            .any(|c| c.request_id == REQUEST_ID && c.state == ReceiptState::Unclaimed),
+        "the waiting request is still in the listing among {} entries",
+        children.len()
+    );
+}
+
+/// A RECEIPT THAT EXISTS BUT CANNOT BE READ IS STILL A RECEIPT. Deduping on the PARSED receipts
+/// reported an unreadable one as `unclaimed` — a positive claim that nothing picked the request up,
+/// which the spawn skill turns into "tell the human no dashboard is running", beside a child that
+/// may be running. Reachable without malice: an oversized receipt, a truncated write, EACCES, or a
+/// state name a newer pmtui wrote.
+#[test]
+fn an_unreadable_receipt_is_not_reported_as_unclaimed() {
+    let session = Session::new();
+    let mut waiter = FakeWaiter::new();
+    session.run(
+        &cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]),
+        &mut waiter,
+    );
+    std::fs::write(
+        spawn::receipt_path(&session.requests(), REQUEST_ID),
+        b"{ this is not json",
+    )
+    .unwrap();
+
+    let children = crate::spawn_status::run_status(&session.env()).expect("status");
+
+    assert!(
+        children.is_empty(),
+        "an unreadable receipt is reported as nothing, never as `not picked up yet`: {children:?}"
+    );
+}
+
+/// NO RECEIPT MAY CARRY `unclaimed`. Putting the state in `ReceiptState` made it deserializable,
+/// and `proves_staged` reads any state that is not `claimed` as proof a row was already staged — so
+/// a receipt saying "nothing picked this up" made the broker refuse the request PERMANENTLY, with
+/// `its staged row was removed before its launch`. Refused as unreadable instead, which is what
+/// this file was before the state existed.
+#[test]
+fn a_receipt_claiming_the_unclaimed_state_is_refused_as_unreadable() {
+    let session = Session::new();
+    let mut waiter = FakeWaiter::new();
+    session.run(
+        &cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]),
+        &mut waiter,
+    );
+    let path = spawn::receipt_path(&session.requests(), REQUEST_ID);
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": spawn::SCHEMA_VERSION,
+            "request_id": REQUEST_ID,
+            "state": "unclaimed",
+            "kind": "job",
+            "updated_at": CREATED_AT,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let error = spawn::read_receipt(&session.requests(), REQUEST_ID)
+        .expect_err("a receipt carrying `unclaimed` must not parse");
+
+    assert!(
+        format!("{error:#}").contains("unclaimed"),
+        "the refusal names the state: {error:#}"
+    );
+    assert!(
+        crate::spawn_status::run_status(&session.env())
+            .expect("status")
+            .is_empty(),
+        "and the listing does not fall back to calling the request unclaimed either"
+    );
 }

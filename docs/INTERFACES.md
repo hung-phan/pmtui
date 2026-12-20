@@ -68,6 +68,13 @@ waiting for a free child seat) and `in_progress`, each naming the request id to 
 
 `--status`: always 0 whenever it could read its own directory, because a listing is not an outcome.
 Its `state` field carries any `ReceiptState`, and `ready` there means the job is STILL RUNNING. It
+also lists a request WITH NO RECEIPT as `unclaimed`, the one state no receipt file ever holds: only
+a dashboard claims a request, so on a host whose dashboard is closed requests wait and the listing
+used to answer `children: []`. Such an entry carries the `request_id`, the `title` its parent asked
+for, the `kind` from the request and its `created_at` as `updated_at`; `id`, `summary` and `work`
+are `null`, because nothing has run, and `title` is `null` too for a request dispatched without
+`--title` — nothing has staged a row to name it. One entry per request id either way — the request file survives
+its receipt, and listing both would double-count every child. It
 also carries the receipt's `kind` and a `work` block (`branch`, `commit`, `touched`,
 `touched_total`, `uncommitted`) — the coordinator skill's one call is this listing and it is then
 told to name the child's branch, which the summary-only projection could not answer. `work` is the

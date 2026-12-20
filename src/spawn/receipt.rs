@@ -14,9 +14,18 @@ use crate::registry::{Engine, LaunchState};
 /// their meaning, except that `Ready` now reads as "launched and running" — for a job row it is no
 /// longer where the story ends. The JOB outcomes below it are what the broker records when a job
 /// child's process is gone.
+///
+/// `Unclaimed` IS THE ONE STATE NO RECEIPT EVER CARRIES. It is what `spawn --status` reports for a
+/// request file with no receipt beside it, because the alternative was silence: on a host whose
+/// dashboard is closed nothing takes the broker lease, requests sit staged, and the listing
+/// answered `children: []` while they did. It lives in this enum rather than in a second document
+/// key so that a parent still branches on ONE `state` vocabulary.
+/// → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReceiptState {
+    /// No receipt exists yet: nothing has picked this request up. Never written to a receipt file.
+    Unclaimed,
     Claimed,
     Staged,
     Launching,
@@ -41,7 +50,8 @@ impl ReceiptState {
     /// from the enum silently — the `ErrorCode::ALL` below exists because its copy did, and
     /// `job_failed` went untested for exactly as long as the skill told agents to branch on it.
     /// Next to the definition, a new variant and this list are one screen apart.
-    pub const ALL: [ReceiptState; 11] = [
+    pub const ALL: [ReceiptState; 12] = [
+        Self::Unclaimed,
         Self::Claimed,
         Self::Staged,
         Self::Launching,

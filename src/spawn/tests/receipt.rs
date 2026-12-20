@@ -4,7 +4,7 @@ use super::*;
 
 /// Production's own list, not a copy of it: a second enumeration beside the assertions drifts, and
 /// the `ErrorCode` pairs below are what it costs when one does.
-const ALL_STATES: [ReceiptState; 11] = ReceiptState::ALL;
+const ALL_STATES: [ReceiptState; 12] = ReceiptState::ALL;
 
 /// Every dotted path in `value` whose last key is `key`.
 fn key_paths(value: &Value, key: &str, prefix: &str, found: &mut Vec<String>) {
@@ -112,6 +112,9 @@ fn state_names_are_the_spec_wire_names() {
     assert_eq!(
         names,
         [
+            // The one state no receipt file holds: `spawn --status` reports it for a request
+            // nothing has claimed. → `docs/INTERFACES.md`.
+            "unclaimed",
             "claimed",
             "staged",
             "launching",

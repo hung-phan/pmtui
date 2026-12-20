@@ -95,30 +95,79 @@ impl From<ReceiptWork> for StatusWork {
 ///
 /// Oldest first because a parent reads this like a log: the newest line is the thing that just changed.
 pub(crate) fn run_status(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<ChildStatus>, String> {
-    let (_session, state_dir) = crate::spawn_cli::session_env(env)?;
+    let (session, state_dir) = crate::spawn_cli::session_env(env)?;
     let dir = spawn::requests_dir(&state_dir);
-    let mut children: Vec<ChildStatus> = spawn::list_receipt_ids(&dir)
+    // THE REQUESTS NOTHING HAS TAKEN, FIRST, so the receipt cap cannot starve them. Only a pmtui
+    // dashboard claims a request, so on a host whose dashboard is closed one sits here with no
+    // receipt beside it, and a receipt-only listing answered `children: []` while two of them
+    // waited — measured, and the reason this arm exists.
+    //
+    // FIRST because receipts are TOMBSTONES THAT ARE NEVER REMOVED and `list_receipt_ids` caps at
+    // `MAX_RECEIPTS_LISTED` by lexicographic id, which for UUIDs is an arbitrary ancient subset. A
+    // review measured the obvious order: taking receipts first and giving the rest of the budget to
+    // requests meant that past 256 receipts a waiting request NEVER appeared again — the same
+    // silence with noise on top, on exactly the long-lived projects most likely to leave one
+    // unclaimed. An unclaimed request is news; a tombstone is history. If 256 requests are
+    // unclaimed, that is the only thing this listing has to say.
+    //
+    // A request this session did not write is NOT one of its children, so the owner check is the
+    // same `load_request_entry` the broker uses.
+    // → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    let mut children: Vec<ChildStatus> = spawn::list_requests(&dir)
         .into_iter()
+        .filter_map(|listed| match listed {
+            spawn::Listed::Request(id) => Some(id),
+            spawn::Listed::Skipped { .. } => None,
+        })
+        // A RECEIPT THAT EXISTS BUT CANNOT BE READ IS STILL A RECEIPT. Testing the parsed set
+        // instead reported an oversized, truncated or EACCES receipt as `unclaimed` — a positive
+        // claim that nothing picked the request up, which the skill turns into "tell the human no
+        // dashboard is running", beside a child that may well be running. Measured by a review.
+        .filter(|id| !spawn::receipt_path(&dir, id).exists())
         .filter_map(|id| {
-            let receipt = spawn::read_receipt(&dir, &id).ok().flatten()?;
+            let req = spawn::load_request_entry(&dir, &id, &session).ok()?;
             Some(ChildStatus {
-                request_id: receipt.request_id,
-                id: receipt.session.as_ref().map(|s| s.id.clone()),
-                title: receipt.session.as_ref().and_then(|s| s.title.clone()),
-                state: receipt.state,
-                // The result's summary when the child reported one, else the error that explains why it
-                // did not. ONE field, because a parent reads one line per child.
-                summary: receipt
-                    .result
-                    .as_ref()
-                    .map(|found| found.summary.clone())
-                    .or_else(|| receipt.error.as_ref().map(|e| e.message.clone())),
-                kind: receipt.kind,
-                work: receipt.work.map(StatusWork::from),
-                updated_at: receipt.updated_at,
+                request_id: req.request_id.clone(),
+                // NO SESSION, NO TITLE FROM A ROW, NO SUMMARY: nothing has run. The title is the
+                // one the PARENT asked for, which is all there is to show.
+                id: None,
+                title: req.args.title.clone(),
+                state: ReceiptState::Unclaimed,
+                summary: None,
+                kind: req.args.kind,
+                work: None,
+                // The request's own stamp, so an unclaimed entry sorts by when it was ASKED FOR.
+                // It is the only time this request has.
+                updated_at: req.created_at,
             })
         })
+        .take(spawn::MAX_RECEIPTS_LISTED)
         .collect();
+    let room = spawn::MAX_RECEIPTS_LISTED.saturating_sub(children.len());
+    children.extend(
+        spawn::list_receipt_ids(&dir)
+            .into_iter()
+            .filter_map(|id| {
+                let receipt = spawn::read_receipt(&dir, &id).ok().flatten()?;
+                Some(ChildStatus {
+                    request_id: receipt.request_id,
+                    id: receipt.session.as_ref().map(|s| s.id.clone()),
+                    title: receipt.session.as_ref().and_then(|s| s.title.clone()),
+                    state: receipt.state,
+                    // The result's summary when the child reported one, else the error that explains why it
+                    // did not. ONE field, because a parent reads one line per child.
+                    summary: receipt
+                        .result
+                        .as_ref()
+                        .map(|found| found.summary.clone())
+                        .or_else(|| receipt.error.as_ref().map(|e| e.message.clone())),
+                    kind: receipt.kind,
+                    work: receipt.work.map(StatusWork::from),
+                    updated_at: receipt.updated_at,
+                })
+            })
+            .take(room),
+    );
     children.sort_by(|a, b| {
         a.updated_at
             .cmp(&b.updated_at)
@@ -131,6 +180,8 @@ pub(crate) fn run_status(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Chi
 /// still going, and treating a launch as an answer is the whole mistake this listing exists to prevent.
 pub(crate) fn status_word(state: ReceiptState) -> &'static str {
     match state {
+        // NOT "starting": nothing has taken this request, which is the whole point of listing it.
+        ReceiptState::Unclaimed => "not picked up yet",
         ReceiptState::Claimed | ReceiptState::Staged | ReceiptState::Launching => "starting",
         ReceiptState::Ready => "running",
         ReceiptState::Done => "done",

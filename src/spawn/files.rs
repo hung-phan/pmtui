@@ -18,8 +18,8 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use rustix::fs::{Mode, OFlags};
 
 use super::{
-    MAX_RECEIPTS_LISTED, MAX_REQUEST_BYTES, REQUESTS_DIR, SCHEMA_VERSION, SpawnReceipt,
-    SpawnRequest,
+    MAX_RECEIPTS_LISTED, MAX_REQUEST_BYTES, REQUESTS_DIR, ReceiptState, SCHEMA_VERSION,
+    SpawnReceipt, SpawnRequest,
 };
 use crate::state;
 
@@ -235,6 +235,18 @@ pub fn read_receipt(dir: &Path, id: &str) -> Result<Option<SpawnReceipt>> {
         "{} names request {}",
         path.display(),
         receipt.request_id
+    );
+    // NO RECEIPT CARRIES `unclaimed`. It is `spawn --status`'s word for a request with no receipt
+    // at all, and putting it in `ReceiptState` made it DESERIALIZABLE here, which a review measured
+    // as a way to burn a request id: `proves_staged` reads any state that is not `claimed` as proof
+    // a row was already staged, so a receipt saying "nothing picked this up" made the broker refuse
+    // the request permanently. Refused as unreadable, which is what this file was before the state
+    // existed, so the broker claims and launches exactly as it did then.
+    // → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    ensure!(
+        receipt.state != ReceiptState::Unclaimed,
+        "{} carries state \"unclaimed\", which no receipt may hold",
+        path.display()
     );
     Ok(Some(receipt))
 }
