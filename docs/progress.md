@@ -25,6 +25,26 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-20 — the batch guarantee is proved at a real pane
+
+**What changed** — `tests/integration/job_scheduler.rs` gains
+`one_marker_with_two_decisions_is_delivered_once_with_both_answers` and a
+`two_stop_reporting_claude_stub` that records every line the agent receives.
+
+**Why** — the guarantee had no end-to-end cover. `job_engine/tests/stops.rs:94` pins it against a
+seeded ledger and a `FakeDriver`, which proves what the scheduler believed it sent and nothing about
+what reached the agent. The four hidden-decision bugs in #189 were all caught by a peer reading the
+diff; that is luck, not coverage.
+
+**Evidence** — passes against real tmux in 9.12s. MUTATION-VERIFIED end to end: disabling the
+`still_blocking` hold in `on_blocked` makes the agent receive 2 deliveries instead of 1, and the test
+fails on the count taken from the agent's own transcript. fmt and clippy clean on the integration
+target.
+
+**Follow-ups** — the two remaining backlog rows for this area are untouched: the `advice_queue`
+sequencing (filed by the supervisor's decision to keep automatic decisions fast) and the situation
+projection at `supervisor.rs:912`, which still quotes only the first historical question.
+
 ## 2026-12-20 — the worker skill names the kinds that reach a human
 
 **What changed** — `skills/pmtui-worker/SKILL.md` names the five kinds that reach the human

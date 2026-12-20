@@ -298,10 +298,6 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
 - [ ] **The situation projection quotes only the first historical question.**
   `src/job_engine/supervisor.rs:912` reads `summary`, so a decider sees only the first question of a
   past multi-stop escalation even though `DecisionRecord.asked` now identifies each one.
-- [ ] **No end-to-end cover for the batch guarantee.** Nothing in the real-tmux or dashboard suites
-  drives ONE worker marker carrying two stops, answers each independently through the dashboard, and
-  asserts a SINGLE delivery carrying both answers. `job_engine/tests/stops.rs:94` pins it at the
-  scheduler level against a seeded ledger and `FakeDriver` only.
 
 ## rejected by the skeptic (5) — do not re-derive
 
