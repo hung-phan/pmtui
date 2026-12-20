@@ -115,3 +115,71 @@ fn the_checkpoint_bounds_in_the_skill_match_the_enforced_ones() {
         "the key naming what was lost must be named, or a short list looks like a writing error"
     );
 }
+
+/// THE SKILL MUST NAME WHICH KINDS REACH A HUMAN, or an agent picks one that does not. Measured on
+/// this project: a worker asked its human for a product decision, said in the same breath that only
+/// a human could make it, and labelled the stop `ambiguity` — which policy floors at `Medium`, so
+/// Autopilot's decider answered it and the human never saw the question. The skill said "choose a
+/// human-owned `kind`" and listed none of them.
+///
+/// This test pins the two groups to `policy::effective_risk_kind`, so the text cannot drift from the
+/// routing it describes. → `docs/decisions.md`, "the worker skill names the kinds that reach a human".
+#[test]
+fn the_skill_names_the_kinds_that_reach_a_human_and_the_kinds_that_do_not() {
+    use crate::pmstate::StopKind;
+    use crate::policy::effective_risk_kind;
+    use crate::state::RiskClass;
+
+    let md = WORKER_SKILL_MD;
+    let wire = |kind: StopKind| {
+        serde_json::to_string(&kind)
+            .expect("a stop kind serializes")
+            .trim_matches('"')
+            .to_string()
+    };
+
+    for kind in [
+        StopKind::Publish,
+        StopKind::Merge,
+        StopKind::ConfirmDone,
+        StopKind::Stuck,
+        StopKind::Capability,
+    ] {
+        assert_eq!(
+            effective_risk_kind(kind, RiskClass::Low),
+            RiskClass::Hard,
+            "premise: {kind:?} is forced Hard and so always escalates"
+        );
+        assert!(
+            md.contains(&format!("`{}`", wire(kind))),
+            "the skill must name {kind:?} as a kind that reaches the human"
+        );
+    }
+
+    for kind in [
+        StopKind::Ambiguity,
+        StopKind::ExpertNeeded,
+        StopKind::WorkerStuck,
+    ] {
+        assert_eq!(
+            effective_risk_kind(kind, RiskClass::Hard),
+            RiskClass::Hard,
+            "premise: the worker's own Hard label survives as a label"
+        );
+        assert_eq!(
+            effective_risk_kind(kind, RiskClass::Low),
+            RiskClass::Medium,
+            "premise: {kind:?} is floored at Medium, which auto-flows under Autopilot"
+        );
+        assert!(
+            md.contains(&format!("`{}`", wire(kind))),
+            "the skill must name {kind:?} as a kind a decider answers"
+        );
+    }
+
+    // And the trap itself: that `risk_class` does not move a stop between the two groups.
+    assert!(
+        md.contains("The decider answers them also when you write\n`risk_class: \"hard\"`."),
+        "an agent must be told that labelling an ambiguity Hard does NOT reach the human"
+    );
+}

@@ -123,6 +123,16 @@ goal. It does not read `unknown` as permission. It does not read it as an automa
 in the human for an ordinary ambiguity. When the action really needs human authority, choose a human-owned
 `kind`, and set the effect axes explicitly.
 
+**These five kinds go to the human:** `publish`, `merge`, `confirm_done`, `stuck` and `capability`.
+The harness makes the risk of each of them hard. Each one goes to the human at every tier.
+
+**These three kinds report your own uncertainty:** `ambiguity`, `expert_needed` and `worker_stuck`.
+On Autopilot a decider answers them, and not the human. The decider answers them also when you write
+`risk_class: "hard"`.
+
+So use `capability` when only a person can make the decision. Do not use `ambiguity` for it. The
+`risk_class` field does not change which of the two groups your stop is in.
+
 **Ask for every decision in one marker.** Before you write a blocked marker, find each decision that
 you need now. Put each of them in that marker as its own stop. The harness keeps each answer. It
 sends you all the answers together when no stop in that marker is open.
