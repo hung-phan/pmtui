@@ -1724,8 +1724,19 @@ fn a_result_is_kept_when_the_session_list_cannot_be_read() {
     let log = fx.child_paths.job_log();
     // The sweep is handed the registry it already read; what fails is the RE-read inside.
     std::fs::write(&fx.registry, "{not json").expect("corrupt the list");
+    let before = app.status.clone();
 
     app.retire_finished_jobs(&reg);
+
+    // THE STATUS IS UNTOUCHED, which is the one observable that separates "this pass stopped" from
+    // "this pass carried on and the corrupt list happened to block it anyway". `pmtui-codex`
+    // verified this discriminator against its own mutant: the correct code leaves `ready`, and a
+    // version that keeps the warning but continues with no parent writes
+    // "kid · done — … (its row could not be cleared yet)".
+    assert_eq!(
+        app.status, before,
+        "a pass that could not tell who was waiting reports nothing of its own"
+    );
 
     assert_eq!(
         receipt(&fx).expect("untouched").state,
