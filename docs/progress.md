@@ -68,6 +68,26 @@ line reporting what actually happened. Two more mutations, each reddening its ow
 **Follow-ups** — `is_alive` collapsing every non-zero tmux exit to `Ok(false)`, which is a `Driver`
 contract change and is now in `docs/review-backlog.md`.
 
+## 2026-12-21 — v0.4.7: a child's endpoint is resolved once, and nothing reports what did not happen
+
+**What changed** — the endpoint work of PR #204 (35 files, +2746/-157), released as v0.4.7 on the
+human's call. One provenance rule reachable from every binary, retirement split from removal, and
+every report made to match what actually happened.
+
+**Why a release now** — the defects it fixes lose work: a child's receipt rewritten to the wrong
+server, a result deleted because its parent could not be written, a namesake killed on the wrong
+server during normal completion, and a row left enabled for ever under a line that said "retired".
+None of those are visible to the person they happen to.
+
+**Evidence** — CI on the merged head: build-lint, audit, tests, real-tmux and verify all SUCCESS.
+Locally: 1690 bins and 1378 lib serial, fmt, clippy -D warnings, audit, install_sh, repo_contract,
+coverage with every production file at or above 95%, and the ignored real-tmux suite at 77/0. Seven
+review rounds with `pmtui-codex` over two real tmux servers found six real defects, and four of my
+own tests had to be rewritten because they passed for a reason other than the behaviour they name.
+
+**Follow-ups** — the three backlog rows this release ships with: the unplaceable-row dead end, the
+prune and purge outside the lease, and `is_alive` collapsing every non-zero tmux exit.
+
 ## 2026-12-21 — four defects a real two-socket review found, and the rule that answers all four
 
 **What changed** — one resolver (`endpoint_of`, reached as `launch_endpoint` or `row_endpoint`),
