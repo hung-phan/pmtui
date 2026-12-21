@@ -207,7 +207,8 @@ impl App {
             self.note_once(
                 format!("cancel-foreign-socket:{}", row.id),
                 format!(
-                    "spawn: {name} runs on another tmux server, so this dashboard cannot stop it;                      its cancel stays pending"
+                    "spawn: {name} runs on another tmux server, so this dashboard cannot stop \
+                     it; its cancel stays pending"
                 ),
             );
             return;
@@ -499,15 +500,18 @@ impl App {
             .ok()
             .flatten()
             .and_then(|receipt| receipt.session.map(|found| found.socket))
-            .filter(|socket| {
-                !socket.is_empty() && Some(socket.as_str()) != self.agent_tmux.socket()
-            })
+            .filter(|socket| !socket.is_empty() && socket.as_str() != self.socket)
         else {
             return false;
         };
+        // `unwrap_or(TRUE)`, the same way the probe above it and `answer_orphan_receipts` read a
+        // FAILED `is_alive` — "is_alive failing counts as alive". A missing server already exits
+        // non-zero and parses as `Ok(false)`, so an `Err` here means tmux could not be run at all,
+        // and reading that as "the child is dead" is what retires a row or answers a cancel. The
+        // safe direction for an unreadable probe is the one that writes nothing.
         (self.driver_for_socket)(&recorded)
             .is_alive(session)
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     fn parent_requests_dir(&self, row: &ProjectEntry) -> Option<PathBuf> {

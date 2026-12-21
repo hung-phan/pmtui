@@ -271,6 +271,14 @@ fn scripted_frame<T: Clone>(frames: Option<&Vec<T>>, index: usize) -> Option<T> 
 pub(crate) struct FakePane(std::sync::Arc<PaneInner>);
 
 impl FakePane {
+    /// A driver whose `is_alive` FAILS outright — tmux could not be run at all, which is not the
+    /// same answer as "no such session" (that exits non-zero and parses as `Ok(false)`).
+    pub(crate) fn alive_probe_fails() -> Self {
+        Self(std::sync::Arc::new(PaneInner {
+            fail_alive: true,
+            ..Default::default()
+        }))
+    }
     /// A driver reporting `session` ALIVE with `tail` on its pane.
     pub(crate) fn live(session: &str, tail: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
