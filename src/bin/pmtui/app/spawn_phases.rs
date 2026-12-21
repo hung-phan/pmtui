@@ -117,15 +117,23 @@ impl App {
                 Some(LaunchState::Attempted | LaunchState::Started)
             )
         }) {
-            let next_action = previous.session.as_ref().map(|session| {
+            let next_action = previous.session.as_ref().and_then(|session| {
                 self.attach_action(
                     &Endpoint::from_recorded(&session.socket),
                     &session.tmux_session,
                 )
             });
-            let message = "its row is gone after its launch was attempted; its Message may have \
-                           been read, so it is not sent again"
-                .to_string();
+            // AND THE MESSAGE SAYS WHAT IS TRUE AT THE POINT OF USE when there is no attach to
+            // offer: the parent reads this, and "outcome unknown" alone reads as "it is over".
+            let message = match next_action {
+                Some(_) => "its row is gone after its launch was attempted; its Message may have \
+                            been read, so it is not sent again"
+                    .to_string(),
+                None => "its row is gone after its launch was attempted, and no record says which \
+                         tmux server it was launched on \u{2014} it may still be running, and its \
+                         files are kept; its Message may have been read, so it is not sent again"
+                    .to_string(),
+            };
             self.status = format!(
                 "spawn request from {}: launch outcome unknown ({message})",
                 self.shown_name(None, &job.parent)
@@ -620,11 +628,25 @@ impl App {
                 if self.child_terminal_running(&child) {
                     return self.promote(job, child, &row);
                 }
-                let message = format!(
-                    "a dashboard stopped before it confirmed {}'s launch, and its terminal is \
-                     gone; its Message may have been read, so it is not sent again",
-                    child.id
-                );
+                // "ITS TERMINAL IS GONE" IS ONLY TRUE IF WE KNEW WHERE TO LOOK. The parent reads
+                // this, and `outcome_unknown` on its own reads as "it is over" — so when no record
+                // places the child, the message has to say that at the point of use rather than
+                // leave it to a log line or a backlog row. → `docs/decisions.md`, "an endpoint
+                // nothing names is not an endpoint known to be empty".
+                let message = match child.endpoint.socket() {
+                    Some(_) => format!(
+                        "a dashboard stopped before it confirmed {}'s launch, and its terminal is \
+                         gone; its Message may have been read, so it is not sent again",
+                        child.id
+                    ),
+                    None => format!(
+                        "a dashboard stopped before it confirmed {}'s launch, and no record says \
+                         which tmux server it was launched on \u{2014} it may still be running, \
+                         and its files are kept; its Message may have been read, so it is not sent \
+                         again",
+                        child.id
+                    ),
+                };
                 self.finish_attempted(
                     job,
                     &child,
@@ -974,7 +996,8 @@ impl App {
             launch_state: Some(launch_state),
             error,
             next_action: (outcome != SpawnOutcome::Ready)
-                .then(|| self.attach_action(&child.endpoint, &child.session())),
+                .then(|| self.attach_action(&child.endpoint, &child.session()))
+                .flatten(),
             ..job.receipt(state)
         }
     }
@@ -1053,24 +1076,29 @@ impl App {
         }
     }
 
-    /// The exact argv that attaches a human to `session` on this dashboard's tmux server.
-    /// The command a human runs to see this child. THE SOCKET IS THE CHILD'S, not ours: a
-    /// recovered child runs on the server that launched it, and `tmux -L <ours> attach` would
-    /// answer "no such session" there.
-    fn attach_action(&self, endpoint: &Endpoint, session: &str) -> NextAction {
+    /// The exact argv that attaches a human to this child, ON THE SERVER THAT RUNS IT: a recovered
+    /// child runs where it was launched, and `tmux -L <ours> attach` answers "no such session"
+    /// there.
+    ///
+    /// `None` FOR AN UNKNOWN ENDPOINT, rather than a command naming our own server. A `NextAction`
+    /// is machine-readable and its contract is that it is EXACT, so a guess is worse here than an
+    /// absence: a session is named from the row's id and root alone, so a same-named pane on this
+    /// server makes the guessed command SUCCEED, in the wrong terminal. Raised by `pmtui-codex`,
+    /// against an earlier version of this that printed ours and called it "a command to try".
+    /// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+    fn attach_action(&self, endpoint: &Endpoint, session: &str) -> Option<NextAction> {
+        let socket = endpoint.socket()?;
         let path = std::env::var_os("PATH");
-        NextAction {
+        Some(NextAction {
             kind: NextActionKind::Attach,
             argv: vec![
                 tmux_program(path.as_deref()),
                 "-L".into(),
-                // AN UNKNOWN ENDPOINT PRINTS OURS: this is a command for a human to try, not an
-                // assertion about where the child is, and a command naming no server is useless.
-                endpoint.socket().unwrap_or(&self.socket).to_string(),
+                socket.to_string(),
                 "attach-session".into(),
                 "-t".into(),
                 format!("={session}"),
             ],
-        }
+        })
     }
 }

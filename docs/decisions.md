@@ -58,6 +58,19 @@ source. Where an entry has no date, the evidence predates this record; version m
   has no `App` and no broker state. A second copy of the precedence rule there is a copy that drifts,
   and the first version of the refusal was exactly that: it read `Endpoint::of_row` alone and so
   missed the receipt evidence the harvest uses, which is the legacy case this work exists for.
+- **SHIPPED AS A DOCUMENTED MIGRATION LIMITATION, on the reviewer's release call** — a new launch
+  persists its endpoint BEFORE the launch, so this is a recovery exception for rows written by an
+  older build, not an ongoing state. Designing a `--forget` verb and an abandonment receipt state is
+  not a blocker for it. What the limitation costs, stated plainly: a parent may keep reading exit 3
+  for ever, and retries cannot reconstruct evidence that was never recorded.
+- **An unplaceable child is offered NO attach command, and told so where it is read** — a
+  `NextAction` is machine-readable and its contract is that it is exact, so a guess is worse than an
+  absence here: a session is named from the row's id and root alone, so a command naming the asking
+  dashboard's own server does not fail politely for a child that is elsewhere — a same-named pane
+  there makes it SUCCEED, in the wrong terminal. An earlier version printed ours and justified it as
+  "a command a human can try". The receipt also says the child may still be running and its files
+  are kept, because `outcome_unknown` with no explanation reads as "it is over", and a backlog row
+  or a once-per-process log line is not where a parent looks.
 - **An unplaceable launched row is REFUSED, and that leaves a dead end on purpose** — the row can
   then be cleared by nothing, because the harvest will not retire it either. The alternative was
   tried and is worse: dropping the row and sparing only the terminal, on the argument that an

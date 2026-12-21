@@ -961,6 +961,38 @@ fn a_recovered_childs_attach_command_names_the_server_it_runs_on() {
     assert_attach_on(&receipt, "am-elsewhere", &child);
 }
 
+/// AND IT OFFERS NO ATTACH COMMAND, because a `NextAction` is machine-readable and its contract is
+/// that it is EXACT. A session is named from the row's id and root alone, so a command naming this
+/// dashboard's own server does not fail politely for a child that is elsewhere — a same-named pane
+/// here makes it SUCCEED, in the wrong terminal. Raised by `pmtui-codex` against a version of this
+/// that printed our socket and called it "a command to try".
+#[test]
+fn a_child_no_record_can_place_is_offered_no_attach_command() {
+    let mut b = staged_then_crashed();
+    b.update_row("service-2", |row| {
+        row.launch.as_mut().unwrap().state = LaunchState::Attempted
+    });
+    let child = b.child_session();
+    b.restart(FakePane::live_quiet(&child));
+    b.app.driver_for_socket = Box::new(|socket| panic!("asked {socket} for a row that names none"));
+    b.settle();
+
+    let receipt = b.receipt(REQ).expect("answered");
+    assert_eq!(receipt.state, ReceiptState::OutcomeUnknown);
+    assert!(
+        receipt.next_action.is_none(),
+        "no exact command can be given for a child nobody can place: {:?}",
+        receipt.next_action
+    );
+    // AND THE MESSAGE SAYS SO AT THE POINT OF USE. The parent reads this receipt, and "outcome
+    // unknown" on its own reads as "it is over".
+    let message = receipt.error.expect("it says why").message;
+    assert!(
+        message.contains("may still be running") && message.contains("files are kept"),
+        "{message}"
+    );
+}
+
 /// A ROW AN OLDER BUILD WROTE RECORDS NO ENDPOINT, AND NO RECEIPT ATTESTS ONE. This dashboard is
 /// then not entitled to say the child is here: its own server is a GUESS, and the previous shape of
 /// this test asserted that guess. `pmtui-codex` measured where guessing leads, so the answer is now

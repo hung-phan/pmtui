@@ -30,7 +30,14 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     telling the parent something true — and the receipt contract has no state for "abandoned,
     whereabouts unknown" as distinct from "stopped". Inventing one changes what every reader of a
     receipt must handle.
-  - **Fix** — a `--forget` verb plus an abandonment receipt state, or a recoverable tombstone.
+  - **Shipping anyway, deliberately** — reviewed and called on 2026-12-21: the refusal preserves the
+    checkout, the output, the branch and both panes, while the alternative deleted a live checkout.
+    A new launch persists its endpoint before launching, so this is a recovery exception rather than
+    an ongoing state. What it costs is stated at the point of use now, not only here: the receipt
+    says the child may still be running and its files are kept, and it offers no attach command.
+  - **Fix** — a `--forget` verb plus an abandonment receipt state, or a recoverable tombstone. A
+    forget is an explicit END TO TRACKING and is not a cancellation: it must preserve artifacts and
+    be unambiguous to poll, status and replay.
     → `docs/decisions.md`, "retirement proves an exit, removal ends one".
 
 - [ ] **session_ops.rs** · `the files are purged outside the lease that protects the row`
