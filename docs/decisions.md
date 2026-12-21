@@ -39,6 +39,34 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-21 — a child staged by another live dashboard is left alone
+
+- **Decision** — the job harvest skips any row whose receipt was claimed by a LIVE process other
+  than this one, before it reaches either the cancel arm or the retirement arm.
+  `staged_by_another_live_dashboard` reads the same `claimed_by` pid the orphan sweep already reads.
+- **Why** — the broker lease is keyed on the REGISTRY PATH alone (`lease::spawn_broker_lock_path`),
+  with no socket in it, so two dashboards on one registry alternate the broker role and each probes
+  its own `agent_tmux`. MEASURED with real tmux: `has-session` for a session another socket owns
+  exits non-zero, whether or not that socket has a server at all, and `TmuxDriver::is_alive` returns
+  `Ok(status.success())` — so a running job reads as `Ok(false)`, "not alive", and there is no `Err`
+  for `unwrap_or` to catch. The retirement arm then retires a live job's row; the cancel arm is
+  worse, reading the absent session as already gone, skipping the signal AND the kill, and writing
+  `cancelled` for a job still running. A job is answered ONCE, so the real result that job goes on to
+  write is discarded.
+- **Why the guard rather than a startup refusal** — the product rule already forbids the
+  configuration (one pmtui owns a registry/socket pair), and the guard is already written and
+  already used by the orphan sweep, which cited this same reasoning on 2026-12-17. One check above
+  both arms covers them both, and it SELF-HEALS: once the other process is gone its pid is dead and
+  the row is this dashboard's to judge again.
+- **A limit, measured** — `kill -0` cannot tell "no such process" from "exists, not permitted", so a
+  pid this user may not signal reads as DEAD: `kill -0 1` is EPERM for a non-root user, which is why
+  the first version of the new test used `pid:1` and failed. Harmless for what this guards, because
+  a dashboard of another user cannot share this registry, and the failure direction is the
+  pre-existing behaviour. The test now spawns a real child and uses its pid.
+- **Consequence** — this does NOT fix the lease. The lease still carries no socket, so the role
+  still alternates; the harvest simply stops answering for a child it cannot reach. The broker
+  extraction (pmd running the broker) takes that same lease, so it is ordered after this.
+
 ## 2026-12-20 — an unclaimed request is reported, not omitted
 
 - **Decision** — `spawn --status` lists a request that has NO receipt, as `ReceiptState::Unclaimed`.

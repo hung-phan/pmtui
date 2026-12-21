@@ -267,6 +267,11 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   — so the question is whether to GUARD it or to refuse it at startup. The laptop session chose to
   guard the equivalent case in its sweep, by leaving alone a receipt whose `claimed_by` pid is alive
   and not this process, citing `docs/decisions.md` 2026-12-17; the same guard is available here.
+  THE GUARD IS DONE (2026-12-21): `staged_by_another_live_dashboard` now skips both call sites above,
+  so neither arm answers for a child it cannot reach. → `docs/decisions.md`, "a child staged by
+  another live dashboard is left alone". WHAT REMAINS is the lease itself, which still carries no
+  socket, so the broker role still alternates between the two dashboards. Fixing that is what the
+  broker-extraction row waits on, because pmd takes the same lease.
 
 ## confirmed by measurement, unfixed (2026-12-19, the fleet suite's own fixtures)
 

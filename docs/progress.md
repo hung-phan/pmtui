@@ -25,6 +25,37 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-21 — the job harvest stops answering for another dashboard's child
+
+**What changed** — `staged_by_another_live_dashboard` in `src/bin/pmtui/app/spawn_harvest.rs`, read
+once per row above both the cancel arm and the retirement arm. It reuses
+`claimed_by_another_live_process`, which the orphan sweep in the same file already used, and takes
+the registry the sweep already loaded rather than reloading one per row.
+
+**Why** — two dashboards on one registry with different sockets alternate the broker role, because
+the lease carries no socket, and each then probes its own tmux server. The cancel arm was the worst
+case in the file: it read the absent session as already gone, skipped the signal and the kill, and
+wrote `cancelled` for a job still running — and since a job is answered once, that job's real result
+was then discarded.
+
+**Evidence** — the premise measured with real tmux rather than taken from the backlog row:
+`has-session` for a session another socket owns exits non-zero both when that socket has its own
+server ("can't find session") and when it has none ("error connecting"), and
+`TmuxDriver::is_alive` is `Ok(status.success())` — so both become `Ok(false)`, "not alive", with no
+`Err` for `unwrap_or` to catch. Two tests, mutation-verified against opposite halves: neutering the
+guard reddens the other-dashboard case while the self-heal case stays green.
+
+**And the first version of the test was wrong in a way worth keeping.** It used `pid:1` as the other
+dashboard, copying an existing test, and failed — `kill -0 1` answers EPERM for a non-root user, so
+the guard read pid 1 as DEAD. That is a real limit of the existing guard, now recorded as a
+`shortcut:` note: `kill -0` cannot tell "no such process" from "exists, not permitted". Harmless
+here, because a dashboard of another user cannot share this registry. The test spawns a real child
+and uses its pid.
+
+**Follow-ups** — the lease itself is unchanged and still carries no socket, so the role still
+alternates; this only stops the harvest answering for a child it cannot reach. The broker extraction
+takes that same lease and is ordered after this.
+
 ## 2026-12-20 — spawn --status now names the requests nothing has claimed
 
 **What changed** — `ReceiptState::Unclaimed`, and `spawn_status::run_status` lists a request with no

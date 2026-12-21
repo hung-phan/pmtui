@@ -73,6 +73,18 @@ impl App {
             .map(|row| (row.clone(), session_name(&row.id, &row.root)))
             .collect();
         for (row, session) in candidates {
+            // NOT THIS DASHBOARD'S CHILD TO JUDGE. Another LIVE dashboard staged it, so its terminal
+            // is on a tmux socket this process cannot see — and a probe on the wrong socket DOES NOT
+            // FAIL: `tmux has-session` there succeeds and answers "no such session", so `is_alive`
+            // calls a running job dead and there is no error for `unwrap_or` to catch. Both arms
+            // below would then be wrong, and the cancel arm worse than the retirement arm: it reads
+            // the absent session as already gone, skips the signal AND the kill, and writes
+            // `cancelled` for a job still running — and a job is answered ONCE, so the real result
+            // that job goes on to write is discarded.
+            // → `docs/decisions.md`, "a child staged by another live dashboard is left alone".
+            if self.staged_by_another_live_dashboard(reg, &row) {
+                continue;
+            }
             // A CANCEL OUTRANKS EVERYTHING ELSE here, including the result the job may be about to
             // write: someone asked for this to stop, so the answer is `cancelled` rather than whatever
             // a half-finished run left behind.
@@ -454,6 +466,30 @@ impl App {
 
     /// The `spawn-requests/` directory of `row`'s parent, or `None` when that parent is no longer in
     /// the session list.
+    /// Whether ANOTHER LIVE DASHBOARD staged this row, taken from the receipt's `claimed_by` pid.
+    ///
+    /// THE SAME GUARD THE ORPHAN SWEEP ALREADY USES, for the same reason stated there. The broker
+    /// lease is keyed on the REGISTRY PATH ALONE (`lease::spawn_broker_lock_path`), with no socket
+    /// in it, so two dashboards on one registry alternate the broker role and each probes its own
+    /// `agent_tmux`. Leaving the row to the dashboard that can actually reach it is the only honest
+    /// answer, and it SELF-HEALS: once that process is gone its pid is dead and this returns false,
+    /// so a crashed dashboard does not strand a row for ever.
+    ///
+    /// Takes the registry the sweep already loaded rather than loading one per row.
+    fn staged_by_another_live_dashboard(&self, reg: &Registry, row: &ProjectEntry) -> bool {
+        let Some(launch) = row.launch.as_ref() else {
+            return false;
+        };
+        crate::session_ops::parent_requests_dir(reg, row).is_some_and(|dir| {
+            spawn::read_receipt(&dir, &launch.request_id)
+                .ok()
+                .flatten()
+                .is_some_and(|receipt| {
+                    claimed_by_another_live_process(receipt.claimed_by.as_deref())
+                })
+        })
+    }
+
     fn parent_requests_dir(&self, row: &ProjectEntry) -> Option<PathBuf> {
         // DELEGATED to `session_ops`, which the removal core also uses, so the dashboard and
         // `pmtui session --remove` resolve a parent's request directory the same way.
@@ -479,10 +515,16 @@ impl App {
 mod guard_tests;
 
 /// Whether `claimed_by` (`pid:<n>`) names a LIVE process other than this one: another dashboard,
-/// over another registry that shares this parent's root, may be running the job on its own socket,
-/// where this dashboard's probe would call it dead. A reused pid only makes this more cautious.
-/// `kill -0` rather than a `libc` dependency, and it runs only for a receipt every other guard
-/// already passed.
+/// over another registry that shares this parent's root, or over the SAME registry on another
+/// socket, may be running the job on a server where this dashboard's probe would call it dead. A
+/// reused pid only makes this more cautious. `kill -0` rather than a `libc` dependency, and it runs
+/// only for a receipt every other guard already passed.
+///
+/// shortcut: `kill -0` cannot tell "no such process" from "exists, not permitted", so a pid this
+/// user may not signal reads as DEAD — measured, `kill -0 1` is EPERM for a non-root user. Harmless
+/// for what this guards, because a dashboard of another user cannot share this registry, and the
+/// failure direction is the pre-existing behaviour rather than a new one. Upgrade to a `/proc` or
+/// `libc::kill` check if a cross-user dashboard ever becomes real.
 fn claimed_by_another_live_process(claimed_by: Option<&str>) -> bool {
     let Some(pid) = claimed_by
         .and_then(|c| c.strip_prefix("pid:"))

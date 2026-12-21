@@ -1934,3 +1934,101 @@ fn retiring_drops_a_landed_branch_and_keeps_an_unlanded_one() {
         }
     }
 }
+
+/// A CHILD STAGED BY ANOTHER LIVE DASHBOARD IS LEFT ALONE, cancel or no cancel.
+///
+/// The broker lease is keyed on the registry path with no socket in it, so two dashboards on one
+/// registry alternate the role and each probes its OWN tmux server. A probe on the wrong socket does
+/// not fail — it succeeds and answers "no such session" — so this sweep would read a running job as
+/// dead. On the cancel path that is the worst case in the file: it skips the signal and the kill and
+/// writes `cancelled` for a job still running, and a job is answered ONCE, so the real result that
+/// job goes on to write is discarded.
+///
+/// `pid:1` is a live process that is never this one, the same stand-in
+/// `removing_a_session_child_answers_the_parent_that_it_is_gone` uses.
+#[test]
+fn a_cancelled_job_claimed_by_another_live_dashboard_is_not_answered_here() {
+    let fx = fixture(LaunchKind::Job, "", None, Some("143"));
+    // A REAL LIVE PROCESS THIS TEST CAN SIGNAL. `pid:1` is NOT a usable stand-in here: `kill -0 1`
+    // answers EPERM for a non-root user, which the guard reads as dead — measured, and the reason
+    // the first version of this test failed.
+    let mut other = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("a stand-in for the other dashboard");
+    spawn::write_receipt(
+        &fx.parent_requests,
+        &spawn::SpawnReceipt {
+            schema_version: spawn::RECEIPT_SCHEMA_VERSION,
+            request_id: REQUEST.into(),
+            state: ReceiptState::Ready,
+            claimed_by: Some(format!("pid:{}", other.id())),
+            session: None,
+            launch_state: Some(agent_manager::registry::LaunchState::Started),
+            error: None,
+            next_action: None,
+            kind: LaunchKind::Job,
+            args_hash: None,
+            result: None,
+            work: None,
+            updated_at: 0,
+        },
+    )
+    .expect("the other dashboard's receipt");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+
+    sweep(&mut app, &fx);
+
+    assert!(
+        pane.stop_requests().is_empty(),
+        "no signal is sent to a terminal on another dashboard's socket: {:?}",
+        pane.stop_requests()
+    );
+    let state = receipt(&fx).expect("the receipt is untouched").state;
+    let _ = other.kill();
+    let _ = other.wait();
+    assert_eq!(
+        state,
+        ReceiptState::Ready,
+        "and the job is NOT answered `cancelled` from here"
+    );
+}
+
+/// AND THE GUARD SELF-HEALS. The same row, claimed by THIS process, is answered as it always was —
+/// so a dashboard that crashed cannot strand a row for ever behind a dead pid.
+#[test]
+fn a_cancelled_job_this_dashboard_claimed_is_still_answered() {
+    let fx = fixture(LaunchKind::Job, "", None, Some("143"));
+    spawn::write_receipt(
+        &fx.parent_requests,
+        &spawn::SpawnReceipt {
+            schema_version: spawn::RECEIPT_SCHEMA_VERSION,
+            request_id: REQUEST.into(),
+            state: ReceiptState::Ready,
+            claimed_by: Some(format!("pid:{}", std::process::id())),
+            session: None,
+            launch_state: Some(agent_manager::registry::LaunchState::Started),
+            error: None,
+            next_action: None,
+            kind: LaunchKind::Job,
+            args_hash: None,
+            result: None,
+            work: None,
+            updated_at: 0,
+        },
+    )
+    .expect("this dashboard's receipt");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled,
+        "our own child is still ours to answer"
+    );
+}
