@@ -123,6 +123,14 @@ is handed, and `remove_project` hands it this dashboard's), and `answer_orphan_r
 holds the receipt in hand yet probes only its own socket and so can falsely finalize a live rowless
 job after the grace.
 
+**DONE as of `launch-endpoint-v2`**, except removal: `LaunchRecord.socket` carries the endpoint,
+`launch_endpoint` and `row_socket` resolve it, `foreign_driver` is the only place that builds a
+driver for another server, and `SpawnChild.socket` carries it to readiness, which has no row in
+hand. REMOVAL IS DELIBERATELY LEFT: `session_ops::remove` still terminates with `agent_tmux`, so a
+row on another server is dropped and its terminal left running. That fails in the safe direction —
+nothing is killed that should live — and fixing it means threading the driver factory through
+`session_ops`, which is group 3's move. Do it there, once, rather than twice.
+
 `is_alive` maps EVERY non-zero exit to `Ok(false)` and discards stderr, so `unwrap_or(true)` guards
 only a failure to execute tmux at all. An endpoint that cannot be inspected is not an endpoint known
 to be empty, and the two must not share an answer.

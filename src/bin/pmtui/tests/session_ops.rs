@@ -128,6 +128,7 @@ fn a_job_row_is_refused_terminally() {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     reg.projects.push(job);
     reg.save(&reg_path).unwrap();
@@ -346,6 +347,7 @@ fn send_message_refuses_a_job_row() {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     r.projects.push(job);
     r.save(&reg).unwrap();
@@ -381,6 +383,7 @@ fn with_child(kind: LaunchKind) -> (tempfile::TempDir, std::path::PathBuf, std::
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     reg.projects.push(kid);
     reg.save(&reg_path).unwrap();
@@ -1021,6 +1024,7 @@ fn restarting_a_job_row_is_terminal() {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     registry.save(&reg).unwrap();
     let session = agent_manager::tmux::session_name("alpha", &root);

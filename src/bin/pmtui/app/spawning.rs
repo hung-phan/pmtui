@@ -137,6 +137,9 @@ pub(crate) struct SpawnJob {
 pub(crate) struct SpawnChild {
     pub(crate) id: String,
     pub(crate) root: PathBuf,
+    /// The tmux server its terminal is on, empty for this dashboard's own. Captured when the phase
+    /// is built, because readiness and recovery read a terminal frames later with no row in hand.
+    pub(crate) socket: String,
 }
 
 /// Where a request is. [`App::step_spawns`] moves it by at most one phase per frame.
@@ -308,6 +311,11 @@ impl SpawnChild {
         Self {
             id: row.id.clone(),
             root: row.root.clone(),
+            socket: row
+                .launch
+                .as_ref()
+                .and_then(|launch| launch.socket.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -877,6 +885,17 @@ pub(super) fn job_state_word(state: ReceiptState) -> &'static str {
 ///
 /// THE SOCKET IS THE CALLER'S, because it is the server this dashboard launched the child on and
 /// the only one that can answer about it later. → [`ReceiptSession::socket`].
+/// Whether a child's process is still running, ON THE SERVER THE CALLER NAMES. Under
+/// `remain-on-exit` a crashed child leaves its session behind with a dead pane, which is an exit
+/// and not a slow start. The server matters because a dashboard that inherits a half-launched
+/// child reads a terminal it did not start, and its own server answers `Ok(false)` for that one.
+pub(super) fn terminal_running(
+    probe: &dyn agent_manager::tmux::Driver,
+    session: &str,
+) -> anyhow::Result<bool> {
+    Ok(probe.is_alive(session)? && !probe.pane_dead(session)?)
+}
+
 pub(crate) fn receipt_session(row: &ProjectEntry, socket: &str) -> ReceiptSession {
     ReceiptSession {
         id: row.id.clone(),
@@ -905,4 +924,38 @@ pub(crate) fn tmux_program(path: Option<&std::ffi::OsStr>) -> String {
         })
         .map(|program| program.display().to_string())
         .unwrap_or_else(|| "tmux".into())
+}
+
+/// WHERE A CHILD'S TERMINAL IS, as far as the records can attest it.
+///
+/// Not an `Option<String>`: "we do not know" and "it is on this socket" are different answers, and
+/// collapsing them is how a live child came to be read as dead. A destructive operation — a signal,
+/// a kill, a final receipt — may act on [`Endpoint::At`] and must not act on [`Endpoint::Unknown`].
+/// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`, "Which endpoint wins".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Endpoint {
+    /// Attested: the row's own `LaunchRecord`, or a receipt carrying launch evidence.
+    At(String),
+    /// NOT PROOF OF DEATH. A legacy row with no record, or records that disagree, or a receipt that
+    /// only ever reached `Staged`/`Pending` — which names the STAGING broker, not a launch.
+    Unknown,
+}
+
+impl Endpoint {
+    /// The socket to probe, when there is one to probe.
+    pub(crate) fn socket(&self) -> Option<&str> {
+        match self {
+            Self::At(socket) => Some(socket),
+            Self::Unknown => None,
+        }
+    }
+}
+
+/// Whether this receipt attests a LAUNCH rather than a reservation. `Staged` and `Pending` name the
+/// broker that staged the row; only an attempt onward names where a child actually went.
+pub(crate) fn receipt_attests_a_launch(receipt: &SpawnReceipt) -> bool {
+    !matches!(
+        receipt.launch_state,
+        None | Some(LaunchState::Pending) | Some(LaunchState::FailedBeforeStart)
+    ) && !matches!(receipt.state, ReceiptState::Staged | ReceiptState::Claimed)
 }

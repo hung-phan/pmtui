@@ -203,13 +203,6 @@ impl App {
         }
     }
 
-    /// Whether the child's process is still running. Under `remain-on-exit` a crashed child
-    /// leaves its session behind with a dead pane, which is an exit, not a slow start. The spawn
-    /// broker asks the same question of a spawned child.
-    pub(super) fn fork_terminal_running(&self, session: &str) -> Result<bool> {
-        Ok(self.agent_tmux.is_alive(session)? && !self.agent_tmux.pane_dead(session)?)
-    }
-
     /// [`crate::fork_core::discard_staged_row`], with this dashboard's registry. The spawn broker
     /// discards its own staged rows through the same function.
     pub(crate) fn discard_staged_row(

@@ -1377,6 +1377,7 @@ fn refresh_marks_a_staged_spawn_row_and_never_as_an_incomplete_fork() {
                 branch: None,
                 base_commit: None,
                 land_target: None,
+                socket: None,
             });
         })
         .unwrap();

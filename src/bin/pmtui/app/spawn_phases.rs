@@ -113,7 +113,7 @@ impl App {
             let next_action = previous
                 .session
                 .as_ref()
-                .map(|session| self.attach_action(&session.tmux_session));
+                .map(|session| self.attach_action(&session.socket, &session.tmux_session));
             let message = "its row is gone after its launch was attempted; its Message may have \
                            been read, so it is not sent again"
                 .to_string();
@@ -213,6 +213,10 @@ impl App {
                 args_hash: job.hash.clone(),
                 state: LaunchState::Pending,
                 outcome: None,
+                // NO ENDPOINT YET. `Pending` is a RESERVATION: the broker that actually launches
+                // chooses the server, and records it with the `Attempted` transition. Naming one
+                // here would attest an attempt that has not happened.
+                socket: None,
                 // THE REQUEST DECIDES, and a request that does not say asked for a job. This was a
                 // constant, which made the interactive arm of `launch_child` unreachable — the
                 // whole chat path was built, then the job wrapper took over its only entry point.
@@ -271,7 +275,7 @@ impl App {
                 &row,
                 ReceiptState::Staged,
                 LaunchState::Pending,
-                &self.socket,
+                self.row_socket(&row),
             ),
         );
         SpawnPhase::Staged {
@@ -480,8 +484,17 @@ impl App {
         let engine = row.engine.unwrap_or(Engine::Claude);
         let conversation = job_engine::mint_uuid_v4();
         let pinned = (engine == Engine::Claude).then(|| conversation.clone());
+        // THE ENDPOINT IS ATTESTED WITH THE ATTEMPT, in the same registry write, under the write
+        // lease. This write commits BEFORE the receipt (best-effort, below) and before the launch,
+        // and `precheck` rebuilds a missing receipt from the row — so the row is the only place an
+        // endpoint survives a dashboard that dies in that gap.
+        // → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
+        let endpoint = self.socket.clone();
         if let Err(error) = self.update_child(job, &child, Some(LaunchState::Pending), |entry| {
             set_launch_state(entry, LaunchState::Attempted);
+            if let Some(launch) = entry.launch.as_mut() {
+                launch.socket = Some(endpoint.clone());
+            }
             if pinned.is_some() {
                 entry.conversation_id = pinned;
             }
@@ -494,7 +507,7 @@ impl App {
                 &row,
                 ReceiptState::Launching,
                 LaunchState::Attempted,
-                &self.socket,
+                self.row_socket(&row),
             ),
         );
         let session = child.session();
@@ -574,7 +587,7 @@ impl App {
                         &row,
                         ReceiptState::Staged,
                         LaunchState::Pending,
-                        &self.socket,
+                        self.row_socket(&row),
                     ),
                 );
                 SpawnPhase::Staged { child }
@@ -587,13 +600,10 @@ impl App {
                         &row,
                         ReceiptState::Launching,
                         LaunchState::Attempted,
-                        &self.socket,
+                        self.row_socket(&row),
                     ),
                 );
-                if self
-                    .fork_terminal_running(&child.session())
-                    .unwrap_or(false)
-                {
+                if self.child_terminal_running(&child) {
                     return self.promote(job, child, &row);
                 }
                 let message = format!(
@@ -617,7 +627,7 @@ impl App {
                         &row,
                         ReceiptState::Launching,
                         LaunchState::Started,
-                        &self.socket,
+                        self.row_socket(&row),
                     ),
                 );
                 self.readiness(child)
@@ -648,7 +658,7 @@ impl App {
                         row,
                         ReceiptState::Launching,
                         LaunchState::Started,
-                        &self.socket,
+                        self.row_socket(row),
                     ),
                 );
                 self.readiness(child)
@@ -699,7 +709,7 @@ impl App {
                 row,
                 ReceiptState::Launching,
                 LaunchState::FailedBeforeStart,
-                &self.socket,
+                self.row_socket(row),
             ),
         );
         self.spawn.dirty = true;
@@ -747,7 +757,7 @@ impl App {
         deadline_ms: u128,
     ) -> SpawnPhase {
         let now = (self.spawn.now_ms)();
-        let first_ok_ms = match self.observe_child(&child.session()) {
+        let first_ok_ms = match self.observe_child(&child) {
             Err(error) => {
                 let message = format!("could not observe {}'s terminal ({error:#})", child.id);
                 return self.finish_unknown(job, &child, message);
@@ -795,13 +805,23 @@ impl App {
         }
     }
 
-    fn observe_child(&self, session: &str) -> Result<ChildTerminal> {
-        if !self.fork_terminal_running(session)? {
+    /// [`super::spawning::terminal_running`] for a spawned child, on the server its row names.
+    fn child_terminal_running(&self, child: &SpawnChild) -> bool {
+        let foreign = self.foreign_driver(&child.socket);
+        let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
+        super::spawning::terminal_running(probe, &child.session()).unwrap_or(false)
+    }
+
+    /// ON THE CHILD'S OWN SERVER. A dashboard that inherits a half-launched child observes a
+    /// terminal it did not start, and `agent_tmux` would report that one `NotLive`.
+    fn observe_child(&self, child: &SpawnChild) -> Result<ChildTerminal> {
+        let session = &child.session();
+        let foreign = self.foreign_driver(&child.socket);
+        let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
+        if !super::spawning::terminal_running(probe, session)? {
             return Ok(ChildTerminal::NotLive);
         }
-        let capture = self
-            .agent_tmux
-            .capture_tail(session, READINESS_CAPTURE_LINES)?;
+        let capture = probe.capture_tail(session, READINESS_CAPTURE_LINES)?;
         Ok(match tmux::classify_dialog(&capture) {
             Some(_) => ChildTerminal::Dialog,
             None => ChildTerminal::Live,
@@ -926,11 +946,15 @@ impl App {
             ),
         };
         SpawnReceipt {
-            session: row.map(|row| receipt_session(row, &self.socket)),
+            session: row.map(|row| receipt_session(row, self.row_socket(row))),
             launch_state: Some(launch_state),
             error,
-            next_action: (outcome != SpawnOutcome::Ready)
-                .then(|| self.attach_action(&child.session())),
+            next_action: (outcome != SpawnOutcome::Ready).then(|| {
+                self.attach_action(
+                    row.map(|row| self.row_socket(row)).unwrap_or(&self.socket),
+                    &child.session(),
+                )
+            }),
             ..job.receipt(state)
         }
     }
@@ -1010,14 +1034,21 @@ impl App {
     }
 
     /// The exact argv that attaches a human to `session` on this dashboard's tmux server.
-    fn attach_action(&self, session: &str) -> NextAction {
+    /// The command a human runs to see this child. THE SOCKET IS THE CHILD'S, not ours: a
+    /// recovered child runs on the server that launched it, and `tmux -L <ours> attach` would
+    /// answer "no such session" there.
+    fn attach_action(&self, socket: &str, session: &str) -> NextAction {
         let path = std::env::var_os("PATH");
         NextAction {
             kind: NextActionKind::Attach,
             argv: vec![
                 tmux_program(path.as_deref()),
                 "-L".into(),
-                self.socket.clone(),
+                if socket.is_empty() {
+                    self.socket.clone()
+                } else {
+                    socket.to_string()
+                },
                 "attach-session".into(),
                 "-t".into(),
                 format!("={session}"),

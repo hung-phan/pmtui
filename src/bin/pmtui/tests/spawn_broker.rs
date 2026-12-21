@@ -227,6 +227,12 @@ fn remove_both(b: &Broker, id: &str) {
 }
 
 fn assert_attach(receipt: &SpawnReceipt, session: &str) {
+    assert_attach_on(receipt, "pm-test", session);
+}
+
+/// [`assert_attach`] naming the server the command must reach, which is the child's own and not
+/// always this dashboard's.
+fn assert_attach_on(receipt: &SpawnReceipt, socket: &str, session: &str) {
     let action = receipt.next_action.as_ref().expect("an attach action");
     assert_eq!(action.kind, NextActionKind::Attach);
     assert!(
@@ -238,7 +244,7 @@ fn assert_attach(receipt: &SpawnReceipt, session: &str) {
         action.argv[1..],
         [
             "-L".to_string(),
-            "pm-test".into(),
+            socket.into(),
             "attach-session".into(),
             "-t".into(),
             format!("={session}"),
@@ -285,6 +291,7 @@ fn a_valid_request_stages_a_disabled_row_then_launches_once_and_ends_ready() {
             branch: None,
             base_commit: None,
             land_target: None,
+            socket: None,
         })
     );
     let config: Config =
@@ -882,6 +889,87 @@ fn recovery_from_attempted_without_terminal_is_outcome_unknown_without_a_second_
     let launch = row.launch.unwrap();
     assert_eq!(launch.state, LaunchState::Attempted);
     assert_eq!(launch.outcome, Some(SpawnOutcome::OutcomeUnknown));
+}
+
+/// Point a row's launch at ANOTHER tmux server, as `launch_child` does on the dashboard that
+/// started the child. A recovering dashboard must read this and not assume its own socket.
+fn set_launch_socket(b: &Broker, socket: &str) {
+    b.update_row("service-2", |row| {
+        row.launch.as_mut().unwrap().socket = Some(socket.into())
+    });
+}
+
+/// A HANDOVER ACROSS TWO SERVERS, the case the whole endpoint record exists for.
+///
+/// The dashboard that attempted the launch is gone and its tmux server is not. The dashboard that
+/// takes the broker lease runs on a different socket, so its own `is_alive` answers a calm
+/// `Ok(false)` for a child that is up and working — not an error, so nothing in the recovery path
+/// can see that it asked the wrong server.
+/// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
+#[test]
+fn a_recovered_child_is_observed_on_the_server_its_row_names() {
+    let mut b = staged_then_crashed();
+    set_launch_state(&b, LaunchState::Attempted);
+    set_launch_socket(&b, "am-elsewhere");
+    let child = b.child_session();
+    b.restart(FakePane::default());
+    let live = child.clone();
+    b.app.driver_for_socket = Box::new(move |socket| {
+        assert_eq!(socket, "am-elsewhere", "the server the ROW names");
+        Box::new(FakePane::live_quiet(&live))
+    });
+    b.settle();
+
+    assert!(b.pane.steps().is_empty(), "the Message is never resent");
+    assert_eq!(
+        b.state(REQ),
+        Some(ReceiptState::Ready),
+        "a child found alive where its row says it is, is ready: {}",
+        b.app.status
+    );
+    let session = b.receipt(REQ).unwrap().session.expect("a session");
+    assert_eq!(
+        session.socket, "am-elsewhere",
+        "and the receipt still names the server it RUNS on, not the one that harvested it"
+    );
+}
+
+/// AND THE HUMAN'S COMMAND GOES THERE TOO. `tmux -L <ours> attach -t =<child>` answers "no such
+/// session" for a child on another server, which reads as a child that is gone.
+#[test]
+fn a_recovered_childs_attach_command_names_the_server_it_runs_on() {
+    let mut b = staged_then_crashed();
+    set_launch_state(&b, LaunchState::Attempted);
+    set_launch_socket(&b, "am-elsewhere");
+    b.update_row("service", |parent| parent.engine = Some(Engine::Codex));
+    let child = b.child_session();
+    b.restart(FakePane::default());
+    let dialog = child.clone();
+    b.app.driver_for_socket =
+        Box::new(move |_| Box::new(FakePane::live(&dialog, CODEX_TRUST_DIALOG)));
+    b.settle();
+
+    let receipt = b.receipt(REQ).unwrap();
+    assert_eq!(receipt.state, ReceiptState::NeedsAttention);
+    assert_attach_on(&receipt, "am-elsewhere", &child);
+}
+
+/// A ROW AN OLDER BUILD WROTE RECORDS NO ENDPOINT, and must behave exactly as it did before the
+/// field existed: this dashboard's own server is the only one asked.
+#[test]
+fn a_recovered_child_with_no_recorded_endpoint_is_observed_here() {
+    let mut b = staged_then_crashed();
+    set_launch_state(&b, LaunchState::Attempted);
+    assert!(
+        b.row("service-2").unwrap().launch.unwrap().socket.is_none(),
+        "the fixture leaves the endpoint unset, as an older build did"
+    );
+    let child = b.child_session();
+    b.restart(FakePane::live_quiet(&child));
+    b.app.driver_for_socket = Box::new(|socket| panic!("asked {socket} for a row that names none"));
+    b.settle();
+
+    assert_eq!(b.state(REQ), Some(ReceiptState::Ready));
 }
 
 #[test]
@@ -1971,6 +2059,7 @@ fn a_stale_job_never_stages_a_duplicate_row() {
             branch: None,
             base_commit: None,
             land_target: None,
+            socket: None,
         });
         registry.projects.push(row);
     })
@@ -2567,6 +2656,7 @@ fn a_staged_row_that_names_no_parent_is_not_the_brokers_to_finish() {
             branch: None,
             base_commit: None,
             land_target: None,
+            socket: None,
         });
         registry.projects.push(row);
     })

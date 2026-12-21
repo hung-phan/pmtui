@@ -16,7 +16,8 @@ use agent_manager::spawn::{self, ErrorCode, ReceiptState, SpawnError, SpawnRecei
 use agent_manager::worktree;
 
 use super::spawning::{
-    CANCEL_GRACE_MS, job_result_of, job_state_word, job_worktree, receipt_session,
+    CANCEL_GRACE_MS, Endpoint, job_result_of, job_state_word, job_worktree,
+    receipt_attests_a_launch, receipt_session,
 };
 use crate::*;
 
@@ -94,7 +95,7 @@ impl App {
             // CONSULTED ONLY HERE, after our own probe said dead: a session that answers alive IS
             // on this socket, so the recorded one can change the answer in one direction only. That
             // keeps the receipt read off every frame.
-            if self.alive_on_recorded_socket(reg, &row, &session) {
+            if self.alive_at_foreign_endpoint(reg, &row, &session) {
                 continue;
             }
             if self.agent_tmux.has_clients(&session).unwrap_or(false) {
@@ -136,18 +137,21 @@ impl App {
                 let Some(session) = receipt.session.as_ref() else {
                     continue;
                 };
+                // THE RECEIPT NAMES ITS OWN SERVER, so ask that one. This sweep holds the receipt
+                // in hand and used to probe `agent_tmux` regardless — so after the grace it could
+                // answer `ended_without_result` for a live job whose row is gone but whose terminal
+                // is still running on the socket a previous broker launched it on. A rowless receipt
+                // has no `LaunchRecord` to consult, so the receipt is the only record there is; an
+                // empty socket is one an older build wrote and means this one.
+                // → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
+                let foreign = self.foreign_driver(&session.socket);
+                let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
                 if reg.projects.iter().any(|row| row.id == session.id)
                     || self.has_job(&owner.id, &id)
                     || claimed_by_another_live_process(receipt.claimed_by.as_deref())
                     || now.saturating_sub(receipt.updated_at) < super::spawning::ORPHAN_GRACE_SECS
-                    || self
-                        .agent_tmux
-                        .is_alive(&session.tmux_session)
-                        .unwrap_or(true)
-                    || self
-                        .agent_tmux
-                        .has_clients(&session.tmux_session)
-                        .unwrap_or(true)
+                    || probe.is_alive(&session.tmux_session).unwrap_or(true)
+                    || probe.has_clients(&session.tmux_session).unwrap_or(true)
                 {
                     continue;
                 }
@@ -202,7 +206,7 @@ impl App {
         // job is answered ONCE, so the result that job goes on to write is discarded.
         // Leave it: the dashboard on that socket, or this one after a restart on it, can reach it.
         // → `docs/decisions.md`, "a receipt records the socket its child runs on".
-        if self.alive_on_recorded_socket(reg, row, session) {
+        if self.alive_at_foreign_endpoint(reg, row, session) {
             let name = self.shown_name(None, &row.id);
             self.note_once(
                 format!("cancel-foreign-socket:{}", row.id),
@@ -474,33 +478,81 @@ impl App {
         let Ok(reg) = Registry::load(&self.registry_path) else {
             return;
         };
-        if let Err(why) = crate::session_ops::write_cancel_receipt(&reg, row, reason, &self.socket)
+        if let Err(why) =
+            crate::session_ops::write_cancel_receipt(&reg, row, reason, self.row_socket(row))
             && !why.is_empty()
         {
             self.log_line(&format!("spawn: {why}"));
         }
     }
 
-    /// The `spawn-requests/` directory of `row`'s parent, or `None` when that parent is no longer in
-    /// the session list.
-    /// Whether the child is alive on the socket ITS RECEIPT NAMES, when that is not this one.
+    /// A driver for `socket` when it is some OTHER tmux server; `None` means `agent_tmux` answers.
     ///
-    /// Consulted only after a probe on this dashboard's own socket said "not alive", because a
-    /// session that answers alive is on this socket by definition. `false` when the receipt names
-    /// no socket — one an older build wrote — which is exactly the behaviour before the field
-    /// existed. → `docs/decisions.md`, "a receipt records the socket its child runs on".
-    fn alive_on_recorded_socket(&self, reg: &Registry, row: &ProjectEntry, session: &str) -> bool {
+    /// An empty socket is one an older build wrote, and means this one. Building a driver is free
+    /// (it holds a socket name), but asking the wrong server is not: `is_alive` on a server that
+    /// does not host the session exits non-zero, which parses as a calm `Ok(false)`.
+    pub(super) fn foreign_driver(
+        &self,
+        socket: &str,
+    ) -> Option<Box<dyn agent_manager::tmux::Driver>> {
+        (!socket.is_empty() && socket != self.socket).then(|| (self.driver_for_socket)(socket))
+    }
+
+    /// The socket a receipt ABOUT THIS ROW must name.
+    ///
+    /// Unlike [`Self::launch_endpoint`] this never answers "unknown", because every receipt names a
+    /// socket and a reader probes it. Our own is the right answer when the row records none: either
+    /// we are about to launch the child ourselves, or an older build wrote the row and this socket
+    /// is the only one it ever had. Writing `self.socket` unconditionally is what rewrote a
+    /// recovered child's receipt to the dashboard that merely harvested it.
+    /// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`, "Which endpoint wins".
+    pub(super) fn row_socket<'a>(&'a self, row: &'a ProjectEntry) -> &'a str {
+        row.launch
+            .as_ref()
+            .and_then(|launch| launch.socket.as_deref())
+            .filter(|socket| !socket.is_empty())
+            .unwrap_or(&self.socket)
+    }
+
+    /// WHERE THIS ROW'S CHILD RUNS, by the precedence rule the spec sets out.
+    ///
+    /// From `Attempted` onward the ROW'S OWN record wins, because `launch_child` commits it in the
+    /// same registry write as the transition — before the receipt, which is best-effort, and before
+    /// the launch. A receipt answers only when the row has no endpoint, and only when it attests a
+    /// LAUNCH: a `Staged`/`Claimed` receipt names the broker that staged the row, not where a child
+    /// went. Anything else is `Unknown`, which is NOT proof of death.
+    /// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`, "Which endpoint wins".
+    pub(crate) fn launch_endpoint(&self, reg: &Registry, row: &ProjectEntry) -> Endpoint {
         let Some(launch) = row.launch.as_ref() else {
-            return false;
+            return Endpoint::Unknown;
         };
-        let Some(dir) = crate::session_ops::parent_requests_dir(reg, row) else {
-            return false;
-        };
-        let Some(recorded) = spawn::read_receipt(&dir, &launch.request_id)
-            .ok()
-            .flatten()
-            .and_then(|receipt| receipt.session.map(|found| found.socket))
-            .filter(|socket| !socket.is_empty() && socket.as_str() != self.socket)
+        if let Some(socket) = launch.socket.as_deref().filter(|s| !s.is_empty()) {
+            return Endpoint::At(socket.to_string());
+        }
+        let found = crate::session_ops::parent_requests_dir(reg, row)
+            .and_then(|dir| spawn::read_receipt(&dir, &launch.request_id).ok().flatten())
+            // THE SAME REQUEST, so a receipt left by another attempt cannot answer for this one.
+            .filter(|receipt| receipt.request_id == launch.request_id)
+            .filter(receipt_attests_a_launch)
+            .and_then(|receipt| receipt.session.map(|session| session.socket))
+            .filter(|socket| !socket.is_empty());
+        match found {
+            Some(socket) => Endpoint::At(socket),
+            None => Endpoint::Unknown,
+        }
+    }
+
+    /// Whether the child is alive at an endpoint that is NOT this dashboard's own socket.
+    ///
+    /// Consulted only after a probe on our own socket said "not alive", because a session that
+    /// answers alive is on this socket by definition. An `Unknown` endpoint answers `false` here:
+    /// this predicate means "known alive elsewhere", and not knowing is handled by the caller, which
+    /// must not take a destructive action on it either.
+    fn alive_at_foreign_endpoint(&self, reg: &Registry, row: &ProjectEntry, session: &str) -> bool {
+        let Some(foreign) = self
+            .launch_endpoint(reg, row)
+            .socket()
+            .and_then(|socket| self.foreign_driver(socket))
         else {
             return false;
         };
@@ -509,11 +561,11 @@ impl App {
         // non-zero and parses as `Ok(false)`, so an `Err` here means tmux could not be run at all,
         // and reading that as "the child is dead" is what retires a row or answers a cancel. The
         // safe direction for an unreadable probe is the one that writes nothing.
-        (self.driver_for_socket)(&recorded)
-            .is_alive(session)
-            .unwrap_or(true)
+        foreign.is_alive(session).unwrap_or(true)
     }
 
+    /// The `spawn-requests/` directory of `row`'s parent, or `None` when that parent is no longer in
+    /// the session list.
     fn parent_requests_dir(&self, row: &ProjectEntry) -> Option<PathBuf> {
         // DELEGATED to `session_ops`, which the removal core also uses, so the dashboard and
         // `pmtui session --remove` resolve a parent's request directory the same way.

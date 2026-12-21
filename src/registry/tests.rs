@@ -163,6 +163,7 @@ fn launch(state: LaunchState, outcome: Option<SpawnOutcome>) -> LaunchRecord {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     }
 }
 

@@ -45,6 +45,7 @@ fn a_job_row_is_skipped_entirely_and_nothing_is_written_under_it() {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     let paths = ProjectPaths::for_session(dir.path(), "kid");
     // The broker's retirement: the whole subtree goes while pmd is mid-sweep.
@@ -80,6 +81,7 @@ fn a_chat_row_beside_a_job_is_still_driven() {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     let driver = FakeDriver::new();
     let clock = FakeClock::new(1000);

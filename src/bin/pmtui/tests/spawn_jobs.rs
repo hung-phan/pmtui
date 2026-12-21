@@ -63,6 +63,7 @@ fn fixture(kind: LaunchKind, log: &str, last: Option<&str>, code: Option<&str>) 
             branch: None,
             base_commit: None,
             land_target: None,
+            socket: None,
         }),
         Some("parent"),
     ));

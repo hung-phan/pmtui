@@ -17,6 +17,7 @@ fn make_source_a_spawned_child(fixture: &ForkFixture, parent: &str) {
             branch: None,
             base_commit: None,
             land_target: None,
+            socket: None,
         });
     })
     .unwrap();

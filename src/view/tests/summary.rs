@@ -168,6 +168,7 @@ fn a_job_row_says_so() {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     assert!(SessionSummary::of(&e, &view(), NOW, false).job);
 }

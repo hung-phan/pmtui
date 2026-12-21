@@ -720,6 +720,7 @@ fn a_remove_that_keeps_state_is_reported_as_unchanged() {
         branch: Some("am/alpha".into()),
         base_commit: Some("abc1234".into()),
         land_target: None,
+        socket: None,
     });
     r.projects.push(row);
     r.save(&reg).unwrap();
@@ -1211,6 +1212,7 @@ fn a_job_row_refuses_both_new_verbs() {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     registry.save(&reg).unwrap();
     for verb in ["--restart", "--fork"] {
@@ -1416,6 +1418,7 @@ fn the_audit_verb_refuses_a_job_row() {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     registry.save(&reg).unwrap();
 
@@ -1907,6 +1910,7 @@ fn jobs_lists_only_the_job_rows() {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     registry.projects.push(kid);
     registry.save(&reg).unwrap();
