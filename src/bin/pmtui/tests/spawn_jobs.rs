@@ -1694,9 +1694,11 @@ fn a_terminal_receipt_about_another_child_authorizes_nothing() {
     // A FINAL receipt at this request id, naming a different child.
     let mut receipt = receipt(&fx).expect("the staged receipt");
     receipt.state = ReceiptState::Done;
-    if let Some(session) = receipt.session.as_mut() {
-        session.id = "someone-else".into();
-    }
+    receipt
+        .session
+        .as_mut()
+        .expect("the fixture's receipt names a child, or this is a different test")
+        .id = "someone-else".into();
     spawn::write_receipt(&fx.parent_requests, &receipt).expect("rewrite");
     let mut app = app_for(&fx, FakePane::default());
 
@@ -1718,6 +1720,8 @@ fn a_result_is_kept_when_the_session_list_cannot_be_read() {
     let fx = done_fixture_with_records("pm-test", true);
     let mut app = app_for(&fx, FakePane::default());
     let reg = Registry::load(&fx.registry).expect("load");
+    let saved = std::fs::read_to_string(&fx.registry).expect("keep the list");
+    let log = fx.child_paths.job_log();
     // The sweep is handed the registry it already read; what fails is the RE-read inside.
     std::fs::write(&fx.registry, "{not json").expect("corrupt the list");
 
@@ -1734,6 +1738,26 @@ fn a_result_is_kept_when_the_session_list_cannot_be_read() {
             .any(|line| line.contains("session list could not be read")),
         "and it says why: {:?}",
         crate::tests::log_lines(&app)
+    );
+    // NO CLEANUP WAS EVEN ATTEMPTED. Without this the test passed against a version that carried
+    // on as though there were no parent, because the still-corrupt list made the retirement fail
+    // on its own and left the receipt `ready` either way. `pmtui-codex` found that by mutation.
+    assert!(
+        !crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("left alone") || line.contains("gone from the list")),
+        "nothing downstream ran: {:?}",
+        crate::tests::log_lines(&app)
+    );
+    assert!(log.exists(), "and the log the answer is read from survives");
+
+    // AND THE ORIGINAL RESULT IS STILL DELIVERED once the list can be read again.
+    std::fs::write(&fx.registry, &saved).expect("restore the list");
+    sweep(&mut app, &fx);
+    assert_eq!(
+        receipt(&fx).expect("answered on the retry").state,
+        ReceiptState::Done,
+        "the result was kept, not lost"
     );
 }
 
@@ -2307,42 +2331,98 @@ fn a_cancelled_job_whose_row_cannot_be_cleared_does_not_claim_retirement() {
         rows(&fx).contains(&"kid".to_string()),
         "the row is kept with its worktree"
     );
+    // AFFIRMATIVELY, not just "it does not say retired": an empty or stale status satisfies the
+    // negative, so a version that returned without attempting the cleanup at all passed this test.
     assert!(
-        !app.status.starts_with("retired "),
-        "and the status does not claim otherwise: {}",
+        app.status.contains("could not be cleared yet"),
+        "and the status says what is outstanding: {}",
         app.status
+    );
+
+    // AND THE CLEANUP RESUMES once the worktree can be pruned.
+    run_git(
+        &project_root(&fx),
+        &["worktree", "unlock", &wt.to_string_lossy()],
+    );
+    sweep(&mut app, &fx);
+    assert_eq!(
+        rows(&fx),
+        vec!["parent"],
+        "the row is cleared on a later sweep: {}",
+        app.status
+    );
+    assert_eq!(
+        receipt(&fx).expect("still answered").state,
+        ReceiptState::Cancelled,
+        "and the answer was never rewritten"
     );
 }
 
 /// A SIGNAL THAT COULD NOT BE SENT STILL STARTS THE GRACE WINDOW, so the next frame reaches the
 /// kill rather than signalling for ever — and nothing is answered on the frame it failed.
+///
+/// FOLLOWED ACROSS THE WINDOW, because the first version of this test asserted only the failed
+/// frame: `pmtui-codex` removed the `asked_to_stop` insertion on the error path and it stayed green,
+/// so an implementation that sent TERM for ever would have passed a test named for recording the
+/// attempt. The clock is injected and the foreign driver is shared, so what the signal and the kill
+/// did can be read off the server they were aimed at.
 #[test]
-fn a_cancel_whose_signal_fails_records_the_attempt_and_answers_nothing() {
+fn a_cancel_whose_signal_fails_still_reaches_the_kill_after_its_grace() {
     let fx = fixture_on_socket(LaunchKind::Job, "am-other");
     spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
     let pane = FakePane::default();
     let mut app = app_for(&fx, pane.clone());
-    let session = fx.child_session.clone();
-    // Alive on its own server, and that server refuses the signal.
-    app.driver_for_socket = Box::new(move |_| {
-        Box::new(FakePane::live(&session, "").with(|inner| inner.fail_stop = true))
-    });
+    // Alive on its own server, and that server REFUSES the signal — one shared fake, so the calls
+    // aimed at it can be counted.
+    let other = FakePane::live(&fx.child_session, "").with(|inner| inner.fail_stop = true);
+    let seen = other.clone();
+    app.driver_for_socket = Box::new(move |_| Box::new(other.clone()));
+    let clock = std::rc::Rc::new(std::cell::Cell::new(10_000u128));
+    let now = clock.clone();
+    app.spawn.now_ms = Box::new(move || now.get());
 
     sweep(&mut app, &fx);
-
+    assert_eq!(
+        seen.stop_requests(),
+        vec![fx.child_session.clone()],
+        "the failing signal was still attempted, once"
+    );
+    assert!(
+        seen.terminated().is_empty(),
+        "and the kill does not jump the window: {:?}",
+        seen.terminated()
+    );
     assert_eq!(
         receipt(&fx).expect("untouched").state,
         ReceiptState::Ready,
         "a frame that could not signal answers nothing"
     );
-    assert!(
-        crate::tests::log_lines(&app)
-            .iter()
-            .any(|line| line.contains("could not signal")),
-        "and says so: {:?}",
-        crate::tests::log_lines(&app)
+
+    // INSIDE the window: still nothing, and no second signal either.
+    clock.set(10_000 + CANCEL_GRACE_MS - 1);
+    sweep(&mut app, &fx);
+    assert_eq!(
+        seen.stop_requests().len(),
+        1,
+        "the attempt was RECORDED, so this frame does not signal again: {:?}",
+        seen.stop_requests()
     );
-    assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+    assert!(seen.terminated().is_empty(), "and does not kill yet");
+
+    // AND AT THE GRACE: the kill lands, on the server the child is on.
+    clock.set(10_000 + CANCEL_GRACE_MS);
+    sweep(&mut app, &fx);
+    assert_eq!(
+        seen.terminated(),
+        vec![fx.child_session.clone()],
+        "a signal that failed still gets the child killed once its grace is up"
+    );
+    assert!(
+        pane.terminated().is_empty() && pane.stop_requests().is_empty(),
+        "and nothing was aimed at this dashboard's own server: {:?} {:?}",
+        pane.terminated(),
+        pane.stop_requests()
+    );
 }
 
 /// AND THE FINAL RECEIPT NAMES THAT SERVER TOO. `pmtui-codex` measured `Ready/A` becoming `Done/B`
