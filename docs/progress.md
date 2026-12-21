@@ -25,6 +25,35 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-21 — the broker's host port, written down before any of it is built
+
+**What changed** — `docs/superpowers/specs/2026-12-21-broker-host-port.md`, and a pointer from the
+backlog row. No code.
+
+**Why** — the human folded the cross-socket handover fix into the broker extraction, because both
+touch the same machine, and asked to see the port before any code. PR #202 is a draft: its approach,
+the socket on the receipt alone, cannot carry the case it was built for.
+
+**What counting found** — the port is far smaller than the "~45 host call sites" I reported, and
+that estimate was mine. Most of those sites call the MACHINE'S OWN methods, which travel with it:
+`update_child`, `wait_for_registry`, `prepare_worktree`, `record_worktree`, `land_target_of`,
+`attach_action` and `observe_child` live in `spawn_phases.rs`; `adopt_orphaned_rows`, `has_job`,
+`is_row`, `live_child_budget` and `note_once` in `spawning.rs`. What is left reduces to four groups,
+and ONE of them — naming a row and writing a status line, 12 sites and 24 — is the difference
+between a port of twenty methods and a port of four. A dashboard has a status bar; pmd has a log.
+
+**The hazard is one call.** `refresh`, which retiring a row re-enters, which is why the `harvesting`
+flag exists. pmd has no `refresh`, so "the rows changed" has to become a return value the host acts
+on rather than a callback the machine invokes — doing it the other way is how that flag came to be
+needed.
+
+**Evidence** — the call-site counts are grepped, not estimated, and every structural claim about the
+launch endpoint was verified in the code after `pmtui-codex` reproduced the lost results on two real
+handovers.
+
+**Follow-ups** — steps 1 to 3 of the spec are the bug and pay for themselves alone; 4 to 6 are the
+extraction.
+
 ## 2026-12-21 — a backlog row described a mechanism the lease forbids, and I built on it
 
 **What changed** — `docs/review-backlog.md` only. The row "two dashboards on ONE registry with
