@@ -249,12 +249,20 @@ nobody has fixed.
 Handed over by the laptop session while it fixed the orphan-receipt sweep, and verified here before
 filing rather than taken on its word. Its own sweep is safe in this case; these two are not.
 
-- [ ] **Two dashboards on ONE registry with different sockets probe each other's jobs on the wrong
-  socket.** `lease::spawn_broker_lock_path` keys the broker lease on the REGISTRY PATH ALONE
-  (`src/lease.rs:133-137`) with no socket in it, so two dashboards on one registry alternate the
-  broker role, and each then probes its own `agent_tmux`. A probe on the wrong socket does not fail;
-  it SUCCEEDS and answers "no such session", so the other dashboard's live job reads as dead. This
-  is the hole `unwrap_or` cannot close, because there is no error to catch.
+- [ ] **A job outlives the dashboard that staged it, and the NEXT broker probes the wrong socket.**
+  `lease::spawn_broker_lock_path` keys the broker lease on the REGISTRY PATH ALONE
+  (`src/lease.rs:133-137`) with no socket in it, and each dashboard probes its own `agent_tmux`. A
+  probe on the wrong socket does not fail: `tmux has-session` there exits non-zero and
+  `TmuxDriver::is_alive` is `Ok(status.success())`, so a RUNNING job reads as `Ok(false)` — "not
+  alive" — and there is no error for `unwrap_or` to catch. Measured with two real tmux servers.
+  THE MECHANISM IS A HANDOVER, NOT ALTERNATION, and an earlier version of this row had it wrong.
+  The lease is a `NonBlockingLockExclusive` FLOCK (`lease.rs:158-170`) held for the dashboard's
+  life, and `retire_finished_jobs` runs only inside `is_spawn_broker()`
+  (`src/bin/pmtui/app/refresh.rs:120`), so two LIVE dashboards never both broker and never take
+  turns. The dashboard singleton is per `(registry, socket)` on purpose, so both dashboards do run
+  (`lease.rs:128-131`). The real sequence: A brokers, launches child C on socket S_A, A EXITS, its
+  flock releases, B acquires the lease, and B then asks S_B about C — which is still running,
+  because nothing kills a project terminal when its dashboard exits.
   TWO CALL SITES, AND THEY ARE NOT EQUALLY BAD. Retirement
   (`src/bin/pmtui/app/spawn_harvest.rs`, `is_alive(...).unwrap_or(true)`) retires a live job's row
   and answers its receipt from whatever it had reported — bad, but the receipt is at least written
@@ -263,10 +271,20 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   and writes the `cancelled` receipt for a job that is still running on the other socket. Since a
   job is ANSWERED ONCE and the recorded answer beats anything a later pass reconstructs, the real
   result that job goes on to write is then discarded.
-  Note the product's rule already forbids the configuration — one pmtui owns a registry/socket pair
-  — so the question is whether to GUARD it or to refuse it at startup. The laptop session chose to
-  guard the equivalent case in its sweep, by leaving alone a receipt whose `claimed_by` pid is alive
-  and not this process, citing `docs/decisions.md` 2026-12-17; the same guard is available here.
+  THE FIX IS THE SOCKET, and the schema for it already exists and is dead: `state::SessionInfo`
+  defines a `socket` field (`src/state/records.rs:262-269`) that nothing in production writes, while
+  `ReceiptSession` carries `tmux_session` with no socket beside it. Record the socket the child was
+  launched on, probe THAT, and the handover case stops being a guess — the server is still there to
+  answer.
+  RULED OUT, MEASURED (2026-12-21, PR #200, closed unmerged): guarding on the `claimed_by` pid, the
+  way `answer_orphan_receipts` does. It CANNOT FIRE here, because the role moves only when the
+  holder DIES, so at handover that pid is already dead and the guard returns false. It also costs a
+  fork+exec per job row per 500 ms frame on the UI thread, and it BREAKS two things — a row skipped
+  before `cancel_asked` never reaches `clear_cancel_marker`, so a cancel the parent asked for
+  silently never happens; and `kill -0` reads a zombie as LIVE and `pid:0` as live always, each of
+  which strands a row for ever. The pid guard is right for `answer_orphan_receipts`, which iterates
+  receipts under a SHARED project root where another registry's live dashboard really is a
+  concurrent writer; it is wrong for this sweep, which iterates one registry's own rows.
 
 ## confirmed by measurement, unfixed (2026-12-19, the fleet suite's own fixtures)
 
