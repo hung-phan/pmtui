@@ -55,6 +55,17 @@ pub(crate) type RowKey = (Option<String>, String);
 /// clippy calls the closure's own one very complex, and because a test replaces it.
 pub(crate) type DriverForSocket = Box<dyn Fn(&str) -> Box<dyn Driver>>;
 
+/// The production [`DriverForSocket`]: a real driver pinned to `socket`.
+///
+/// A NAMED FUNCTION rather than a closure in the constructor, because every test replaces the
+/// factory with a fake, so a closure there is a function nothing ever calls — which the per-file
+/// coverage gate reports, correctly, as untested production code. Constructing a `TmuxDriver`
+/// contacts no server, so `the_default_driver_factory_pins_the_socket_it_is_asked_for` can call
+/// this directly.
+pub(crate) fn tmux_driver_for_socket(socket: &str) -> Box<dyn Driver> {
+    Box::new(TmuxDriver::with_socket(socket))
+}
+
 pub(crate) struct App {
     pub(crate) registry_path: PathBuf,
     pub(crate) socket: String,
@@ -545,7 +556,7 @@ impl App {
             daemon_down_streak: std::cell::Cell::new(0),
             spawned_pmd: std::cell::RefCell::new(Vec::new()),
             agent_tmux,
-            driver_for_socket: Box::new(|socket| Box::new(TmuxDriver::with_socket(socket))),
+            driver_for_socket: Box::new(tmux_driver_for_socket),
             detail_max: std::cell::Cell::new(0),
             panes: std::cell::Cell::new(PaneRects::default()),
             agent_pane_fit: std::cell::RefCell::new(None),

@@ -1677,3 +1677,19 @@ pub(crate) fn summary_for_host_list() -> agent_manager::view::SessionSummary {
         .expect("the shipped document shape parses")
         .remove(0)
 }
+
+/// THE PRODUCTION DRIVER FACTORY IS REACHED BY NOTHING ELSE. Every fixture here replaces
+/// `driver_for_socket` with a fake, so the real one is production code no test would otherwise
+/// call — the per-file coverage gate reported exactly that, and it was right. Constructing a
+/// `TmuxDriver` contacts no server, so this is a pure check that the factory pins what it is asked
+/// for, which is the whole contract the harvest depends on.
+#[test]
+fn the_default_driver_factory_pins_the_socket_it_is_asked_for() {
+    let driver = crate::app::tmux_driver_for_socket("am-elsewhere");
+
+    assert_eq!(
+        driver.socket(),
+        Some("am-elsewhere"),
+        "a driver built for another server must report that server"
+    );
+}
