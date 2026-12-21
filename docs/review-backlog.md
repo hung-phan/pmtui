@@ -16,7 +16,35 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (17)
+## observed, not yet diagnosed (18)
+
+- [ ] **src/tmux/real.rs:265, :866** · `a kill that never reached a server reports success`
+  - **Claim** — `session_already_gone` counts `no server running` and `error connecting to` as a
+    successful `terminate`, which `terminate`'s IDEMPOTENCE contract requires: a restart on a host
+    whose tmux is not up must not fail. But a destructive caller cannot tell that apart from a kill
+    that landed. In the cancel, once a `Running` probe has passed, an endpoint that becomes
+    unavailable before `kill-session` still yields `Killed`, and the frame goes on to write the
+    final `cancelled`. `session_ops::remove` ignores `terminate`'s result entirely and then writes
+    the cancellation and drops the state. Traced by `pmtui-codex` on 2026-12-21.
+  - **Why it survives** — the naive fix, re-probing after the kill, walks into the problem that
+    sank the first `Liveness` attempt: a server exits with its last pane, so a kill that WORKED is
+    followed by silence. The distinction is available where it is made — `terminate` knows which
+    branch of `session_already_gone` it took — so the fix is to report that, not to re-ask.
+  - **Fix** — a terminate outcome that separates "the kill ran" from "nothing was there to ask",
+    consumed by the destructive callers only. → `docs/decisions.md`, "a server that did not answer
+    has not said no".
+
+- [ ] **spawn_phases.rs:628, :845, src/tmux/activity.rs:348** · `three more readers collapse silence`
+  - **Claim** — the attempted-spawn recovery finishes an `Attempted` launch as `outcome_unknown`
+    and says "its terminal is gone" on a NAMED socket, stopping readiness recovery even if access
+    returns; `tmux::observe` maps a negative boolean with no done-signal to `Orphaned`. Both read a
+    two-valued probe. Raised by `pmtui-codex` alongside the three readers that were fixed, with the
+    explicit warning that these have different effects from deleting a job and that the ~30
+    `is_alive` callers must not be changed blindly.
+  - **Why it survives** — neither answers a parent or deletes state, so neither is in the class the
+    `Liveness` work was scoped to. `outcome_unknown` keeps the row enabled and `Orphaned` is a
+    display state.
+  - **Fix** — take them one at a time, each with its own evidence about what the wrong answer costs.
 
 - [ ] **session_ops.rs** · `a launched row nothing can place cannot be removed at all`
   - **Claim** — `remove` refuses a row whose launch got past `pending` when no record names its
@@ -52,20 +80,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     it.
   - **Fix** — a leased scope that can perform fs work and the registry write together, or an
     ordering that keeps the dirty-worktree guarantee without needing both.
-
-- [ ] **src/tmux/real.rs** · `is_alive cannot say "I could not ask"`
-  - **Claim** — `TmuxDriver::is_alive` is `Ok(status.success())`, so a server that does not host the
-    session, a server that is not running, and a tmux that could not be executed at all are ONE
-    answer: `Ok(false)`. Every caller that must not act on a guess therefore has to carry its own
-    mitigation. Raised by `pmtui-codex` on 2026-12-21 while reviewing the endpoint work, which
-    added one such mitigation (the cancel defers on `Err`) rather than the fix.
-  - **Why it survives** — the fix changes the `Driver` contract: `is_alive` has to distinguish
-    "no such session there" from "that server did not answer", which means reading tmux's stderr
-    and giving every fake the new shape. That is its own change with its own tests, and bolting it
-    onto a cross-socket change would make both unreviewable.
-  - **Fix** — a three-way answer at the `Driver` surface, then delete the caller-side mitigations
-    that stand in for it. → `docs/decisions.md`, "an endpoint nothing names is not an endpoint
-    known to be empty".
 
 - [ ] **message · a remote peer named, not its id** · `"gone from the list" hides the id`
   - **Claim** — `pmtui message --to <name>@<host>` for a live far session whose NAME is `<name>`

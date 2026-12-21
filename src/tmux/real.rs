@@ -729,6 +729,11 @@ impl Driver for TmuxDriver {
         self.socket.as_deref()
     }
 
+    /// ITS OWN SINGLE `has-session`, deliberately not routed through [`Self::liveness`]. Two
+    /// callers in thirty want the distinction; the rest ask this on a render loop, and delegating
+    /// made every negative answer pay for a second tmux call. It also moved the cause chain of an
+    /// unrunnable tmux from `has-session` to `list-sessions`, which
+    /// `a_tmux_that_cannot_run_is_an_ambiguous_probe_error` caught.
     fn is_alive(&self, session: &str) -> Result<bool> {
         let status = self
             .base()
@@ -740,6 +745,51 @@ impl Driver for TmuxDriver {
             .status()
             .context("run tmux has-session")?;
         Ok(status.success())
+    }
+
+    /// WHETHER A SERVER ANSWERED, proven by a successful LISTING rather than by matching stderr.
+    ///
+    /// The first version of this read `can't find session` as proof of absence. That is wrong on
+    /// the same tmux version: a live but EMPTY server — `exit-empty off`, last session killed —
+    /// answers `has-session` with `no current target` instead, and the test that passed did so only
+    /// because it kept a sibling session alive. Measured by `pmtui-codex` on 3.6a and reproduced
+    /// here. Matching diagnostics is fragile in the other direction too, because tmux interpolates
+    /// socket PATHS into them, and a path is not a server's verdict.
+    ///
+    /// So: `has-session` stays as the cheap positive, and a successful `list-sessions` is what
+    /// makes an absence authoritative. A listing that fails means no server answered.
+    /// → `docs/decisions.md`, "a server that did not answer has not said no".
+    fn liveness(&self, session: &str) -> Result<crate::tmux::Liveness> {
+        use crate::tmux::Liveness;
+        let present = self
+            .base()
+            .arg("has-session")
+            .arg("-t")
+            .arg(exact(session))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .context("run tmux has-session")?;
+        if present.success() {
+            return Ok(Liveness::Running);
+        }
+        let listed = self
+            .base()
+            .arg("list-sessions")
+            .arg("-F")
+            .arg("#{session_name}")
+            .stderr(Stdio::null())
+            .output()
+            .context("run tmux list-sessions")?;
+        if !listed.status.success() {
+            return Ok(Liveness::Unasked);
+        }
+        let names = String::from_utf8_lossy(&listed.stdout);
+        Ok(if names.lines().any(|name| name == session) {
+            Liveness::Running
+        } else {
+            Liveness::Gone
+        })
     }
 
     fn capture_tail(&self, session: &str, lines: usize) -> Result<String> {

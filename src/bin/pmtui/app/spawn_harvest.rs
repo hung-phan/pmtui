@@ -106,7 +106,33 @@ impl App {
             // STILL RUNNING, or a human is watching it: either way, not now. A live terminal is the
             // job working; an attached human is someone reading it, and killing a pane out from under
             // them is the one thing retirement must never do.
-            if probe.is_alive(&session).unwrap_or(true) {
+            //
+            // WHAT A SERVER SAYS, AND WHAT THE JOB ITSELF LEFT BEHIND, are two different kinds of
+            // evidence, and for a JOB the second is the stronger one. A tmux server exits with its
+            // last pane, so an ORDINARY completed job leaves no server to answer — making silence
+            // alone a reason to defer would strand the common case for ever, which `pmtui-codex`
+            // measured against a real handover: six seconds after a clean exit the parent receipt
+            // still said `ready` while the job's own done-signal held 0 next to its log.
+            //
+            // So: a server's `Gone` retires the row, and so does silence WITH launch-bound proof of
+            // completion. Silence with no such proof defers, because then neither the endpoint nor
+            // the outcome is known. Retirement kills no terminal, so neither path can destroy a pane.
+            // → `docs/decisions.md`, "a server that did not answer has not said no".
+            let said = probe
+                .liveness(&session)
+                .unwrap_or(agent_manager::tmux::Liveness::Unasked);
+            if said == agent_manager::tmux::Liveness::Running {
+                continue;
+            }
+            if said == agent_manager::tmux::Liveness::Unasked && !self.job_reported_itself(&row) {
+                let name = self.shown_name(None, &row.id);
+                self.note_once(
+                    format!("endpoint-silent:{}", row.id),
+                    format!(
+                        "spawn: no tmux server answered about {name}, and it left no result, so \
+                         whether it finished cannot be established from here"
+                    ),
+                );
                 continue;
             }
             if probe.has_clients(&session).unwrap_or(false) {
@@ -171,13 +197,38 @@ impl App {
                 };
                 let foreign = self.foreign_driver(socket);
                 let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
+                // ONLY A SERVER'S OWN "NO" FINALIZES THIS. `ended_without_result` is final, so
+                // `Unasked` — nothing answered on that socket — must not reach it: the server may
+                // have exited with the child, or this process may not be able to reach the socket
+                // at all, and the two are indistinguishable from here.
+                // → `docs/decisions.md`, "a server that did not answer has not said no".
+                // THE CHEAP GUARDS FIRST, and they are also the ones that make the note below
+                // TRUE: probing ahead of them spent a tmux call per receipt per sweep and could
+                // log "whose row is gone" about a row that is plainly still listed. Caught by
+                // `pmtui-codex` reading the reordered code.
                 if reg.projects.iter().any(|row| row.id == session.id)
                     || self.has_job(&owner.id, &id)
                     || claimed_by_another_live_process(receipt.claimed_by.as_deref())
                     || now.saturating_sub(receipt.updated_at) < super::spawning::ORPHAN_GRACE_SECS
-                    || probe.is_alive(&session.tmux_session).unwrap_or(true)
+                {
+                    continue;
+                }
+                let said = probe
+                    .liveness(&session.tmux_session)
+                    .unwrap_or(agent_manager::tmux::Liveness::Unasked);
+                if said != agent_manager::tmux::Liveness::Gone
                     || probe.has_clients(&session.tmux_session).unwrap_or(true)
                 {
+                    if said == agent_manager::tmux::Liveness::Unasked {
+                        self.note_once(
+                            format!("orphan-unanswered:{id}"),
+                            format!(
+                                "spawn: no tmux server answered about {}, whose row is gone, so \
+                                 what it did cannot be established from here",
+                                session.id
+                            ),
+                        );
+                    }
                     continue;
                 }
                 // `ended_without_result`, the harvest's own answer for a terminal gone with no
@@ -257,15 +308,16 @@ impl App {
         let acted = {
             let foreign = self.foreign_driver(socket);
             let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
-            // A PROBE THAT COULD NOT RUN AUTHORIZES NOTHING, in EITHER direction. A missing
-            // server exits non-zero and reads as a calm `Ok(false)`, so an `Err` means tmux could
-            // not be run at all: reading it as "gone" writes `cancelled` over a job that may be
-            // working, and reading it as "alive" sends a signal and then a kill at a name nobody
-            // could confirm. So it defers, and the next frame asks again.
-            match probe.is_alive(session) {
-                Err(_) => CancelStep::Waiting,
-                Ok(false) => CancelStep::AlreadyGone,
-                Ok(true) => match asked {
+            // AN ANSWER NOBODY GAVE AUTHORIZES NOTHING, in EITHER direction. Reading silence as
+            // "gone" writes `cancelled` over a job that may be working; reading it as "alive" sends
+            // a signal and then a kill at a name nobody could confirm. So it defers and the next
+            // frame asks again — and that now covers the missing server as well as the unrunnable
+            // tmux, which is the case `is_alive` could not report because it never failed.
+            // → `docs/decisions.md`, "a server that did not answer has not said no".
+            match probe.liveness(session) {
+                Err(_) | Ok(agent_manager::tmux::Liveness::Unasked) => CancelStep::Waiting,
+                Ok(agent_manager::tmux::Liveness::Gone) => CancelStep::AlreadyGone,
+                Ok(agent_manager::tmux::Liveness::Running) => match asked {
                     Some(at) if now.saturating_sub(at) < CANCEL_GRACE_MS => CancelStep::Waiting,
                     Some(_) => match probe.terminate(session) {
                         Ok(()) => CancelStep::Killed,
@@ -340,6 +392,17 @@ impl App {
             format!("{name} \u{b7} cancelled \u{2014} its row could not be cleared yet")
         };
         self.record_status();
+    }
+
+    /// Whether the JOB ITSELF left evidence that it ran to an end: the wrapper's done-signal, or a
+    /// result in its own log. Both are written by the child, in its own state directory, and
+    /// neither depends on a tmux server still being there to ask.
+    ///
+    /// This is what makes an ordinary completion survive the server exiting with its last pane.
+    /// → `docs/decisions.md`, "a server that did not answer has not said no".
+    fn job_reported_itself(&self, row: &ProjectEntry) -> bool {
+        let paths = entry_state_paths(row);
+        paths.job_done_signal().exists() || job_result_of(row).is_some()
     }
 
     /// Drop a finished job's row and its own state, WITHOUT killing any terminal.

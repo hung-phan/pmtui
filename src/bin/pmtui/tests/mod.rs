@@ -214,6 +214,9 @@ pub(crate) struct PaneInner {
     /// `request_stop` records the call and then fails, which is how a cancel test reaches the arm
     /// that must still record the attempt so the next frame reaches the kill.
     fail_stop: bool,
+    /// `liveness` answers `Unasked` — no server replied — while `is_alive` still says false. The
+    /// default `Driver::liveness` cannot express that, because it reads a bool.
+    unanswered: bool,
     fail_terminate: bool,
     fail_launch: bool,
     fail_attach: bool,
@@ -479,6 +482,18 @@ impl Driver for FakePane {
     /// name where it is.
     fn socket(&self) -> Option<&str> {
         Some(self.0.socket.as_deref().unwrap_or("pm-test"))
+    }
+
+    fn liveness(&self, session: &str) -> Result<agent_manager::tmux::Liveness> {
+        use agent_manager::tmux::Liveness;
+        if self.0.unanswered {
+            return Ok(Liveness::Unasked);
+        }
+        Ok(if self.is_alive(session)? {
+            Liveness::Running
+        } else {
+            Liveness::Gone
+        })
     }
 
     /// A JOB child's launch. Recorded the same way `launch_interactive` is — `(session, cwd, argv)` —

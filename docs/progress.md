@@ -68,6 +68,26 @@ line reporting what actually happened. Two more mutations, each reddening its ow
 **Follow-ups** — `is_alive` collapsing every non-zero tmux exit to `Ok(false)`, which is a `Driver`
 contract change and is now in `docs/review-backlog.md`.
 
+## 2026-12-21 — a server that did not answer has not said no
+
+**What changed** — `tmux::Liveness` and `Driver::liveness`, the real driver classifying tmux's own
+stderr, a `FakePane` arm that can report silence, and the three destructive readers moved off
+`is_alive`: the orphan sweep's final answer for a rowless receipt, the harvest's retirement probe,
+and the cancel.
+
+**Why** — the last row of three that v0.4.7 shipped with. A review raised it as a `Driver` contract
+gap and I sized it wrong twice over: I called it the most mechanical of the three, and it turned out
+`is_alive` has about thirty callers whose meaning would change. The additive route costs nothing and
+leaves the ordinary offline display alone.
+
+**Evidence** — measured against real servers, four distinct tmux answers, and `can't find session`
+is the only one that proves absence. Five tests, each mutation-verified, one of them against real
+tmux because the wording is tmux's. Reverting each reader to `is_alive` reddens its own test, and
+making the classifier call every non-zero exit a server's "no" reddens the real-tmux one.
+
+**Follow-ups** — the caller-side `unwrap_or(true)` mitigations are gone from these three readers; the
+other ~27 `is_alive` callers are unchanged and still two-valued, which is correct for them.
+
 ## 2026-12-21 — v0.4.7: a child's endpoint is resolved once, and nothing reports what did not happen
 
 **What changed** — the endpoint work of PR #204 (35 files, +2746/-157), released as v0.4.7 on the

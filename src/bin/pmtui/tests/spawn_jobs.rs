@@ -2010,6 +2010,34 @@ fn orphan_sweep(app: &mut App, fx: &Fixture) {
     app.answer_orphan_receipts(&reg);
 }
 
+/// AND A ROWLESS RECEIPT WHOSE SERVER DID NOT ANSWER IS NOT FINALIZED EITHER.
+///
+/// A receipt that NAMES a server is not the same as a server that answered about it.
+/// `ended_without_result` is final, and `has-session` exits non-zero both for a session a live
+/// server does not have and for a socket no server is on — so without the distinction, a socket
+/// this process simply cannot reach reads as proof the child is over.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[test]
+fn a_rowless_receipt_whose_server_is_silent_is_left_unanswered() {
+    let fx = orphan(3_600);
+    let mut app = app_for(&fx, FakePane::default().with(|i| i.unanswered = true));
+
+    orphan_sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("kept").state,
+        ReceiptState::Ready,
+        "silence from a server is not an answer about its child"
+    );
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("no tmux server answered")),
+        "and it says why: {:?}",
+        crate::tests::log_lines(&app)
+    );
+}
+
 /// A ROWLESS RECEIPT THAT NAMES NO SERVER IS NOT FINALIZED. `ended_without_result` is FINAL, and a
 /// receipt with no row has no `LaunchRecord` to fall back to — so when the receipt itself names
 /// nothing, nobody knows what that child did, and this sweep must not decide. Reading an empty
@@ -2268,6 +2296,91 @@ fn a_job_no_record_can_place_is_not_retired_either() {
         receipt(&fx).expect("untouched").state,
         ReceiptState::Ready,
         "an unplaceable job is not finished from a server nobody said it was on"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+}
+
+/// AN ORDINARY COMPLETION SURVIVES ITS SERVER EXITING WITH IT.
+///
+/// This is the case a server-answer-only rule strands, and it is the COMMON one: the default tmux
+/// server exits when its last pane finishes, so a job that ran to an end leaves nothing to answer
+/// about it. `pmtui-codex` measured it over a real handover — six seconds after a clean exit the
+/// parent receipt still said `ready` while the job's own done-signal held 0 next to its log. A job's
+/// completion is proven by what the job left behind, not by whether a terminal is still up.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[test]
+fn a_job_that_reported_itself_is_retired_even_if_no_server_answers() {
+    let fx = done_fixture_with_records("am-other", true);
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    // Its server is gone along with its last pane, so nothing answers about the session at all.
+    app.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Done,
+        "the job's own result is the answer, and it does not need a server to confirm it"
+    );
+    assert_eq!(rows(&fx), vec!["parent"], "and the row is retired");
+}
+
+/// BUT SILENCE WITH NOTHING TO SHOW FOR IT DEFERS. Then neither the endpoint nor the outcome is
+/// known, and retiring would answer the parent from a guess.
+#[test]
+fn a_job_with_no_answer_and_no_result_is_left_alone() {
+    let fx = fixture_with_records(LaunchKind::Job, "am-other", true);
+    // No done-signal and no result: nothing the child left says it ever finished.
+    let _ = std::fs::remove_file(fx.child_paths.job_done_signal());
+    let _ = std::fs::remove_file(fx.child_paths.job_log());
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    app.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "silence plus nothing to show for it is not an answer"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "and the row stays");
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("left no result")),
+        "and it says why: {:?}",
+        crate::tests::log_lines(&app)
+    );
+}
+
+/// AND A CANCEL DEFERS ON THAT SILENCE, rather than answering `cancelled` or aiming a kill at a
+/// name nobody could confirm. The next frame asks again.
+#[test]
+fn a_cancel_defers_while_no_server_answers() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    let silent = FakePane::default().with(|i| i.unanswered = true);
+    let seen = silent.clone();
+    app.driver_for_socket = Box::new(move |_| Box::new(silent.clone()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "no answer is written on a frame where nobody answered"
+    );
+    assert!(
+        seen.stop_requests().is_empty() && seen.terminated().is_empty(),
+        "and nothing is signalled or killed on a guess: {:?} {:?}",
+        seen.stop_requests(),
+        seen.terminated()
     );
     assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
 }
