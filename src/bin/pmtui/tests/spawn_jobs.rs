@@ -1685,6 +1685,58 @@ fn a_retirement_that_kept_the_row_says_so_and_keeps_its_draft() {
     );
 }
 
+/// A TERMINAL RECEIPT ABOUT ANOTHER CHILD DOES NOT AUTHORIZE THIS ROW'S CLEANUP. The "already
+/// answered" short-circuit is what permits deletion, so silence or a stranger's record must not
+/// read as this job's answer. Raised by `pmtui-codex` reading the source.
+#[test]
+fn a_terminal_receipt_about_another_child_authorizes_nothing() {
+    let fx = done_fixture_with_records("pm-test", true);
+    // A FINAL receipt at this request id, naming a different child.
+    let mut receipt = receipt(&fx).expect("the staged receipt");
+    receipt.state = ReceiptState::Done;
+    if let Some(session) = receipt.session.as_mut() {
+        session.id = "someone-else".into();
+    }
+    spawn::write_receipt(&fx.parent_requests, &receipt).expect("rewrite");
+    let mut app = app_for(&fx, FakePane::default());
+
+    sweep(&mut app, &fx);
+
+    let after = self::receipt(&fx).expect("rewritten");
+    assert_eq!(
+        after.session.expect("a session").id,
+        "kid",
+        "this row's own answer replaces the stranger's, rather than being short-circuited by it"
+    );
+}
+
+/// A SESSION LIST THAT CANNOT BE READ KEEPS EVERYTHING. Whether a parent is waiting is then
+/// unknown, and a retirement deletes the row, the log and the worktree — so "I could not look" must
+/// not read as "nobody is waiting".
+#[test]
+fn a_result_is_kept_when_the_session_list_cannot_be_read() {
+    let fx = done_fixture_with_records("pm-test", true);
+    let mut app = app_for(&fx, FakePane::default());
+    let reg = Registry::load(&fx.registry).expect("load");
+    // The sweep is handed the registry it already read; what fails is the RE-read inside.
+    std::fs::write(&fx.registry, "{not json").expect("corrupt the list");
+
+    app.retire_finished_jobs(&reg);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "no answer is published from a pass that could not tell who was waiting"
+    );
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("session list could not be read")),
+        "and it says why: {:?}",
+        crate::tests::log_lines(&app)
+    );
+}
+
 /// A DURABLE ANSWER WITH A FAILED CLEANUP IS RESUMED, not abandoned and not rewritten.
 ///
 /// Answering and clearing are two steps, and only the first is once-only. `pmtui-codex` held the
@@ -2224,6 +2276,71 @@ fn a_cancelled_job_is_signalled_on_the_server_its_row_names() {
         receipt(&fx).expect("untouched").state,
         ReceiptState::Ready,
         "the job is not answered before its grace window is up"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+}
+
+/// A CANCEL WHOSE ROW WILL NOT CLEAR SAYS SO, rather than claiming a retirement. The answer is
+/// already durable; only the cleanup is outstanding, and the next sweep resumes it.
+#[test]
+fn a_cancelled_job_whose_row_cannot_be_cleared_does_not_claim_retirement() {
+    let fx = fixture_on_socket(LaunchKind::Job, "pm-test");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    // A real worktree, CLEAN and LOCKED: the prune fails, so the row is kept on purpose.
+    let wt = git_worktree(&fx, "pm/kid-5f0c3a1e");
+    run_git(
+        &project_root(&fx),
+        &["worktree", "lock", &wt.to_string_lossy()],
+    );
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled,
+        "the answer is durable"
+    );
+    assert!(
+        rows(&fx).contains(&"kid".to_string()),
+        "the row is kept with its worktree"
+    );
+    assert!(
+        !app.status.starts_with("retired "),
+        "and the status does not claim otherwise: {}",
+        app.status
+    );
+}
+
+/// A SIGNAL THAT COULD NOT BE SENT STILL STARTS THE GRACE WINDOW, so the next frame reaches the
+/// kill rather than signalling for ever — and nothing is answered on the frame it failed.
+#[test]
+fn a_cancel_whose_signal_fails_records_the_attempt_and_answers_nothing() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    let session = fx.child_session.clone();
+    // Alive on its own server, and that server refuses the signal.
+    app.driver_for_socket = Box::new(move |_| {
+        Box::new(FakePane::live(&session, "").with(|inner| inner.fail_stop = true))
+    });
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "a frame that could not signal answers nothing"
+    );
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("could not signal")),
+        "and says so: {:?}",
+        crate::tests::log_lines(&app)
     );
     assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
 }

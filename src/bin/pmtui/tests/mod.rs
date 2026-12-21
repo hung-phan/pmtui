@@ -211,6 +211,9 @@ pub(crate) struct PaneInner {
     /// because the real driver always knows its server, and a fake that answered `None` hid a
     /// removal refusal that only fires once the caller can name where it is.
     socket: Option<String>,
+    /// `request_stop` records the call and then fails, which is how a cancel test reaches the arm
+    /// that must still record the attempt so the next frame reaches the kill.
+    fail_stop: bool,
     fail_terminate: bool,
     fail_launch: bool,
     fail_attach: bool,
@@ -552,6 +555,9 @@ impl Driver for FakePane {
             .lock()
             .unwrap()
             .push(session.to_string());
+        if self.0.fail_stop {
+            anyhow::bail!("tmux could not be asked to stop {session}");
+        }
         Ok(())
     }
 
