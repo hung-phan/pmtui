@@ -723,6 +723,12 @@ impl Driver for TmuxDriver {
         Ok(())
     }
 
+    /// The inherent `TmuxDriver::socket` accessor, through the trait, so a caller holding
+    /// `&dyn Driver` can record which server a child was launched on.
+    fn socket(&self) -> Option<&str> {
+        self.socket.as_deref()
+    }
+
     fn is_alive(&self, session: &str) -> Result<bool> {
         let status = self
             .base()

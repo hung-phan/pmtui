@@ -619,6 +619,14 @@ fn spawn_from_a_live_session_runs_one_job_the_dashboard_shows_then_retires() {
     let child_session = session_name(&child, &rig.fx.proj);
     let receipt = &run.json["receipt"]["session"];
     assert_eq!(receipt["tmux_session"], child_session.as_str());
+    // THE SERVER THE CHILD RUNS ON, from a real dashboard. `tmux_session` alone is not enough: a
+    // tmux server outlives the dashboard that started it, so the next dashboard to take the broker
+    // lease must ask THIS socket about the child rather than its own, which would answer
+    // `Ok(false)` without failing. → `docs/decisions.md`.
+    assert_eq!(
+        receipt["socket"], rig.fx.agent_socket,
+        "the receipt records the agent socket this dashboard launched the child on"
+    );
     assert_eq!(receipt["spawned_by"], PARENT);
     assert_eq!(receipt["title"], TITLE);
     assert!(

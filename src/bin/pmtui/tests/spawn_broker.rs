@@ -2168,6 +2168,7 @@ fn a_receipt_past_claimed_proves_its_request_staged_a_row() {
             model: None,
             spawned_by: "service".into(),
             tmux_session: b.child_session(),
+            socket: String::new(),
             state_dir: paths.state_dir(),
         }
     };
@@ -2805,6 +2806,7 @@ fn refresh_answers_a_ready_receipt_whose_row_is_gone() {
             model: None,
             spawned_by: "service".into(),
             tmux_session: session_name("service-9", &b.root),
+            socket: String::new(),
             state_dir: b.root.clone(),
         }),
         launch_state: Some(agent_manager::registry::LaunchState::Started),

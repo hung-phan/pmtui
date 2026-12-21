@@ -886,6 +886,9 @@ pub(crate) fn remove(
         &reg,
         &row,
         &format!("{} was stopped and removed by a human", row.id),
+        // THE DRIVER'S OWN SOCKET: `remove` is handed the driver for the server this row's
+        // terminal lives on, so that is the socket the answer should record.
+        driver.socket().unwrap_or_default(),
     ) {
         out.warnings.push(e);
     }
@@ -942,6 +945,9 @@ pub(crate) fn write_cancel_receipt(
     reg: &Registry,
     row: &agent_manager::registry::ProjectEntry,
     reason: &str,
+    // THE SOCKET THIS CHILD RUNS ON, recorded so a later reader probes the right server rather
+    // than its own. → [`agent_manager::spawn::ReceiptSession::socket`].
+    socket: &str,
 ) -> Result<(), String> {
     use agent_manager::spawn::{self, ReceiptState, SpawnReceipt};
     let Some(launch) = row.launch.as_ref() else {
@@ -966,7 +972,7 @@ pub(crate) fn write_cancel_receipt(
         request_id: launch.request_id.clone(),
         state: ReceiptState::Cancelled,
         claimed_by: Some(format!("pid:{}", std::process::id())),
-        session: Some(crate::app::spawning::receipt_session(row)),
+        session: Some(crate::app::spawning::receipt_session(row, socket)),
         launch_state: Some(launch.state),
         error: Some(agent_manager::spawn::SpawnError {
             code: agent_manager::spawn::ErrorCode::JobFailed,

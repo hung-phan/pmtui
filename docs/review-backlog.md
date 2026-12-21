@@ -271,11 +271,12 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   and writes the `cancelled` receipt for a job that is still running on the other socket. Since a
   job is ANSWERED ONCE and the recorded answer beats anything a later pass reconstructs, the real
   result that job goes on to write is then discarded.
-  THE FIX IS THE SOCKET, and the schema for it already exists and is dead: `state::SessionInfo`
-  defines a `socket` field (`src/state/records.rs:262-269`) that nothing in production writes, while
-  `ReceiptSession` carries `tmux_session` with no socket beside it. Record the socket the child was
-  launched on, probe THAT, and the handover case stops being a guess — the server is still there to
-  answer.
+  THE SOCKET HALF IS DONE (2026-12-21): `ReceiptSession` now carries a `socket`, and the harvest
+  probes that server when it is not this dashboard's — so a child that survives its dashboard is
+  judged by the server that can actually see it. → `docs/decisions.md`, "a receipt records the
+  socket its child runs on". WHAT REMAINS is the lease, still keyed on the registry alone, so the
+  role still hands over; the handover is now safe rather than prevented. (`state::SessionInfo.socket`
+  is still dead code.)
   RULED OUT, MEASURED (2026-12-21, PR #200, closed unmerged): guarding on the `claimed_by` pid, the
   way `answer_orphan_receipts` does. It CANNOT FIRE here, because the role moves only when the
   holder DIES, so at handover that pid is already dead and the guard returns false. It also costs a
