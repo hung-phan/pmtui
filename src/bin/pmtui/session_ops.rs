@@ -847,6 +847,11 @@ pub(crate) struct Removed {
     pub(crate) warnings: Vec<String>,
     /// The session's own state subtree was kept because its worktree held uncommitted work.
     pub(crate) state_kept: bool,
+    /// THE ROW IS STILL LISTED. An automatic retirement whose worktree would not prune keeps the
+    /// row deliberately, and a caller that read that as a removal said "retired" about a row still
+    /// on screen and threw away its drafts. `pmtui-codex` measured exactly that, by locking a clean
+    /// scratch worktree while its job finished.
+    pub(crate) row_kept: bool,
 }
 
 /// Close a session for good: end its terminal, answer its parent, drop its row, delete its state.
@@ -858,38 +863,228 @@ pub(crate) struct Removed {
 /// another writer added meanwhile survives.
 ///
 /// A worktree that refuses to prune KEEPS the session's state: that work exists nowhere else.
+/// Why this process must not KILL AND REMOVE `row` itself.
+///
+/// Read through the SAME row-then-receipt rule the harvest uses, because a row whose own endpoint
+/// is absent may still have a receipt that attests where its child went — and an earlier version of
+/// this check read the row alone, so it let the legacy case through and killed a namesake on the
+/// wrong server with no human asking for anything.
+///
+/// ABSENT EVIDENCE REFUSES, for a row whose launch got past `pending`: something was started for it
+/// and nothing records where, so a kill here is aimed at a NAME rather than at that child. A row
+/// with no launch at all is a human's own session, which lives on the server its dashboard runs on,
+/// and a driver that reports no socket cannot disagree with anything.
+/// What this process may do about `row`'s terminal.
+enum Reach {
+    /// This row's terminal is on this server, or the row never had one: end it.
+    EndIt,
+    /// Nothing here may touch it. Either another server owns it, or nothing records which server
+    /// does — and a removal is not a row-only operation, so "leave the terminal and drop the row"
+    /// is not a safe middle. `drop_row` publishes a final answer, prunes a clean worktree and
+    /// purges the session's output: against a child still RUNNING somewhere, that destroys the
+    /// working checkout under it and tells its parent it was cancelled here. Measured by
+    /// `pmtui-codex` over real tmux, against a live job in its own clean worktree.
+    Refuse(Refusal),
+}
+
+/// How far this process may go in removing `row`, read through the SAME row-then-receipt identity
+/// rule the harvest uses. An earlier version read the row alone, so it let the legacy case through
+/// and killed a namesake on the wrong server with no human asking for anything.
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+fn reach_for_removal(
+    row: &agent_manager::registry::ProjectEntry,
+    reg: &Registry,
+    driver: &dyn agent_manager::tmux::Driver,
+) -> Reach {
+    use crate::app::spawning::Endpoint;
+    use agent_manager::registry::LaunchState;
+    // A driver that reports no socket cannot disagree with anything.
+    let Some(ours) = driver.socket() else {
+        return Reach::EndIt;
+    };
+    let launched_something = row.launch.as_ref().is_some_and(|launch| {
+        !matches!(
+            launch.state,
+            LaunchState::Pending | LaunchState::FailedBeforeStart
+        )
+    });
+    match crate::app::spawning::endpoint_of(row, parent_requests_dir(reg, row)) {
+        Endpoint::At(named) if named != ours => Reach::Refuse(Refusal::Terminal(format!(
+            "{} runs on tmux server {named}, not {ours}, so it must be removed from a pmtui on \
+             that server. Nothing here was changed.",
+            row.id
+        ))),
+        Endpoint::At(_) => Reach::EndIt,
+        // A row with no launch at all is a person's own session, which lives on the server its
+        // dashboard runs on. Only a row something was LAUNCHED for can have gone elsewhere.
+        //
+        // AN UNPLACEABLE LAUNCHED ROW IS REFUSED, and that leaves a row a person cannot clear —
+        // which is a dead end, and the reason an earlier version of this dropped the row anyway.
+        // That version destroyed a running child's worktree and published `cancelled` naming this
+        // server. A row nobody can remove is recoverable; a deleted checkout is not. Forgetting a
+        // row safely needs a verb of its own that keeps the checkout, the branch and the state, and
+        // a receipt state that says "abandoned, whereabouts unknown" rather than "stopped" — and
+        // the receipt contract has no such state. → `docs/review-backlog.md`.
+        Endpoint::Unknown if launched_something => Reach::Refuse(Refusal::Terminal(format!(
+            "nothing records which tmux server {} was launched on. Ending a terminal of that name \
+             here could end an unrelated one, and clearing the row would delete a checkout that \
+             may still be in use, so nothing was changed.",
+            row.id
+        ))),
+        Endpoint::Unknown => Reach::EndIt,
+    }
+}
+
+/// RETIREMENT, WHICH IS NOT REMOVAL: the row and its state go, and NO terminal is killed.
+///
+/// The harvest calls this only after it has PROVEN at the authoritative endpoint that the child
+/// exited, and after it has written the answer itself. Routing it through [`remove`] instead meant
+/// either killing a namesake on the wrong server, or — once that was refused — leaving a finished
+/// row enabled for ever, because the already-final receipt stops any later attempt from completing.
+/// Measured both ways by `pmtui-codex` over two real servers.
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+pub(crate) fn retire(reg_path: &Path, id: &str, request_id: &str) -> Result<Removed, Refusal> {
+    let reg = read(reg_path)?;
+    let Some(row) = reg.projects.iter().find(|p| p.id == id).cloned() else {
+        return Err(Refusal::Terminal(format!("{id} is gone from the list")));
+    };
+    // THE SAME LAUNCH, revalidated before anything is deleted. An id is reused — a person can
+    // create a session at the id a retired job had — and this runs frames after the exit it is
+    // acting on, so purging state and dropping a row by id alone could clear a NEW session that
+    // merely inherited the name. The request id names the launch this retirement proved finished.
+    if row
+        .launch
+        .as_ref()
+        .is_none_or(|launch| launch.request_id != request_id)
+    {
+        return Err(Refusal::Terminal(format!(
+            "{id} is no longer the launch that finished, so nothing was cleared"
+        )));
+    }
+    drop_row(reg_path, &reg, &row, id, None, false)
+}
+
 pub(crate) fn remove(
     reg_path: &Path,
     id: &str,
     session: &str,
     driver: &dyn agent_manager::tmux::Driver,
 ) -> Result<Removed, Refusal> {
-    // THE TERMINAL DIES FIRST, AND UNCONDITIONALLY — before the row is even looked up. A row that
-    // has already left the registry can still have a LIVE pane (removed out of band, or a
-    // registry rewritten under it), and `d` is the only thing that would ever reap it. Looking the
-    // row up first and returning early left that terminal running, which a test caught.
+    // WHOSE SERVER IS THIS? ASKED BEFORE ANYTHING IS KILLED. A tmux session is named from the
+    // row's id and root alone, so the SAME NAME exists on every server, and terminating it here
+    // for a row launched elsewhere kills whatever unrelated thing answers to that name while the
+    // real child keeps running — then removes the row and answers the parent. `pmtui-codex`
+    // measured exactly that over two real servers: exit 0, "removed", the wrong pane dead, the
+    // intended child alive, and a final `cancelled` receipt naming this server.
+    //
+    // A row that is GONE still falls through to the kill below: there is nothing to compare
+    // against, the caller's own server is all there is, and reaping that pane is the only thing
+    // `d` would ever do for it.
+    // → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
+    let reg = read(reg_path)?;
+    let row = reg.projects.iter().find(|p| p.id == id).cloned();
+    let reach = match row.as_ref() {
+        // A row that is GONE leaves nothing to compare against, the caller's own server is all
+        // there is, and reaping that pane is the only thing `d` would ever do for it.
+        None => Reach::EndIt,
+        Some(row) => reach_for_removal(row, &reg, driver),
+    };
+    if let Reach::Refuse(refusal) = reach {
+        return Err(refusal);
+    }
+
+    // THE TERMINAL DIES FIRST — before the row is dropped. A row that has already left the
+    // registry can still have a LIVE pane (removed out of band, or a registry rewritten under it),
+    // and `d` is the only thing that would ever reap it. Returning early for a missing row left
+    // that terminal running, which a test caught.
     //
     // The caller's name is used rather than one derived from the row, because when the row is
     // gone there is nothing to derive from. For a row that exists the two agree: both are
     // `session_name(id, root)`.
     let _ = driver.terminate(session);
 
-    let reg = read(reg_path)?;
-    let Some(row) = reg.projects.iter().find(|p| p.id == id).cloned() else {
+    let Some(row) = row else {
         return Err(Refusal::Terminal(format!("{id} is gone from the list")));
     };
+    drop_row(
+        reg_path,
+        &reg,
+        &row,
+        id,
+        // THE DRIVER'S OWN SOCKET: the check above proved this row's terminal is on it, so that is
+        // the socket the answer should record.
+        Some(driver.socket().unwrap_or_default()),
+        true,
+    )
+}
+
+/// Everything a removal does once the terminal is settled: the parent's answer, the resume marker,
+/// the worktree, the state purge and the row itself. `answer` carries the socket to record when
+/// this process should answer the parent, and is `None` for a retirement, whose caller has already
+/// written the durable answer.
+/// Whether the row at `id` is still the one this cleanup was decided against.
+///
+/// Re-read immediately before the destructive steps. The identity check in [`retire`] and the one
+/// inside the leased `retain` protect the registry ENTRY; they cannot protect the FILES, because the
+/// prune and the purge run between them and outside the lease — which cannot be held across them,
+/// since `Registry::try_update` takes the same lock. This narrows that window to the fs work itself
+/// instead of spanning the whole prune. The residual window is recorded in
+/// `docs/review-backlog.md`; a session re-created at the same id and root inside it would have to
+/// win a leased registry write between these two reads.
+fn still_the_same_launch(reg_path: &Path, id: &str, expected: Option<&str>) -> Result<(), Refusal> {
+    // FAILS CLOSED. An unreadable list is not permission: this gate stands between a caller and
+    // deleting a working checkout, and "I could not check" has to stop it rather than wave it
+    // through. Retryable, because the next frame reads the list again.
+    let reg = read(reg_path).map_err(|_| {
+        Refusal::Retryable(format!(
+            "the session list could not be read, so {id}'s files were left alone"
+        ))
+    })?;
+    match reg.projects.iter().find(|p| p.id == id) {
+        // GONE ALREADY is its own outcome, and not this caller's to act on: another writer removed
+        // the row, so whatever is left on disk is theirs to finish or to keep.
+        None => Err(Refusal::Terminal(format!(
+            "{id} left the session list while this was deciding, so its files were left alone"
+        ))),
+        Some(found) if found.launch.as_ref().map(|l| l.request_id.as_str()) == expected => Ok(()),
+        Some(_) => Err(Refusal::Terminal(format!(
+            "{id} is no longer the session this was deciding about, so its files were left alone"
+        ))),
+    }
+}
+
+fn drop_row(
+    reg_path: &Path,
+    reg: &Registry,
+    row: &agent_manager::registry::ProjectEntry,
+    id: &str,
+    answer: Option<&str>,
+    // A PERSON ASKED, so the row goes even when its worktree would not prune: they can see the
+    // warning and the kept checkout. An automatic retirement KEEPS the row instead, because nobody
+    // is watching and a row is the only thing on screen that points at work left behind. An earlier
+    // version dropped the row either way while this file claimed the opposite; `pmtui-codex` read
+    // the code and said so.
+    asked_by_a_person: bool,
+) -> Result<Removed, Refusal> {
     let mut out = Removed::default();
+    let expected = row.launch.as_ref().map(|launch| launch.request_id.clone());
+
+    // FIRST OF ALL, BEFORE THE RECEIPT TOO. A receipt is a WRITE, and a final one at that: a stale
+    // snapshot could publish `cancelled` for a session this process is no longer deciding about and
+    // only then refuse the cleanup. `pmtui-codex` read that ordering off the source; the automatic
+    // path writes no receipt, so no test of it could have caught the manual one.
+    still_the_same_launch(reg_path, id, expected.as_deref())?;
 
     // THE PARENT IS ANSWERED BEFORE THE ROW GOES, whichever form the child was. Otherwise an
     // agent polls `ready` for a child that no longer exists.
-    if let Err(e) = write_cancel_receipt(
-        &reg,
-        &row,
-        &format!("{} was stopped and removed by a human", row.id),
-        // THE DRIVER'S OWN SOCKET: `remove` is handed the driver for the server this row's
-        // terminal lives on, so that is the socket the answer should record.
-        driver.socket().unwrap_or_default(),
-    ) {
+    if let Some(socket) = answer
+        && let Err(e) = write_cancel_receipt(
+            reg,
+            row,
+            &format!("{} was stopped and removed by a human", row.id),
+            socket,
+        )
+    {
         out.warnings.push(e);
     }
 
@@ -906,7 +1101,7 @@ pub(crate) fn remove(
     // after the child landed them; an unlanded branch is a commit's last home, and stays. Never on a
     // detached HEAD: a commit reachable only from there is lost at the next checkout.
     // shortcut: a branch that fails to drop stays silently; it costs only clutter.
-    if let Some(worktree) = crate::app::job_worktree(&row) {
+    if let Some(worktree) = crate::app::job_worktree(row) {
         match agent_manager::worktree::prune(&row.root, &worktree) {
             Ok(()) => {
                 if agent_manager::worktree::checked_out_branch(&row.root).is_some() {
@@ -934,8 +1129,22 @@ pub(crate) fn remove(
     }
 
     // LAST, and locked: `retain` inside the closure, so the drop is decided against the registry
-    // as it is NOW rather than against the snapshot read above.
-    Registry::try_update(reg_path, |reg| reg.projects.retain(|p| p.id != id)).map_err(refuse)?;
+    // as it is NOW rather than against the snapshot read above. The LAUNCH is checked there too,
+    // so a row re-created under the same id while this ran is not dropped by mistake.
+    if out.state_kept && !asked_by_a_person {
+        // KEPT, AND SAID SO. The caller reports what happened and keeps the row's drafts, because
+        // the row is still there to type into.
+        out.row_kept = true;
+        return Ok(out);
+    }
+    Registry::try_update(reg_path, |reg| {
+        reg.projects.retain(|p| {
+            p.id != id
+                || (expected.is_some()
+                    && p.launch.as_ref().map(|launch| launch.request_id.clone()) != expected)
+        })
+    })
+    .map_err(refuse)?;
     Ok(out)
 }
 
@@ -972,7 +1181,10 @@ pub(crate) fn write_cancel_receipt(
         request_id: launch.request_id.clone(),
         state: ReceiptState::Cancelled,
         claimed_by: Some(format!("pid:{}", std::process::id())),
-        session: Some(crate::app::spawning::receipt_session(row, socket)),
+        session: Some(crate::app::spawning::receipt_session(
+            row,
+            &crate::app::spawning::Endpoint::from_recorded(socket),
+        )),
         launch_state: Some(launch.state),
         error: Some(agent_manager::spawn::SpawnError {
             code: agent_manager::spawn::ErrorCode::JobFailed,

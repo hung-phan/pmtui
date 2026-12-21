@@ -720,7 +720,8 @@ fn a_remove_that_keeps_state_is_reported_as_unchanged() {
         branch: Some("am/alpha".into()),
         base_commit: Some("abc1234".into()),
         land_target: None,
-        socket: None,
+        // THIS SERVER, which is what the fake reports and what a row this build launched records.
+        socket: Some("pm-test".into()),
     });
     r.projects.push(row);
     r.save(&reg).unwrap();

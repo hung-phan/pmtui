@@ -16,8 +16,8 @@ use agent_manager::spawn::{self, ErrorCode, ReceiptState, SpawnError, SpawnRecei
 use agent_manager::worktree;
 
 use super::spawning::{
-    CANCEL_GRACE_MS, Endpoint, job_result_of, job_state_word, job_worktree,
-    receipt_attests_a_launch, receipt_session,
+    CANCEL_GRACE_MS, CancelStep, Endpoint, answer_retires_the_row, job_result_of, job_state_word,
+    job_worktree, receipt_proves_this_child, receipt_session,
 };
 use crate::*;
 
@@ -81,27 +81,39 @@ impl App {
                 self.stop_cancelled_job(reg, &row, &session);
                 continue;
             }
+            // WHERE THIS CHILD IS, resolved BEFORE anything is asked or written. Asking our own
+            // server first and the recorded one only afterwards reads "alive on ANY server" as the
+            // criterion, and a tmux session is named from the row's id and root alone — so an
+            // unrelated session of the same name on THIS server masked a finished child on its own,
+            // for as long as the namesake lived. Measured by `pmtui-codex` over two real servers.
+            // → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
+            let endpoint = self.launch_endpoint(reg, &row);
+            let Some(socket) = endpoint.socket() else {
+                // NOT REACHABLE, NOT DEAD. A row whose endpoint no record names is one this build
+                // cannot place; retiring it would answer its parent from a server we guessed.
+                let name = self.shown_name(None, &row.id);
+                self.note_once(
+                    format!("endpoint-unknown:{}", row.id),
+                    format!(
+                        "spawn: no record says which tmux server {name} was launched on, so \
+                         neither this dashboard nor `d` can tell whether it is still running"
+                    ),
+                );
+                continue;
+            };
+            let foreign = self.foreign_driver(socket);
+            let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
             // STILL RUNNING, or a human is watching it: either way, not now. A live terminal is the
             // job working; an attached human is someone reading it, and killing a pane out from under
             // them is the one thing retirement must never do.
-            if self.agent_tmux.is_alive(&session).unwrap_or(true) {
+            if probe.is_alive(&session).unwrap_or(true) {
                 continue;
             }
-            // AND THE SOCKET THE RECEIPT NAMES, when it is not this one. A tmux server outlives the
-            // dashboard that started it, so after the broker lease is handed over the new holder's
-            // probe above answers `Ok(false)` for a child still running on the previous socket —
-            // not an error, so there is nothing for `unwrap_or` to catch.
-            //
-            // CONSULTED ONLY HERE, after our own probe said dead: a session that answers alive IS
-            // on this socket, so the recorded one can change the answer in one direction only. That
-            // keeps the receipt read off every frame.
-            if self.alive_at_foreign_endpoint(reg, &row, &session) {
+            if probe.has_clients(&session).unwrap_or(false) {
                 continue;
             }
-            if self.agent_tmux.has_clients(&session).unwrap_or(false) {
-                continue;
-            }
-            self.finish_job_row(&row);
+            drop(foreign);
+            self.finish_job_row(&row, &endpoint);
         }
         self.spawn.harvesting = false;
     }
@@ -137,14 +149,27 @@ impl App {
                 let Some(session) = receipt.session.as_ref() else {
                     continue;
                 };
-                // THE RECEIPT NAMES ITS OWN SERVER, so ask that one. This sweep holds the receipt
-                // in hand and used to probe `agent_tmux` regardless — so after the grace it could
-                // answer `ended_without_result` for a live job whose row is gone but whose terminal
-                // is still running on the socket a previous broker launched it on. A rowless receipt
-                // has no `LaunchRecord` to consult, so the receipt is the only record there is; an
-                // empty socket is one an older build wrote and means this one.
-                // → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
-                let foreign = self.foreign_driver(&session.socket);
+                // THE RECEIPT NAMES ITS OWN SERVER, so ask that one — and `ended_without_result`
+                // is FINAL, so a receipt that names NO server is one this sweep must leave alone.
+                // Reading an empty socket as "this one" made the oldest receipts, the only ones
+                // that carry no socket, the easiest to finalize from a server that never ran them.
+                // A rowless receipt has no `LaunchRecord` to fall back to: the receipt is the only
+                // record there is, and when it says nothing, nobody knows.
+                // → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be
+                // empty".
+                let endpoint = Endpoint::from_recorded(&session.socket);
+                let Some(socket) = endpoint.socket() else {
+                    self.note_once(
+                        format!("orphan-endpoint-unknown:{id}"),
+                        format!(
+                            "spawn: {}'s row is gone and its receipt names no tmux server, so what \
+                             it did cannot be established from here",
+                            session.id
+                        ),
+                    );
+                    continue;
+                };
+                let foreign = self.foreign_driver(socket);
                 let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
                 if reg.projects.iter().any(|row| row.id == session.id)
                     || self.has_job(&owner.id, &id)
@@ -199,55 +224,95 @@ impl App {
     /// TIME: [`CANCEL_GRACE_MS`] after the signal, and only then the kill. A job that was already gone
     /// skips both, and a job that exits inside the window is harvested with whatever it reported.
     fn stop_cancelled_job(&mut self, reg: &Registry, row: &ProjectEntry, session: &str) {
-        // A CHILD ON ANOTHER SOCKET IS NOT GONE, IT IS UNREACHABLE FROM HERE, and the difference
-        // decides whether a running job is answered `cancelled` over its own result. Our probe
-        // answers `Ok(false)` for a terminal on the socket the previous broker used, so without
-        // this the signal and the kill are both skipped and the receipt is written anyway — and a
-        // job is answered ONCE, so the result that job goes on to write is discarded.
-        // Leave it: the dashboard on that socket, or this one after a restart on it, can reach it.
-        // → `docs/decisions.md`, "a receipt records the socket its child runs on".
-        if self.alive_at_foreign_endpoint(reg, row, session) {
+        // THE SIGNAL AND THE KILL GO TO THE SERVER THE CHILD IS ON. Our own answers `Ok(false)`
+        // for a terminal another dashboard launched, so judging the child here skipped both and
+        // wrote `cancelled` anyway — and a job is answered ONCE, so the result that job went on to
+        // write was discarded. A cancel is also the one thing that must not be left pending: an
+        // earlier shape of this returned early for a foreign child, and `pmtui-codex` measured the
+        // cancel sitting undelivered past its whole grace window.
+        // → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
+        let endpoint = self.launch_endpoint(reg, row);
+        let Some(socket) = endpoint.socket() else {
             let name = self.shown_name(None, &row.id);
             self.note_once(
-                format!("cancel-foreign-socket:{}", row.id),
+                format!("cancel-endpoint-unknown:{}", row.id),
                 format!(
-                    "spawn: {name} runs on another tmux server, so this dashboard cannot stop \
-                     it; its cancel stays pending"
+                    "spawn: no record says which tmux server {name} runs on, so this dashboard \
+                     cannot stop it; its cancel stays pending"
                 ),
             );
             return;
-        }
-        if self.agent_tmux.is_alive(session).unwrap_or(false) {
-            let now = (self.spawn.now_ms)();
-            match self.spawn.asked_to_stop.get(session).copied() {
-                Some(asked) if now.saturating_sub(asked) < CANCEL_GRACE_MS => return,
-                Some(_) => {
-                    if let Err(error) = self.agent_tmux.terminate(session) {
-                        self.log_line(&format!("spawn: could not kill {} ({error:#})", row.id));
-                        return;
-                    }
-                }
-                None => {
-                    self.spawn.asked_to_stop.insert(session.to_string(), now);
-                    if let Err(error) = self.agent_tmux.request_stop(session) {
-                        self.log_line(&format!("spawn: could not signal {} ({error:#})", row.id));
-                    }
-                    let name = self.shown_name(None, &row.id);
-                    self.status = format!("cancelling {name} \u{2014} asked it to stop");
-                    self.record_status();
-                    return;
-                }
+        };
+        let now = (self.spawn.now_ms)();
+        // KEYED BY THE LAUNCH, not by the session name: the name comes from the row's id and root
+        // alone, so every server has one, and two children of the same name would have shared a
+        // grace window. The request id names this launch and nothing else.
+        let clock_key = match row.launch.as_ref() {
+            Some(launch) => format!("{}\u{1f}{session}", launch.request_id),
+            None => session.to_string(),
+        };
+        let asked = self.spawn.asked_to_stop.get(&clock_key).copied();
+        // THE PROBE AND THE ACTION IN ONE BORROW, decided before anything is written: the steps
+        // below need `&mut self`, which cannot coexist with a driver borrowed from it.
+        let acted = {
+            let foreign = self.foreign_driver(socket);
+            let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
+            // A PROBE THAT COULD NOT RUN AUTHORIZES NOTHING, in EITHER direction. A missing
+            // server exits non-zero and reads as a calm `Ok(false)`, so an `Err` means tmux could
+            // not be run at all: reading it as "gone" writes `cancelled` over a job that may be
+            // working, and reading it as "alive" sends a signal and then a kill at a name nobody
+            // could confirm. So it defers, and the next frame asks again.
+            match probe.is_alive(session) {
+                Err(_) => CancelStep::Waiting,
+                Ok(false) => CancelStep::AlreadyGone,
+                Ok(true) => match asked {
+                    Some(at) if now.saturating_sub(at) < CANCEL_GRACE_MS => CancelStep::Waiting,
+                    Some(_) => match probe.terminate(session) {
+                        Ok(()) => CancelStep::Killed,
+                        Err(error) => CancelStep::Failed("kill", format!("{error:#}")),
+                    },
+                    None => match probe.request_stop(session) {
+                        Ok(()) => CancelStep::Signalled,
+                        Err(error) => CancelStep::Failed("signal", format!("{error:#}")),
+                    },
+                },
             }
+        };
+        match acted {
+            CancelStep::Waiting => return,
+            CancelStep::Failed(what, why) => {
+                self.log_line(&format!("spawn: could not {what} {} ({why})", row.id));
+                // A SIGNAL THAT DID NOT GO still records the attempt, so the next frame reaches the
+                // kill rather than signalling forever; a kill that did not go is retried.
+                if what == "signal" {
+                    self.spawn.asked_to_stop.insert(clock_key, now);
+                }
+                return;
+            }
+            CancelStep::Signalled => {
+                self.spawn.asked_to_stop.insert(clock_key.clone(), now);
+                let name = self.shown_name(None, &row.id);
+                self.status = format!("cancelling {name} \u{2014} asked it to stop");
+                self.record_status();
+                return;
+            }
+            CancelStep::Killed | CancelStep::AlreadyGone => {}
         }
-        self.spawn.asked_to_stop.remove(session);
-        self.clear_cancel_marker(row);
+        self.spawn.asked_to_stop.remove(&clock_key);
         // THE CANCEL LOST THE RACE. The job had already reported before anyone asked it to stop, so its
         // own outcome stands: reporting `cancelled` here would throw away work that was delivered.
         if job_result_of(row).is_some() {
-            self.finish_job_row(row);
+            self.clear_cancel_marker(row);
+            self.finish_job_row(row, &self.row_endpoint(row));
             return;
         }
-        self.write_cancel_receipt(row, &format!("{} was cancelled by its parent", row.id));
+        // THE ANSWER BEFORE THE MARKER. Clearing the marker first and then failing to write the
+        // receipt left the cancel neither recorded nor pending, so nothing would ever ask again —
+        // and the kill had already happened. → `docs/decisions.md`, "retirement proves an exit".
+        if !self.write_cancel_receipt(row, &format!("{} was cancelled by its parent", row.id)) {
+            return;
+        }
+        self.clear_cancel_marker(row);
         // UNCOMMITTED WORK OUTRANKS RETIREMENT HERE TOO. A killed run is the likeliest of all to have left
         // work it never committed, and that work exists nowhere but its worktree — which retiring the row
         // is what removes. The `done` path has always kept the row for this; the cancel path dropped it,
@@ -260,10 +325,60 @@ impl App {
             self.record_status();
             return;
         }
-        // A SPAWNED CHILD IS THIS MACHINE'S: its request was claimed by this dashboard's broker.
-        self.remove_project(&(None, row.id.clone()), session);
-        self.status = format!("retired {name} \u{b7} cancelled");
+        // RETIRED, NOT REMOVED: the kill above already happened at the attested endpoint, and
+        // the answer is already written. Asking `remove` to do it again would aim a second kill at
+        // a NAME — on whichever server this dashboard happens to be — and then refuse, leaving a
+        // finished row enabled for ever. → `docs/decisions.md`, "retirement proves an exit".
+        // AND THE STATUS REPORTS WHAT HAPPENED. Saying "retired" after a cleanup that failed is
+        // how a row came to sit enabled under a line claiming it was gone.
+        let Some(launch) = row.launch.as_ref() else {
+            return;
+        };
+        self.status = if self.retire_row(row, launch) {
+            format!("retired {name} \u{b7} cancelled")
+        } else {
+            format!("{name} \u{b7} cancelled \u{2014} its row could not be cleared yet")
+        };
         self.record_status();
+    }
+
+    /// Drop a finished job's row and its own state, WITHOUT killing any terminal.
+    ///
+    /// Reached only after the sweep proved at the authoritative endpoint that the child exited, and
+    /// after its answer was written. The dashboard's own half of a removal — the drafts and the
+    /// per-row retry — is cleared here the way `remove_project` clears it, because the row this
+    /// names is gone either way.
+    fn retire_row(&mut self, row: &ProjectEntry, launch: &LaunchRecord) -> bool {
+        let done = crate::session_ops::retire(&self.registry_path, &row.id, &launch.request_id);
+        self.spawn.dirty = true;
+        match done {
+            Ok(done) if done.row_kept => {
+                for warning in &done.warnings {
+                    self.note_once(
+                        format!("retire-kept:{}:{warning}", row.id),
+                        format!("spawn: {warning}"),
+                    );
+                }
+                false
+            }
+            Ok(done) => {
+                for warning in &done.warnings {
+                    self.log_line(&format!("spawn: {warning}"));
+                }
+                // THE UI STATE GOES WITH THE ROW, and only with it: clearing a draft for a row that
+                // is still listed would delete prose a person typed for a session that still exists.
+                self.message_drafts.remove(&(None, row.id.clone()));
+                self.initial_message_retries.remove(&row.id);
+                true
+            }
+            Err(why) => {
+                self.note_once(
+                    format!("retire-failed:{}", row.id),
+                    format!("spawn: {}", why.message()),
+                );
+                false
+            }
+        }
     }
 
     /// Drop a job's cancel marker once it has been acted on, so the request directory does not keep a
@@ -288,13 +403,36 @@ impl App {
 
     /// Whether this job's parent already holds a final answer for it, which a later pass must not
     /// replace. A receipt that is merely `ready` (launched and running) is not an answer.
-    fn job_already_answered(&self, row: &ProjectEntry, launch: &LaunchRecord) -> bool {
-        self.parent_requests_dir(row).is_some_and(|dir| {
-            spawn::read_receipt(&dir, &launch.request_id)
-                .ok()
-                .flatten()
-                .is_some_and(|receipt| receipt.state.is_job_terminal())
-        })
+    /// The DURABLE answer this job already has, when it has one. A parent that left the session list
+    /// has no answer to read, which is not the same as an answer that says nothing.
+    fn job_terminal_answer(
+        &self,
+        row: &ProjectEntry,
+        launch: &LaunchRecord,
+    ) -> Option<ReceiptState> {
+        let dir = self.parent_requests_dir(row)?;
+        let receipt = spawn::read_receipt(&dir, &launch.request_id)
+            .ok()
+            .flatten()?;
+        // ABOUT THIS CHILD, by the same identity rule the endpoint resolver uses. This answer
+        // authorizes destructive cleanup, and a request id is reused, so a receipt that merely
+        // sits at the path is not proof that THIS row's work is the work that finished.
+        if !receipt_proves_this_child(&receipt, row, launch) {
+            return None;
+        }
+        receipt.state.is_job_terminal().then_some(receipt.state)
+    }
+
+    /// Finish the cleanup of a row whose answer is already written. Reports nothing on success: the
+    /// pass that wrote the answer already said what happened.
+    fn resume_retirement(&mut self, row: &ProjectEntry, launch: &LaunchRecord) {
+        let name = self.shown_name(None, &row.id);
+        if self.retire_row(row, launch) {
+            self.note_once(
+                format!("retire-resumed:{}", row.id),
+                format!("spawn: finished clearing {name}, which was answered earlier"),
+            );
+        }
     }
 
     /// Record one finished job's outcome in its parent's receipt, then retire or keep its row.
@@ -303,11 +441,20 @@ impl App {
     /// deletes, so a second pass over the same row can only read an empty directory and report
     /// `ended_without_result` over an outcome that was already correct. Whatever route brought the row
     /// here twice, the recorded answer wins.
-    fn finish_job_row(&mut self, row: &ProjectEntry) {
+    fn finish_job_row(&mut self, row: &ProjectEntry, endpoint: &Endpoint) {
         let Some(launch) = row.launch.as_ref() else {
             return;
         };
-        if self.job_already_answered(row, launch) {
+        if let Some(answered) = self.job_terminal_answer(row, launch) {
+            // ANSWERED ALREADY, AND ITS ROW IS STILL HERE: a previous pass wrote the durable answer
+            // and then failed to finish the cleanup — a contended registry lease is enough. The
+            // answer is never rewritten, but the cleanup is idempotent and MUST be resumable, or
+            // the row stays enabled for ever under a status line that said it was retired.
+            // Measured by `pmtui-codex`, by holding the write lease across a completion.
+            // → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+            if answer_retires_the_row(answered) && !self.job_left_uncommitted_work(row) {
+                self.resume_retirement(row, launch);
+            }
             return;
         }
         let paths = entry_state_paths(row);
@@ -371,7 +518,7 @@ impl App {
             request_id: launch.request_id.clone(),
             state,
             claimed_by: Some(format!("pid:{}", std::process::id())),
-            session: Some(receipt_session(row, &self.socket)),
+            session: Some(receipt_session(row, endpoint)),
             launch_state: Some(LaunchState::Started),
             error,
             next_action: None,
@@ -385,13 +532,37 @@ impl App {
         // The receipt goes where every other one for this request went: the PARENT's requests
         // directory. A parent that has since left the session list has nowhere to be answered, and the
         // row is retired regardless — the work is over either way.
-        if let Some(dir) = self.parent_requests_dir(row)
+        //
+        // BUT A FAILED WRITE STOPS EVERYTHING BELOW. The row, its `job.log` and its worktree are the
+        // ONLY copies of what this job did, and retiring deletes all three — so a write that failed
+        // while a parent was waiting used to lose the result outright, with the receipt left reading
+        // `ready` for ever. Measured by `pmtui-codex`, by making the parent's directory unwritable
+        // for the length of one job. Keeping the row is what makes the next frame try again.
+        let Ok(parent) = self.parent_to_answer(row) else {
+            // THE LIST COULD NOT BE READ, so whether a parent is waiting is UNKNOWN. Keep the row,
+            // the log and the worktree, and try the whole thing again next frame.
+            self.note_once(
+                format!("parent-unreadable:{}", row.id),
+                format!(
+                    "spawn: the session list could not be read, so {}'s result is kept until it \
+                     can be",
+                    row.id
+                ),
+            );
+            return;
+        };
+        if let Some(dir) = parent
             && let Err(error) = spawn::write_receipt(&dir, &receipt)
         {
-            self.log_line(&format!(
-                "spawn: could not record {}'s result ({error:#})",
-                row.id
-            ));
+            self.note_once(
+                format!("answer-write-failed:{}", row.id),
+                format!(
+                    "spawn: could not record {}'s result ({error:#}) \u{2014} its row and its log \
+                     are kept, and the answer is retried",
+                    row.id
+                ),
+            );
+            return;
         }
 
         let summary = receipt
@@ -417,16 +588,21 @@ impl App {
                 self.record_status();
                 return;
             }
-            self.remove_project(&(None, row.id.clone()), &session_name(&row.id, &row.root));
+            let retired = self.retire_row(row, launch);
             self.status = match work.as_ref().and_then(|found| found.commit.as_deref()) {
-                Some(commit) => format!(
+                Some(commit) if retired => format!(
                     "retired {name} \u{b7} done \u{2014} {headline} (commit {} on {})",
                     &commit[..commit.len().min(8)],
                     work.as_ref()
                         .map(|found| found.branch.as_str())
                         .unwrap_or("")
                 ),
-                None => format!("retired {name} \u{b7} done \u{2014} {headline}"),
+                _ if retired => format!("retired {name} \u{b7} done \u{2014} {headline}"),
+                // The answer is written and durable; only the cleanup is outstanding, and the next
+                // frame resumes it from the receipt.
+                _ => format!(
+                    "{name} \u{b7} done \u{2014} {headline} (its row could not be cleared yet)"
+                ),
             };
             self.record_status();
             return;
@@ -471,18 +647,29 @@ impl App {
     /// Write a spawned child's `cancelled` receipt, `reason` naming who stopped it. Shared by the
     /// human's `d` and the parent's cancel marker. ANY spawned child, job or session — see
     /// docs/decisions.md, "`d` writes the cancel receipt for a session too".
-    fn write_cancel_receipt(&mut self, row: &ProjectEntry, reason: &str) {
+    /// `true` when the parent now has this answer, or has no way to be told at all.
+    fn write_cancel_receipt(&mut self, row: &ProjectEntry, reason: &str) -> bool {
         // DELEGATED, so `d`, the parent's cancel marker and `pmtui session --remove` all leave
         // the SAME record. The body moved to `session_ops` when the removal core was extracted;
         // a copy here would be two receipts that could disagree about one child.
         let Ok(reg) = Registry::load(&self.registry_path) else {
-            return;
+            return false;
         };
-        if let Err(why) =
-            crate::session_ops::write_cancel_receipt(&reg, row, reason, self.row_socket(row))
-            && !why.is_empty()
-        {
-            self.log_line(&format!("spawn: {why}"));
+        match crate::session_ops::write_cancel_receipt(
+            &reg,
+            row,
+            reason,
+            self.row_endpoint(row).socket().unwrap_or_default(),
+        ) {
+            Ok(()) => true,
+            Err(why) if why.is_empty() => true,
+            Err(why) => {
+                self.note_once(
+                    format!("cancel-write-failed:{}", row.id),
+                    format!("spawn: {why}"),
+                );
+                false
+            }
         }
     }
 
@@ -498,79 +685,44 @@ impl App {
         (!socket.is_empty() && socket != self.socket).then(|| (self.driver_for_socket)(socket))
     }
 
-    /// The socket a receipt ABOUT THIS ROW must name.
-    ///
-    /// Unlike [`Self::launch_endpoint`] this never answers "unknown", because every receipt names a
-    /// socket and a reader probes it. Our own is the right answer when the row records none: either
-    /// we are about to launch the child ourselves, or an older build wrote the row and this socket
-    /// is the only one it ever had. Writing `self.socket` unconditionally is what rewrote a
-    /// recovered child's receipt to the dashboard that merely harvested it.
-    /// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`, "Which endpoint wins".
-    pub(super) fn row_socket<'a>(&'a self, row: &'a ProjectEntry) -> &'a str {
-        row.launch
-            .as_ref()
-            .and_then(|launch| launch.socket.as_deref())
-            .filter(|socket| !socket.is_empty())
-            .unwrap_or(&self.socket)
-    }
-
-    /// WHERE THIS ROW'S CHILD RUNS, by the precedence rule the spec sets out.
+    /// WHERE THIS ROW'S CHILD RUNS. THE ONE PROVENANCE RULE: every reader and every writer asks
+    /// this, so a receipt cannot name one server while a probe asks another.
     ///
     /// From `Attempted` onward the ROW'S OWN record wins, because `launch_child` commits it in the
     /// same registry write as the transition — before the receipt, which is best-effort, and before
     /// the launch. A receipt answers only when the row has no endpoint, and only when it attests a
-    /// LAUNCH: a `Staged`/`Claimed` receipt names the broker that staged the row, not where a child
-    /// went. Anything else is `Unknown`, which is NOT proof of death.
+    /// LAUNCH about THIS child: a `Staged`/`Claimed` receipt names the broker that staged the row,
+    /// not where a child went. Anything else is `Unknown`, which is NOT proof of death and must
+    /// never be replaced by this dashboard's own socket — doing that is what wrote
+    /// `ended_without_result` naming B over a child still working on A.
     /// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`, "Which endpoint wins".
     pub(crate) fn launch_endpoint(&self, reg: &Registry, row: &ProjectEntry) -> Endpoint {
-        let Some(launch) = row.launch.as_ref() else {
-            return Endpoint::Unknown;
-        };
-        if let Some(socket) = launch.socket.as_deref().filter(|s| !s.is_empty()) {
-            return Endpoint::At(socket.to_string());
-        }
-        let found = crate::session_ops::parent_requests_dir(reg, row)
-            .and_then(|dir| spawn::read_receipt(&dir, &launch.request_id).ok().flatten())
-            // THE SAME REQUEST, so a receipt left by another attempt cannot answer for this one.
-            .filter(|receipt| receipt.request_id == launch.request_id)
-            .filter(receipt_attests_a_launch)
-            .and_then(|receipt| receipt.session.map(|session| session.socket))
-            .filter(|socket| !socket.is_empty());
-        match found {
-            Some(socket) => Endpoint::At(socket),
-            None => Endpoint::Unknown,
-        }
+        super::spawning::endpoint_of(row, crate::session_ops::parent_requests_dir(reg, row))
     }
 
-    /// Whether the child is alive at an endpoint that is NOT this dashboard's own socket.
-    ///
-    /// Consulted only after a probe on our own socket said "not alive", because a session that
-    /// answers alive is on this socket by definition. An `Unknown` endpoint answers `false` here:
-    /// this predicate means "known alive elsewhere", and not knowing is handled by the caller, which
-    /// must not take a destructive action on it either.
-    fn alive_at_foreign_endpoint(&self, reg: &Registry, row: &ProjectEntry, session: &str) -> bool {
-        let Some(foreign) = self
-            .launch_endpoint(reg, row)
-            .socket()
-            .and_then(|socket| self.foreign_driver(socket))
-        else {
-            return false;
-        };
-        // `unwrap_or(TRUE)`, the same way the probe above it and `answer_orphan_receipts` read a
-        // FAILED `is_alive` — "is_alive failing counts as alive". A missing server already exits
-        // non-zero and parses as `Ok(false)`, so an `Err` here means tmux could not be run at all,
-        // and reading that as "the child is dead" is what retires a row or answers a cancel. The
-        // safe direction for an unreadable probe is the one that writes nothing.
-        foreign.is_alive(session).unwrap_or(true)
+    /// [`Self::launch_endpoint`] for a caller holding no registry. It loads one only on the legacy
+    /// path, where the row records no endpoint; a row this build launched never gets that far.
+    pub(super) fn row_endpoint(&self, row: &ProjectEntry) -> Endpoint {
+        super::spawning::endpoint_of(row, self.parent_requests_dir(row))
     }
 
     /// The `spawn-requests/` directory of `row`'s parent, or `None` when that parent is no longer in
-    /// the session list.
+    /// the session list — OR when the list could not be read. Only a caller that cannot act on the
+    /// difference may use this; anything that would delete something asks [`Self::parent_to_answer`].
     fn parent_requests_dir(&self, row: &ProjectEntry) -> Option<PathBuf> {
+        self.parent_to_answer(row).unwrap_or_default()
+    }
+
+    /// Where this row's parent is answered. `Err` means THE QUESTION COULD NOT BE ASKED — an
+    /// unreadable session list — which is not `Ok(None)`, "there is no parent to answer". Collapsing
+    /// the two let a retirement delete the only copy of a result on the grounds that nobody was
+    /// waiting for it, when nobody had been looked up.
+    /// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+    fn parent_to_answer(&self, row: &ProjectEntry) -> Result<Option<PathBuf>, ()> {
         // DELEGATED to `session_ops`, which the removal core also uses, so the dashboard and
         // `pmtui session --remove` resolve a parent's request directory the same way.
-        let reg = Registry::load(&self.registry_path).ok()?;
-        crate::session_ops::parent_requests_dir(&reg, row)
+        let reg = Registry::load(&self.registry_path).map_err(|_| ())?;
+        Ok(crate::session_ops::parent_requests_dir(&reg, row))
     }
 
     /// Mark a finished job's row paused, so nothing tries to drive what is already over. Best effort:

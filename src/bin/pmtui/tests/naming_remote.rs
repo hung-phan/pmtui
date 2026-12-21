@@ -175,7 +175,8 @@ fn a_retired_child_is_named_by_label() {
             branch: None,
             base_commit: None,
             land_target: None,
-            socket: None,
+            // The server this dashboard is on, as `launch_child` records with the attempt.
+            socket: Some("pm-test".into()),
         }),
         conversation_id: None,
         cadence_s: None,

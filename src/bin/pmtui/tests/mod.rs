@@ -207,6 +207,10 @@ pub(crate) struct PaneInner {
     stop_requests: std::sync::Mutex<Vec<String>>,
     /// Every session handed to the foreground attach operation.
     foreground_attaches: std::sync::Mutex<Vec<String>>,
+    /// What this fake answers for [`Driver::socket`]. DEFAULTS TO THE TEST DASHBOARD'S OWN SOCKET,
+    /// because the real driver always knows its server, and a fake that answered `None` hid a
+    /// removal refusal that only fires once the caller can name where it is.
+    socket: Option<String>,
     fail_terminate: bool,
     fail_launch: bool,
     fail_attach: bool,
@@ -453,6 +457,12 @@ impl FakePane {
         }))
     }
     /// Adjust one field of an otherwise-sendable pane.
+    /// This fake, reporting `socket` as the server it is on. A removal or a probe that compares a
+    /// row's endpoint against the caller's own needs the caller to have one.
+    pub(crate) fn on_socket(self, socket: &str) -> Self {
+        self.with(|inner| inner.socket = Some(socket.to_string()))
+    }
+
     pub(crate) fn with(mut self, f: impl FnOnce(&mut PaneInner)) -> Self {
         let inner = std::sync::Arc::get_mut(&mut self.0).expect("uniquely owned");
         f(inner);
@@ -461,6 +471,13 @@ impl FakePane {
 }
 
 impl Driver for FakePane {
+    /// A fake nobody told reports the TEST DASHBOARD'S OWN socket, because the real driver always
+    /// knows its server. Answering `None` hid a removal refusal that only fires once the caller can
+    /// name where it is.
+    fn socket(&self) -> Option<&str> {
+        Some(self.0.socket.as_deref().unwrap_or("pm-test"))
+    }
+
     /// A JOB child's launch. Recorded the same way `launch_interactive` is — `(session, cwd, argv)` —
     /// so a test can assert the one-shot argv, and it marks the session ALIVE, because a job that was
     /// just started is running. `fail_step` arms a failure, which the broker must treat as ambiguous.

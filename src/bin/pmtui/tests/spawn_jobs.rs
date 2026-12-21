@@ -63,7 +63,10 @@ fn fixture(kind: LaunchKind, log: &str, last: Option<&str>, code: Option<&str>) 
             branch: None,
             base_commit: None,
             land_target: None,
-            socket: None,
+            // THE ROW NAMES THIS DASHBOARD'S SERVER, which is what `launch_child` commits with the
+            // attempt. A row recording none is the LEGACY case and has its own tests; it is not
+            // what a fixture for ordinary harvesting should look like.
+            socket: Some("pm-test".into()),
         }),
         Some("parent"),
     ));
@@ -217,14 +220,58 @@ fn claude_result(outcome: &str, summary: &str) -> String {
 /// [`fixture`] plus a receipt whose `session.socket` is `socket`, which is the record the harvest
 /// reads to decide WHICH server to ask about this child. `""` is a receipt an older build wrote.
 fn fixture_on_socket(kind: LaunchKind, socket: &str) -> Fixture {
-    let fx = fixture(kind, "", None, Some("143"));
+    fixture_with_records(kind, socket, true)
+}
+
+/// [`fixture_with_records`] for a job that REPORTED SUCCESS, which is the one outcome that retires
+/// its row. `ended_without_result` and the rest keep the row, so a test about retirement cannot use
+/// them.
+fn done_fixture_with_records(socket: &str, on_the_row: bool) -> Fixture {
+    records_of(
+        fixture(
+            LaunchKind::Job,
+            &claude_result("done", "tidied the thing"),
+            None,
+            Some("0"),
+        ),
+        LaunchKind::Job,
+        socket,
+        on_the_row,
+    )
+}
+
+/// [`fixture`] whose RECEIPT names `socket`, and whose ROW names it only when `on_the_row`. The
+/// row is authoritative, so the two agree in the ordinary case; a row that records nothing while
+/// its receipt still names the server that launched the child is the MIGRATION case, and there the
+/// receipt is the only record left.
+fn fixture_with_records(kind: LaunchKind, socket: &str, on_the_row: bool) -> Fixture {
+    records_of(
+        fixture(kind, "", None, Some("143")),
+        kind,
+        socket,
+        on_the_row,
+    )
+}
+
+fn records_of(fx: Fixture, kind: LaunchKind, socket: &str, on_the_row: bool) -> Fixture {
+    Registry::update(&fx.registry, |reg| {
+        for row in reg.projects.iter_mut().filter(|row| row.id == "kid") {
+            if let Some(launch) = row.launch.as_mut() {
+                launch.socket = (on_the_row && !socket.is_empty()).then(|| socket.to_string());
+            }
+        }
+    })
+    .expect("point the row at the server under test");
     let reg = Registry::load(&fx.registry).expect("load");
     let row = reg
         .projects
         .iter()
         .find(|p| p.id == "kid")
         .expect("the child row");
-    let mut session = crate::app::spawning::receipt_session(row, socket);
+    let mut session = crate::app::spawning::receipt_session(
+        row,
+        &crate::app::spawning::Endpoint::from_recorded(socket),
+    );
     session.tmux_session = fx.child_session.clone();
     spawn::write_receipt(
         &fx.parent_requests,
@@ -1592,20 +1639,115 @@ fn a_job_whose_parent_is_gone_finishes_without_a_receipt() {
     );
 }
 
-/// A RECEIPT THAT CANNOT BE WRITTEN IS LOGGED, AND THE ROW STILL FINISHES.
+/// A RETIREMENT THAT KEPT THE ROW DOES NOT REPORT "RETIRED", and keeps the row's draft.
 ///
-/// The parent's requests directory is on disk in a session's own state tree, so writing there can
-/// fail for reasons that have nothing to do with the job: a full disk, a permission change, a
-/// directory replaced by a file. The work is over either way, so the harvest must not stall on it —
-/// but it must not go quiet either, because the parent is waiting on a receipt that will never come.
+/// `pmtui-codex` measured the status half: with a clean worktree LOCKED so its prune fails, the row
+/// stayed listed by design, and the dashboard still said "retired · done" and then "finished
+/// clearing" about a row on screen, having already thrown away its drafts. The answer is durable
+/// either way, and saying so is the difference between a recoverable state and a lie.
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
 #[test]
-fn a_receipt_that_cannot_be_written_is_logged_and_the_job_still_finishes() {
+fn a_retirement_that_kept_the_row_says_so_and_keeps_its_draft() {
+    let fx = done_fixture_with_records("pm-test", true);
+    // A REAL worktree, CLEAN, and LOCKED — which is how `pmtui-codex` reproduced it. Clean matters:
+    // uncommitted work keeps the row one branch earlier, so a dirty worktree never reaches the
+    // retirement at all and proves nothing about it.
+    let wt = git_worktree(&fx, "pm/kid-5f0c3a1e");
+    run_git(
+        &project_root(&fx),
+        &["worktree", "lock", &wt.to_string_lossy()],
+    );
+    let mut app = app_for(&fx, FakePane::default());
+    app.message_drafts.insert(
+        (None, "kid".to_string()),
+        crate::tests::msg_buf("half-typed"),
+    );
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Done,
+        "the answer is durable whatever the cleanup did"
+    );
+    assert!(
+        rows(&fx).contains(&"kid".to_string()),
+        "and the row is kept, because its worktree is"
+    );
+    assert!(
+        !app.status.starts_with("retired "),
+        "so the status must not say it was retired: {}",
+        app.status
+    );
+    assert!(
+        app.message_drafts.contains_key(&(None, "kid".to_string())),
+        "and the draft stays with the row a person can still type into"
+    );
+}
+
+/// A DURABLE ANSWER WITH A FAILED CLEANUP IS RESUMED, not abandoned and not rewritten.
+///
+/// Answering and clearing are two steps, and only the first is once-only. `pmtui-codex` held the
+/// ordinary registry write lease across a completion: the answer was published, `job.log` was gone,
+/// and the row could not be dropped — then every later sweep short-circuited on "already answered"
+/// and left the row enabled for ever, under a status line that had said "retired".
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+#[test]
+fn an_answered_job_whose_row_survived_is_cleared_on_a_later_sweep() {
+    let fx = done_fixture_with_records("pm-test", true);
+    let mut app = app_for(&fx, FakePane::default());
+
+    // THE REGISTRY IS LOCKED, so the answer lands and the row drop cannot.
+    let held =
+        agent_manager::lease::try_acquire(&agent_manager::lease::write_lock_path(&fx.registry))
+            .expect("open the lock")
+            .expect("hold it");
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Done,
+        "the answer is durable even though the cleanup could not finish"
+    );
+    assert!(
+        rows(&fx).contains(&"kid".to_string()),
+        "and the row is still there, which is the whole problem to recover from"
+    );
+    assert!(
+        !app.status.starts_with("retired "),
+        "the status does not claim a retirement that did not happen: {}",
+        app.status
+    );
+
+    drop(held);
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("still answered").state,
+        ReceiptState::Done,
+        "the resumed pass never rewrites the answer"
+    );
+    assert_eq!(rows(&fx), vec!["parent"], "and the row is finally cleared");
+}
+
+/// A RECEIPT THAT CANNOT BE WRITTEN KEEPS THE ROW, AND THE ANSWER IS RETRIED.
+///
+/// This REVERSES what this test asserted: "a done job is retired whether or not its parent could be
+/// told". `pmtui-codex` measured where that leads, by making a parent's requests directory
+/// unwritable for the length of one job — the receipt stayed `ready`, and the row, the `job.log` and
+/// the worktree, which are the only copies of what the job did, were all deleted by the retirement
+/// that followed. Nothing was recoverable, and a later sweep could not help: the row it needed was
+/// gone. The row is the retry.
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+#[test]
+fn a_result_that_cannot_be_recorded_keeps_its_row_for_the_retry() {
     let fx = fixture(
         LaunchKind::Job,
         &claude_result("done", "finished it"),
         None,
         Some("0"),
     );
+    let log = fx.child_paths.job_log();
     // Replace the requests DIRECTORY with a file: every write into it now fails.
     std::fs::remove_dir_all(&fx.parent_requests).expect("clear");
     std::fs::write(&fx.parent_requests, "not a directory").expect("occupy the path");
@@ -1614,15 +1756,30 @@ fn a_receipt_that_cannot_be_written_is_logged_and_the_job_still_finishes() {
     sweep(&mut app, &fx);
 
     assert!(
-        !rows(&fx).contains(&"kid".to_string()),
-        "a done job is retired whether or not its parent could be told"
+        rows(&fx).contains(&"kid".to_string()),
+        "the row is kept, because it is the only thing that brings the answer back"
     );
+    assert!(log.exists(), "and so is the log the answer is read from");
     assert!(
         log_lines(&app)
             .iter()
             .any(|line| line.contains("could not record") && line.contains("kid")),
         "the failure is named, because the parent is waiting on a receipt: {:?}",
         log_lines(&app)
+    );
+
+    // AND THE NEXT SWEEP FINISHES IT once the directory is writable again.
+    std::fs::remove_file(&fx.parent_requests).expect("free the path");
+    std::fs::create_dir_all(&fx.parent_requests).expect("restore the directory");
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered on the retry").state,
+        ReceiptState::Done
+    );
+    assert!(
+        !rows(&fx).contains(&"kid".to_string()),
+        "and only then is the row retired"
     );
 }
 
@@ -1743,7 +1900,9 @@ fn orphan(age: i64) -> Fixture {
             model: None,
             spawned_by: "parent".into(),
             tmux_session: fx.child_session.clone(),
-            socket: String::new(),
+            // THE SERVER IT RAN ON. A rowless receipt is the only record there is, so one that
+            // names no server cannot be finalized at all — see the test below.
+            socket: "pm-test".into(),
             state_dir: fx.child_paths.state_dir(),
         }),
         launch_state: Some(LaunchState::Started),
@@ -1762,6 +1921,39 @@ fn orphan(age: i64) -> Fixture {
 fn orphan_sweep(app: &mut App, fx: &Fixture) {
     let reg = Registry::load(&fx.registry).expect("load registry");
     app.answer_orphan_receipts(&reg);
+}
+
+/// A ROWLESS RECEIPT THAT NAMES NO SERVER IS NOT FINALIZED. `ended_without_result` is FINAL, and a
+/// receipt with no row has no `LaunchRecord` to fall back to — so when the receipt itself names
+/// nothing, nobody knows what that child did, and this sweep must not decide. Reading an empty
+/// socket as "this one" made the OLDEST receipts, the only ones that carry no socket, the easiest
+/// to finalize from a server that never ran them. Traced by `pmtui-codex`.
+/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+#[test]
+fn a_rowless_receipt_naming_no_server_is_left_unanswered() {
+    let fx = orphan(3_600);
+    let mut receipt = receipt(&fx).expect("the orphan receipt");
+    if let Some(session) = receipt.session.as_mut() {
+        session.socket = String::new();
+    }
+    spawn::write_receipt(&fx.parent_requests, &receipt).expect("rewrite");
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket = Box::new(|socket| panic!("asked {socket}, which nothing names"));
+
+    orphan_sweep(&mut app, &fx);
+
+    assert_eq!(
+        self::receipt(&fx).expect("kept").state,
+        ReceiptState::Ready,
+        "an unplaceable rowless receipt keeps its state rather than taking a final answer"
+    );
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("names no tmux server")),
+        "and says why: {:?}",
+        crate::tests::log_lines(&app)
+    );
 }
 
 /// A `ready` JOB RECEIPT WITH NO ROW AND NO LIVE TERMINAL IS ANSWERED `ended_without_result`, once.
@@ -1971,37 +2163,249 @@ fn retiring_drops_a_landed_branch_and_keeps_an_unlanded_one() {
     }
 }
 
-/// A CHILD STILL RUNNING ON THE SOCKET ITS RECEIPT NAMES IS NOT ANSWERED FROM HERE.
-///
-/// A tmux server outlives the dashboard that started it, and the broker lease is keyed on the
-/// registry, so the next dashboard to take the lease probes its OWN socket and gets `Ok(false)` for
-/// a child still running on the previous one — not an error, so `unwrap_or` cannot see it. On the
-/// cancel path that is the worst case: without the recorded socket the signal and the kill are both
-/// skipped and `cancelled` is written over a running job, and a job is answered ONCE.
+/// THE RETIREMENT ARM TOO, not only the cancel arm. The cancel arm resolves its own endpoint, so a
+/// test that publishes a cancel proves nothing about retirement — a mutation that made retirement
+/// fall back to this dashboard's own socket passed the cancel version of this test.
+/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
 #[test]
-fn a_cancelled_job_alive_on_its_recorded_socket_is_left_for_that_dashboard() {
+fn a_job_no_record_can_place_is_not_retired_either() {
+    let fx = fixture_with_records(LaunchKind::Job, "", false);
+    // Dead everywhere this dashboard can see. That is still not an answer about where it went.
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    app.driver_for_socket = Box::new(|socket| panic!("asked {socket}, which no record names"));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "an unplaceable job is not finished from a server nobody said it was on"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+}
+
+/// A CANCEL IS DELIVERED TO THE SERVER THE CHILD IS ON, not skipped because this one cannot see it.
+///
+/// This REPLACES an earlier assertion that a foreign child was "left for that dashboard". Leaving it
+/// stranded the cancel: `pmtui-codex` measured the signal still undelivered after its whole grace
+/// window, because the dashboard that could reach the child was the one that had exited. A tmux
+/// server is reachable from any process that names it, so the signal goes THERE.
+/// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
+#[test]
+fn a_cancelled_job_is_signalled_on_the_server_its_row_names() {
     let fx = fixture_on_socket(LaunchKind::Job, "am-other");
     spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
     let pane = FakePane::default();
     let mut app = app_for(&fx, pane.clone());
     let session = fx.child_session.clone();
     // The other server answers ALIVE for this child; ours (the `FakePane` above) says dead.
+    let other = FakePane::live(&session, "");
+    let seen = other.clone();
     app.driver_for_socket = Box::new(move |socket| {
-        assert_eq!(socket, "am-other", "the socket the receipt named");
+        assert_eq!(socket, "am-other", "the socket the row named");
+        Box::new(other.clone())
+    });
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        seen.stop_requests(),
+        vec![fx.child_session.clone()],
+        "the signal lands on the server the child runs on"
+    );
+    assert!(
+        pane.stop_requests().is_empty() && pane.terminated().is_empty(),
+        "and not on this one, where only a namesake could answer: {:?} {:?}",
+        pane.stop_requests(),
+        pane.terminated()
+    );
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "the job is not answered before its grace window is up"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+}
+
+/// AND THE FINAL RECEIPT NAMES THAT SERVER TOO. `pmtui-codex` measured `Ready/A` becoming `Done/B`
+/// once A was released: the harvest answered correctly and then stamped the answer with its own
+/// socket, so the record of where that child ran was destroyed by the act of finishing it.
+#[test]
+fn a_finished_foreign_job_is_answered_naming_the_server_it_ran_on() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    // Dead on its own server now: the job finished there.
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default()));
+
+    sweep(&mut app, &fx);
+
+    let receipt = receipt(&fx).expect("answered");
+    assert_ne!(
+        receipt.state,
+        ReceiptState::Ready,
+        "a job dead on its own server is this dashboard's to answer"
+    );
+    assert_eq!(
+        receipt.session.expect("a session").socket,
+        "am-other",
+        "and the answer records where it RAN, not who wrote the answer"
+    );
+}
+
+/// A RECEIPT FILED UNDER THE SAME REQUEST ID BUT ABOUT A DIFFERENT CHILD PLACES NOTHING.
+///
+/// A receipt is rewritten in place and a request id outlives the attempt that made it, so the id
+/// alone cannot say the socket inside belongs to THIS row's child. Without the identity check the
+/// fallback would hand this row a server named by a record about something else, and the row would
+/// then be probed, signalled and answered there.
+#[test]
+fn a_receipt_about_another_child_does_not_place_this_row() {
+    let fx = fixture_with_records(LaunchKind::Job, "am-other", false);
+    // The same request id, but its session names a child this row is not.
+    let mut receipt = receipt(&fx).expect("the staged receipt");
+    if let Some(session) = receipt.session.as_mut() {
+        session.id = "someone-else".into();
+    }
+    spawn::write_receipt(&fx.parent_requests, &receipt).expect("rewrite");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    app.driver_for_socket =
+        Box::new(|socket| panic!("asked {socket}, named by a receipt about another child"));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        spawn::read_receipt(&fx.parent_requests, REQUEST)
+            .expect("read")
+            .expect("present")
+            .state,
+        ReceiptState::Ready,
+        "a row nothing can place is left alone, not placed by a stranger's record"
+    );
+}
+
+/// NORMAL COMPLETION MUST NOT KILL A NAMESAKE, with no human asking for anything.
+///
+/// The worst of the lot, and the second one `pmtui-codex` had to find: the sweep resolved the
+/// endpoint correctly, proved the exit there, wrote the right answer — and then retired the row
+/// through the HUMAN's removal path, which kills `session_name(id, root)` on whatever server this
+/// dashboard is on. With a legacy row, where the refusal read the row alone and so saw nothing to
+/// refuse, that killed an unrelated pane of the same name here while reporting success.
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+#[test]
+fn finishing_a_job_elsewhere_kills_nothing_on_this_server() {
+    let fx = done_fixture_with_records("am-other", false);
+    let session = fx.child_session.clone();
+    // A LIVE PANE OF THE SAME NAME HERE. Unrelated, and the thing that must survive.
+    let pane = FakePane::live(&session, "> someone else's work");
+    let mut app = app_for(&fx, pane.clone());
+    // Dead on its own server: the job finished there.
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default()));
+
+    sweep(&mut app, &fx);
+
+    assert!(
+        pane.terminated().is_empty(),
+        "the namesake on this server is untouched: {:?}",
+        pane.terminated()
+    );
+    let receipt = receipt(&fx).expect("answered");
+    assert_eq!(receipt.state, ReceiptState::Done);
+    assert_eq!(
+        receipt.session.expect("a session").socket,
+        "am-other",
+        "and the answer records where it ran"
+    );
+    assert_eq!(rows(&fx), vec!["parent"], "the finished row is gone");
+}
+
+/// AND THE ROW DOES GO. Refusing the removal of a foreign row fixed the kill and broke this: the
+/// sweep wrote the final receipt, the refusal stopped the row from being dropped, the status still
+/// said "retired", and the already-final receipt stopped any later attempt from finishing the job.
+/// Reproduced for `done` and for `cancelled` alike.
+#[test]
+fn a_finished_foreign_job_is_retired_not_left_enabled() {
+    let fx = done_fixture_with_records("am-other", true);
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        rows(&fx),
+        vec!["parent"],
+        "a row proven finished at its own endpoint is retired from here: {}",
+        app.status
+    );
+    assert!(
+        app.status.starts_with("retired "),
+        "and the status is not a claim about something that did not happen: {}",
+        app.status
+    );
+}
+
+/// THE CANCEL PATH RETIRES THE SAME WAY. The kill already happened at the attested endpoint, so a
+/// second one aimed from here would hit a name; and the `cancelled` receipt is already final.
+#[test]
+fn a_cancelled_foreign_job_is_retired_without_a_second_kill() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let session = fx.child_session.clone();
+    let pane = FakePane::live(&session, "> someone else's work");
+    let mut app = app_for(&fx, pane.clone());
+    // Gone on its own server already, so the cancel has nothing left to stop.
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled
+    );
+    assert_eq!(rows(&fx), vec!["parent"], "and the row is retired");
+    assert!(
+        pane.terminated().is_empty(),
+        "with no kill aimed at this server: {:?}",
+        pane.terminated()
+    );
+}
+
+/// A ROW AN OLDER BUILD WROTE RECORDS NO ENDPOINT, and its receipt is then the only record of where
+/// its child went. `pmtui-codex` measured this exact migration: with the row's socket cleared and a
+/// genuine `Launching`/`Started` receipt naming A, the next dashboard wrote `ended_without_result`
+/// naming B while the child was still working, and the real result was discarded.
+#[test]
+fn a_legacy_row_is_placed_by_the_receipt_that_attests_its_launch() {
+    let fx = fixture_with_records(LaunchKind::Job, "am-other", false);
+    assert!(
+        Registry::load(&fx.registry)
+            .expect("load")
+            .projects
+            .iter()
+            .find(|row| row.id == "kid")
+            .and_then(|row| row.launch.as_ref())
+            .expect("the child's launch")
+            .socket
+            .is_none(),
+        "the row records nothing, as a row an older build wrote does"
+    );
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    let session = fx.child_session.clone();
+    app.driver_for_socket = Box::new(move |socket| {
+        assert_eq!(socket, "am-other", "the socket the RECEIPT named");
         Box::new(FakePane::live(&session, ""))
     });
 
     sweep(&mut app, &fx);
 
-    assert!(
-        pane.stop_requests().is_empty(),
-        "no signal goes to a terminal this dashboard cannot reach: {:?}",
-        pane.stop_requests()
-    );
     assert_eq!(
         receipt(&fx).expect("untouched").state,
         ReceiptState::Ready,
-        "and the running job is NOT answered `cancelled`"
+        "a child the receipt places, and that is alive there, is not finished from here"
     );
     assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
 }
@@ -2026,24 +2430,44 @@ fn a_cancelled_job_dead_on_its_recorded_socket_is_answered_as_usual() {
     );
 }
 
-/// A RECEIPT AN OLDER BUILD WROTE CARRIES NO SOCKET, and must behave exactly as it did before the
-/// field existed: the recorded-socket probe is skipped and this dashboard's own answer stands.
+/// NO RECORD NAMES A SERVER, so neither a cancel nor a retirement may be answered from here.
+///
+/// This REVERSES what this test asserted when only the receipt carried a socket: an empty field was
+/// read as "this socket", and this dashboard's own probe decided. `pmtui-codex` measured where that
+/// leads — a dashboard whose own server has an unrelated session of the same name, or none, answers
+/// for a child it never launched, and the answer is final. A row nobody can place is left on screen
+/// with a line saying so; `d` is the human's way out.
+/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
 #[test]
-fn a_receipt_with_no_socket_is_judged_on_this_dashboards_own_probe() {
-    let fx = fixture_on_socket(LaunchKind::Job, "");
+fn a_job_no_record_can_place_is_left_alone_and_said_so() {
+    let fx = fixture_with_records(LaunchKind::Job, "", false);
     spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
     let pane = FakePane::default();
     let mut app = app_for(&fx, pane.clone());
-    // Would report alive if it were ever consulted. It must not be.
+    // Would report alive if it were ever consulted. Nothing may consult it: no record names it.
     let session = fx.child_session.clone();
     app.driver_for_socket = Box::new(move |_| Box::new(FakePane::live(&session, "")));
 
     sweep(&mut app, &fx);
 
     assert_eq!(
-        receipt(&fx).expect("answered").state,
-        ReceiptState::Cancelled,
-        "an empty socket means this socket, which is what it meant before the field existed"
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "an unplaceable job is not answered `cancelled` from a server nobody said it was on"
+    );
+    assert!(
+        pane.stop_requests().is_empty() && pane.terminated().is_empty(),
+        "and nothing is signalled or killed here: {:?} {:?}",
+        pane.stop_requests(),
+        pane.terminated()
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("no record says which tmux server")),
+        "and the human is told why nothing happened: {:?}",
+        crate::tests::log_lines(&app)
     );
 }
 

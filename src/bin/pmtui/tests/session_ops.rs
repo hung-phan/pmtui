@@ -275,6 +275,308 @@ fn remove_ends_the_terminal_and_drops_only_its_own_row() {
     assert_eq!(left, vec!["keepme".to_string()]);
 }
 
+/// A ROW ON ANOTHER TMUX SERVER IS REFUSED, BEFORE ANYTHING IS KILLED OR WRITTEN.
+///
+/// A tmux session is named from the row's id and root alone, so the SAME NAME exists on every
+/// server. `pmtui-codex` ran this over two real servers: with the authoritative row naming A and an
+/// unrelated namesake on B, `session --remove --yes` on B returned 0 "removed", killed B's
+/// namesake, dropped the row and answered the parent `cancelled`, while the intended child kept
+/// running on A. Nothing about that is recoverable, so the refusal comes first.
+/// → `docs/decisions.md`, "a removal that cannot reach the child must refuse, not guess".
+#[test]
+fn remove_refuses_a_row_whose_launch_names_another_server() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                request_id: "r1".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Chat,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                socket: Some("am-elsewhere".into()),
+            });
+        }
+    })
+    .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    // A LIVE NAMESAKE HERE, which is the thing that must not be killed.
+    let pane = FakePane::live(&session, "> something else entirely").on_socket("pm-here");
+
+    let why = remove(&reg, "alpha", &session, &pane).expect_err("refused");
+
+    assert!(!why.is_retryable(), "retrying on this server cannot help");
+    assert!(
+        why.message().contains("am-elsewhere") && why.message().contains("pm-here"),
+        "the refusal names both servers: {}",
+        why.message()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "the namesake on this server is untouched: {:?}",
+        pane.terminated()
+    );
+    let left: Vec<String> = Registry::load(&reg)
+        .unwrap()
+        .projects
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(
+        left,
+        vec!["alpha".to_string()],
+        "and the row is still there"
+    );
+}
+
+/// ABSENT EVIDENCE REFUSES, for a row whose launch got past `pending`. An earlier version of this
+/// dropped the row and spared only the terminal, on the argument that refusing leaves a row nobody
+/// can clear. `pmtui-codex` ran that against real tmux with a live job in its own clean worktree:
+/// removal is NOT a row-only operation, so it published `cancelled` naming this server, pruned the
+/// running child's checkout and purged its output, while both panes survived. A row nobody can
+/// remove is recoverable. A deleted checkout is not.
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+#[test]
+fn remove_refuses_a_launched_row_that_records_no_server() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                request_id: "r1".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Chat,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                socket: None,
+            });
+        }
+    })
+    .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> something else entirely").on_socket("pm-here");
+
+    let why = remove(&reg, "alpha", &session, &pane).expect_err("refused");
+
+    assert!(!why.is_retryable());
+    assert!(
+        why.message().contains("nothing records which tmux server"),
+        "{}",
+        why.message()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "nothing is killed on a guess: {:?}",
+        pane.terminated()
+    );
+    assert!(
+        Registry::load(&reg)
+            .unwrap()
+            .projects
+            .iter()
+            .any(|p| p.id == "alpha"),
+        "and the row stays, because clearing it would delete a checkout that may be in use"
+    );
+}
+
+/// A ROW WITH NO LAUNCH AT ALL IS A PERSON'S OWN SESSION, which lives on the server its dashboard
+/// runs on. The refusal above must not reach it, or `d` would stop working for ordinary sessions.
+#[test]
+fn remove_proceeds_for_a_row_that_was_never_launched_by_a_broker() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> idle").on_socket("pm-here");
+
+    remove(&reg, "alpha", &session, &pane).expect("removed");
+
+    assert_eq!(pane.terminated(), vec![session]);
+}
+
+/// RETIREMENT KILLS NOTHING. The harvest proved the exit at the row's own endpoint and wrote the
+/// answer already; a second kill from here would be aimed at a name on whatever server this process
+/// happens to be, and a refusal would leave the finished row enabled for ever.
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+#[test]
+fn retire_drops_the_row_without_touching_any_terminal() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| {
+        r.projects.push(row("keepme", &root));
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                request_id: "r1".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Job,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                // Another server entirely. Retirement does not care: it kills nothing.
+                socket: Some("am-elsewhere".into()),
+            });
+        }
+    })
+    .unwrap();
+
+    let done = super::retire(&reg, "alpha", "r1").expect("retired");
+
+    assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+    let left: Vec<String> = Registry::load(&reg)
+        .unwrap()
+        .projects
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(left, vec!["keepme".to_string()], "the row is gone");
+}
+
+/// THE IDENTITY GATE FAILS CLOSED, and runs before ANY file is touched AND before the final
+/// receipt is published. It stands between a caller and a working checkout, so "the list could not
+/// be read" must stop it rather than wave it through — the first version returned "unchanged" for
+/// an unreadable list AND for a row that had already left, sat after the resume marker and the chat
+/// lock were deleted, and then still sat after the manual path's `cancelled` receipt.
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+#[test]
+fn a_cleanup_whose_launch_no_longer_matches_writes_and_deletes_nothing() {
+    let (_d, reg, root) = with_child(LaunchKind::Job);
+    // The resume marker, which `drop_row` deletes — and which belongs to whatever session holds
+    // this id NOW, so a mismatched identity must leave it where it is.
+    let marker = agent_manager::state::ProjectPaths::new(&root).session();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, "a conversation id").unwrap();
+
+    // `retire`'s own front gate, which refuses before it even calls the cleanup.
+    let why =
+        super::retire(&reg, "kid", "550e8400-e29b-41d4-a716-446655440001").expect_err("refused");
+    assert!(!why.is_retryable(), "a different launch is not a retry");
+
+    // AND THE GATE INSIDE THE CLEANUP, which covers the window between the two — reached directly,
+    // because from outside it can only be hit by winning a real race. The row in hand still names
+    // the original request; the registry on disk has moved on.
+    let snapshot = Registry::load(&reg).unwrap();
+    let row = snapshot
+        .projects
+        .iter()
+        .find(|p| p.id == "kid")
+        .unwrap()
+        .clone();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "kid") {
+            entry.launch.as_mut().unwrap().request_id =
+                "550e8400-e29b-41d4-a716-446655440001".into();
+        }
+    })
+    .unwrap();
+
+    for (what, answer, by_a_person) in [
+        ("automatic retirement", None, false),
+        // THE MANUAL FORM WRITES A FINAL RECEIPT FIRST, so a test that only passes `None` cannot
+        // see that ordering — which is how the write came to sit above the gate.
+        ("a person's removal", Some("pm-test"), true),
+    ] {
+        let why = super::drop_row(&reg, &snapshot, &row, "kid", answer, by_a_person)
+            .expect_err("refused");
+        assert!(
+            why.message().contains("no longer the session"),
+            "{what}: {}",
+            why.message()
+        );
+        assert!(marker.exists(), "{what}: the resume marker is left alone");
+        assert!(
+            spawn::read_receipt(&requests_dir(&root), REQ_ID)
+                .expect("readable")
+                .is_none(),
+            "{what}: and no final answer is published for a session this is not deciding about"
+        );
+        assert!(
+            Registry::load(&reg)
+                .unwrap()
+                .projects
+                .iter()
+                .any(|p| p.id == "kid"),
+            "{what}: nor is its row dropped"
+        );
+    }
+}
+
+/// AN AUTOMATIC RETIREMENT WHOSE WORKTREE WILL NOT PRUNE KEEPS THE ROW, AND SAYS SO.
+///
+/// Keeping the row was the fix for a contradiction `pmtui-codex` read off the source. It then
+/// measured the half I had missed: `drop_row` returned `Ok` for the kept row, the caller read every
+/// `Ok` as a removal, and the dashboard logged "retired · done" and "finished clearing" about a row
+/// still on screen — and threw away its drafts. `row_kept` is how the caller can tell.
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+#[test]
+fn an_automatic_retirement_that_cannot_prune_keeps_the_row_and_reports_it() {
+    let (_d, reg, root) = with_child(LaunchKind::Job);
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "kid") {
+            let launch = entry.launch.as_mut().unwrap();
+            launch.branch = Some("pm/kid".into());
+            launch.base_commit = Some("abc1234".into());
+        }
+    })
+    .unwrap();
+    // The worktree DIRECTORY exists but `root` is not a repository, so the prune fails.
+    std::fs::create_dir_all(
+        agent_manager::state::ProjectPaths::for_session(&root, "kid")
+            .state_dir()
+            .join("worktree"),
+    )
+    .unwrap();
+
+    let done = super::retire(&reg, "kid", REQ_ID).expect("no refusal: the answer is already out");
+
+    assert!(done.state_kept, "its state is kept with the worktree");
+    assert!(
+        done.row_kept,
+        "AND the caller is told the row is still listed: {:?}",
+        done.warnings
+    );
+    assert!(
+        Registry::load(&reg)
+            .unwrap()
+            .projects
+            .iter()
+            .any(|p| p.id == "kid"),
+        "which it is, because a row is the only thing on screen pointing at work left behind"
+    );
+}
+
+/// THE SAME SERVER IS NOT ANOTHER SERVER. The refusal above must not block the ordinary removal of
+/// a row this pmtui launched itself.
+#[test]
+fn remove_proceeds_when_the_row_names_this_server() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                request_id: "r1".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Chat,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                socket: Some("pm-here".into()),
+            });
+        }
+    })
+    .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> idle").on_socket("pm-here");
+
+    remove(&reg, "alpha", &session, &pane).expect("removed");
+
+    assert_eq!(pane.terminated(), vec![session], "the pane was ended");
+}
+
 /// THE TERMINAL IS ENDED EVEN FOR A ROW ALREADY GONE. A registry rewritten under us can leave a
 /// live pane that only `d` would ever reap, so the kill happens before the row lookup.
 #[test]
@@ -383,7 +685,9 @@ fn with_child(kind: LaunchKind) -> (tempfile::TempDir, std::path::PathBuf, std::
         branch: None,
         base_commit: None,
         land_target: None,
-        socket: None,
+        // THE SERVER THE FAKE REPORTS, which is what a row this build launched records. A row
+        // recording none is the legacy case and has its own test.
+        socket: Some("pm-test".into()),
     });
     reg.projects.push(kid);
     reg.save(&reg_path).unwrap();

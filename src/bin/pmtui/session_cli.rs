@@ -610,6 +610,9 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let mut restarted_detail: Option<session_ops::Restarted> = None;
     // Set by the fork arm: the id of the session it created.
     let mut forked_child: Option<String> = None;
+    // WHAT A REMOVAL LEFT BEHIND. `Removed.warnings` was dropped here, so a removal that kept a
+    // dirty worktree reported a clean "removed" and the person had to find out some other way.
+    let mut removal_warnings: Vec<String> = Vec::new();
     // Set by the audit arm: the document that verb exists to print.
     let mut read_audit: Option<Box<agent_manager::view::SessionAudit>> = None;
     // Set by the create arm: the new row, whose id the document carries instead of `--id`'s.
@@ -823,6 +826,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
             let driver = (deps.driver)(&args.socket);
             session_ops::remove(&reg_path, &args.id, &session, driver.as_ref()).map(|done| {
+                removal_warnings = done.warnings.clone();
                 if done.state_kept {
                     Done::AlreadyThere
                 } else {
@@ -847,6 +851,9 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             }
             if let Some(child) = &forked_child {
                 detail.push_str(&format!(" into {child}"));
+            }
+            for warning in &removal_warnings {
+                detail.push_str(&format!(" \u{2014} {warning}"));
             }
             if let Some(a) = &read_audit {
                 detail = format!(

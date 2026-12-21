@@ -25,6 +25,74 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-21 — two more blockers from the same reviewer, and the split that answers both
+
+**What changed** — `session_ops::retire` (no driver, so it cannot kill), `drop_row` shared with
+`remove`, `Reach` deciding how far a removal may go, `endpoint_of` moved out of `App` so
+`pmtui session --remove` reads the one rule, the orphan sweep refusing an empty receipt socket, the
+cancel probe deferring on `Err`, `asked_to_stop` keyed by request id, and a `FakePane` that reports
+a socket.
+
+**Why** — `pmtui-codex` rebuilt the working tree and ran six more real two-dashboard handovers. The
+previous entry's work still let NORMAL AUTOMATIC COMPLETION kill an unrelated pane, because the
+sweep resolved the endpoint correctly and then retired through the HUMAN's removal path; and once
+that was refused, a finished foreign row stayed enabled for ever under a status line that said
+"retired". My refusal also read the row alone, so it missed the receipt evidence in exactly the
+legacy case the work exists for, and my own doc comment claimed both "Unknown REFUSES" and
+"proceeds".
+
+**Evidence** — routing retirement back through `remove_project` reddens
+`finishing_a_job_elsewhere_kills_nothing_on_this_server`. Seven new tests cover the split, the
+absent-evidence path, the rowless receipt that names no server, and retirement touching no terminal.
+One harness fix mattered on its own: `FakePane` reported no socket, which hid the second blocker
+from its own test, so it now reports the test dashboard's socket as the real driver always does.
+Real-tmux was 77/0 before these edits and is re-run after.
+
+**Six review rounds, six real defects** — each pass by `pmtui-codex` found a genuine defect in the
+fix for the previous pass's defect, and every one came from running the product over two real tmux
+servers or from reading the source, never from a summary. The last three were not about sockets at
+all: a report that claimed a retirement which did not happen, an identity gate that sat below the
+writes it was supposed to guard, and — twice — a test of mine that passed for a reason other than
+the behaviour it names. One round found a change I had REPORTED AS LANDED that was not in the tree:
+a python edit aborted on a later assertion, silently rolled the whole script back, and I re-applied
+only the blocks I happened to re-run by hand. Verify the symbol, not the memory of typing it.
+
+**And a third pass found the ordering** — the same reviewer then cleared both blockers against the
+rebuilt tree and held the new retirement path for two failure boundaries it shares with the old one:
+a result lost when the parent's directory could not be written, and a row stranded enabled when the
+answer landed but the cleanup failed. Both are now fixed — the answer gates the retirement, and a
+durable answer with an unfinished cleanup is resumed from the receipt — with the cancel writing its
+receipt before clearing its marker, `retire` revalidating the launch under the lease, and the status
+line reporting what actually happened. Two more mutations, each reddening its own test.
+
+**Follow-ups** — `is_alive` collapsing every non-zero tmux exit to `Ok(false)`, which is a `Driver`
+contract change and is now in `docs/review-backlog.md`.
+
+## 2026-12-21 — four defects a real two-socket review found, and the rule that answers all four
+
+**What changed** — one resolver (`endpoint_of`, reached as `launch_endpoint` or `row_endpoint`),
+`receipt_is_about` for identity, `SpawnChild.endpoint` carrying `Endpoint` rather than a socket
+string, `Endpoint::of_row` / `from_recorded`, `CancelStep` so the cancel can act on the attested
+server inside one borrow, `foreign_removal_refusal` in `session_ops`, and the deletion of
+`row_socket` and `alive_at_foreign_endpoint`.
+
+**Why** — `pmtui-codex` ran five real two-socket handovers on isolated registries and reproduced
+four defects in the previous entry's work: removal killed a NAMESAKE on the wrong server and called
+it success; the final receipt still stamped our own socket, so `Ready/A` became `Done/B`; a legacy
+row with a genuine receipt naming A was answered `ended_without_result` naming B while the child
+worked; and the harvest asked our server first, so a namesake here masked a finished child there.
+`row_socket` was the common cause — it ignored the receipt, so it could ERASE the only record of
+where a child was. My "removal fails in the safe direction" claim was simply wrong.
+
+**Evidence** — five mutations, each reddening exactly one test: dropping the removal refusal;
+falling back to our own socket in the retirement arm; the same in the cancel arm (these two fail
+DIFFERENT tests, which is what proves the arms are pinned separately); stamping the final receipt
+with our socket; and dropping the identity check. Nine new or rewritten tests. Suite serially, and
+the real-tmux `--ignored` suite: 77 passed before this change, re-run after.
+
+**Follow-ups** — the admission census, and the three tests the host-port spec names that still do
+not exist. A legacy row no receipt can place is now never retired automatically, by design.
+
 ## 2026-12-21 — every reader of a child's terminal asks the server its row names
 
 **What changed** — `LaunchRecord.socket`, written with the `Attempted` transition; `Endpoint`,

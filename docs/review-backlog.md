@@ -16,7 +16,49 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (14)
+## observed, not yet diagnosed (17)
+
+- [ ] **session_ops.rs** · `a launched row nothing can place cannot be removed at all`
+  - **Claim** — `remove` refuses a row whose launch got past `pending` when no record names its
+    server, so a row written by a build before `LaunchRecord.socket` existed can be cleared by no
+    means at all: the harvest will not retire it either, for the same reason. The refusal is
+    deliberate. The version that dropped the row anyway published `cancelled` naming the removing
+    server, pruned a RUNNING child's clean worktree and purged its output, which `pmtui-codex`
+    measured over real tmux on 2026-12-21.
+  - **Why it survives** — "forget this row" is a verb this product does not have. Doing it safely
+    means keeping the checkout, the branch and the runtime state, leaving the endpoint unknown, and
+    telling the parent something true — and the receipt contract has no state for "abandoned,
+    whereabouts unknown" as distinct from "stopped". Inventing one changes what every reader of a
+    receipt must handle.
+  - **Fix** — a `--forget` verb plus an abandonment receipt state, or a recoverable tombstone.
+    → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+
+- [ ] **session_ops.rs** · `the files are purged outside the lease that protects the row`
+  - **Claim** — `retire` revalidates the launch, and the leased `retain` checks it again, but the
+    worktree prune and the state purge run BETWEEN those two reads and outside the lease, because
+    `Registry::try_update` takes the same lock and it cannot be held across them. A session
+    re-created at the same id and root inside that window would have its files cleared. Raised by
+    `pmtui-codex` on 2026-12-21 as a code trace; not induced.
+  - **Why it survives** — dropping the row FIRST and purging after would close it, but that breaks
+    the stronger guarantee: a worktree that refuses to prune KEEPS the row, and a row already gone
+    cannot be kept. `still_the_same_launch` narrows the window to the fs work rather than removing
+    it.
+  - **Fix** — a leased scope that can perform fs work and the registry write together, or an
+    ordering that keeps the dirty-worktree guarantee without needing both.
+
+- [ ] **src/tmux/real.rs** · `is_alive cannot say "I could not ask"`
+  - **Claim** — `TmuxDriver::is_alive` is `Ok(status.success())`, so a server that does not host the
+    session, a server that is not running, and a tmux that could not be executed at all are ONE
+    answer: `Ok(false)`. Every caller that must not act on a guess therefore has to carry its own
+    mitigation. Raised by `pmtui-codex` on 2026-12-21 while reviewing the endpoint work, which
+    added one such mitigation (the cancel defers on `Err`) rather than the fix.
+  - **Why it survives** — the fix changes the `Driver` contract: `is_alive` has to distinguish
+    "no such session there" from "that server did not answer", which means reading tmux's stderr
+    and giving every fake the new shape. That is its own change with its own tests, and bolting it
+    onto a cross-socket change would make both unreviewable.
+  - **Fix** — a three-way answer at the `Driver` surface, then delete the caller-side mitigations
+    that stand in for it. → `docs/decisions.md`, "an endpoint nothing names is not an endpoint
+    known to be empty".
 
 - [ ] **message · a remote peer named, not its id** · `"gone from the list" hides the id`
   - **Claim** — `pmtui message --to <name>@<host>` for a live far session whose NAME is `<name>`

@@ -864,9 +864,16 @@ fn staged_then_crashed() -> Broker {
     b
 }
 
+/// Move the row's launch to `state` the way the real transition does — WITH THE ENDPOINT, which
+/// `launch_child` commits in the same registry write. A fixture that sets the state alone models a
+/// row an older build wrote, which is a different case with its own tests.
 fn set_launch_state(b: &Broker, state: LaunchState) {
     b.update_row("service-2", |row| {
-        row.launch.as_mut().unwrap().state = state
+        let launch = row.launch.as_mut().unwrap();
+        launch.state = state;
+        if !matches!(state, LaunchState::Pending) {
+            launch.socket = Some("pm-test".into());
+        }
     });
 }
 
@@ -954,22 +961,31 @@ fn a_recovered_childs_attach_command_names_the_server_it_runs_on() {
     assert_attach_on(&receipt, "am-elsewhere", &child);
 }
 
-/// A ROW AN OLDER BUILD WROTE RECORDS NO ENDPOINT, and must behave exactly as it did before the
-/// field existed: this dashboard's own server is the only one asked.
+/// A ROW AN OLDER BUILD WROTE RECORDS NO ENDPOINT, AND NO RECEIPT ATTESTS ONE. This dashboard is
+/// then not entitled to say the child is here: its own server is a GUESS, and the previous shape of
+/// this test asserted that guess. `pmtui-codex` measured where guessing leads, so the answer is now
+/// `outcome_unknown` — which keeps the row, keeps it enabled, and sends nothing a second time.
+/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
 #[test]
-fn a_recovered_child_with_no_recorded_endpoint_is_observed_here() {
+fn a_recovered_child_no_record_can_place_is_outcome_unknown() {
     let mut b = staged_then_crashed();
-    set_launch_state(&b, LaunchState::Attempted);
+    b.update_row("service-2", |row| {
+        row.launch.as_mut().unwrap().state = LaunchState::Attempted
+    });
     assert!(
         b.row("service-2").unwrap().launch.unwrap().socket.is_none(),
-        "the fixture leaves the endpoint unset, as an older build did"
+        "a row an older build wrote, deliberately"
     );
     let child = b.child_session();
+    // Alive on this server. Still not proof that THIS row's child is the thing answering.
     b.restart(FakePane::live_quiet(&child));
     b.app.driver_for_socket = Box::new(|socket| panic!("asked {socket} for a row that names none"));
     b.settle();
 
-    assert_eq!(b.state(REQ), Some(ReceiptState::Ready));
+    assert!(b.pane.steps().is_empty(), "the Message is never resent");
+    assert_eq!(b.state(REQ), Some(ReceiptState::OutcomeUnknown));
+    let row = b.row("service-2").expect("the row stays");
+    assert!(row.enabled, "and a human can see and inspect it");
 }
 
 #[test]
@@ -2896,7 +2912,9 @@ fn refresh_answers_a_ready_receipt_whose_row_is_gone() {
             model: None,
             spawned_by: "service".into(),
             tmux_session: session_name("service-9", &b.root),
-            socket: String::new(),
+            // The server it ran on, as a receipt this build writes names. One that names none
+            // cannot be finalized at all — `a_rowless_receipt_naming_no_server_is_left_unanswered`.
+            socket: "pm-test".into(),
             state_dir: b.root.clone(),
         }),
         launch_state: Some(agent_manager::registry::LaunchState::Started),

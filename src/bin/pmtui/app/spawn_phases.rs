@@ -18,7 +18,7 @@ use agent_manager::worktree;
 
 use super::create::{NewSession, fresh_standard_argv, reserve_new_session};
 use super::spawning::{
-    ChildTerminal, PlanRefusal, READINESS_AFTER_FIRST_MS, READINESS_CAPTURE_LINES,
+    ChildTerminal, Endpoint, PlanRefusal, READINESS_AFTER_FIRST_MS, READINESS_CAPTURE_LINES,
     READINESS_GAP_MS, READINESS_WINDOW_MS, SpawnChild, SpawnJob, SpawnPhase, job_worktree,
     launch_state, plan_child, proves_staged, receipt_session, set_launch_state, tmux_program,
     worktree_path, write_job_receipt,
@@ -78,7 +78,7 @@ impl App {
         if let Some(outcome) = launch.outcome {
             let receipt = self.final_receipt(
                 job,
-                &SpawnChild::of(&row),
+                &SpawnChild::of(&row, self.row_endpoint(&row)),
                 Some(&row),
                 outcome,
                 launch.state,
@@ -87,7 +87,14 @@ impl App {
             self.put_receipt(job, receipt);
             return SpawnPhase::Done;
         }
-        self.recover_row(job, SpawnChild::of(&row), row, launch.state, false)
+        let endpoint = self.row_endpoint(&row);
+        self.recover_row(
+            job,
+            SpawnChild::of(&row, endpoint),
+            row,
+            launch.state,
+            false,
+        )
     }
 
     /// No row names this request. A receipt past `claimed` (or one naming a session or a launch
@@ -110,10 +117,12 @@ impl App {
                 Some(LaunchState::Attempted | LaunchState::Started)
             )
         }) {
-            let next_action = previous
-                .session
-                .as_ref()
-                .map(|session| self.attach_action(&session.socket, &session.tmux_session));
+            let next_action = previous.session.as_ref().map(|session| {
+                self.attach_action(
+                    &Endpoint::from_recorded(&session.socket),
+                    &session.tmux_session,
+                )
+            });
             let message = "its row is gone after its launch was attempted; its Message may have \
                            been read, so it is not sent again"
                 .to_string();
@@ -269,18 +278,17 @@ impl App {
             return SpawnPhase::Discovered;
         }
         self.spawn.dirty = true;
+        let child = SpawnChild::of(&row, self.row_endpoint(&row));
         self.put_receipt(
             job,
             job.row_receipt(
                 &row,
                 ReceiptState::Staged,
                 LaunchState::Pending,
-                self.row_socket(&row),
+                &child.endpoint,
             ),
         );
-        SpawnPhase::Staged {
-            child: SpawnChild::of(&row),
-        }
+        SpawnPhase::Staged { child }
     }
 
     /// A staged request: re-read its row, launch it from `pending`, or resume any other state.
@@ -490,7 +498,7 @@ impl App {
         // endpoint survives a dashboard that dies in that gap.
         // → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
         let endpoint = self.socket.clone();
-        if let Err(error) = self.update_child(job, &child, Some(LaunchState::Pending), |entry| {
+        let committed = self.update_child(job, &child, Some(LaunchState::Pending), |entry| {
             set_launch_state(entry, LaunchState::Attempted);
             if let Some(launch) = entry.launch.as_mut() {
                 launch.socket = Some(endpoint.clone());
@@ -498,16 +506,22 @@ impl App {
             if pinned.is_some() {
                 entry.conversation_id = pinned;
             }
-        }) {
-            return self.wait_for_registry(job, SpawnPhase::Staged { child }, &error);
-        }
+        });
+        // THE ROW THE WRITE RETURNED, not the clone this phase started with: the clone predates
+        // the endpoint, and stamping a receipt or a probe from it would name whatever the row said
+        // BEFORE this launch chose a server.
+        let row = match committed {
+            Ok(committed) => committed,
+            Err(error) => return self.wait_for_registry(job, SpawnPhase::Staged { child }, &error),
+        };
+        let child = SpawnChild::of(&row, Endpoint::of_row(&row));
         self.put_receipt(
             job,
             job.row_receipt(
                 &row,
                 ReceiptState::Launching,
                 LaunchState::Attempted,
-                self.row_socket(&row),
+                &child.endpoint,
             ),
         );
         let session = child.session();
@@ -587,7 +601,7 @@ impl App {
                         &row,
                         ReceiptState::Staged,
                         LaunchState::Pending,
-                        self.row_socket(&row),
+                        &child.endpoint,
                     ),
                 );
                 SpawnPhase::Staged { child }
@@ -600,7 +614,7 @@ impl App {
                         &row,
                         ReceiptState::Launching,
                         LaunchState::Attempted,
-                        self.row_socket(&row),
+                        &child.endpoint,
                     ),
                 );
                 if self.child_terminal_running(&child) {
@@ -627,7 +641,7 @@ impl App {
                         &row,
                         ReceiptState::Launching,
                         LaunchState::Started,
-                        self.row_socket(&row),
+                        &child.endpoint,
                     ),
                 );
                 self.readiness(child)
@@ -658,7 +672,7 @@ impl App {
                         row,
                         ReceiptState::Launching,
                         LaunchState::Started,
-                        self.row_socket(row),
+                        &child.endpoint,
                     ),
                 );
                 self.readiness(child)
@@ -709,7 +723,7 @@ impl App {
                 row,
                 ReceiptState::Launching,
                 LaunchState::FailedBeforeStart,
-                self.row_socket(row),
+                &child.endpoint,
             ),
         );
         self.spawn.dirty = true;
@@ -807,16 +821,26 @@ impl App {
 
     /// [`super::spawning::terminal_running`] for a spawned child, on the server its row names.
     fn child_terminal_running(&self, child: &SpawnChild) -> bool {
-        let foreign = self.foreign_driver(&child.socket);
+        let Some(socket) = child.endpoint.socket() else {
+            return false;
+        };
+        let foreign = self.foreign_driver(socket);
         let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
         super::spawning::terminal_running(probe, &child.session()).unwrap_or(false)
     }
 
     /// ON THE CHILD'S OWN SERVER. A dashboard that inherits a half-launched child observes a
     /// terminal it did not start, and `agent_tmux` would report that one `NotLive`.
+    ///
+    /// An UNKNOWN endpoint reads as `NotLive`, which is the non-destructive answer: the row stays,
+    /// enabled, and the request is answered `outcome_unknown` — the same thing this path has always
+    /// said when it cannot prove a terminal came up. It must never become "gone".
     fn observe_child(&self, child: &SpawnChild) -> Result<ChildTerminal> {
         let session = &child.session();
-        let foreign = self.foreign_driver(&child.socket);
+        let Some(socket) = child.endpoint.socket() else {
+            return Ok(ChildTerminal::NotLive);
+        };
+        let foreign = self.foreign_driver(socket);
         let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
         if !super::spawning::terminal_running(probe, session)? {
             return Ok(ChildTerminal::NotLive);
@@ -946,15 +970,11 @@ impl App {
             ),
         };
         SpawnReceipt {
-            session: row.map(|row| receipt_session(row, self.row_socket(row))),
+            session: row.map(|row| receipt_session(row, &child.endpoint)),
             launch_state: Some(launch_state),
             error,
-            next_action: (outcome != SpawnOutcome::Ready).then(|| {
-                self.attach_action(
-                    row.map(|row| self.row_socket(row)).unwrap_or(&self.socket),
-                    &child.session(),
-                )
-            }),
+            next_action: (outcome != SpawnOutcome::Ready)
+                .then(|| self.attach_action(&child.endpoint, &child.session())),
             ..job.receipt(state)
         }
     }
@@ -1037,18 +1057,16 @@ impl App {
     /// The command a human runs to see this child. THE SOCKET IS THE CHILD'S, not ours: a
     /// recovered child runs on the server that launched it, and `tmux -L <ours> attach` would
     /// answer "no such session" there.
-    fn attach_action(&self, socket: &str, session: &str) -> NextAction {
+    fn attach_action(&self, endpoint: &Endpoint, session: &str) -> NextAction {
         let path = std::env::var_os("PATH");
         NextAction {
             kind: NextActionKind::Attach,
             argv: vec![
                 tmux_program(path.as_deref()),
                 "-L".into(),
-                if socket.is_empty() {
-                    self.socket.clone()
-                } else {
-                    socket.to_string()
-                },
+                // AN UNKNOWN ENDPOINT PRINTS OURS: this is a command for a human to try, not an
+                // assertion about where the child is, and a command naming no server is useless.
+                endpoint.socket().unwrap_or(&self.socket).to_string(),
                 "attach-session".into(),
                 "-t".into(),
                 format!("={session}"),
