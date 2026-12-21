@@ -225,6 +225,11 @@ nobody has fixed.
   this means extracting that machine rather than copying it, and a copy will drift. RULED OUT: a
   remote dashboard driving the far broker over ssh. A remote row's writes belong to its host, and
   that would make a second writer of a registry the laptop does not own.
+  - **A SPEC EXISTS (2026-12-21)**: the shape of the host port, the four groups it reduces to, the
+    launch-endpoint work that has to come first, and the order —
+    `docs/superpowers/specs/2026-12-21-broker-host-port.md`. The human folded the cross-socket
+    handover fix into this work, because the first three steps make the launch endpoint explicit
+    everywhere, which is the coupling the extraction has to break anyway.
   - **Sized, not started (2026-12-20)** — EASIER THAN THE ROW IMPLIES IN ONE WAY: `SpawnBroker` is
     already a struct holding every piece of the machine's own state (`jobs`, `recovered`, `now_ms`,
     `dirty`, `noted`, `settled`, `lease`, `asked_to_stop`, `harvesting`, the last sweep), and the
