@@ -54,6 +54,16 @@ pub trait Driver: Send + Sync {
     /// Is the session still alive?
     fn is_alive(&self, session: &str) -> Result<bool>;
 
+    /// The private tmux server socket this driver is pinned to, when it has one.
+    ///
+    /// RECORDED WITH A CHILD, so a later reader probes the server the child actually runs on: a
+    /// tmux server outlives the dashboard that started it, and `is_alive` on the wrong socket
+    /// answers `Ok(false)` rather than failing. → `agent_manager::spawn::ReceiptSession::socket`.
+    /// Defaulted to `None` so a fake driver needs no socket of its own.
+    fn socket(&self) -> Option<&str> {
+        None
+    }
+
     /// Capture up to the last `lines` of the pane, for diagnostics only.
     fn capture_tail(&self, session: &str, lines: usize) -> Result<String>;
 

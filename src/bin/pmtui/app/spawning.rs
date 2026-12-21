@@ -291,9 +291,12 @@ impl SpawnJob {
         row: &ProjectEntry,
         state: ReceiptState,
         launch_state: LaunchState,
+        // THE DASHBOARD'S OWN SOCKET. A `SpawnJob` does not know it, and the receipt must carry it
+        // so a later reader probes the server this child actually runs on.
+        socket: &str,
     ) -> SpawnReceipt {
         SpawnReceipt {
-            session: Some(receipt_session(row)),
+            session: Some(receipt_session(row, socket)),
             launch_state: Some(launch_state),
             ..self.receipt(state)
         }
@@ -870,8 +873,11 @@ pub(super) fn job_state_word(state: ReceiptState) -> &'static str {
     }
 }
 
-/// The child a receipt reports on, from its row. Never carries the Message.
-pub(crate) fn receipt_session(row: &ProjectEntry) -> ReceiptSession {
+/// The child a receipt reports on, from its row, on `socket`. Never carries the Message.
+///
+/// THE SOCKET IS THE CALLER'S, because it is the server this dashboard launched the child on and
+/// the only one that can answer about it later. → [`ReceiptSession::socket`].
+pub(crate) fn receipt_session(row: &ProjectEntry, socket: &str) -> ReceiptSession {
     ReceiptSession {
         id: row.id.clone(),
         title: row.task_title.clone(),
@@ -881,6 +887,7 @@ pub(crate) fn receipt_session(row: &ProjectEntry) -> ReceiptSession {
         model: row.worker_model.clone(),
         spawned_by: row.spawned_by.clone().unwrap_or_default(),
         tmux_session: session_name(&row.id, &row.root),
+        socket: socket.to_string(),
         state_dir: entry_state_paths(row).state_dir(),
     }
 }

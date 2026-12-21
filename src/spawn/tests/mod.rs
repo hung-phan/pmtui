@@ -67,6 +67,7 @@ fn ready_receipt(id: &str) -> SpawnReceipt {
             model: None,
             spawned_by: "service".into(),
             tmux_session: "pm-service-2-1a2b3c4d".into(),
+            socket: String::new(),
             state_dir: PathBuf::from(
                 "/workspace/service/.project-state/sessions/service-2-1a2b3c4d",
             ),

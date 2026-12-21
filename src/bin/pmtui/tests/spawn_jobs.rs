@@ -213,6 +213,40 @@ fn claude_result(outcome: &str, summary: &str) -> String {
 
 /// An app whose driver reports every session DEAD (the default) unless told otherwise, over the
 /// fixture's registry.
+/// [`fixture`] plus a receipt whose `session.socket` is `socket`, which is the record the harvest
+/// reads to decide WHICH server to ask about this child. `""` is a receipt an older build wrote.
+fn fixture_on_socket(kind: LaunchKind, socket: &str) -> Fixture {
+    let fx = fixture(kind, "", None, Some("143"));
+    let reg = Registry::load(&fx.registry).expect("load");
+    let row = reg
+        .projects
+        .iter()
+        .find(|p| p.id == "kid")
+        .expect("the child row");
+    let mut session = crate::app::spawning::receipt_session(row, socket);
+    session.tmux_session = fx.child_session.clone();
+    spawn::write_receipt(
+        &fx.parent_requests,
+        &spawn::SpawnReceipt {
+            schema_version: spawn::RECEIPT_SCHEMA_VERSION,
+            request_id: REQUEST.into(),
+            state: ReceiptState::Ready,
+            claimed_by: Some(format!("pid:{}", std::process::id())),
+            session: Some(session),
+            launch_state: Some(agent_manager::registry::LaunchState::Started),
+            error: None,
+            next_action: None,
+            args_hash: None,
+            kind,
+            result: None,
+            work: None,
+            updated_at: 0,
+        },
+    )
+    .expect("the staging dashboard's receipt");
+    fx
+}
+
 fn app_for(fx: &Fixture, driver: FakePane) -> App {
     let mut app = app_with_driver(vec![], UiMode::Normal, Box::new(driver));
     app.registry_path = fx.registry.clone();
@@ -1654,7 +1688,7 @@ fn a_row_without_a_launch_record_is_left_entirely_alone() {
     // receipt write is reached directly here: `remove_project` would also DROP the row, and what
     // this asserts is that the row survives a sweep that has no record of it.
     let reg = Registry::load(&fx.registry).expect("load");
-    let _ = crate::session_ops::write_cancel_receipt(&reg, &row, "cancelled in a test");
+    let _ = crate::session_ops::write_cancel_receipt(&reg, &row, "cancelled in a test", "");
 
     assert!(
         rows(&fx).contains(&"kid".to_string()),
@@ -1708,6 +1742,7 @@ fn orphan(age: i64) -> Fixture {
             model: None,
             spawned_by: "parent".into(),
             tmux_session: fx.child_session.clone(),
+            socket: String::new(),
             state_dir: fx.child_paths.state_dir(),
         }),
         launch_state: Some(LaunchState::Started),
@@ -1933,4 +1968,106 @@ fn retiring_drops_a_landed_branch_and_keeps_an_unlanded_one() {
             );
         }
     }
+}
+
+/// A CHILD STILL RUNNING ON THE SOCKET ITS RECEIPT NAMES IS NOT ANSWERED FROM HERE.
+///
+/// A tmux server outlives the dashboard that started it, and the broker lease is keyed on the
+/// registry, so the next dashboard to take the lease probes its OWN socket and gets `Ok(false)` for
+/// a child still running on the previous one — not an error, so `unwrap_or` cannot see it. On the
+/// cancel path that is the worst case: without the recorded socket the signal and the kill are both
+/// skipped and `cancelled` is written over a running job, and a job is answered ONCE.
+#[test]
+fn a_cancelled_job_alive_on_its_recorded_socket_is_left_for_that_dashboard() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    let session = fx.child_session.clone();
+    // The other server answers ALIVE for this child; ours (the `FakePane` above) says dead.
+    app.driver_for_socket = Box::new(move |socket| {
+        assert_eq!(socket, "am-other", "the socket the receipt named");
+        Box::new(FakePane::live(&session, ""))
+    });
+
+    sweep(&mut app, &fx);
+
+    assert!(
+        pane.stop_requests().is_empty(),
+        "no signal goes to a terminal this dashboard cannot reach: {:?}",
+        pane.stop_requests()
+    );
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "and the running job is NOT answered `cancelled`"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+}
+
+/// AND THE SAME ROW IS ANSWERED ONCE THAT SERVER NO LONGER HAS IT. Leaving a child alone must not
+/// strand it: when the recorded socket answers dead too, this is an ordinary finished job.
+#[test]
+fn a_cancelled_job_dead_on_its_recorded_socket_is_answered_as_usual() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    // Both servers say dead.
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled,
+        "a child gone from its own server is ours to answer"
+    );
+}
+
+/// A RECEIPT AN OLDER BUILD WROTE CARRIES NO SOCKET, and must behave exactly as it did before the
+/// field existed: the recorded-socket probe is skipped and this dashboard's own answer stands.
+#[test]
+fn a_receipt_with_no_socket_is_judged_on_this_dashboards_own_probe() {
+    let fx = fixture_on_socket(LaunchKind::Job, "");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    // Would report alive if it were ever consulted. It must not be.
+    let session = fx.child_session.clone();
+    app.driver_for_socket = Box::new(move |_| Box::new(FakePane::live(&session, "")));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled,
+        "an empty socket means this socket, which is what it meant before the field existed"
+    );
+}
+
+/// THE RETIREMENT ARM TOO, not only the cancel arm. A previous review caught a guard that was
+/// claimed for both arms while every test covering it was a cancel test, so this one carries no
+/// cancel: a child still running on the socket its receipt names must not have its row retired or
+/// its parent answered from a dashboard that cannot see it.
+#[test]
+fn a_running_job_on_its_recorded_socket_is_not_retired_from_here() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    let session = fx.child_session.clone();
+    app.driver_for_socket = Box::new(move |_| Box::new(FakePane::live(&session, "")));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "a running child is not answered as finished from the wrong socket"
+    );
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "and its row is not retired"
+    );
 }

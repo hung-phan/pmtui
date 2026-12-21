@@ -267,7 +267,12 @@ impl App {
         self.spawn.dirty = true;
         self.put_receipt(
             job,
-            job.row_receipt(&row, ReceiptState::Staged, LaunchState::Pending),
+            job.row_receipt(
+                &row,
+                ReceiptState::Staged,
+                LaunchState::Pending,
+                &self.socket,
+            ),
         );
         SpawnPhase::Staged {
             child: SpawnChild::of(&row),
@@ -485,7 +490,12 @@ impl App {
         }
         self.put_receipt(
             job,
-            job.row_receipt(&row, ReceiptState::Launching, LaunchState::Attempted),
+            job.row_receipt(
+                &row,
+                ReceiptState::Launching,
+                LaunchState::Attempted,
+                &self.socket,
+            ),
         );
         let session = child.session();
         let job_kind = row
@@ -560,7 +570,12 @@ impl App {
             LaunchState::Pending => {
                 self.put_receipt(
                     job,
-                    job.row_receipt(&row, ReceiptState::Staged, LaunchState::Pending),
+                    job.row_receipt(
+                        &row,
+                        ReceiptState::Staged,
+                        LaunchState::Pending,
+                        &self.socket,
+                    ),
                 );
                 SpawnPhase::Staged { child }
             }
@@ -568,7 +583,12 @@ impl App {
                 // This dashboard's claim, written before it changes the row.
                 self.put_receipt(
                     job,
-                    job.row_receipt(&row, ReceiptState::Launching, LaunchState::Attempted),
+                    job.row_receipt(
+                        &row,
+                        ReceiptState::Launching,
+                        LaunchState::Attempted,
+                        &self.socket,
+                    ),
                 );
                 if self
                     .fork_terminal_running(&child.session())
@@ -593,7 +613,12 @@ impl App {
             LaunchState::Started => {
                 self.put_receipt(
                     job,
-                    job.row_receipt(&row, ReceiptState::Launching, LaunchState::Started),
+                    job.row_receipt(
+                        &row,
+                        ReceiptState::Launching,
+                        LaunchState::Started,
+                        &self.socket,
+                    ),
                 );
                 self.readiness(child)
             }
@@ -619,7 +644,12 @@ impl App {
             Ok(_) => {
                 self.put_receipt(
                     job,
-                    job.row_receipt(row, ReceiptState::Launching, LaunchState::Started),
+                    job.row_receipt(
+                        row,
+                        ReceiptState::Launching,
+                        LaunchState::Started,
+                        &self.socket,
+                    ),
                 );
                 self.readiness(child)
             }
@@ -665,7 +695,12 @@ impl App {
     ) -> SpawnPhase {
         self.put_receipt(
             job,
-            job.row_receipt(row, ReceiptState::Launching, LaunchState::FailedBeforeStart),
+            job.row_receipt(
+                row,
+                ReceiptState::Launching,
+                LaunchState::FailedBeforeStart,
+                &self.socket,
+            ),
         );
         self.spawn.dirty = true;
         let removed = self.discard_staged_row(&child.id, &child.root, |entry| {
@@ -891,7 +926,7 @@ impl App {
             ),
         };
         SpawnReceipt {
-            session: row.map(receipt_session),
+            session: row.map(|row| receipt_session(row, &self.socket)),
             launch_state: Some(launch_state),
             error,
             next_action: (outcome != SpawnOutcome::Ready)

@@ -77,13 +77,24 @@ impl App {
             // write: someone asked for this to stop, so the answer is `cancelled` rather than whatever
             // a half-finished run left behind.
             if self.cancel_asked(&row) {
-                self.stop_cancelled_job(&row, &session);
+                self.stop_cancelled_job(reg, &row, &session);
                 continue;
             }
             // STILL RUNNING, or a human is watching it: either way, not now. A live terminal is the
             // job working; an attached human is someone reading it, and killing a pane out from under
             // them is the one thing retirement must never do.
             if self.agent_tmux.is_alive(&session).unwrap_or(true) {
+                continue;
+            }
+            // AND THE SOCKET THE RECEIPT NAMES, when it is not this one. A tmux server outlives the
+            // dashboard that started it, so after the broker lease is handed over the new holder's
+            // probe above answers `Ok(false)` for a child still running on the previous socket —
+            // not an error, so there is nothing for `unwrap_or` to catch.
+            //
+            // CONSULTED ONLY HERE, after our own probe said dead: a session that answers alive IS
+            // on this socket, so the recorded one can change the answer in one direction only. That
+            // keeps the receipt read off every frame.
+            if self.alive_on_recorded_socket(reg, &row, &session) {
                 continue;
             }
             if self.agent_tmux.has_clients(&session).unwrap_or(false) {
@@ -183,7 +194,24 @@ impl App {
     /// "stop and emit your final payload" in either engine, so the only thing that can be granted is
     /// TIME: [`CANCEL_GRACE_MS`] after the signal, and only then the kill. A job that was already gone
     /// skips both, and a job that exits inside the window is harvested with whatever it reported.
-    fn stop_cancelled_job(&mut self, row: &ProjectEntry, session: &str) {
+    fn stop_cancelled_job(&mut self, reg: &Registry, row: &ProjectEntry, session: &str) {
+        // A CHILD ON ANOTHER SOCKET IS NOT GONE, IT IS UNREACHABLE FROM HERE, and the difference
+        // decides whether a running job is answered `cancelled` over its own result. Our probe
+        // answers `Ok(false)` for a terminal on the socket the previous broker used, so without
+        // this the signal and the kill are both skipped and the receipt is written anyway — and a
+        // job is answered ONCE, so the result that job goes on to write is discarded.
+        // Leave it: the dashboard on that socket, or this one after a restart on it, can reach it.
+        // → `docs/decisions.md`, "a receipt records the socket its child runs on".
+        if self.alive_on_recorded_socket(reg, row, session) {
+            let name = self.shown_name(None, &row.id);
+            self.note_once(
+                format!("cancel-foreign-socket:{}", row.id),
+                format!(
+                    "spawn: {name} runs on another tmux server, so this dashboard cannot stop it;                      its cancel stays pending"
+                ),
+            );
+            return;
+        }
         if self.agent_tmux.is_alive(session).unwrap_or(false) {
             let now = (self.spawn.now_ms)();
             match self.spawn.asked_to_stop.get(session).copied() {
@@ -338,7 +366,7 @@ impl App {
             request_id: launch.request_id.clone(),
             state,
             claimed_by: Some(format!("pid:{}", std::process::id())),
-            session: Some(receipt_session(row)),
+            session: Some(receipt_session(row, &self.socket)),
             launch_state: Some(LaunchState::Started),
             error,
             next_action: None,
@@ -445,7 +473,7 @@ impl App {
         let Ok(reg) = Registry::load(&self.registry_path) else {
             return;
         };
-        if let Err(why) = crate::session_ops::write_cancel_receipt(&reg, row, reason)
+        if let Err(why) = crate::session_ops::write_cancel_receipt(&reg, row, reason, &self.socket)
             && !why.is_empty()
         {
             self.log_line(&format!("spawn: {why}"));
@@ -454,6 +482,34 @@ impl App {
 
     /// The `spawn-requests/` directory of `row`'s parent, or `None` when that parent is no longer in
     /// the session list.
+    /// Whether the child is alive on the socket ITS RECEIPT NAMES, when that is not this one.
+    ///
+    /// Consulted only after a probe on this dashboard's own socket said "not alive", because a
+    /// session that answers alive is on this socket by definition. `false` when the receipt names
+    /// no socket — one an older build wrote — which is exactly the behaviour before the field
+    /// existed. → `docs/decisions.md`, "a receipt records the socket its child runs on".
+    fn alive_on_recorded_socket(&self, reg: &Registry, row: &ProjectEntry, session: &str) -> bool {
+        let Some(launch) = row.launch.as_ref() else {
+            return false;
+        };
+        let Some(dir) = crate::session_ops::parent_requests_dir(reg, row) else {
+            return false;
+        };
+        let Some(recorded) = spawn::read_receipt(&dir, &launch.request_id)
+            .ok()
+            .flatten()
+            .and_then(|receipt| receipt.session.map(|found| found.socket))
+            .filter(|socket| {
+                !socket.is_empty() && Some(socket.as_str()) != self.agent_tmux.socket()
+            })
+        else {
+            return false;
+        };
+        (self.driver_for_socket)(&recorded)
+            .is_alive(session)
+            .unwrap_or(false)
+    }
+
     fn parent_requests_dir(&self, row: &ProjectEntry) -> Option<PathBuf> {
         // DELEGATED to `session_ops`, which the removal core also uses, so the dashboard and
         // `pmtui session --remove` resolve a parent's request directory the same way.
