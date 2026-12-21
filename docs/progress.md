@@ -51,8 +51,29 @@ needed.
 launch endpoint was verified in the code after `pmtui-codex` reproduced the lost results on two real
 handovers.
 
-**Follow-ups** — steps 1 to 3 of the spec are the bug and pay for themselves alone; 4 to 6 are the
-extraction.
+**REVISED AFTER pmtui-codex REVIEWED IT, and most of the corrections were mine.** The spec said step
+1 pays for itself alone: it does not, and the spec's own step 2 is what stops a wrong probe —
+storage cannot. It claimed 24 status assignments where there are 12; I double-counted. It said "a
+child killed before readiness", when the DASHBOARD died and the child stayed live, which is the
+whole point of the repro. It filed `retire` under row lifecycle, where it removes an expired REQUEST
+FILE. And it proposed delegating removal to `session_ops`, which is PRIVATE to the pmtui binary, so
+that is a move below both binaries rather than a port.
+
+Counting `self.` calls also has a blind spot a review found: free functions. `reserve_new_session`,
+`fresh_standard_argv` and `fresh_launch_bytes` take no receiver and appeared in no count of mine,
+yet launch preparation is part of the port.
+
+Two things the spec was missing entirely. ADMISSION: `live_child_budget` reads `App.projects`, the
+previous frame's view cache, so moving the method does not move its input — pmd has no such cache,
+and after a handover even the new dashboard's view can miss live children on the old socket, so
+`MAX_LIVE_CHILDREN` can be exceeded. And ENDPOINT PRECEDENCE: `Pending` is only a reservation, so
+from `Attempted` onward a matching `LaunchRecord` wins over a disagreeing receipt, a `Staged`
+receipt is not launch evidence, and no evidence means UNKNOWN rather than proof of death.
+
+**Follow-ups** — the lease is exclusion, not eligibility: `take_broker_role` holds the flock for the
+process's life, so a dashboard returning after pmd took it cannot reclaim it by appearing. Whether
+pmd stays incumbent, yields, or needs opt-in has to be decided before step 6, and the rehearsal is
+`A exits → pmd acquires → dashboard B returns`, not only `A → B`.
 
 ## 2026-12-21 — a backlog row described a mechanism the lease forbids, and I built on it
 
