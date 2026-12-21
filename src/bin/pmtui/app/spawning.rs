@@ -137,6 +137,10 @@ pub(crate) struct SpawnJob {
 pub(crate) struct SpawnChild {
     pub(crate) id: String,
     pub(crate) root: PathBuf,
+    /// WHERE ITS TERMINAL IS, resolved once when the phase is built, because readiness and
+    /// recovery read a terminal frames later with no row in hand. `Unknown` is carried as itself:
+    /// a probe may not fall back to this dashboard's own socket and call the answer absence.
+    pub(crate) endpoint: Endpoint,
 }
 
 /// Where a request is. [`App::step_spawns`] moves it by at most one phase per frame.
@@ -158,6 +162,20 @@ pub(crate) enum SpawnPhase {
     },
     /// Nothing left to do; dropped at the end of the frame.
     Done,
+}
+
+/// What one frame of a cancel did, decided while a driver is borrowed and acted on after.
+pub(super) enum CancelStep {
+    /// Inside the grace window after the signal: nothing to do this frame.
+    Waiting,
+    /// The signal went; the grace window starts now.
+    Signalled,
+    /// The grace window is up and the kill went.
+    Killed,
+    /// Nothing was running to stop.
+    AlreadyGone,
+    /// tmux could not be asked. Carries which step it was, for the log line.
+    Failed(&'static str, String),
 }
 
 /// What one readiness observation saw.
@@ -216,7 +234,7 @@ impl SpawnJob {
             dir,
             hash: launch.args_hash.clone(),
             phase: SpawnPhase::Staged {
-                child: SpawnChild::of(row),
+                child: SpawnChild::of(row, Endpoint::of_row(row)),
             },
             orphan: true,
         }
@@ -291,9 +309,12 @@ impl SpawnJob {
         row: &ProjectEntry,
         state: ReceiptState,
         launch_state: LaunchState,
+        // WHERE THE CHILD IS, resolved by the caller through the one provenance rule. A `SpawnJob`
+        // cannot resolve it, and the receipt must carry it so a later reader probes the right server.
+        endpoint: &Endpoint,
     ) -> SpawnReceipt {
         SpawnReceipt {
-            session: Some(receipt_session(row)),
+            session: Some(receipt_session(row, endpoint)),
             launch_state: Some(launch_state),
             ..self.receipt(state)
         }
@@ -301,10 +322,11 @@ impl SpawnJob {
 }
 
 impl SpawnChild {
-    pub(super) fn of(row: &ProjectEntry) -> Self {
+    pub(super) fn of(row: &ProjectEntry, endpoint: Endpoint) -> Self {
         Self {
             id: row.id.clone(),
             root: row.root.clone(),
+            endpoint,
         }
     }
 
@@ -870,8 +892,25 @@ pub(super) fn job_state_word(state: ReceiptState) -> &'static str {
     }
 }
 
-/// The child a receipt reports on, from its row. Never carries the Message.
-pub(crate) fn receipt_session(row: &ProjectEntry) -> ReceiptSession {
+/// The child a receipt reports on, from its row, on `socket`. Never carries the Message.
+///
+/// THE SOCKET IS THE CALLER'S, because it is the server this dashboard launched the child on and
+/// the only one that can answer about it later. → [`ReceiptSession::socket`].
+/// Whether a child's process is still running, ON THE SERVER THE CALLER NAMES. Under
+/// `remain-on-exit` a crashed child leaves its session behind with a dead pane, which is an exit
+/// and not a slow start. The server matters because a dashboard that inherits a half-launched
+/// child reads a terminal it did not start, and its own server answers `Ok(false)` for that one.
+pub(super) fn terminal_running(
+    probe: &dyn agent_manager::tmux::Driver,
+    session: &str,
+) -> anyhow::Result<bool> {
+    Ok(probe.is_alive(session)? && !probe.pane_dead(session)?)
+}
+
+/// THE ONE PLACE AN `Unknown` ENDPOINT BECOMES AN EMPTY FIELD. An empty socket is what an older
+/// build wrote and what a reader treats as "no answer here", which is honest; naming this
+/// dashboard's own socket for a child it did not launch is not.
+pub(crate) fn receipt_session(row: &ProjectEntry, endpoint: &Endpoint) -> ReceiptSession {
     ReceiptSession {
         id: row.id.clone(),
         title: row.task_title.clone(),
@@ -881,6 +920,7 @@ pub(crate) fn receipt_session(row: &ProjectEntry) -> ReceiptSession {
         model: row.worker_model.clone(),
         spawned_by: row.spawned_by.clone().unwrap_or_default(),
         tmux_session: session_name(&row.id, &row.root),
+        socket: endpoint.socket().unwrap_or_default().to_string(),
         state_dir: entry_state_paths(row).state_dir(),
     }
 }
@@ -898,4 +938,150 @@ pub(crate) fn tmux_program(path: Option<&std::ffi::OsStr>) -> String {
         })
         .map(|program| program.display().to_string())
         .unwrap_or_else(|| "tmux".into())
+}
+
+/// WHERE A CHILD'S TERMINAL IS, as far as the records can attest it.
+///
+/// Not an `Option<String>`: "we do not know" and "it is on this socket" are different answers, and
+/// collapsing them is how a live child came to be read as dead. A destructive operation — a signal,
+/// a kill, a final receipt — may act on [`Endpoint::At`] and must not act on [`Endpoint::Unknown`].
+/// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`, "Which endpoint wins".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Endpoint {
+    /// Attested: the row's own `LaunchRecord`, or a receipt carrying launch evidence.
+    At(String),
+    /// NOT PROOF OF DEATH. A legacy row with no record, or records that disagree, or a receipt that
+    /// only ever reached `Staged`/`Pending` — which names the STAGING broker, not a launch.
+    Unknown,
+}
+
+impl Endpoint {
+    /// WHAT THE ROW ALONE SAYS, which is the first and strongest clause of the provenance rule.
+    /// The receipt fallback below it needs `App`, so a caller without one resolves this much and
+    /// the next phase, which has one, resolves the rest.
+    pub(crate) fn of_row(row: &ProjectEntry) -> Self {
+        match row
+            .launch
+            .as_ref()
+            .and_then(|launch| launch.socket.as_deref())
+            .filter(|socket| !socket.is_empty())
+        {
+            Some(socket) => Self::At(socket.to_string()),
+            None => Self::Unknown,
+        }
+    }
+
+    /// A socket read back from a record — a receipt's session, a driver's own name. EMPTY MEANS
+    /// NO ANSWER: an older build wrote no socket at all, and treating that silence as a named
+    /// server is the mistake this type exists to make impossible.
+    pub(crate) fn from_recorded(socket: &str) -> Self {
+        if socket.is_empty() {
+            Self::Unknown
+        } else {
+            Self::At(socket.to_string())
+        }
+    }
+
+    /// The socket to probe, when there is one to probe.
+    pub(crate) fn socket(&self) -> Option<&str> {
+        match self {
+            Self::At(socket) => Some(socket),
+            Self::Unknown => None,
+        }
+    }
+}
+
+/// WHERE THIS ROW'S CHILD RUNS. THE ONE PROVENANCE RULE, and a free function so the dashboard, the
+/// harvest and `session_ops` — which runs in `pmtui session --remove` with no `App` at all — cannot
+/// drift apart. `requests_dir` is the PARENT's request directory, or `None` when there is no parent
+/// to have left a receipt.
+///
+/// From `Attempted` onward the ROW'S OWN record wins, because `launch_child` commits it in the same
+/// registry write as the transition — before the receipt, which is best-effort, and before the
+/// launch. A receipt answers only when the row has no endpoint, and only when it attests a LAUNCH
+/// about THIS child. Anything else is `Unknown`, which is NOT proof of anything and must never be
+/// replaced by the asking process's own socket.
+/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+pub(crate) fn endpoint_of(row: &ProjectEntry, requests_dir: Option<PathBuf>) -> Endpoint {
+    let Some(launch) = row.launch.as_ref() else {
+        return Endpoint::Unknown;
+    };
+    if let at @ Endpoint::At(_) = Endpoint::of_row(row) {
+        return at;
+    }
+    let found = requests_dir
+        .and_then(|dir| spawn::read_receipt(&dir, &launch.request_id).ok().flatten())
+        .filter(|receipt| receipt_is_about(receipt, row, launch))
+        .filter(receipt_attests_a_launch)
+        .and_then(|receipt| receipt.session.map(|session| session.socket))
+        .filter(|socket| !socket.is_empty());
+    match found {
+        Some(socket) => Endpoint::At(socket),
+        None => Endpoint::Unknown,
+    }
+}
+
+/// Whether this receipt is ABOUT this row's child, and not merely filed under the same request id.
+///
+/// A request id is reused across attempts and a receipt is rewritten in place, so the id alone
+/// cannot say that the socket inside belongs to THIS child. Everything checked here is something
+/// the receipt already carries: the session names its child by id, root and tmux session, and the
+/// args hash pins the arguments that created it. A field the receipt leaves unset is not evidence
+/// against it — an older build wrote fewer of them — but a field that DISAGREES is.
+pub(crate) fn receipt_is_about(
+    receipt: &SpawnReceipt,
+    row: &ProjectEntry,
+    launch: &agent_manager::registry::LaunchRecord,
+) -> bool {
+    if receipt.request_id != launch.request_id {
+        return false;
+    }
+    if receipt
+        .args_hash
+        .as_ref()
+        .is_some_and(|hash| *hash != launch.args_hash)
+    {
+        return false;
+    }
+    let Some(session) = receipt.session.as_ref() else {
+        // NOTHING TO CHECK AGAINST, and nothing to read a socket from either, so this answers
+        // for the `None` arms of the endpoint lookup rather than deciding anything on its own.
+        // It is NOT positive evidence — see [`receipt_proves_this_child`].
+        return true;
+    };
+    session.id == row.id
+        && session.root == row.root
+        && session.tmux_session == session_name(&row.id, &row.root)
+}
+
+/// Whether a job's durable answer is one that RETIRES its row. The others — `failed`,
+/// `ended_without_result`, `needs_human` and the rest — leave the row inert on screen, for a person
+/// to read and clear. Read from the receipt so a resumed cleanup reaches the same verdict as the
+/// pass that wrote it.
+pub(crate) fn answer_retires_the_row(state: ReceiptState) -> bool {
+    matches!(state, ReceiptState::Done | ReceiptState::Cancelled)
+}
+
+/// [`receipt_is_about`] as POSITIVE evidence, for a caller that is about to delete something.
+///
+/// The lenient form answers "nothing here contradicts this row", which is the right question for an
+/// endpoint lookup: a receipt that carries no session simply has no socket to offer, and treating
+/// that as a mismatch would answer `Unknown` where the lookup already answers `Unknown`. It is the
+/// wrong question for authorizing cleanup, where silence must not read as agreement. Raised by
+/// `pmtui-codex`, reading the code rather than running it.
+pub(crate) fn receipt_proves_this_child(
+    receipt: &SpawnReceipt,
+    row: &ProjectEntry,
+    launch: &agent_manager::registry::LaunchRecord,
+) -> bool {
+    receipt.session.is_some() && receipt_is_about(receipt, row, launch)
+}
+
+/// Whether this receipt attests a LAUNCH rather than a reservation. `Staged` and `Pending` name the
+/// broker that staged the row; only an attempt onward names where a child actually went.
+pub(crate) fn receipt_attests_a_launch(receipt: &SpawnReceipt) -> bool {
+    !matches!(
+        receipt.launch_state,
+        None | Some(LaunchState::Pending) | Some(LaunchState::FailedBeforeStart)
+    ) && !matches!(receipt.state, ReceiptState::Staged | ReceiptState::Claimed)
 }

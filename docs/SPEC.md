@@ -250,6 +250,12 @@ nothing. State of another session in the same folder MUST stay.
 - The product MUST NOT retire a job while a person is attached.
 - The product MUST NOT retire a job before readiness records its own outcome.
 - If a person removes a job row, this is a cancellation, and the product answers it as one.
+- Each session runs on one named terminal server. The product MUST read where a session runs from
+  its own record, and it MUST ask that server only. The product MUST NOT answer, stop, or retire a
+  session that no record can place. It reports that it cannot place the session. The person then
+  removes the row.
+- A removal that names a server this product is not on MUST refuse, and MUST change nothing. The
+  name of a terminal comes from the session alone, so the same name can exist on every server.
 
 The product MUST answer a job one time only. It reads the answer from state that retirement deletes, so
 the recorded answer wins over a later answer. One harvest runs at a time.

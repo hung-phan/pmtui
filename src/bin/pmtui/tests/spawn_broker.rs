@@ -227,6 +227,12 @@ fn remove_both(b: &Broker, id: &str) {
 }
 
 fn assert_attach(receipt: &SpawnReceipt, session: &str) {
+    assert_attach_on(receipt, "pm-test", session);
+}
+
+/// [`assert_attach`] naming the server the command must reach, which is the child's own and not
+/// always this dashboard's.
+fn assert_attach_on(receipt: &SpawnReceipt, socket: &str, session: &str) {
     let action = receipt.next_action.as_ref().expect("an attach action");
     assert_eq!(action.kind, NextActionKind::Attach);
     assert!(
@@ -238,7 +244,7 @@ fn assert_attach(receipt: &SpawnReceipt, session: &str) {
         action.argv[1..],
         [
             "-L".to_string(),
-            "pm-test".into(),
+            socket.into(),
             "attach-session".into(),
             "-t".into(),
             format!("={session}"),
@@ -285,6 +291,7 @@ fn a_valid_request_stages_a_disabled_row_then_launches_once_and_ends_ready() {
             branch: None,
             base_commit: None,
             land_target: None,
+            socket: None,
         })
     );
     let config: Config =
@@ -857,9 +864,16 @@ fn staged_then_crashed() -> Broker {
     b
 }
 
+/// Move the row's launch to `state` the way the real transition does — WITH THE ENDPOINT, which
+/// `launch_child` commits in the same registry write. A fixture that sets the state alone models a
+/// row an older build wrote, which is a different case with its own tests.
 fn set_launch_state(b: &Broker, state: LaunchState) {
     b.update_row("service-2", |row| {
-        row.launch.as_mut().unwrap().state = state
+        let launch = row.launch.as_mut().unwrap();
+        launch.state = state;
+        if !matches!(state, LaunchState::Pending) {
+            launch.socket = Some("pm-test".into());
+        }
     });
 }
 
@@ -882,6 +896,128 @@ fn recovery_from_attempted_without_terminal_is_outcome_unknown_without_a_second_
     let launch = row.launch.unwrap();
     assert_eq!(launch.state, LaunchState::Attempted);
     assert_eq!(launch.outcome, Some(SpawnOutcome::OutcomeUnknown));
+}
+
+/// Point a row's launch at ANOTHER tmux server, as `launch_child` does on the dashboard that
+/// started the child. A recovering dashboard must read this and not assume its own socket.
+fn set_launch_socket(b: &Broker, socket: &str) {
+    b.update_row("service-2", |row| {
+        row.launch.as_mut().unwrap().socket = Some(socket.into())
+    });
+}
+
+/// A HANDOVER ACROSS TWO SERVERS, the case the whole endpoint record exists for.
+///
+/// The dashboard that attempted the launch is gone and its tmux server is not. The dashboard that
+/// takes the broker lease runs on a different socket, so its own `is_alive` answers a calm
+/// `Ok(false)` for a child that is up and working — not an error, so nothing in the recovery path
+/// can see that it asked the wrong server.
+/// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
+#[test]
+fn a_recovered_child_is_observed_on_the_server_its_row_names() {
+    let mut b = staged_then_crashed();
+    set_launch_state(&b, LaunchState::Attempted);
+    set_launch_socket(&b, "am-elsewhere");
+    let child = b.child_session();
+    b.restart(FakePane::default());
+    let live = child.clone();
+    b.app.driver_for_socket = Box::new(move |socket| {
+        assert_eq!(socket, "am-elsewhere", "the server the ROW names");
+        Box::new(FakePane::live_quiet(&live))
+    });
+    b.settle();
+
+    assert!(b.pane.steps().is_empty(), "the Message is never resent");
+    assert_eq!(
+        b.state(REQ),
+        Some(ReceiptState::Ready),
+        "a child found alive where its row says it is, is ready: {}",
+        b.app.status
+    );
+    let session = b.receipt(REQ).unwrap().session.expect("a session");
+    assert_eq!(
+        session.socket, "am-elsewhere",
+        "and the receipt still names the server it RUNS on, not the one that harvested it"
+    );
+}
+
+/// AND THE HUMAN'S COMMAND GOES THERE TOO. `tmux -L <ours> attach -t =<child>` answers "no such
+/// session" for a child on another server, which reads as a child that is gone.
+#[test]
+fn a_recovered_childs_attach_command_names_the_server_it_runs_on() {
+    let mut b = staged_then_crashed();
+    set_launch_state(&b, LaunchState::Attempted);
+    set_launch_socket(&b, "am-elsewhere");
+    b.update_row("service", |parent| parent.engine = Some(Engine::Codex));
+    let child = b.child_session();
+    b.restart(FakePane::default());
+    let dialog = child.clone();
+    b.app.driver_for_socket =
+        Box::new(move |_| Box::new(FakePane::live(&dialog, CODEX_TRUST_DIALOG)));
+    b.settle();
+
+    let receipt = b.receipt(REQ).unwrap();
+    assert_eq!(receipt.state, ReceiptState::NeedsAttention);
+    assert_attach_on(&receipt, "am-elsewhere", &child);
+}
+
+/// AND IT OFFERS NO ATTACH COMMAND, because a `NextAction` is machine-readable and its contract is
+/// that it is EXACT. A session is named from the row's id and root alone, so a command naming this
+/// dashboard's own server does not fail politely for a child that is elsewhere — a same-named pane
+/// here makes it SUCCEED, in the wrong terminal. Raised by `pmtui-codex` against a version of this
+/// that printed our socket and called it "a command to try".
+#[test]
+fn a_child_no_record_can_place_is_offered_no_attach_command() {
+    let mut b = staged_then_crashed();
+    b.update_row("service-2", |row| {
+        row.launch.as_mut().unwrap().state = LaunchState::Attempted
+    });
+    let child = b.child_session();
+    b.restart(FakePane::live_quiet(&child));
+    b.app.driver_for_socket = Box::new(|socket| panic!("asked {socket} for a row that names none"));
+    b.settle();
+
+    let receipt = b.receipt(REQ).expect("answered");
+    assert_eq!(receipt.state, ReceiptState::OutcomeUnknown);
+    assert!(
+        receipt.next_action.is_none(),
+        "no exact command can be given for a child nobody can place: {:?}",
+        receipt.next_action
+    );
+    // AND THE MESSAGE SAYS SO AT THE POINT OF USE. The parent reads this receipt, and "outcome
+    // unknown" on its own reads as "it is over".
+    let message = receipt.error.expect("it says why").message;
+    assert!(
+        message.contains("may still be running") && message.contains("files are kept"),
+        "{message}"
+    );
+}
+
+/// A ROW AN OLDER BUILD WROTE RECORDS NO ENDPOINT, AND NO RECEIPT ATTESTS ONE. This dashboard is
+/// then not entitled to say the child is here: its own server is a GUESS, and the previous shape of
+/// this test asserted that guess. `pmtui-codex` measured where guessing leads, so the answer is now
+/// `outcome_unknown` — which keeps the row, keeps it enabled, and sends nothing a second time.
+/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+#[test]
+fn a_recovered_child_no_record_can_place_is_outcome_unknown() {
+    let mut b = staged_then_crashed();
+    b.update_row("service-2", |row| {
+        row.launch.as_mut().unwrap().state = LaunchState::Attempted
+    });
+    assert!(
+        b.row("service-2").unwrap().launch.unwrap().socket.is_none(),
+        "a row an older build wrote, deliberately"
+    );
+    let child = b.child_session();
+    // Alive on this server. Still not proof that THIS row's child is the thing answering.
+    b.restart(FakePane::live_quiet(&child));
+    b.app.driver_for_socket = Box::new(|socket| panic!("asked {socket} for a row that names none"));
+    b.settle();
+
+    assert!(b.pane.steps().is_empty(), "the Message is never resent");
+    assert_eq!(b.state(REQ), Some(ReceiptState::OutcomeUnknown));
+    let row = b.row("service-2").expect("the row stays");
+    assert!(row.enabled, "and a human can see and inspect it");
 }
 
 #[test]
@@ -1971,6 +2107,7 @@ fn a_stale_job_never_stages_a_duplicate_row() {
             branch: None,
             base_commit: None,
             land_target: None,
+            socket: None,
         });
         registry.projects.push(row);
     })
@@ -2168,6 +2305,7 @@ fn a_receipt_past_claimed_proves_its_request_staged_a_row() {
             model: None,
             spawned_by: "service".into(),
             tmux_session: b.child_session(),
+            socket: String::new(),
             state_dir: paths.state_dir(),
         }
     };
@@ -2566,6 +2704,7 @@ fn a_staged_row_that_names_no_parent_is_not_the_brokers_to_finish() {
             branch: None,
             base_commit: None,
             land_target: None,
+            socket: None,
         });
         registry.projects.push(row);
     })
@@ -2805,6 +2944,9 @@ fn refresh_answers_a_ready_receipt_whose_row_is_gone() {
             model: None,
             spawned_by: "service".into(),
             tmux_session: session_name("service-9", &b.root),
+            // The server it ran on, as a receipt this build writes names. One that names none
+            // cannot be finalized at all — `a_rowless_receipt_naming_no_server_is_left_unanswered`.
+            socket: "pm-test".into(),
             state_dir: b.root.clone(),
         }),
         launch_state: Some(agent_manager::registry::LaunchState::Started),

@@ -207,6 +207,13 @@ pub(crate) struct PaneInner {
     stop_requests: std::sync::Mutex<Vec<String>>,
     /// Every session handed to the foreground attach operation.
     foreground_attaches: std::sync::Mutex<Vec<String>>,
+    /// What this fake answers for [`Driver::socket`]. DEFAULTS TO THE TEST DASHBOARD'S OWN SOCKET,
+    /// because the real driver always knows its server, and a fake that answered `None` hid a
+    /// removal refusal that only fires once the caller can name where it is.
+    socket: Option<String>,
+    /// `request_stop` records the call and then fails, which is how a cancel test reaches the arm
+    /// that must still record the attempt so the next frame reaches the kill.
+    fail_stop: bool,
     fail_terminate: bool,
     fail_launch: bool,
     fail_attach: bool,
@@ -271,6 +278,14 @@ fn scripted_frame<T: Clone>(frames: Option<&Vec<T>>, index: usize) -> Option<T> 
 pub(crate) struct FakePane(std::sync::Arc<PaneInner>);
 
 impl FakePane {
+    /// A driver whose `is_alive` FAILS outright — tmux could not be run at all, which is not the
+    /// same answer as "no such session" (that exits non-zero and parses as `Ok(false)`).
+    pub(crate) fn alive_probe_fails() -> Self {
+        Self(std::sync::Arc::new(PaneInner {
+            fail_alive: true,
+            ..Default::default()
+        }))
+    }
     /// A driver reporting `session` ALIVE with `tail` on its pane.
     pub(crate) fn live(session: &str, tail: &str) -> Self {
         Self(std::sync::Arc::new(PaneInner {
@@ -445,6 +460,12 @@ impl FakePane {
         }))
     }
     /// Adjust one field of an otherwise-sendable pane.
+    /// This fake, reporting `socket` as the server it is on. A removal or a probe that compares a
+    /// row's endpoint against the caller's own needs the caller to have one.
+    pub(crate) fn on_socket(self, socket: &str) -> Self {
+        self.with(|inner| inner.socket = Some(socket.to_string()))
+    }
+
     pub(crate) fn with(mut self, f: impl FnOnce(&mut PaneInner)) -> Self {
         let inner = std::sync::Arc::get_mut(&mut self.0).expect("uniquely owned");
         f(inner);
@@ -453,6 +474,13 @@ impl FakePane {
 }
 
 impl Driver for FakePane {
+    /// A fake nobody told reports the TEST DASHBOARD'S OWN socket, because the real driver always
+    /// knows its server. Answering `None` hid a removal refusal that only fires once the caller can
+    /// name where it is.
+    fn socket(&self) -> Option<&str> {
+        Some(self.0.socket.as_deref().unwrap_or("pm-test"))
+    }
+
     /// A JOB child's launch. Recorded the same way `launch_interactive` is — `(session, cwd, argv)` —
     /// so a test can assert the one-shot argv, and it marks the session ALIVE, because a job that was
     /// just started is running. `fail_step` arms a failure, which the broker must treat as ambiguous.
@@ -527,6 +555,9 @@ impl Driver for FakePane {
             .lock()
             .unwrap()
             .push(session.to_string());
+        if self.0.fail_stop {
+            anyhow::bail!("tmux could not be asked to stop {session}");
+        }
         Ok(())
     }
 
@@ -842,6 +873,9 @@ pub(crate) fn app_with_driver(
         spawned_pmd: std::cell::RefCell::new(Vec::new()),
         spawn: SpawnBroker::default(),
         agent_tmux,
+        // A FAKE FOR ANOTHER SOCKET TOO: the harvest consults the socket a receipt names, and a
+        // test must not reach a real tmux server to answer it.
+        driver_for_socket: Box::new(|_| Box::new(FakePane::default())),
     }
 }
 
@@ -1208,6 +1242,7 @@ fn creating_loop_app(
         // No preview is drawn behind the create form; a dead-everything fake
         // keeps this construction tmux-free like `app_with`.
         agent_tmux: Box::new(FakePane::default()),
+        driver_for_socket: Box::new(|_| Box::new(FakePane::default())),
         projects: vec![],
         selected: 0,
         mode: UiMode::Creating(form),
@@ -1672,4 +1707,20 @@ pub(crate) fn summary_for_host_list() -> agent_manager::view::SessionSummary {
     agent_manager::remote::fleet::parse_listing(doc)
         .expect("the shipped document shape parses")
         .remove(0)
+}
+
+/// THE PRODUCTION DRIVER FACTORY IS REACHED BY NOTHING ELSE. Every fixture here replaces
+/// `driver_for_socket` with a fake, so the real one is production code no test would otherwise
+/// call — the per-file coverage gate reported exactly that, and it was right. Constructing a
+/// `TmuxDriver` contacts no server, so this is a pure check that the factory pins what it is asked
+/// for, which is the whole contract the harvest depends on.
+#[test]
+fn the_default_driver_factory_pins_the_socket_it_is_asked_for() {
+    let driver = crate::app::tmux_driver_for_socket("am-elsewhere");
+
+    assert_eq!(
+        driver.socket(),
+        Some("am-elsewhere"),
+        "a driver built for another server must report that server"
+    );
 }

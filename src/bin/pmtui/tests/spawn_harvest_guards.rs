@@ -33,6 +33,7 @@ fn child(root: &std::path::Path, engine: Engine) -> ProjectEntry {
             branch: None,
             base_commit: None,
             land_target: None,
+            socket: None,
         }),
         conversation_id: None,
         cadence_s: None,

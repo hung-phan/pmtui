@@ -176,6 +176,19 @@ pub struct ReceiptSession {
     pub model: Option<String>,
     pub spawned_by: String,
     pub tmux_session: String,
+    /// THE PRIVATE TMUX SERVER THE CHILD RUNS ON, so a later reader probes the right one.
+    ///
+    /// `tmux_session` alone is not enough: the broker lease is keyed on the registry, and a tmux
+    /// server OUTLIVES the dashboard that started it, so the next dashboard to take the lease asks
+    /// its OWN socket about a child still running on the previous one. `has-session` there exits
+    /// non-zero rather than erroring, so a running child read as dead and its row was retired or
+    /// answered `cancelled`.
+    /// → `docs/decisions.md`, "a receipt records the socket its child runs on".
+    ///
+    /// EMPTY for a receipt an older build wrote, which the reader treats as "this socket" — the
+    /// behaviour before the field existed.
+    #[serde(default)]
+    pub socket: String,
     pub state_dir: PathBuf,
 }
 

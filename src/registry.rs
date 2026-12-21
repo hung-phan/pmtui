@@ -134,6 +134,25 @@ pub struct LaunchRecord {
     /// HEAD, which gets no landing step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub land_target: Option<String>,
+    /// THE PRIVATE TMUX SERVER THIS ATTEMPT RUNS ON — the launch ENDPOINT, written atomically with
+    /// the `Attempted` transition by the broker that actually launches.
+    ///
+    /// A tmux server outlives the dashboard that started it, and the spawn-broker lease is HANDED
+    /// OVER when its holder exits, so the next holder would otherwise probe its own socket about a
+    /// child running on the previous one. `has-session` there exits non-zero rather than erroring,
+    /// so a live child read as dead: measured on two real handovers, one of which answered
+    /// `ended_without_result` for a child that was still running and kept that answer.
+    ///
+    /// HERE RATHER THAN ONLY ON THE RECEIPT, because `launch_child` commits this transition to the
+    /// registry FIRST, writes the receipt best-effort SECOND and launches THIRD, and `precheck`
+    /// rebuilds a missing receipt from the row — so a dashboard dying in that gap leaves a row whose
+    /// endpoint would be recorded nowhere. The receipt's copy is migration evidence.
+    ///
+    /// `None` on a row written before this field, and on a `Pending` reservation that never
+    /// launched: `Pending` names no endpoint, because the broker that launches chooses it.
+    /// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<String>,
 }
 
 /// One managed project.

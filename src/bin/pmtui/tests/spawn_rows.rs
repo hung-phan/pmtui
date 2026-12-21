@@ -37,6 +37,7 @@ fn spawn_row_fixture(
             branch: None,
             base_commit: None,
             land_target: None,
+            socket: None,
         });
     })
     .unwrap();

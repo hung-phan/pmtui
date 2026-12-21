@@ -1065,6 +1065,7 @@ fn make_job(registry: &std::path::Path, id: &str) {
         branch: None,
         base_commit: None,
         land_target: None,
+        socket: None,
     });
     reg.save(registry).unwrap();
 }

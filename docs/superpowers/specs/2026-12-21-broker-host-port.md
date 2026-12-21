@@ -123,6 +123,17 @@ is handed, and `remove_project` hands it this dashboard's), and `answer_orphan_r
 holds the receipt in hand yet probes only its own socket and so can falsely finalize a live rowless
 job after the grace.
 
+**DONE as of `launch-endpoint-v2`.** `LaunchRecord.socket` carries the endpoint, one resolver
+answers for every reader and writer, `foreign_driver` is the only place that builds a driver for
+another server, and `SpawnChild.endpoint` carries the answer to readiness, which has no row in hand.
+REMOVAL IS INCLUDED, after all: a first pass deferred it on the argument that it merely failed to
+kill, and a real two-socket review showed it kills the NAMESAKE on the wrong server and reports
+success. `session_ops::remove` now refuses a row that names another server before anything is
+killed or written; routing the kill to the right server is still group 3's move.
+
+`Endpoint::Unknown` reaches the receipt as an EMPTY field and stops every destructive step.
+→ `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+
 `is_alive` maps EVERY non-zero exit to `Ok(false)` and discards stderr, so `unwrap_or(true)` guards
 only a failure to execute tmux at all. An endpoint that cannot be inspected is not an endpoint known
 to be empty, and the two must not share an answer.
