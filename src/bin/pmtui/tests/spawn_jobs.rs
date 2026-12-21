@@ -2071,3 +2071,50 @@ fn a_running_job_on_its_recorded_socket_is_not_retired_from_here() {
         "and its row is not retired"
     );
 }
+
+/// A RECEIPT NAMING THIS DASHBOARD'S OWN SOCKET IS NOT FOREIGN. A review showed the comparison was
+/// bound by nothing: every writer records `App::socket` while the reader compared against
+/// `agent_tmux.socket()`, which agree in production but never under a fake driver, so any non-empty
+/// recorded socket counted as foreign and the discriminating branch was never exercised. The reader
+/// now compares the same field the writers set, and this pins it.
+#[test]
+fn a_receipt_naming_our_own_socket_is_judged_on_our_own_probe() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-ours");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    app.socket = "am-ours".into();
+    // Would report alive if consulted. Our own socket must never be probed through this path.
+    let session = fx.child_session.clone();
+    app.driver_for_socket = Box::new(move |_| Box::new(FakePane::live(&session, "")));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled,
+        "our own socket is not another server, so this dashboard's own probe decides"
+    );
+}
+
+/// A PROBE THAT COULD NOT RUN IS NOT AN ANSWER OF "DEAD". A missing server exits non-zero and reads
+/// as `Ok(false)`; an `Err` means tmux could not be run at all, and reading that as "the child is
+/// dead" is what retires a row or answers a cancel over a running job. The same rule
+/// `answer_orphan_receipts` states as "is_alive failing counts as alive". Nothing pinned this
+/// before: a review flipped the `unwrap_or` and the whole suite stayed green.
+#[test]
+fn a_failed_probe_of_the_recorded_socket_counts_as_alive() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::alive_probe_fails()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "an unreadable probe writes nothing, rather than answering a job it could not see"
+    );
+}
