@@ -16,7 +16,19 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (23)
+## observed, not yet diagnosed (24)
+
+- [ ] **`src/bin/pmtui/tests/pmd.rs:744`** · `a FIXED socket name under a parallel test run`
+  - **Claim** — `start_pmd_beside_starts_the_sibling_and_names_each_failure` failed once in a full
+    `cargo test` with `Failed("socket pm-start-b belongs to another registry")` where it expected
+    `Failed("could not locate pmd")`, then passed 3 of 3 alone and 2 of 2 in full runs afterwards.
+    The socket name is a literal shared by the whole test binary, and the single-instance lock is
+    keyed on it, so a sibling thread holding that name reorders which failure this one reaches.
+  - **Why it survives** — it is a UNIT test, so CI's `tests` job can hit it and a red `tests` job
+    blocks a release gate the way v0.3.11's did; but it has been seen exactly once, and the fix is
+    the same per-process naming the `fleet.rs` flake needed, not a behaviour change.
+  - **Fix** — give the socket a per-process suffix, as `TmuxSocket::new` does for the integration
+    suite, so no two tests in one binary can claim the same name.
 
 - [ ] **`src/tmux/real.rs` · `terminate`, `request_stop`** · `a destructive step opens its own connection`
   - **Claim** — a probe and the kill that follows it are SEPARATE tmux invocations, so the kill can

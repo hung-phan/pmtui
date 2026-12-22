@@ -769,11 +769,16 @@ impl App {
                 // in the log too, which is where someone coming back to a `finished` row that will
                 // not go away looks. Seen in a real dashboard: at 110 columns the status is cut
                 // mid-sentence, and nothing else on screen says why the row is still there.
+                //
+                // "NOT CONFIRMED", NOT "NOBODY ANSWERED". Silence is only one of the three doubts,
+                // and `note_server_doubt` above has already named whichever it was — so claiming
+                // silence here contradicted the line right above it when a REPLACEMENT server had
+                // answered. Seen in a real dashboard, reading the log as a person would.
                 self.note_once(
                     format!("kept-unattested:{}", row.id),
                     format!(
                         "spawn: {name} finished and its parent has the answer, but no tmux server \
-                         answered about its terminal, so its row and working copy are kept \
+                         has confirmed its terminal is gone, so its row and working copy are kept \
                          \u{2014} press d to clear it"
                     ),
                 );

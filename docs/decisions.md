@@ -39,6 +39,62 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-22 — a socket path is an address, not a server process
+
+**Decision.** A row records the server PROCESS its launch ran on — `<pid>:<start_time>`, both reported
+by tmux — and an absence is this launch's absence only when the server reporting it is that one.
+`Driver::observe_server` returns ONE observation, who answered and whether the exact target is there,
+from a single tmux connection. The comparison lives in broker policy as `Attested`, whose three
+negative variants share one cleanup decision and nothing else.
+
+**Evidence.** `pmtui-codex` moved a live private socket away and started a NEW tmux server at its
+former path. The replacement listed its sessions successfully and correctly omitted the child, so the
+broker read `Gone`, published `Done`, removed the row and deleted the worktree — while `list-clients`
+on the ORIGINAL still showed a viewer attached to the original pane. Verified at the same time:
+original pane alive, checkout absent, row absent. No malformed signal, no classifier error, no failed
+command, no second result. Both servers answered honestly about themselves; nothing short of an
+identity tells them apart. It reproduced the same state against `9fb87d1` built from a git archive,
+which is how we know the defect is older than the `Liveness` work rather than a regression of it.
+
+**Why `<pid>:<start_time>` and not `/proc`.** Measured on real 3.6a servers: `#{start_time}` is the
+SERVER'S, not a session's — two sessions created two seconds apart report the same value — and
+`display-message -p` answers on a live but EMPTY server, which is where `list-sessions` exits 0 with
+zero lines and a per-row format therefore carries nothing. `pmtui-codex` warned about exactly that
+trap, and its own sketch was pid plus `/proc` start-time plus boot id, which is Linux-only and needs a
+second source that can race the listing. tmux reports both facts in one response, so there is no
+second observation. It also read tmux 3.0's source — `tmux.1:4227`, `format.c:907`, `server.c:193` —
+and found server start time documented and populated that far back, which spares every 3.0 host the
+conservative path. That part is a source read, not a runtime measurement.
+
+**What it proves, and the three things it does not.** Two LIVE servers in one PID namespace cannot
+share a pid, so a different answering pid proves the answerer is NOT the expected server. It does not
+prove the expected server died. It is not a launch identity. And it does not prove a session of the
+same name was never recreated on the same server. `pmtui-codex` named all three after watching me
+slide towards the first.
+
+**Alternative rejected.** Comparing by socket path, which is what every reader did before: an address
+is answered by whatever process holds it. Also rejected: querying the identity after the launch. It
+has to come from the `new-session` that made the session (`-P -F`), because a later query is a second
+observation and can answer about a different server than the one that hosted the launch.
+
+**Consequence.** The socket still goes down with the `Attempted` write, BEFORE the launch; the
+identity goes down with `Started`, after it. A dashboard dying between those two writes leaves a row
+whose address is known and whose server is not, and that window STAYS unknown — the recovery promote
+passes `None` rather than asking who holds the socket now, because that answers with whoever is there,
+which is this very defect wearing a migration costume. The write only ever sets, never clears.
+
+A row from before the field, a server that cannot name itself, and a server naming a different process
+all mean "do not delete" and nothing else: each gets its own diagnostic, and none compares EQUAL — in
+particular a missing expectation never matches a missing observation. A mutation run proved nothing
+was holding that last rule: making two unknowns compare equal broke no test, and it would have retired
+exactly the rows with the least evidence behind them on the hosts able to supply the least.
+
+The migration cost is accepted deliberately: a legacy row keeps its files until a human presses `d`.
+→ "publishing an outcome and pruning its files are two authorities" (2026-12-22) for the split this
+builds on.
+
+---
+
 ## 2026-12-22 — publishing an outcome and pruning its files are two authorities
 
 **Decision.** A finished job's OUTCOME and its FILES are settled by different evidence. The wrapper's
