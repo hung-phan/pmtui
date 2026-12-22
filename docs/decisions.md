@@ -49,10 +49,13 @@ now reads the disposition: discovery, `settle_without_row`, the acting frame of 
 `spawn --status`, the dispatch replay, `--cancel`, `--wait`, the dashboard's cancel receipt, and
 `job_terminal_answer`.
 
-TWO SITES ARE LEFT COLLAPSED ON PURPOSE, because neither can act. `spawn_cli.rs`'s receipt attached
-to a `request_conflict` sits behind the new hold, so the worst it does is render `receipt: null` on
-a conflict; `endpoint_of` answers `Endpoint::Unknown`, which its own doc already defines as proof of
-nothing and which keeps every file.
+THREE SITES ARE LEFT COLLAPSED ON PURPOSE, because none of them can act. `spawn_cli.rs`'s receipt
+attached to a `request_conflict` sits behind the new hold, so the worst it does is render
+`receipt: null` on a conflict; `endpoint_of` answers `Endpoint::Unknown`, which its own doc already
+defines as proof of nothing and which keeps every file; and `answer_orphan_receipts` uses
+`let … else { continue }`, so it skips the id and writes nothing. THE THIRD WAS MISSED BY THIS
+ENTRY'S OWN FIRST VERSION, which had just finished saying that an enumeration built from a grep of
+one function name is not a proof of coverage. A third review found it.
 
 **Evidence.** `ReceiptState`, `ErrorCode` and `NextActionKind` are closed serde enums and a receipt
 crosses VERSIONS — a child's dashboard writes it, a parent's CLI reads it. ELEVEN production call
@@ -158,13 +161,24 @@ field is not. The replacement is now gated on the state actually being unknown. 
 `unknown_state` check I had DELETED earlier in the change as a duplicate branch — the two arms were
 identical then, so collapsing them looked right; what was actually needed was to make them differ.
 
-**A HOLD THAT CANNOT BE RELEASED IS NOT A HOLD.** `settle_without_row` answered `SpawnPhase::Done`
-on a hold, and `step_spawns` drops every `Done` job from the queue while discovery runs once behind
-`recovered` — so the request was abandoned for the life of the process, with no re-read once the
-receipt became readable. It returns the phase it came in with, which is what the sibling hold in
-`step_spawns` does. The three hold sites also shared one `note_once` key, and that set is
-insert-only, so whichever fired first silenced the other two — the three wordings exist precisely to
-say which stage is holding.
+**A HOLD THAT CANNOT BE RELEASED IS NOT A HOLD — AND THE FIRST FIX FOR IT WAS A NO-OP.**
+`settle_without_row` answered `SpawnPhase::Done` on a hold, and `step_spawns` drops every `Done` job
+from the queue while discovery runs once behind `recovered`, so the request was abandoned for the
+life of the process. The fix returned `job.phase` instead — and `step_spawns` does
+`std::mem::replace(&mut job.phase, SpawnPhase::Done)` BEFORE calling `advance`, handing the old
+phase in as an argument. So the field is already `Done` in there, and reading it returned the exact
+value the fix was written to avoid. A third review proved it two ways: an assertion at the top of
+`advance` that `job.phase == Done` passed 257 tests, and mutating the line back to a literal `Done`
+broke nothing. The phase is now PASSED IN, the shape `wait_for_registry` already used. The sibling
+hold in `step_spawns` can leave the phase alone only because it `continue`s before that
+`mem::replace` — generalising from it is what produced the no-op.
+
+**AND THE `note_once` KEY SPLIT GUARDS NOTHING REACHABLE.** The three hold sites did share one key in
+an insert-only set, so in principle the first silenced the others. In practice they cannot co-occur
+for one request id: a discovery hold `continue`s before the job is queued, so the frame site never
+sees that id, and the `settle_without_row` site is reachable only in a sub-millisecond race. The
+split is kept because it is correct and free, not because it fixed an observed loss — the first
+version of this entry claimed the latter.
 
 **`exists()` FOLLOWS A SYMLINK AND `list_receipt_ids` DOES NOT.** `--status`'s dedup filter used
 `Path::exists`, which is false for a DANGLING link, while the receipts arm lists by file name and

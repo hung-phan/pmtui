@@ -376,9 +376,14 @@ fn classify_unreadable(dir: &Path, id: &str, detail: &str) -> ReceiptRead {
     // code not obscure a known final state. Where the state IS the unknown, serde's message is a
     // list of every state this build knows and the spelling is the only fact in it; everywhere else
     // serde names the offending field and value, which is the only fact there is.
-    let known_state = raw_state
-        .as_deref()
-        .is_some_and(|state| serde_json::from_str::<ReceiptState>(&format!("\"{state}\"")).is_ok());
+    // `from_value`, NOT `from_str` ON A RE-QUOTED STRING. `raw_state` is already DECODED, so putting
+    // quotes back around it let serde decode it a SECOND time: a file carrying `"do\\u006ee"` decodes
+    // once to the literal nine characters `do\u006ee`, which is no variant — and re-quoting rebuilt
+    // an escape that decodes to `done`, so an unknown state was called known and got serde's whole
+    // variant list back as its message. Found by a third review.
+    let known_state = raw_state.as_deref().is_some_and(|state| {
+        serde_json::from_value::<ReceiptState>(serde_json::Value::String(state.to_string())).is_ok()
+    });
     ReceiptRead::Unsupported {
         detail: match &raw_state {
             Some(raw) if !known_state => format!("its state {raw:?} is not one this build knows"),

@@ -745,14 +745,25 @@ impl App {
             // Writing a fresh answer here would replace a receipt this build could not read, and
             // retiring the row would then delete the worktree, the log and the result with it.
             Err(reason) => {
+                let name = self.shown_name(None, &row.id);
                 self.note_once(
                     format!("answer-unreadable:{}", row.id),
                     format!(
-                        "spawn: {}'s parent already holds a receipt this build cannot read, so its \
-                         row, its log and its worktree are kept \u{2014} {reason}",
-                        row.id
+                        "spawn: {name}'s parent already holds a receipt this build cannot read, so \
+                         its row, its log and its worktree are kept \u{2014} {reason}"
                     ),
                 );
+                // DISABLED AND SAID ON SCREEN, like `kept-unattested` below and NOT like
+                // `answer-write-failed`. The split between those two is duration, not shape: a
+                // failed write is retried next frame, while a hold lasts until a person upgrades
+                // pmtui or restores the file. A `note_once` line never repeats, so a held job that
+                // stayed enabled read on screen as a running one for ever. Found by a third review.
+                self.disable_row(&row.id);
+                self.status = format!(
+                    "{name} \u{b7} finished, and its files are kept because its parent's receipt \
+                     cannot be read \u{2014} {reason}"
+                );
+                self.record_status();
                 return;
             }
         };

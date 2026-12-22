@@ -50,7 +50,7 @@ impl App {
             Err(error) => return self.wait_for_registry(job, SpawnPhase::Discovered, &error),
         };
         let Some((row, launch)) = job.find_row(&reg, None) else {
-            return self.settle_without_row(job, true);
+            return self.settle_without_row(job, SpawnPhase::Discovered, true);
         };
         if launch.args_hash != job.hash {
             let message = format!(
@@ -102,7 +102,11 @@ impl App {
     /// again: a launch that was attempted or started may have had its Message read, so it is
     /// `outcome_unknown`; any other is `failed`, because its staged row was removed. Without such
     /// proof nothing was staged, and the pre-check (`claim`) restarts at validation.
-    fn settle_without_row(&mut self, job: &SpawnJob, claim: bool) -> SpawnPhase {
+    /// `held` is the phase to answer while the receipt cannot be read — PASSED IN, because
+    /// `step_spawns` does `std::mem::replace(&mut job.phase, SpawnPhase::Done)` before it calls
+    /// `advance`, so `job.phase` is already `Done` in here and reading the field answered exactly
+    /// the value the hold must avoid. The same shape `wait_for_registry` already uses.
+    fn settle_without_row(&mut self, job: &SpawnJob, held: SpawnPhase, claim: bool) -> SpawnPhase {
         // THE SECOND LAUNCH PATH, and the one a review did not name: with `claim` set, an
         // unreadable receipt made `previous` `None`, `claim && previous.is_none()` held, and this
         // RE-STAGED the request. The module's own writer-bound comment describes the same sequence
@@ -125,12 +129,16 @@ impl App {
                      neither staged nor answered \u{2014} {reason}"
                 ),
             );
-            // THE PHASE IT CAME IN WITH, never `Done`. `step_spawns` drops every `Done` job from the
-            // queue and discovery runs once behind `recovered`, so answering `Done` here ABANDONED
-            // the request for the life of the process — it would not be looked at again even once
-            // the receipt became readable. The sibling hold in `step_spawns` leaves the phase
-            // untouched for exactly this reason, and a hold that cannot be released is not a hold.
-            return job.phase.clone();
+            // THE PHASE IT CAME IN WITH, never `Done`. `step_spawns` drops every `Done` job from
+            // the queue and discovery runs once behind `recovered`, so answering `Done` here
+            // ABANDONED the request for the life of the process — it would not be looked at again
+            // even once the receipt became readable. A hold that cannot be released is not a hold.
+            //
+            // `held`, NOT `job.phase`: the first version of this read the field, which `step_spawns`
+            // has already set to `Done`, so it returned the very value it was written to avoid. The
+            // sibling hold in `step_spawns` CAN leave the phase alone only because it `continue`s
+            // before that `mem::replace`. Found by a third review.
+            return held;
         }
         let previous = disposition
             .and_then(|read| read.understood().cloned())
@@ -338,7 +346,13 @@ impl App {
             }
         };
         let Some((row, launch)) = job.find_row(&reg, Some(&child)) else {
-            return self.settle_without_row(job, false);
+            return self.settle_without_row(
+                job,
+                SpawnPhase::Staged {
+                    child: child.clone(),
+                },
+                false,
+            );
         };
         self.recover_row(job, child, row, launch.state, true)
     }

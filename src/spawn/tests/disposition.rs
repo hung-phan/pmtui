@@ -98,6 +98,35 @@ fn a_future_nested_value_does_not_claim_the_state_is_unknown() {
     }
 }
 
+/// A STATE IS CHECKED AS A VALUE, NOT BY RE-QUOTING IT. `raw_state` is already DECODED, so putting
+/// quotes back around it let serde decode it a SECOND time: a file carrying `"do\\u006ee"` decodes
+/// once to the literal nine characters `do\u006ee`, which is no variant — and the re-quoted form
+/// rebuilt an escape that decodes to `done`. The state was then called KNOWN, so the short message
+/// was skipped and serde's whole variant list came back, cut mid-word at the clamp. Found by a third
+/// review of the fix that introduced the check.
+#[test]
+fn a_state_whose_escape_spells_a_known_one_is_still_unknown() {
+    let body = format!(
+        "{{\"schema_version\":{RECEIPT_SCHEMA_VERSION},\"request_id\":\"{ID}\",\
+         \"state\":\"do\\\\u006ee\",\"kind\":\"job\",\"updated_at\":1}}"
+    );
+    let d = dir_with(&body, ID);
+
+    let reason = read_receipt_disposition(d.path(), ID)
+        .hold_reason()
+        .map(str::to_string)
+        .expect("a state no variant matches holds");
+
+    assert!(
+        reason.contains("is not one this build knows"),
+        "the crafted escape must not pass for `done`: {reason}"
+    );
+    assert!(
+        !reason.contains("expected one of"),
+        "and serde's variant list must stay out of a parent's one line per child: {reason}"
+    );
+}
+
 /// THE CLASSIFIER MIRRORS ITS READER'S ORDER. `read_receipt` checks the request id FIRST and
 /// `unclaimed` second. Testing `unclaimed` first classified a receipt that is BOTH foreign and
 /// `unclaimed` as `Illegal` — read as absence on purpose — so the broker claimed, launched, and
@@ -135,9 +164,13 @@ fn a_receipt_carrying_unclaimed_is_illegal_and_does_not_hold() {
     );
 }
 
-/// A DANGLING SYMLINK STILL OCCUPIES THE ID. `exists()` FOLLOWS the link and answers false, which is
-/// what let `--status` list one request twice; `symlink_metadata` is the lstat that sees the link
-/// itself. Nothing may treat this path as free.
+/// A DANGLING SYMLINK STILL OCCUPIES THE ID, because `read_receipt_disposition`'s own
+/// "could not even look" arm is gated on `symlink_metadata` rather than on `exists`.
+///
+/// A REGRESSION PIN, NOT A FIX: this arm already behaved this way, and the `--status` double-listing
+/// that `exists()` caused is pinned by `a_dangling_receipt_symlink_does_not_list_one_request_twice`
+/// in `src/bin/pmtui/tests/spawn_cli.rs`, at the layer that had the defect. A third review caught
+/// this doc comment claiming the other test's credit.
 #[test]
 fn a_dangling_symlink_at_the_receipt_path_is_a_hold_not_an_absence() {
     let d = tempdir().unwrap();

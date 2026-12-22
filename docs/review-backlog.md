@@ -47,15 +47,20 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Fix** — have `run_cancel` stat the directory before claiming the session never asked, and
     report `request_unwritable` when it cannot be read. Correct the comment either way.
 
-- [ ] **`src/bin/pmtui/app/spawn_phases.rs` · `settle_without_row`** · `the hold's release is
-  untested because the branch is unreachable`
-  - **Claim** — the hold here returns the job's incoming phase (it used to return `SpawnPhase::Done`,
-    which dropped the request for the life of the process). Tests drive only `step_spawns`, whose own
-    hold fires first, so reaching this branch needs the receipt to become unreadable between two
-    reads a few hundred microseconds apart. A mutation of this arm therefore survives.
+- [ ] **`src/bin/pmtui/app/spawn_phases.rs` · `settle_without_row`** · `two hold arms are unpinned
+  because they are unreachable`
+  - **Claim** — the hold here returns the phase PASSED IN by its caller (it returned
+    `SpawnPhase::Done`, which dropped the request for the life of the process; the first fix returned
+    `job.phase`, which `step_spawns` has already set to `Done`, so it was a no-op — a third review
+    proved that by asserting `job.phase == Done` at the top of `advance` across 257 passing tests).
+    Tests drive only `step_spawns`, whose own hold fires first, so reaching this branch needs the
+    receipt to become unreadable between two reads a few hundred microseconds apart. A mutation of
+    the arm therefore survives. The same unreachability makes the `receipt-unreadable-settle`
+    `note_once` wording dead, and means the three-way key split guards no reachable collision: a
+    discovery hold `continue`s before the job is queued, so the frame site never sees that id.
   - **Why it survives** — a test would have to call the phase function directly, which no test in
     this file does, and the artificial fixture would pin the internals rather than the behaviour.
-  - **Fix** — none planned. Recorded so the next agent knows the arm is deliberate and unpinned
+  - **Fix** — none planned. Recorded so the next agent knows both arms are deliberate and unpinned
     rather than forgotten.
 
 - [ ] **`src/tmux/driver.rs` · `Driver::liveness`** · `a superseded API with no production caller`

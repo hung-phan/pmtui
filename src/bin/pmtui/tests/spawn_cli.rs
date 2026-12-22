@@ -2572,6 +2572,12 @@ fn a_dangling_receipt_symlink_does_not_list_one_request_twice() {
         "the link speaks for the id, so the request is NOT also reported as not picked up: \
          {children:?}"
     );
+    assert_ne!(
+        children[0].updated_at, 0,
+        "and its time comes from the LINK, which is there, not from the target that is not — \
+         `metadata` follows and fails, which would sort this entry to the FRONT of a listing \
+         documented as newest-last: {children:?}"
+    );
 }
 
 /// A STATE NAME FROM THE FILE IS NOT A BUDGET THE FILE SETS. serde's "unknown variant" error QUOTES

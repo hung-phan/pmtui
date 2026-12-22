@@ -43,14 +43,17 @@ already did. A truncated file reaches it today without any new wire format.
 
 **Evidence** — the full gate green: `cargo build --locked`, `fmt --check`, `clippy --all-targets -D
 warnings`, 3166 tests, `cargo audit`, `install_sh_test.sh`, `repo_contract_test.sh`, and the ignored
-real-tmux suite at 77 passed / 0 failed on a quiet machine. TWELVE mutations across the three
+real-tmux suite at 77 passed / 0 failed on a quiet machine. FIFTEEN mutations across the four
 commits, each killed by exactly one named test: dropping the acting frame's re-read; making `Illegal`
 hold; never reporting a hold reason; restoring the listing's old invisibility; asserting a `kind`;
 reading `unreadable` as `running`; dropping the raw state from the summary; removing either clamp
-(two); each of the four new refusals; and collapsing `job_terminal_answer`'s error again. One
-mutation in the first commit survived and the answer was DELETION — `reads_as_absent` had no caller.
-One arm is knowingly unpinned: `settle_without_row`'s hold is unreachable from `step_spawns`, which
-holds first, and it has a `docs/review-backlog.md` row saying so.
+(two); each of the four new refusals; collapsing `job_terminal_answer`'s error again; taking the
+unreadable entry's time from the target rather than the link; and checking a state by re-quoting it.
+One mutation in the first commit survived and the answer was DELETION — `reads_as_absent` had no
+caller. TWO ARMS ARE KNOWINGLY UNPINNED, both because they are unreachable from the only entry point
+tests drive: `settle_without_row`'s hold, and the `note_once` key split, whose three sites cannot
+co-occur for one request id. Both have `docs/review-backlog.md` rows. A third review measured the
+mutation battery independently and found the earlier count short by two.
 
 **An earlier ignored run on this same tree reported 75/2**, failing
 `autopilot_dial::m_starts_autopilot_even_when_a_chat_holds_the_conversation` ("the m flip never
@@ -85,6 +88,20 @@ which dropped the request for the life of the process; all three hold sites shar
 `note_once` key, so the first silenced the other two; and `--status`'s `Path::exists` dedup follows
 a symlink, so one dangling receipt link listed a request twice — the second entry being the
 `unclaimed` claim an earlier review had already measured as harmful.
+
+**A THIRD REVIEW OF THE FIXES THEMSELVES FOUND THAT ONE OF THEM DID NOTHING.**
+`settle_without_row`'s hold returned `job.phase`, and `step_spawns` does
+`std::mem::replace(&mut job.phase, SpawnPhase::Done)` before calling `advance` — so the field is
+already `Done` in there and the fix returned the very value it was written to avoid. Proved two
+ways: an assertion that `job.phase == Done` at the top of `advance` passed 257 tests, and mutating
+the line back to a literal `Done` broke nothing. The phase is now passed in. The review also found
+that the `--status` entry took its time from a dangling link's missing TARGET (sorting it to the
+front of a listing documented as newest-last), that checking a state by re-quoting the DECODED
+string let serde decode it twice so `"do\u006ee"` passed for `done`, that a held row stayed enabled
+and so read on screen as a running one for ever, that five of seven new classifier tests are
+regression pins rather than fix pins and one of them claimed another test's credit, and that the
+"two sites left collapsed" count missed `answer_orphan_receipts` — in the file whose lesson this
+change had just written down.
 
 **The docs reviewer found eight false claims in my own entries**, all corrected here and in
 `docs/decisions.md`: "nine call sites" (eleven), "every reader now reads the disposition" (two are
