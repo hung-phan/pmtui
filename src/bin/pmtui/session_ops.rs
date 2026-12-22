@@ -231,7 +231,10 @@ pub(crate) fn pause(
         Err(_) if !config.exists() => Ok(()),
         Err(e) => Err(e.to_string()),
     };
-    let pane = driver.terminate(session).map_err(|e| e.to_string());
+    let pane = driver
+        .terminate(session)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
     Ok(Paused { done, dial, pane })
 }
 
@@ -530,7 +533,10 @@ pub(crate) fn restart(req: RestartRequest<'_>) -> Result<Restarted, Refusal> {
         }
     }
 
-    let pane = driver.terminate(session).map_err(|e| e.to_string());
+    let pane = driver
+        .terminate(session)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
     agent_manager::chat_lock::clear(&paths);
 
     let started = if driven {
@@ -1012,21 +1018,33 @@ pub(crate) fn remove(
     // The caller's name is used rather than one derived from the row, because when the row is
     // gone there is nothing to derive from. For a row that exists the two agree: both are
     // `session_name(id, root)`.
-    // AND A KILL THAT FAILED STOPS THE REMOVAL. `let _ =` discarded `Err` exactly like an
-    // already-gone, so `permission denied` or an unrunnable tmux left the agent RUNNING while
-    // `drop_row` went on to publish a final `cancelled`, purge the state subtree and prune a clean
-    // checkout. `terminate` is IDEMPOTENT BY CONTRACT — every "there is nothing there" wording is
-    // `Ok` via `session_already_gone` — so only a genuine failure reaches this arm, and failing
-    // closed costs only the dead end the `Endpoint::Unknown` refusal above already accepts.
-    // Terminal rather than Retryable: `Retryable` means a contended write lease, and the causes
-    // here (a denied kill, tmux not on PATH) do not clear by asking again.
-    // → `docs/review-backlog.md`, "a kill that never reached a server reports success".
-    if let Err(error) = driver.terminate(session) {
-        return Err(Refusal::Terminal(format!(
-            "{id} was not changed: its terminal could not be stopped ({}), so nothing was deleted \
-             and its parent was not told it was cancelled.",
-            crate::display::truncate(&error.to_string(), 120)
-        )));
+    // AND A KILL THAT WAS NOT PROVED STOPS THE REMOVAL. Two arms, and the SECOND is the one that
+    // was measured. `let _ =` used to discard `Err`, so `permission denied` or an unrunnable tmux
+    // left the agent running while `drop_row` published a final `cancelled`, purged the state subtree
+    // and pruned a clean checkout. Guarding `Err` alone was NOT enough: `pmtui-codex` reproduced the
+    // same loss with no replacement server by moving a live child's socket PATHNAME, because
+    // `error connecting to` is normalized to a SUCCESS for idempotence and so never reached that
+    // guard. `Killed::kill_is_settled` is the authority — exit 0 or a server that answered "no such
+    // session". NOT the authority on deleting files, which the type says plainly: it rules out
+    // SILENCE and cannot rule out SUBSTITUTION, because a replacement server at the same address
+    // answers just as well. Terminal rather than Retryable: `Retryable` means a contended write
+    // lease, and neither a denied kill nor an unreachable socket clears by asking again.
+    // → `docs/decisions.md`, "a kill nobody answered is not a kill".
+    match driver.terminate(session) {
+        Err(error) => {
+            return Err(Refusal::Terminal(format!(
+                "{id} was not changed: its terminal could not be stopped ({}), so nothing was \
+                 deleted and its parent was not told it was cancelled.",
+                crate::display::truncate(&error.to_string(), 120)
+            )));
+        }
+        Ok(outcome) if !outcome.kill_is_settled() => {
+            return Err(Refusal::Terminal(format!(
+                "{id} was not changed: nothing proved its terminal was killed, so its files are \
+                 kept. It may still be open, here or on another server."
+            )));
+        }
+        Ok(_) => {}
     }
 
     let Some(row) = row else {

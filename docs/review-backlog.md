@@ -16,7 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (31)
+## observed, not yet diagnosed (30)
 
 - [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a job held after it was queued is
   reported only in a log line`
@@ -131,6 +131,7 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     refuse when it cannot be bound, rather than reconnecting by path. → `docs/decisions.md`,
     "publishing an outcome and pruning its files are two authorities".
 
+
 - [ ] **`tests/integration/` (29 sites)** · `the same ETXTBSY shape, unmeasured`
   - **Claim** — 15 files under `tests/integration/`, `stubs.rs` and `pmtui_fixture.rs` among them,
     write an executable stub with `std::fs::write` plus `set_permissions(0o755)` and then run it,
@@ -183,36 +184,35 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     the shell dying mid-group, and then the read does not happen either. Nothing to fix; the rest of
     this row — that the signal lives where the job's own agent can write it — still stands.
 
-- [ ] **src/tmux/real.rs:265, :866** · `a kill that never reached a server reports success`
-  - **Claim** — `session_already_gone` counts `no server running` and `error connecting to` as a
-    successful `terminate`, which `terminate`'s IDEMPOTENCE contract requires: a restart on a host
-    whose tmux is not up must not fail. But a destructive caller cannot tell that apart from a kill
-    that landed. In the cancel, once a `Running` probe has passed, an endpoint that becomes
-    unavailable before `kill-session` still yields `Killed`, and the frame goes on to write the
-    final `cancelled`. `session_ops::remove` ignores `terminate`'s result entirely and then writes
-    the cancellation and drops the state. Traced by `pmtui-codex` on 2026-12-21.
-  - **Why it survives** — the naive fix, re-probing after the kill, walks into the problem that
-    sank the first `Liveness` attempt: a server exits with its last pane, so a kill that WORKED is
-    followed by silence. The distinction is available where it is made — `terminate` knows which
-    branch of `session_already_gone` it took — so the fix is to report that, not to re-ask.
-  - **REPRODUCED 2026-12-22, and it is NOT closed by "a kill that failed stops the removal".**
-    `pmtui-codex` rebuilt `aedc818` and ran it with NO replacement server: an inert child still
-    working, only its private socket PATHNAME moved, its pane independently verified. Before:
-    `Ready`, live child, checkout and row present. `session --remove --yes` returned 0,
-    `changed: true`, "proj: removed" — original pane still ALIVE, checkout and row GONE. The
-    connection error was normalized to `Ok(())` by `session_already_gone` BEFORE the new `Err` guard
-    could see it, so that guard never fires on this path. This is the measured, non-hypothetical
-    form of this row.
-  - **Fix, as `pmtui-codex` specified it after the reproduction** — preserve MUTATION EVIDENCE for
-    destructive callers. Exit 0 means an addressed server executed the kill. A connection failure, or
-    an unclassified nonzero, gives NO confirmed kill and must not authorize a cancellation or a
-    cleanup. Idempotent restart callers keep their existing behaviour, which is what
-    `session_already_gone` exists for. Explicitly NOT needed: inferring server identity from stderr,
-    or re-probing after a successful last-pane kill.
-  - **This is a DIFFERENT case from the substitution row** (`session_ops.rs:911`), and both stay
-    open: a strict unconfirmed outcome fixes SILENCE, while binding the kill to the expected server
-    fixes SUBSTITUTION. One API may cover both; the two cases must not be merged into one row.
-    → `docs/decisions.md`, "a server that did not answer has not said no".
+- [ ] **`src/tmux/real.rs` · `terminate`** · `a live but EMPTY server makes a kill an error`
+  - **Claim, MEASURED on tmux 3.6a** — a server that is up with no sessions answers `kill-session -t
+    pm-absent` with exit 1 and `no current target`, which names no session and matches no absence
+    predicate, so `terminate` falls through to `bail!`. `session_ops::remove` then refuses with "its
+    terminal could not be stopped" for a row whose terminal demonstrably does not exist, and the row
+    cannot be removed while that server stays up and empty. Found by an independent attack on the
+    `Killed` patch; measured here, not inferred.
+  - **Why it survives, and it is PRE-EXISTING** — `no current target` was never in
+    `session_already_gone`, so `Result<()>` reached `remove` as `Err` before the `Killed` work too;
+    only the old `let _ = terminate(...)` hid it. The safe direction is to refuse, and the state the
+    row would be stuck in needs a server with zero sessions, which an agent host is not.
+  - **DO NOT FIX IT BY ADDING THE SUBSTRING.** `pmtui-codex` refused that route on 2026-12-22: a
+    diagnostic that names no target cannot be read as an absence, and a bare match lets tmux's own
+    wording choose whether files get deleted. The fix is the identity-aware listing in the row above
+    about a socket path being an address — one connection that answers both "which server is this"
+    and "which sessions does it have".
+
+- [ ] **`fork_core.rs:523`, `job_engine/fallback.rs:86`, `job_engine/supervisor.rs:615, :672, :684,
+  :696`, `job_engine/mod.rs:824, :828, :849, :852`** · `six destructive callers still act on Err alone`
+  - **Claim** — `session_ops::remove` and the harvest's cancel arm now read `Killed`, but these
+    callers still branch on `terminate` returning `Ok` versus `Err` and then delete files or publish
+    receipts. An `Unconfirmed` kill is an `Ok` to all of them, so each reproduces the defect the
+    `Killed` patch closed in two places. Found by an independent attack on that patch; the call sites
+    were read, their behaviour was not run.
+  - **Why it survives** — the two sites that were fixed are the ones `pmtui-codex` REPRODUCED a loss
+    against. Widening the same guard to ten more sites on reasoning alone is the move this file
+    exists to stop, and several of these publish rather than delete, which is a different cost.
+  - **Fix** — one site at a time, each with its own evidence of what the wrong answer costs there.
+    → `docs/decisions.md`, "a kill nobody answered is not a kill".
 
 - [ ] **spawn_phases.rs:628, :845, src/tmux/activity.rs:348** · `three more readers collapse silence`
   - **Claim** — the attempted-spawn recovery finishes an `Attempted` launch as `outcome_unknown`

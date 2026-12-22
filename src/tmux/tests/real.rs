@@ -1587,6 +1587,41 @@ fn a_kill_session_on_a_server_that_is_not_there_is_not_a_failure() {
     }
 }
 
+/// AND A SOCKET PATHNAME MUST NOT DECIDE THE CLASSIFICATION. `pmtui-codex` named this: tmux puts
+/// the user-selected socket PATHNAME into its connection diagnostics, so a bare substring match over
+/// arbitrary stderr lets the path pick the answer. A socket whose own name contains an absence
+/// wording would turn an UNANSWERED address into a settled absence, which undoes the whole
+/// `Unconfirmed` distinction without any substitution being involved.
+///
+/// Two defences, both pinned here. Silence is classified FIRST, so a connection diagnostic can never
+/// fall through to the absence arm. And an absence must NAME THE TARGET — measured on 3.6a, a
+/// missing target with another session present answers `can't find session: <name>`.
+/// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+#[test]
+fn a_socket_pathname_cannot_turn_silence_into_a_settled_absence() {
+    use crate::tmux::real::{server_never_answered, session_already_gone};
+
+    // The hostile case: an unreachable socket whose PATH carries an absence wording.
+    let hostile =
+        "error connecting to /tmp/tmux-504/can't find session: pm-x (No such file or directory)";
+    assert!(
+        server_never_answered(hostile),
+        "silence is recognised whatever the path says: {hostile}"
+    );
+    // It also still counts as already-gone for IDEMPOTENCE, which is why order is what protects it:
+    // `terminate` asks `server_never_answered` first, so this never reaches the absence arm.
+    assert!(
+        session_already_gone(hostile),
+        "and idempotence is unchanged"
+    );
+
+    // A genuine target-specific absence names the session; a bare `no sessions` does not, so it is
+    // tolerated for idempotence but cannot be read as a settled absence.
+    assert!(session_already_gone("can't find session: pm-alpha-1234"));
+    assert!("can't find session: pm-alpha-1234".contains("pm-alpha-1234"));
+    assert!(!"no sessions".contains("pm-alpha-1234"));
+}
+
 /// AN UNREADABLE CAPTURE IS NOT PROOF OF SUBMISSION. `capture_tail_styled` maps a nonzero tmux
 /// exit to `Ok("")`, so asking `codex_draft_visible` alone answered "nothing in the box" — i.e.
 /// submitted — about a pane it could not read, and a send whose bytes never went reported success

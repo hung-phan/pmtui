@@ -100,7 +100,7 @@ impl Driver for CaptureFails<'_> {
         anyhow::bail!("capture failed for {session} (armed)")
     }
 
-    fn terminate(&self, session: &str) -> Result<()> {
+    fn terminate(&self, session: &str) -> Result<crate::tmux::Killed> {
         self.0.terminate(session)
     }
 

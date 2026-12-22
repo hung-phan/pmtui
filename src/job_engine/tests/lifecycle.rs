@@ -312,8 +312,8 @@ impl Driver for LaunchFailDriver {
         Ok(String::new())
     }
 
-    fn terminate(&self, _session: &str) -> anyhow::Result<()> {
-        Ok(())
+    fn terminate(&self, _session: &str) -> anyhow::Result<crate::tmux::Killed> {
+        Ok(crate::tmux::Killed::Confirmed)
     }
 }
 

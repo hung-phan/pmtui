@@ -39,7 +39,7 @@ impl Driver for TestDriver {
         anyhow::bail!("unexpected capture_tail call")
     }
 
-    fn terminate(&self, _session: &str) -> Result<()> {
+    fn terminate(&self, _session: &str) -> Result<agent_manager::tmux::Killed> {
         anyhow::bail!("unexpected terminate call")
     }
 }
