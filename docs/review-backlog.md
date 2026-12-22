@@ -16,7 +16,34 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (21)
+## observed, not yet diagnosed (22)
+
+- [ ] **`src/tmux/real.rs` · `liveness`** · `a socket path is an address, not a server process`
+  - **Claim, MEASURED and PRE-EXISTING** — `pmtui-codex` moved a live private socket away and started
+    a NEW tmux server at its former path with a different session. The replacement listed its sessions
+    successfully and correctly omitted the child, so `liveness` answered `Gone`; `list-clients` on the
+    ORIGINAL server still showed a viewer attached to the original child. The broker published `Done`
+    and deleted the row and worktree with the original pane alive and its checkout gone — a
+    `docs/SPEC.md` violation needing no malformed signal, no classifier error, no failed command and
+    no second result. It is NOT a regression of the `Liveness` work: on `9fb87d1` the same state read
+    `is_alive(…).unwrap_or(true)` as `Ok(false)` and then `has_clients` on that same replacement as
+    `Ok(false)`, and pruned identically.
+  - **Why it survives** — it needs a human to relocate a LIVE server's socket; tmux never moves one
+    itself, and a new server at a name whose old server died is the ordinary restart, where pruning is
+    correct. The branch that found it strictly SHRINKS the violation surface rather than widening it.
+  - **Fix, as `pmtui-codex` specified it** — bind the observed server to a process INCARNATION at
+    launch: tmux server pid (`#{pid}`), plus OS process start identity and boot identity where needed,
+    recorded beside `launch.socket`. Accept a later negative listing only from that same incarnation:
+    the original demonstrably exited cannot host a viewer. A different answering incarnation while the
+    original lives, or an identity that cannot be verified, is `Unasked` for this launch — publish a
+    genuine wrapper outcome, retain the files. Take the identity and the listing from ONE responding
+    server (`list-sessions -F '#{pid}:#{session_name}'`) so the two are not a second observation race.
+    PID alone, the path reappearing, elapsed grace and orphan age prove nothing. Rows launched before
+    this evidence exists keep conservative retention. AND THE FORMAT ALONE IS NOT ENOUGH: that
+    `list-sessions` emits ZERO lines on a live EMPTY server, which is the case already measured on
+    tmux 3.6a, so an empty list needs an UNCONDITIONAL server identity carried in the same
+    connection's response rather than inferred from the absence of rows. This is also the answer to the row below about
+    attesting an ended server.
 
 - [ ] **`tests/integration/` (29 sites)** · `the same ETXTBSY shape, unmeasured`
   - **Claim** — 15 files under `tests/integration/`, `stubs.rs` and `pmtui_fixture.rs` among them,
@@ -54,6 +81,11 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     prune now waits for an attested `Gone` regardless, so the worst case is a premature ANSWER
     rather than a deleted checkout. `spawn_step` bounds the file to a launch, not to the wrapper —
     the code comment should not say "launch-bound proof" as if those were the same.
+  - **The concrete consequence, from a second read** — `DoneSignal::Corrupt` counts as finished, and
+    the real `wrapper_script` cannot produce a non-numeric value, so a `Corrupt` signal can only have
+    been written by something that is not the wrapper. In `observe` that direction is conservative; in
+    the harvest it is the destructive one. The `attested` split bounds it: `Corrupt` plus `Unasked`
+    gives `attested = false`, so such a row gets a WRONG published answer and keeps every file.
   - **Fix** — if this matters, the wrapper must write somewhere the job cannot, or sign what it
     writes. Also note `spawn_step` clears `{done}` but not `{done}.code`.
 

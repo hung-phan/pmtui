@@ -451,6 +451,12 @@ impl App {
     /// Hence the four-state reader `observe` already uses: `Absent` alone is "not finished".
     /// `finish_job_row` handles a missing exit code on its own.
     ///
+    /// SOUND ONLY WHERE IT IS CALLED. `observe` needs a liveness check beside the same file because
+    /// it runs while a session may still be live, and there `Pending` means "not yet". The harvest
+    /// reaches this guard only on the `Gone` and `Unasked` branches — `Running` has already
+    /// returned — so the session being live is not among the cases left. Lifted anywhere else, this
+    /// rule is false. Raised by a review subagent, scoping its own finding.
+    ///
     /// PER-LAUNCH because `spawn_step` removes the signal before it starts the wrapper — the same
     /// file, and the same guarantee, the `Gone` path already reads the exit code from.
     /// → `docs/decisions.md`, "only the wrapper's exit is a completion, and both paths read the
@@ -718,9 +724,13 @@ impl App {
             // `job_terminal_answer` above — the same resume a contended lease already relies on.
             if !attested {
                 self.disable_row(&row.id);
+                // THE REASON BEFORE THE HEADLINE, as the uncommitted-work line above does. A summary
+                // is as long as the job made it, so a reason in a trailing parenthesis is the first
+                // thing a narrow pane sheds — and it is the only part telling a person why a row
+                // they expected to vanish is still there.
                 self.status = format!(
-                    "{name} \u{b7} done \u{2014} {headline} (its files are kept until its terminal is \
-                     confirmed gone)"
+                    "{name} \u{b7} done, its files kept until its terminal is confirmed gone \
+                     \u{2014} {headline}"
                 );
                 self.record_status();
                 return;

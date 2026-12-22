@@ -83,9 +83,15 @@ left `Err` in its `Waiting` arm, so a tmux that could not be run finished a job 
 stalled it for ever on the other. `Err` now joins the completion arm, and
 `a_cancel_is_settled_by_the_wrappers_exit_when_tmux_cannot_be_run` pins it. The same entry's
 "PARSED, not `exists()`" is superseded too: the wrapper's last line is a `mv` that runs even when
-`echo $? >{done}.code` failed, publishing an EMPTY signal deliberately, and `observe` has always read
-that as a finished step. Demanding a parseable integer deferred such a row on every frame for ever.
-The four-state `read_done_signal` is now shared, and only `Absent` means "not finished".
+`echo $? >{done}.code` failed, so it publishes an EMPTY signal deliberately, and demanding a parseable
+integer deferred such a row on every frame for ever. The four-state `read_done_signal` is now shared,
+and for a JOB only `Absent` means "not finished".
+
+That is a JOB POLICY, and `pmtui-codex` corrected an overstatement of it here: `tmux::observe` does
+NOT read an empty signal as finished. It maps empty to `DoneSignal::Pending`, checks liveness, and
+calls it `Orphaned` only once the session is also gone (`src/tmux/driver.rs`). What the wrapper's
+atomic empty marker authorizes is PUBLISHING an outcome — never retirement. The split above is what
+keeps those apart.
 
 ---
 
