@@ -85,7 +85,13 @@ and clear only after successful delivery or removal.
 
 ## Required Verification
 
-Run all of these after every change:
+Run all of these after every change — INCLUDING a change that touches no source file. A shipped
+skill is under the suite: `src/skills/tests/plain_language.rs` enforces ASD-STE100 on every
+`.claude/skills/**/SKILL.md`, so prose there fails `cargo test` on sentence length and on an em-dash
+aside. `tests/repo_contract_test.sh` passes either way and does not cover skill prose, so it is not
+enough to clear one. Measured: a two-sentence gotcha added to `pmtui-ui-testing` failed CI on
+`every_shipped_skill_keeps_its_sentences_short` and
+`no_shipped_skill_stacks_clauses_behind_an_em_dash`, after a local contract-test run said ok.
 
 ```bash
 cargo build --locked
