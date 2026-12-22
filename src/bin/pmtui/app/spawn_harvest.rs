@@ -135,11 +135,20 @@ impl App {
                 );
                 continue;
             }
-            if probe.has_clients(&session).unwrap_or(false) {
-                continue;
-            }
+            // AND NOTHING ASKED ABOUT ATTACHMENT. On the only two paths that reach here the
+            // question has no answer worth having: a `Gone` session cannot HAVE a client, and
+            // nothing that failed to answer `liveness` will answer `list-clients` either. A
+            // `has_clients(…).unwrap_or(false)` sat here and read a failed list as "nobody is
+            // attached" — `pmtui-codex` retired a job out from under a REAL attached client by
+            // making the recorded socket pathname unreachable while the client stayed. Flipping it
+            // to `unwrap_or(true)`, which is what every other caller does, strands the ordinary
+            // completion instead: a server that exited with its last pane cannot answer either.
+            // What separates the two is not a second probe. It is WHAT MAY BE DONE with the answer.
+            // → `docs/decisions.md`, "publishing an outcome and pruning its files are two
+            // authorities".
+            let attested = said == agent_manager::tmux::Liveness::Gone;
             drop(foreign);
-            self.finish_job_row(&row, &endpoint);
+            self.finish_job_row(&row, &endpoint, attested);
         }
         self.spawn.harvesting = false;
     }
@@ -321,8 +330,14 @@ impl App {
                 // exit, its server exited with its last pane — and this returned `Waiting` before
                 // the result-wins check below could give the job its own outcome. Measured by
                 // `pmtui-codex`: `ready` with the cancel marker still pending and the row retained.
-                Ok(agent_manager::tmux::Liveness::Unasked) if wrapper_finished => {
-                    CancelStep::AlreadyGone
+                // `Err` COLLAPSES INTO SILENCE HERE TOO, because the harvest's
+                // `unwrap_or(Unasked)` does the same: a tmux that cannot be run at all told us
+                // nothing, exactly like a server that was not there. Leaving `Err` above this arm
+                // left one of the two paths stalling for ever on the very case the other finished —
+                // found by a review subagent, which read the decision entry's "one meaning for
+                // both" and checked it.
+                Err(_) | Ok(agent_manager::tmux::Liveness::Unasked) if wrapper_finished => {
+                    CancelStep::FinishedUnseen
                 }
                 Err(_) | Ok(agent_manager::tmux::Liveness::Unasked) => CancelStep::Waiting,
                 Ok(agent_manager::tmux::Liveness::Gone) => CancelStep::AlreadyGone,
@@ -357,14 +372,17 @@ impl App {
                 self.record_status();
                 return;
             }
-            CancelStep::Killed | CancelStep::AlreadyGone => {}
+            CancelStep::Killed | CancelStep::AlreadyGone | CancelStep::FinishedUnseen => {}
         }
+        // THE KILL, OR A SERVER'S WORD, IS WHAT LICENSES THE PRUNE. `FinishedUnseen` knows the
+        // outcome and nothing about the endpoint, so it answers the parent and keeps the files.
+        let attested = !matches!(acted, CancelStep::FinishedUnseen);
         self.spawn.asked_to_stop.remove(&clock_key);
         // THE CANCEL LOST THE RACE. The job had already reported before anyone asked it to stop, so its
         // own outcome stands: reporting `cancelled` here would throw away work that was delivered.
         if job_result_of(row).is_some() {
             self.clear_cancel_marker(row);
-            self.finish_job_row(row, &self.row_endpoint(row));
+            self.finish_job_row(row, &self.row_endpoint(row), attested);
             return;
         }
         // THE ANSWER BEFORE THE MARKER. Clearing the marker first and then failing to write the
@@ -395,6 +413,14 @@ impl App {
         let Some(launch) = row.launch.as_ref() else {
             return;
         };
+        if !attested {
+            self.disable_row(&row.id);
+            self.status = format!(
+                "{name} \u{b7} cancelled \u{2014} its files are kept until its terminal is confirmed gone"
+            );
+            self.record_status();
+            return;
+        }
         self.status = if self.retire_row(row, launch) {
             format!("retired {name} \u{b7} cancelled")
         } else {
@@ -414,17 +440,28 @@ impl App {
     /// row removed and its CHECKOUT DELETED while its pane was still alive. "Retirement kills no
     /// terminal" does not make deleting a live process's working directory safe.
     ///
-    /// PARSED, not `exists()`: the wrapper documents a signal that can be empty, and an empty file
-    /// says nothing about an exit.
+    /// PUBLISHED, not PARSED. The wrapper's last line is `mv`, and it runs that line even when the
+    /// exit code itself was lost: `echo $? >{done}.code` failing (a full or read-only state dir)
+    /// leaves `code` empty and publishes an EMPTY signal deliberately. So an empty file means the
+    /// wrapper reached its end and could not say with what — which is an exit. Reading it as "not
+    /// finished" deferred that row on every frame for ever, with its parent's receipt stuck at
+    /// `ready` and the orphan sweep unable to reach it because the row is still listed. Found by a
+    /// review subagent, from `wrapper_script`'s own comment.
+    ///
+    /// Hence the four-state reader `observe` already uses: `Absent` alone is "not finished".
+    /// `finish_job_row` handles a missing exit code on its own.
     ///
     /// PER-LAUNCH because `spawn_step` removes the signal before it starts the wrapper — the same
     /// file, and the same guarantee, the `Gone` path already reads the exit code from.
     /// → `docs/decisions.md`, "only the wrapper's exit is a completion, and both paths read the
     /// same one".
     fn job_wrapper_finished(&self, row: &ProjectEntry) -> bool {
-        std::fs::read_to_string(entry_state_paths(row).job_done_signal())
-            .ok()
-            .is_some_and(|text| text.trim().parse::<i32>().is_ok())
+        matches!(
+            agent_manager::tmux::read_done_signal(&entry_state_paths(row).job_done_signal()),
+            Ok(agent_manager::tmux::DoneSignal::Code(_)
+                | agent_manager::tmux::DoneSignal::Pending
+                | agent_manager::tmux::DoneSignal::Corrupt)
+        )
     }
 
     /// Drop a finished job's row and its own state, WITHOUT killing any terminal.
@@ -526,7 +563,7 @@ impl App {
     /// deletes, so a second pass over the same row can only read an empty directory and report
     /// `ended_without_result` over an outcome that was already correct. Whatever route brought the row
     /// here twice, the recorded answer wins.
-    fn finish_job_row(&mut self, row: &ProjectEntry, endpoint: &Endpoint) {
+    fn finish_job_row(&mut self, row: &ProjectEntry, endpoint: &Endpoint, attested: bool) {
         let Some(launch) = row.launch.as_ref() else {
             return;
         };
@@ -537,7 +574,8 @@ impl App {
             // the row stays enabled for ever under a status line that said it was retired.
             // Measured by `pmtui-codex`, by holding the write lease across a completion.
             // → `docs/decisions.md`, "retirement proves an exit, removal ends one".
-            if answer_retires_the_row(answered) && !self.job_left_uncommitted_work(row) {
+            if answer_retires_the_row(answered) && attested && !self.job_left_uncommitted_work(row)
+            {
                 self.resume_retirement(row, launch);
             }
             return;
@@ -669,6 +707,20 @@ impl App {
                 self.disable_row(&row.id);
                 self.status = format!(
                     "{name} \u{b7} done, with uncommitted work in its worktree \u{2014} {headline}"
+                );
+                self.record_status();
+                return;
+            }
+            // THE ANSWER IS PUBLISHED; THE PRUNE WAITS FOR A SERVER. Without an attested endpoint
+            // nobody can say whether a person is attached to that pane, and deleting a checkout out
+            // from under one is what `docs/SPEC.md` forbids outright. The row is kept and the
+            // receipt stands, so the frame that finally gets a `Gone` resumes the cleanup through
+            // `job_terminal_answer` above — the same resume a contended lease already relies on.
+            if !attested {
+                self.disable_row(&row.id);
+                self.status = format!(
+                    "{name} \u{b7} done \u{2014} {headline} (its files are kept until its terminal is \
+                     confirmed gone)"
                 );
                 self.record_status();
                 return;

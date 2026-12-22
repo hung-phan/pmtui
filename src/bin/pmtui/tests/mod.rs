@@ -410,13 +410,6 @@ impl FakePane {
     fn steps(&self) -> Vec<(String, String, Vec<String>)> {
         self.0.steps.lock().unwrap().clone()
     }
-    /// A driver reporting every session dead, with a human attached to whatever is asked about.
-    fn attached() -> Self {
-        Self(std::sync::Arc::new(PaneInner {
-            attached: true,
-            ..Default::default()
-        }))
-    }
     /// Every `(session, env)` passed to `launch_interactive`, in call order.
     pub(crate) fn launched_env(&self) -> Vec<(String, tmux::ManagedEnv)> {
         self.0.launch_envs.lock().unwrap().clone()

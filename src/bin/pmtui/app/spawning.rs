@@ -172,8 +172,12 @@ pub(super) enum CancelStep {
     Signalled,
     /// The grace window is up and the kill went.
     Killed,
-    /// Nothing was running to stop.
+    /// Nothing was running to stop, and a SERVER said so.
     AlreadyGone,
+    /// Nothing answered, but the job's wrapper recorded its exit: the outcome is known and the
+    /// endpoint is not. Enough to publish the real answer, never enough to prune.
+    /// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+    FinishedUnseen,
     /// tmux could not be asked. Carries which step it was, for the log line.
     Failed(&'static str, String),
 }
