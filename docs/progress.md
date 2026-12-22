@@ -25,6 +25,33 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-22 — Release v0.4.9
+
+**What changed** — `Cargo.toml` and `Cargo.lock` to 0.4.9. `install.sh` resolves the latest release
+from GitHub rather than pinning a version, so it needs no edit.
+
+**Why** — v0.4.8 does not have `#209`, which is a DATA-LOSS fix: `job_terminal_answer` collapsed an
+unreadable receipt into "no answer", so a finished job wrote a fresh receipt over its parent's
+durable answer and then retired the row — deleting the worktree, the log and the result. Every user
+of spawned jobs wants that released. It also carries the launch-path holds, the `receipt_unreadable`
+refusals at the dispatch replay, `--cancel` and `--wait`, and `spawn --status` listing an entry it
+used to drop entirely.
+
+**Evidence** — on the merged `f3b2b7e`: `clippy --all-targets -D warnings`, 3170 tests, `cargo
+audit`, `install_sh_test.sh`, `repo_contract_test.sh`, `coverage_test.sh` at 95% per file, and the
+ignored real-tmux suite 77 passed / 0 failed locally. CI green on both `d88eff3` and `f3b2b7e`.
+
+**The v0.3.11 trap, avoided deliberately** — `release.yml` gates on CI's `verify` for the TAGGED
+commit, and `ci.yml` sets `cancel-in-progress` on a group keyed by `github.ref`, which is ONE group
+for the whole branch on a push to main. So a merge landing while the tagged commit's run is live
+cancels it and the gate reads that cancellation as a non-success. The tag waits for this commit's
+own run to CONCLUDE, and nothing is merged in between.
+→ `docs/decisions.md`, "a release tag's CI gate is cancelled by the next push to main".
+
+**Follow-ups** — the three `docs/review-backlog.md` rows from `#209`. The cheapest, and the one
+dogfooding points at, is that a held job is absent from the dashboard's `deferred` count, so the
+on-screen line does not say why nothing is starting.
+
 ## 2026-12-22 — the half of a hold that lets go
 
 **What changed** — three tests and two comments, no behaviour. The spec's last two acceptance items:
