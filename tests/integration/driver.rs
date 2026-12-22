@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use agent_manager::tmux::{
-    Driver, LAUNCH_COMMAND_MAX_BYTES, Observation, TmuxDriver, launch_command, observe,
+    Driver, Killed, LAUNCH_COMMAND_MAX_BYTES, Observation, TmuxDriver, launch_command, observe,
     session_name,
 };
 
@@ -848,5 +848,63 @@ fn observe_server_names_the_process_behind_the_socket() {
     assert_ne!(
         replacement, original,
         "but it is a DIFFERENT process, which is the only thing that says so"
+    );
+}
+
+/// THE THREE `Killed` VARIANTS AGAINST REAL TMUX STDERR, which is the only place the
+/// mapping is decided: `terminate` classifies by matching the text tmux prints, and a
+/// unit test can only assert the predicates it feeds itself. Measured here instead.
+/// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+#[test]
+fn terminate_separates_a_kill_from_an_absence_from_a_silence() {
+    if !tmux_available() {
+        eprintln!("skipping terminate classification test: tmux not available");
+        return;
+    }
+    let socket = TmuxSocket::new("pm-kill");
+    let driver = TmuxDriver::with_socket(socket.name());
+
+    // A SECOND session keeps the server up after the first is killed. Without it the
+    // server exits with its last pane and the absence case becomes the silence case.
+    for name in ["pm-kill-target", "pm-kill-keeper"] {
+        Command::new("tmux")
+            .args(["-L", socket.name(), "new-session", "-d", "-s", name])
+            .args(["sleep", "300"])
+            .status()
+            .expect("a real session to kill");
+    }
+
+    assert_eq!(
+        driver.terminate("pm-kill-target").expect("a live kill"),
+        Killed::Confirmed,
+        "killing a session that exists is the only CONFIRMED kill"
+    );
+    assert_eq!(
+        driver.terminate("pm-kill-target").expect("a second kill"),
+        Killed::AlreadyGone,
+        "and the same kill again is an absence that NAMES the target"
+    );
+
+    // A socket no server ever listened on. tmux answers `no server running on <path>`,
+    // which names no session, so nothing about this address settles a kill.
+    let silent = TmuxSocket::new("pm-kill-silent");
+    let unreachable = TmuxDriver::with_socket(silent.name());
+    let answer = unreachable.terminate("pm-kill-target").expect(
+        "a connection failure is NOT an Err: `terminate` is idempotent for a host whose tmux is down",
+    );
+    assert!(
+        matches!(answer, Killed::Unconfirmed { .. }),
+        "silence is unconfirmed, not an absence: {answer:?}"
+    );
+    assert!(
+        !answer.kill_is_settled(),
+        "and that is what a destructive caller reads"
+    );
+    assert!(
+        driver
+            .terminate("pm-kill-keeper")
+            .expect("teardown")
+            .kill_is_settled(),
+        "the keeper is killed last, so the server outlives the cases above"
     );
 }

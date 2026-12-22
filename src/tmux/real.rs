@@ -263,10 +263,17 @@ pub(super) fn exact_pane(session: &str) -> String {
 /// so a restart on a host whose tmux is not up was reporting "could not stop the agent" and
 /// (since the exit family became honest) failing the whole verb.
 pub(crate) fn session_already_gone(stderr: &str) -> bool {
-    stderr.contains("no server running")
-        || stderr.contains("can't find session")
+    stderr.contains("can't find session")
         || stderr.contains("no sessions")
-        || stderr.contains("error connecting to")
+        || server_never_answered(stderr)
+}
+
+/// The half of [`session_already_gone`] where NOBODY ANSWERED: no server at that address, or the
+/// socket is unreachable. Idempotence still wants these to be a success, and a DESTRUCTIVE caller
+/// still must not act on them — `pmtui-codex` reproduced a removal that deleted a live child's
+/// checkout through this exact arm. → [`crate::tmux::Killed`].
+pub(crate) fn server_never_answered(stderr: &str) -> bool {
+    stderr.contains("no server running") || stderr.contains("error connecting to")
 }
 
 /// A tmux I/O failure during an interactive launch, with its whole cause chain. Ambiguous by
@@ -900,7 +907,8 @@ impl Driver for TmuxDriver {
         }
     }
 
-    fn terminate(&self, session: &str) -> Result<()> {
+    fn terminate(&self, session: &str) -> Result<crate::tmux::Killed> {
+        use crate::tmux::Killed;
         let out = self
             .base()
             .arg("kill-session")
@@ -909,11 +917,38 @@ impl Driver for TmuxDriver {
             .output()
             .context("run tmux kill-session")?;
         if out.status.success() {
-            return Ok(());
+            return Ok(Killed::Confirmed);
         }
         let stderr = String::from_utf8_lossy(&out.stderr);
+        // SILENCE FIRST, THEN ABSENCE. Both are `Ok`, because `terminate` is idempotent by contract
+        // and a restart on a host whose tmux is not up must not fail — `session_already_gone` is
+        // still the predicate that decides that, unchanged, and its four measured wordings are still
+        // pinned by `a_kill_session_on_a_server_that_is_not_there_is_not_a_failure`. What is new is
+        // that the silence half is SEPARATED OUT before it, so a destructive caller can tell "nothing
+        // answered" from "a server answered and had nothing". That is the whole fix.
+        if server_never_answered(&stderr) {
+            return Ok(Killed::Unconfirmed {
+                detail: stderr.trim().to_string(),
+            });
+        }
+        // ABSENCE MUST NAME THE TARGET. `pmtui-codex`: tmux puts the user-selected socket PATHNAME
+        // into its connection diagnostics, so matching a bare substring of arbitrary stderr lets a
+        // pathname decide the classification — a socket called `.../can't find session/...` would
+        // turn an unanswered address into a settled absence. Measured on 3.6a: a missing target with
+        // another session present says `can't find session: <name>`, so the NAME is what makes the
+        // diagnostic target-specific. Do not add more absence substrings to widen this; the
+        // identity-aware listing settles the live-but-empty case, which the same tmux answers with
+        // `no current target` instead.
+        if stderr.contains("can't find session") && stderr.contains(session) {
+            return Ok(Killed::AlreadyGone);
+        }
+        // AN ABSENCE WE CANNOT ATTRIBUTE IS NOT SETTLED. Still `Ok`, so `session_already_gone`'s
+        // idempotence contract is untouched and a restart still succeeds — but unknown defaults to
+        // unconfirmed, so nothing destructive acts on a wording we did not expect.
         if session_already_gone(&stderr) {
-            return Ok(());
+            return Ok(Killed::Unconfirmed {
+                detail: stderr.trim().to_string(),
+            });
         }
         bail!("tmux kill-session failed for {session}: {}", stderr.trim())
     }

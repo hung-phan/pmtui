@@ -449,8 +449,25 @@ impl App {
                 let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
                 match asked {
                     Some(at) if now.saturating_sub(at) < CANCEL_GRACE_MS => CancelStep::Waiting,
+                    // A KILL IS ONLY `Killed` WHEN SOMETHING WAS PROVED. `Unconfirmed` means nothing
+                    // answered at that address, so publishing `cancelled` and retiring the row would
+                    // be the reproduced defect on the cancel path instead of the removal path.
+                    // Treated as a failure, which keeps the marker and retries on a later frame.
+                    // → `docs/decisions.md`, "a kill nobody answered is not a kill".
                     Some(_) => match probe.terminate(session) {
-                        Ok(()) => CancelStep::Killed,
+                        // MATCHED ON THE VARIANT, not on the predicate, so a NEW `Killed` variant
+                        // is a compile error here rather than silently defaulting to publishing
+                        // `cancelled` and pruning. An independent attack on this classification
+                        // found the catch-all arm defaulting the unsafe way while `remove`'s
+                        // `!kill_is_settled` shape defaulted safe — two sites disagreeing on where
+                        // an unknown answer falls is how one of them eventually gets it wrong.
+                        Ok(
+                            agent_manager::tmux::Killed::Confirmed
+                            | agent_manager::tmux::Killed::AlreadyGone,
+                        ) => CancelStep::Killed,
+                        Ok(agent_manager::tmux::Killed::Unconfirmed { detail }) => {
+                            CancelStep::Failed("kill", detail)
+                        }
                         Err(error) => CancelStep::Failed("kill", format!("{error:#}")),
                     },
                     None => match probe.request_stop(session) {

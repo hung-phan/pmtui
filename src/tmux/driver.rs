@@ -43,6 +43,54 @@ pub enum Observation {
     Orphaned,
 }
 
+/// WHAT A `kill-session` ACTUALLY PROVES — mutation evidence, not identity.
+///
+/// `terminate` is idempotent by contract, so every "there is nothing there" wording has to be a
+/// success for a RESTART. But a destructive caller needs more than "not an error": it needs to know
+/// whether anything was killed. `pmtui-codex` reproduced the gap against `aedc818` with no
+/// replacement server — it moved a live child's private socket PATHNAME, verified the pane was still
+/// alive, and `session --remove --yes` returned 0, "removed", taking the checkout and the row. The
+/// connection error was normalized to a success before the caller's `Err` guard could see it.
+///
+/// THIS IS NOT THE IDENTITY QUESTION. `kill-session`'s stderr carries no `#{pid}`, so none of these
+/// says WHICH server answered; a kill that lands on a replacement at the same address is
+/// [`Killed::Confirmed`] and still wrong. Binding a kill to the expected server is a separate fix
+/// and a separate `docs/review-backlog.md` row, on `pmtui-codex`'s explicit instruction: a strict
+/// unconfirmed outcome fixes SILENCE, binding fixes SUBSTITUTION.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Killed {
+    /// Exit 0: an addressed server executed the kill.
+    Confirmed,
+    /// A SERVER ANSWERED and named the target as absent — `can't find session: <name>`, measured on
+    /// 3.6a. ONLY that wording: `no sessions` reaches `Unconfirmed` instead, because it names no
+    /// target and so cannot be attributed. A namesake elsewhere is the substitution question.
+    AlreadyGone,
+    /// NOTHING ANSWERED — no server at that address, or the socket is unreachable. NO CONFIRMED
+    /// KILL. A destructive caller must not publish a cancellation or delete anything on this.
+    Unconfirmed { detail: String },
+}
+
+impl Killed {
+    /// Did anything at that ADDRESS settle the question of a kill?
+    ///
+    /// NOT AUTHORITY TO DELETE FILES, and it must never be described as such. `pmtui-codex`
+    /// reproduced the limit: against a stable replacement server with no same-named pane, the answer
+    /// was `AlreadyGone` on the replacement while the original job and its viewer were still alive —
+    /// and a removal acting on it took the checkout and the row. No kill succeeded and there was no
+    /// probe-to-kill race. This predicate rules out SILENCE; it cannot rule out SUBSTITUTION,
+    /// because `kill-session` cannot say which server answered.
+    ///
+    /// So a destructive caller needs BOTH this and an identity it trusts. The ordinary
+    /// already-stopped case is served without a kill at all: when an incarnation-aware
+    /// `observe_server` shows the launch's OWN recorded server and the target absent, a row can be
+    /// retired. A mismatched identity, a missing one, or an unreachable address cannot supply that.
+    /// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+    pub fn kill_is_settled(&self) -> bool {
+        !matches!(self, Killed::Unconfirmed { .. })
+    }
+}
+
 /// WHICH SERVER ANSWERED, as an incarnation rather than an address.
 ///
 /// A socket PATH names an address, and the server process behind it can change: `pmtui-codex` moved
@@ -136,7 +184,21 @@ pub trait Driver: Send + Sync {
     }
 
     /// Kill the session if it exists (idempotent).
-    fn terminate(&self, session: &str) -> Result<()>;
+    /// End the session. Idempotent by contract: "there is nothing there" is NOT an error.
+    ///
+    /// Returns WHAT WAS PROVED, because "not an error" is not "something was killed" — see
+    /// [`Killed`]. A caller that only wants the session gone can ignore the value.
+    ///
+    /// A caller about to delete or finalize SHOULD check [`Killed::kill_is_settled`], and not every
+    /// one does yet: `remove` and the harvest's cancel do; `fork_core`'s discard and three
+    /// `job_engine` paths still act on `Err` alone. Those are recorded in
+    /// `docs/review-backlog.md` rather than described here as if they were already fixed.
+    ///
+    /// NOR IS THE CONTRACT BELOW COMPLETE. Measured on 3.6a: a LIVE BUT EMPTY server answers
+    /// `kill-session` with `no current target`, which no arm recognises, so it is an `Err` — which
+    /// a restart then reports as a failure. That predates this type and is its own backlog row; the
+    /// fix is the identity-aware listing, not another stderr substring.
+    fn terminate(&self, session: &str) -> Result<Killed>;
 
     /// Ask the session's process group to stop (SIGTERM), without killing the terminal.
     ///
@@ -149,7 +211,9 @@ pub trait Driver: Send + Sync {
     /// Idempotent and best-effort: a session that is already gone is `Ok`. Defaults to
     /// [`Driver::terminate`] so a driver that has not opted in still stops the job.
     fn request_stop(&self, session: &str) -> Result<()> {
-        self.terminate(session)
+        // THE OUTCOME IS DROPPED ON PURPOSE: a stop request is best-effort by contract and the kill
+        // is its fallback, so "nothing answered" here is not a decision anybody acts on.
+        self.terminate(session).map(|_| ())
     }
 
     /// Type `text` into a live interactive session and submit it (a nudge into the persistent agent).

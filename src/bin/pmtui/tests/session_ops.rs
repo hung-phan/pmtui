@@ -660,6 +660,58 @@ fn remove_refuses_when_the_terminal_cannot_be_stopped() {
     );
 }
 
+/// AND A KILL NOBODY ANSWERED IS NOT A KILL. This is the case `pmtui-codex` REPRODUCED against
+/// `aedc818`: with the guard on `Err` already in place, it moved a live child's private socket
+/// PATHNAME — no replacement server — verified the pane was still alive, and `session --remove
+/// --yes` returned 0, "removed", taking the checkout and the row with it. `error connecting to` is
+/// normalized to a SUCCESS so that an idempotent restart on a host whose tmux is down does not fail,
+/// and that success walked straight past the `Err` guard.
+///
+/// SO THE REFUSAL KEYS ON WHAT WAS PROVED, not on whether an error came back. The pane here is left
+/// ALIVE on purpose; that is the whole point of the reproduction.
+/// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+#[test]
+fn remove_refuses_when_no_server_answered_the_kill() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still working").unanswered();
+
+    let why = remove(&reg, "alpha", &session, &pane).expect_err("refused");
+
+    assert!(!why.is_retryable(), "{}", why.message());
+    assert!(
+        why.message().starts_with("alpha was not changed:"),
+        "the refusal leads with the id: {}",
+        why.message()
+    );
+    // THE MESSAGE DOES NOT CLAIM MORE THAN THE VARIANT PROVES. An earlier wording asserted "no tmux
+    // server answered at its address" for every unsettled outcome — but `Unconfirmed` is also
+    // returned for an absence that names no target, where a server DID answer. An independent attack
+    // on the classification caught that, and the assertion below is what keeps it from coming back.
+    assert!(
+        why.message()
+            .contains("nothing proved its terminal was killed"),
+        "and says which of the two refusals this is: {}",
+        why.message()
+    );
+    assert!(
+        !why.message().contains("no tmux server answered"),
+        "without asserting something this variant does not establish: {}",
+        why.message()
+    );
+    // THE KILL WAS ATTEMPTED. Refusing is not the same as not trying: `d` is the only thing that
+    // would ever reap that pane, so the attempt must still happen before the outcome is judged.
+    assert_eq!(pane.terminated(), vec![session], "the kill was attempted");
+    assert!(
+        Registry::load(&reg)
+            .unwrap()
+            .projects
+            .iter()
+            .any(|p| p.id == "alpha"),
+        "and the row survives, because the agent behind that address may still be running"
+    );
+}
+
 /// A corrupt registry refuses the removal, and the row is not dropped.
 #[test]
 fn remove_refuses_a_corrupt_registry() {

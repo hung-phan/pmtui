@@ -16,7 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (31)
+## observed, not yet diagnosed (30)
 
 - [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a job held after it was queued is
   reported only in a log line`
@@ -130,6 +130,57 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Fix** — carry the answering server's identity from the probe into the destructive call and
     refuse when it cannot be bound, rather than reconnecting by path. → `docs/decisions.md`,
     "publishing an outcome and pruning its files are two authorities".
+  - **THE BOUND KILL IS EXPRESSIBLE, and `pmtui-codex` MEASURED IT on 3.6a** (2026-12-22), which
+    answers the open question of whether `StillRunning` can be killed on the server that was
+    identified. ONE connection: `if-shell -F` testing BOTH `pid` and `start_time`, a true branch of
+    `kill-session -t =<child> ; display-message -p KILLED`, a false branch of
+    `display-message -p MISMATCH`. The three measured outcomes: a wrong start time gives rc 0,
+    `MISMATCH`, and the target still ALIVE; the correct pair with an absent target gives rc 1 and no
+    marker; the correct pair on a server whose only session is the target gives rc 0, `KILLED`, and
+    the next invocation reports no server. **REQUIRE rc 0 AND THE POSITIVE MARKER** — rc 0 alone also
+    occurs on mismatch, so the exit code is not the answer. A client invocation that prints identity
+    and then kills unconditionally is NOT a guard. Encode exact targets in tmux syntax and validate
+    the numeric fields. This binds to the server INCARNATION only; it does not distinguish a recreated
+    same-name session on that same server. If a target vanishes before the bound kill, re-observe for
+    a MATCHING absence before any cleanup, and never accept a raw `AlreadyGone` from an unverified
+    responder. → `docs/decisions.md`, "a kill nobody answered is not a kill".
+  - **REPRODUCED INDEPENDENTLY on this devbox** (tmux 3.6a, server pid 617032), all three cases
+    identical, with a `keeper` session holding the server up: wrong `start_time` printed `MISMATCH`
+    at **rc 0** with the child ALIVE; the correct pair against `=nosuch` printed
+    `can't find session: nosuch` at rc 1 with no marker; the correct pair against `=child` printed
+    `KILLED` at rc 0 and the child was gone. So the rc-0-on-mismatch hazard is measured twice on two
+    machines, and it is the reason the marker — not the exit code — is the guard.
+  - **A ROW THAT CANNOT BE VERIFIED STAYS UNREMOVABLE, AND THAT IS THE SHIPPED ANSWER.** Asked
+    directly whether refusing `Unverifiable` leaves a legacy row permanently unremovable through
+    ordinary `remove`, `pmtui-codex` answered yes, say it explicitly, and ship the refusal anyway:
+    retain the row, the checkout, the branch, the runtime state and the parent receipt, and NAME what
+    was kept and its paths in the refusal. Two alternatives were offered and BOTH REJECTED — an
+    address-only fallback for rows with no recorded identity, and a human "remove anyway" confirmation
+    — on the same ground: neither supplies the missing identity, and while an operator may consent for
+    their own row, the NAME may identify someone else's live terminal. The refusal must not advise a
+    relaunch and must not guess or backfill identity from whoever occupies the address now. This does
+    NOT require building the refused forget verb.
+  - **AND THE ROLLOUT MUST BE SCOPED, or it strands NEW chat children.** `pmtui-codex`, same answer:
+    broker-launched chat children deliberately carry no recorded incarnation, so an unconditional
+    "a launched row with no identity is unverifiable, therefore refuse" rule hits every NEW chat row,
+    not only legacy jobs. Recording identity at `launch_interactive` is the other way out and it was
+    already designed, reviewed and REFUSED — → `docs/decisions.md`, "a chat child records no server
+    incarnation, and that is correct", whose backlog row #223 removed — so the guard must be scoped to
+    rows that carry an incarnation by design. Keep non-broker rows and never-attempted
+    reservations a distinct policy. A matching launch-bound RECEIPT that already recorded the
+    incarnation for that same attempt is historic evidence that may be validated and used; the current
+    occupant of the address is not, and must never be backfilled from.
+  - **THE SCOPE BOUNDARY ALREADY EXISTS IN THE DATA, so this needs no new concept** (read 2026-12-22,
+    not run). `spawn_step` records the launch's own reported identity (`real.rs:570`,
+    `parse_server_identity`), and `launch_interactive` deliberately reports `None`
+    (`spawn_phases.rs:606`). So `launch.server: Option<String>` IS the scope: `Some` means the row
+    carries an incarnation by design and may take the verified path; `None` means a chat child, and a
+    row with no launch record at all means a plain `n` session or a never-attempted reservation. Both
+    of the latter keep today's path, which for `remove` is now the `Killed` guard. The job half is
+    also where the cost is: the automatic harvest deletes a checkout with nobody asking, and it
+    handles jobs only. `a_launch_records_the_server_its_own_new_session_reported`
+    (`tests/spawn_broker.rs:1006`) already pins the one write the whole rule rests on.
+
 
 - [ ] **`tests/integration/` (29 sites)** · `the same ETXTBSY shape, unmeasured`
   - **Claim** — 15 files under `tests/integration/`, `stubs.rs` and `pmtui_fixture.rs` among them,
@@ -183,36 +234,35 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     the shell dying mid-group, and then the read does not happen either. Nothing to fix; the rest of
     this row — that the signal lives where the job's own agent can write it — still stands.
 
-- [ ] **src/tmux/real.rs:265, :866** · `a kill that never reached a server reports success`
-  - **Claim** — `session_already_gone` counts `no server running` and `error connecting to` as a
-    successful `terminate`, which `terminate`'s IDEMPOTENCE contract requires: a restart on a host
-    whose tmux is not up must not fail. But a destructive caller cannot tell that apart from a kill
-    that landed. In the cancel, once a `Running` probe has passed, an endpoint that becomes
-    unavailable before `kill-session` still yields `Killed`, and the frame goes on to write the
-    final `cancelled`. `session_ops::remove` ignores `terminate`'s result entirely and then writes
-    the cancellation and drops the state. Traced by `pmtui-codex` on 2026-12-21.
-  - **Why it survives** — the naive fix, re-probing after the kill, walks into the problem that
-    sank the first `Liveness` attempt: a server exits with its last pane, so a kill that WORKED is
-    followed by silence. The distinction is available where it is made — `terminate` knows which
-    branch of `session_already_gone` it took — so the fix is to report that, not to re-ask.
-  - **REPRODUCED 2026-12-22, and it is NOT closed by "a kill that failed stops the removal".**
-    `pmtui-codex` rebuilt `aedc818` and ran it with NO replacement server: an inert child still
-    working, only its private socket PATHNAME moved, its pane independently verified. Before:
-    `Ready`, live child, checkout and row present. `session --remove --yes` returned 0,
-    `changed: true`, "proj: removed" — original pane still ALIVE, checkout and row GONE. The
-    connection error was normalized to `Ok(())` by `session_already_gone` BEFORE the new `Err` guard
-    could see it, so that guard never fires on this path. This is the measured, non-hypothetical
-    form of this row.
-  - **Fix, as `pmtui-codex` specified it after the reproduction** — preserve MUTATION EVIDENCE for
-    destructive callers. Exit 0 means an addressed server executed the kill. A connection failure, or
-    an unclassified nonzero, gives NO confirmed kill and must not authorize a cancellation or a
-    cleanup. Idempotent restart callers keep their existing behaviour, which is what
-    `session_already_gone` exists for. Explicitly NOT needed: inferring server identity from stderr,
-    or re-probing after a successful last-pane kill.
-  - **This is a DIFFERENT case from the substitution row** (`session_ops.rs:911`), and both stay
-    open: a strict unconfirmed outcome fixes SILENCE, while binding the kill to the expected server
-    fixes SUBSTITUTION. One API may cover both; the two cases must not be merged into one row.
-    → `docs/decisions.md`, "a server that did not answer has not said no".
+- [ ] **`src/tmux/real.rs` · `terminate`** · `a live but EMPTY server makes a kill an error`
+  - **Claim, MEASURED on tmux 3.6a** — a server that is up with no sessions answers `kill-session -t
+    pm-absent` with exit 1 and `no current target`, which names no session and matches no absence
+    predicate, so `terminate` falls through to `bail!`. `session_ops::remove` then refuses with "its
+    terminal could not be stopped" for a row whose terminal demonstrably does not exist, and the row
+    cannot be removed while that server stays up and empty. Found by an independent attack on the
+    `Killed` patch; measured here, not inferred.
+  - **Why it survives, and it is PRE-EXISTING** — `no current target` was never in
+    `session_already_gone`, so `Result<()>` reached `remove` as `Err` before the `Killed` work too;
+    only the old `let _ = terminate(...)` hid it. The safe direction is to refuse, and the state the
+    row would be stuck in needs a server with zero sessions, which an agent host is not.
+  - **DO NOT FIX IT BY ADDING THE SUBSTRING.** `pmtui-codex` refused that route on 2026-12-22: a
+    diagnostic that names no target cannot be read as an absence, and a bare match lets tmux's own
+    wording choose whether files get deleted. The fix is the identity-aware listing that `observe_server`
+    already does — one connection that answers both "which server is this" and "which sessions does it
+    have". → `docs/decisions.md`, "a socket path is an address, not a server process".
+
+- [ ] **`fork_core.rs:523`, `job_engine/fallback.rs:86`, `job_engine/supervisor.rs:615, :672, :684,
+  :696`, `job_engine/mod.rs:824, :828, :849, :852`** · `six destructive callers still act on Err alone`
+  - **Claim** — `session_ops::remove` and the harvest's cancel arm now read `Killed`, but these
+    callers still branch on `terminate` returning `Ok` versus `Err` and then delete files or publish
+    receipts. An `Unconfirmed` kill is an `Ok` to all of them, so each reproduces the defect the
+    `Killed` patch closed in two places. Found by an independent attack on that patch; the call sites
+    were read, their behaviour was not run.
+  - **Why it survives** — the two sites that were fixed are the ones `pmtui-codex` REPRODUCED a loss
+    against. Widening the same guard to ten more sites on reasoning alone is the move this file
+    exists to stop, and several of these publish rather than delete, which is a different cost.
+  - **Fix** — one site at a time, each with its own evidence of what the wrong answer costs there.
+    → `docs/decisions.md`, "a kill nobody answered is not a kill".
 
 - [ ] **spawn_phases.rs:628, :845, src/tmux/activity.rs:348** · `three more readers collapse silence`
   - **Claim** — the attempted-spawn recovery finishes an `Attempted` launch as `outcome_unknown`

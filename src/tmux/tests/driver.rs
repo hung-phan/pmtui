@@ -140,8 +140,8 @@ impl Driver for MinimalDriver {
     fn capture_tail(&self, _session: &str, _lines: usize) -> Result<String> {
         Ok(String::new())
     }
-    fn terminate(&self, _session: &str) -> Result<()> {
-        Ok(())
+    fn terminate(&self, _session: &str) -> Result<crate::tmux::Killed> {
+        Ok(crate::tmux::Killed::AlreadyGone)
     }
 }
 

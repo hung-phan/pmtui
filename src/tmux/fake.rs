@@ -280,7 +280,7 @@ impl Driver for FakeDriver {
             .cloned()
             .unwrap_or_default())
     }
-    fn terminate(&self, session: &str) -> Result<()> {
+    fn terminate(&self, session: &str) -> Result<crate::tmux::Killed> {
         let mut inner = self.inner.lock().unwrap();
         if inner.fail_terminate.contains(session) {
             return Err(anyhow::anyhow!("terminate failed (armed)"));
@@ -289,7 +289,7 @@ impl Driver for FakeDriver {
         // A reaped session reads dead + ageless + unattached next tick.
         inner.clients.remove(session);
         inner.created.remove(session);
-        Ok(())
+        Ok(crate::tmux::Killed::Confirmed)
     }
     fn send_keys(&self, session: &str, text: &str) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();

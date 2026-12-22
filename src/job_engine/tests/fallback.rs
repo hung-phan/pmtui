@@ -443,7 +443,7 @@ impl Driver for SpawnRefused {
     fn capture_tail(&self, s: &str, n: usize) -> Result<String> {
         self.0.capture_tail(s, n)
     }
-    fn terminate(&self, s: &str) -> Result<()> {
+    fn terminate(&self, s: &str) -> Result<crate::tmux::Killed> {
         self.0.terminate(s)
     }
     fn send_keys(&self, s: &str, t: &str) -> Result<()> {
