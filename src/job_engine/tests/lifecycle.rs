@@ -370,6 +370,34 @@ fn ledger_save_failure_terminates_the_just_launched_session() {
     );
 }
 
+/// AN ABORT THAT PROVED NOTHING RECORDS NOTHING. `abort` exists to stop the agent editing and then
+/// writes an END, so acting on a `Killed::Unconfirmed` would claim a stop that did not happen — the
+/// same class of lie as publishing `cancelled` for a live child. Both callers in `daemon::mod` treat
+/// the `Err` conservatively, so refusing strands nothing.
+/// → `docs/decisions.md`, "an abort that proved nothing records nothing".
+#[test]
+fn abort_refuses_when_nothing_proved_the_loop_session_was_killed() {
+    let mut fx = setup(Tier::Standard, Engine::Claude, Some(300));
+    let sess = loop_session(&fx);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert!(fx.driver.is_alive(&sess).unwrap());
+    fx.driver.unconfirmed_terminate(&sess);
+
+    let error = fx
+        .sched
+        .abort(&fx.driver, &fx.clock)
+        .expect_err("an unconfirmed kill is not a kill");
+
+    assert!(
+        error.to_string().contains("nothing proved") && error.to_string().contains(&sess),
+        "and it names the terminal it could not prove was killed: {error:#}"
+    );
+    assert!(
+        fx.driver.is_alive(&sess).unwrap(),
+        "the session is still alive, which is the whole reason the end must not be recorded"
+    );
+}
+
 #[test]
 fn abort_terminates_the_loop_session() {
     let mut fx = setup(Tier::Standard, Engine::Claude, Some(300));

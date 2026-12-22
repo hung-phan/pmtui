@@ -230,18 +230,24 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     already does — one connection that answers both "which server is this" and "which sessions does it
     have". → `docs/decisions.md`, "a socket path is an address, not a server process".
 
-- [ ] **`fork_core.rs:523`, `job_engine/fallback.rs:86`, `job_engine/supervisor.rs:615, :672, :684,
-  :696`, `job_engine/mod.rs:824, :828, :849, :852`** · `six destructive callers still act on Err alone`
-  - **Claim** — `session_ops::remove` and the harvest's cancel arm now read `Killed`, but these
-    callers still branch on `terminate` returning `Ok` versus `Err` and then delete files or publish
-    receipts. An `Unconfirmed` kill is an `Ok` to all of them, so each reproduces the defect the
-    `Killed` patch closed in two places. Found by an independent attack on that patch; the call sites
-    were read, their behaviour was not run.
-  - **Why it survives** — the two sites that were fixed are the ones `pmtui-codex` REPRODUCED a loss
-    against. Widening the same guard to ten more sites on reasoning alone is the move this file
-    exists to stop, and several of these publish rather than delete, which is a different cost.
-  - **Fix** — one site at a time, each with its own evidence of what the wrong answer costs there.
-    → `docs/decisions.md`, "a kill nobody answered is not a kill".
+- [ ] **`job_engine/fallback.rs:86`, `job_engine/supervisor.rs:615, :672, :684, :696`** · `five decider
+  reaps still act on Err alone`
+  - **Claim** — these branch on `terminate` returning `Ok` versus `Err`, so a `Killed::Unconfirmed`
+    reads as success. Found by an independent attack on the `Killed` patch; the call sites were read,
+    their behaviour was not run.
+  - **FIVE, NOT TEN, and `fork_core.rs:523` NEVER EXISTED** (checked 2026-12-22). The original row
+    named ten sites across four files as one class. `fork_core.rs` is not a file in this repository.
+    `mod.rs:824, :828, :849, :852` are `abort` and `interrupt_advice`; `abort`'s two are now guarded
+    → `docs/decisions.md`, "an abort that proved nothing records nothing". What is left is the
+    decider-consult reaps.
+  - **Why they survive, and it is a DIFFERENT COST from the guarded sites** — each reaps a
+    short-lived supervisor consult. Acting on an unconfirmed kill leaks that pane and may repeat a
+    decision. It does not destroy a checkout, answer a parent, or record a session's end, which is
+    what made `remove`, the harvest cancel and `abort` worth guarding. `interrupt_advice` then writes
+    `DeciderOutcome::Interrupted`, which is the closest of the five to a recorded end and is the one
+    to look at first.
+  - **Fix** — one site at a time, each with its own evidence of what the wrong answer costs there. Do
+    not widen the guard across all five on the strength of `abort`'s reasoning.
 
 - [ ] **spawn_phases.rs:628, :845, src/tmux/activity.rs:348** · `three more readers collapse silence`
   - **Claim** — the attempted-spawn recovery finishes an `Attempted` launch as `outcome_unknown`

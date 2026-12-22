@@ -814,6 +814,28 @@ impl JobScheduler {
         );
     }
 
+    /// A kill this caller may act on, or an error naming what was not proved.
+    ///
+    /// `terminate` answering `Ok` IS NOT PROOF: `Killed::Unconfirmed` means nothing answered at that
+    /// address, so the pane may still be running. [`JobScheduler::abort`] exists to stop the agent
+    /// editing and then RECORDS AN END, and recording an end that did not happen is the same class of
+    /// lie as publishing `cancelled` for a live child. Both of `abort`'s callers in `daemon::mod`
+    /// already treat an `Err` conservatively — one keeps the runner for a later retry, the other
+    /// refuses to rebuild a driver over a root it could not stop — so refusing here strands nothing.
+    ///
+    /// Deliberately NOT applied to the decider-consult reaps in `supervisor.rs` and `fallback.rs`:
+    /// those leak a short-lived pane rather than destroying work or answering a parent, which is a
+    /// different cost and wants its own evidence. → `docs/review-backlog.md`.
+    /// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+    fn settled_kill(driver: &dyn Driver, session: &str) -> Result<()> {
+        if driver.terminate(session)?.kill_is_settled() {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "nothing proved the terminal {session} was killed, so its end was not recorded"
+        )
+    }
+
     /// Stop the persistent session immediately (used when a human closes the
     /// session). Terminates the unified terminal so the agent cannot keep editing
     /// — plus any stray ephemeral `pmj-<seq>` worker still named in a pre-upgrade
@@ -821,11 +843,11 @@ impl JobScheduler {
     pub fn abort(&mut self, driver: &dyn Driver, clock: &dyn Clock) -> Result<()> {
         self.interrupt_advice(driver, clock.now(), "the managed session was removed")?;
         if let JobRun::Running { seq, session, .. } = self.run.clone() {
-            driver.terminate(&session)?;
+            Self::settled_kill(driver, &session)?;
             self.write_driver_end(seq, &session, ExitReason::Failed, None, clock.now());
         }
         let session = self.loop_session();
-        driver.terminate(&session)?;
+        Self::settled_kill(driver, &session)?;
         self.write_driver_end(0, &session, ExitReason::Failed, None, clock.now());
         self.run = JobRun::Idle;
         Ok(())

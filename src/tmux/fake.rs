@@ -47,6 +47,11 @@ struct Inner {
     fail_send_keys: std::collections::HashSet<String>,
     /// Sessions whose `terminate` call is armed to fail.
     fail_terminate: std::collections::HashSet<String>,
+    /// `terminate` answers `Killed::Unconfirmed` and LEAVES THE SESSION ALIVE: nothing answered at
+    /// that address, so nothing was killed. Distinct from `fail_terminate`, which is an `Err` — the
+    /// whole point of `Killed` is that an `Ok` is not proof. → `docs/decisions.md`, "a kill nobody
+    /// answered is not a kill".
+    unconfirmed_terminate: std::collections::HashSet<String>,
     /// Every `send_keys(session, text)` call, in order, for test assertions.
     sent: Vec<(String, String)>,
     /// Every raw dialog selection as `(session, current, target)`.
@@ -149,6 +154,14 @@ impl FakeDriver {
     }
     pub fn allow_terminate(&self, s: &str) {
         self.inner.lock().unwrap().fail_terminate.remove(s);
+    }
+    /// Arm a kill that returns `Ok` having killed nothing. See `unconfirmed_terminate`.
+    pub fn unconfirmed_terminate(&self, s: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .unconfirmed_terminate
+            .insert(s.to_string());
     }
     /// Arm (`true`) or disarm (`false`) a TRANSIENT `send_keys` failure for `s`.
     pub fn fail_send_keys(&self, s: &str, fail: bool) {
@@ -284,6 +297,13 @@ impl Driver for FakeDriver {
         let mut inner = self.inner.lock().unwrap();
         if inner.fail_terminate.contains(session) {
             return Err(anyhow::anyhow!("terminate failed (armed)"));
+        }
+        // NOTHING WAS KILLED, so the session stays alive and every later observation says so. A
+        // caller that records an end on this is claiming something that did not happen.
+        if inner.unconfirmed_terminate.contains(session) {
+            return Ok(crate::tmux::Killed::Unconfirmed {
+                detail: "error connecting to (No such file or directory)".into(),
+            });
         }
         inner.alive.insert(session.to_string(), false);
         // A reaped session reads dead + ageless + unattached next tick.
