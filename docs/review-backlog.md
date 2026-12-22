@@ -73,22 +73,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Fix** — have `run_cancel` stat the directory before claiming the session never asked, and
     report `request_unwritable` when it cannot be read. Correct the comment either way.
 
-- [ ] **`src/bin/pmtui/app/spawn_phases.rs` · `settle_without_row`** · `two hold arms are unpinned
-  because they are unreachable`
-  - **Claim** — the hold here returns the phase PASSED IN by its caller (it returned
-    `SpawnPhase::Done`, which dropped the request for the life of the process; the first fix returned
-    `job.phase`, which `step_spawns` has already set to `Done`, so it was a no-op — a third review
-    proved that by asserting `job.phase == Done` at the top of `advance` across 257 passing tests).
-    Tests drive only `step_spawns`, whose own hold fires first, so reaching this branch needs the
-    receipt to become unreadable between two reads a few hundred microseconds apart. A mutation of
-    the arm therefore survives. The same unreachability makes the `receipt-unreadable-settle`
-    `note_once` wording dead, and means the three-way key split guards no reachable collision: a
-    discovery hold `continue`s before the job is queued, so the frame site never sees that id.
-  - **Why it survives** — a test would have to call the phase function directly, which no test in
-    this file does, and the artificial fixture would pin the internals rather than the behaviour.
-  - **Fix** — none planned. Recorded so the next agent knows both arms are deliberate and unpinned
-    rather than forgotten.
-
 - [ ] **`src/models/tests/codex.rs:30`** · `the model-discovery probe fails once under a full run`
   - **Claim** — `discovers_models_from_successful_command` failed once in a full `cargo test` with
     "probe failed" and an empty stdout, then passed 2 of 2 alone and 2 of 2 in full runs afterwards.
@@ -122,35 +106,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     automatic pruning and an explicit forget are separate things. → `docs/decisions.md`, "a socket
     path is an address, not a server process".
 
-- [ ] **chat children have no recorded incarnation** · `and d, remove and restart reach their terminals`
-  - **Claim** — the identity is recorded for JOB launches only. I claimed nothing destructive reads a
-    chat child's terminal, and `pmtui-codex` corrected it: `d`, `session --remove` and restart all
-    operate on them, so the claim was false as a product statement rather than merely narrow.
-  - **Why it survives** — the automatic harvest, which is where a machine deletes a checkout without
-    anyone asking, covers jobs only. A chat child is ended by a person who meant to end it.
-  - **THAT FIX WAS DESIGNED, REVIEWED AND REFUSED** (2026-12-22). Do not build it from this row.
-    → `docs/decisions.md`, "a chat child records no server incarnation, and that is correct". The
-    design was exactly what the line below proposes — `launch_interactive` reporting the identity the
-    way `spawn_step` does — and an independent review refuted its motivation: every reader of an
-    `Attested` verdict is gated on `LaunchKind::Job`. The three `attest` call sites are
-    `spawn_harvest.rs:142`, `:272` and `:416`, gated by the candidate filter at `:62-66` and the
-    `receipt.kind != LaunchKind::Job` refusal at `:219`. So a chat child cannot reach the verdict an
-    identity would inform, and a chat row is never retired by design — stated in words by
-    `a_session_request_launches_an_interactive_child_that_is_never_retired`, with `--cancel` refusing
-    a chat receipt for the same reason. Recording the identity would change nothing, and it is not
-    free: `LaunchOutcome` derives `Copy`, the launch would move from `.status()` to `.output()`, the
-    `ScriptedTmux` stub would have to emit the format, and
-    `interactive_launch_passes_each_managed_var_with_dash_e_before_the_command` asserts exact slice
-    equality on everything after `-y <rows>`.
-  - **The CLAIM still stands as a product statement** — `d`, `session --remove` and restart really do
-    operate on chat children. They are human verbs that do not read `Attested`, which is why the
-    claim being true does not make the fix right. What the decision entry carries forward instead is
-    the `AlreadyAlive` trap, for whoever revisits this: an identity may be taken ONLY from a
-    `new-session` this process issued that reported success, because on `AlreadyAlive` our
-    `new-session` never ran and recording whoever answers takes ownership from a stranger's PRESENCE.
-  - **Fix** — none from here. If the forget verb ever needs to attest a chat terminal, start from the
-    decision entry's trap and its note that the guard belongs at the driver, not the broker.
-
 - [ ] **`src/bin/pmtui/tests/pmd.rs:744`** · `a FIXED socket name under a parallel test run`
   - **Claim** — `start_pmd_beside_starts_the_sibling_and_names_each_failure` failed once in a full
     `cargo test` with `Failed("socket pm-start-b belongs to another registry")` where it expected
@@ -175,33 +130,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Fix** — carry the answering server's identity from the probe into the destructive call and
     refuse when it cannot be bound, rather than reconnecting by path. → `docs/decisions.md`,
     "publishing an outcome and pruning its files are two authorities".
-
-- [ ] **`src/tmux/real.rs` · `liveness`** · `a socket path is an address, not a server process`
-  - **Claim, MEASURED and PRE-EXISTING** — `pmtui-codex` moved a live private socket away and started
-    a NEW tmux server at its former path with a different session. The replacement listed its sessions
-    successfully and correctly omitted the child, so `liveness` answered `Gone`; `list-clients` on the
-    ORIGINAL server still showed a viewer attached to the original child. The broker published `Done`
-    and deleted the row and worktree with the original pane alive and its checkout gone — a
-    `docs/SPEC.md` violation needing no malformed signal, no classifier error, no failed command and
-    no second result. It is NOT a regression of the `Liveness` work: on `9fb87d1` the same state read
-    `is_alive(…).unwrap_or(true)` as `Ok(false)` and then `has_clients` on that same replacement as
-    `Ok(false)`, and pruned identically.
-  - **Why it survives** — it needs a human to relocate a LIVE server's socket; tmux never moves one
-    itself, and a new server at a name whose old server died is the ordinary restart, where pruning is
-    correct. The branch that found it strictly SHRINKS the violation surface rather than widening it.
-  - **Fix, as `pmtui-codex` specified it** — bind the observed server to a process INCARNATION at
-    launch: tmux server pid (`#{pid}`), plus OS process start identity and boot identity where needed,
-    recorded beside `launch.socket`. Accept a later negative listing only from that same incarnation:
-    the original demonstrably exited cannot host a viewer. A different answering incarnation while the
-    original lives, or an identity that cannot be verified, is `Unasked` for this launch — publish a
-    genuine wrapper outcome, retain the files. Take the identity and the listing from ONE responding
-    server (`list-sessions -F '#{pid}:#{session_name}'`) so the two are not a second observation race.
-    PID alone, the path reappearing, elapsed grace and orphan age prove nothing. Rows launched before
-    this evidence exists keep conservative retention. AND THE FORMAT ALONE IS NOT ENOUGH: that
-    `list-sessions` emits ZERO lines on a live EMPTY server, which is the case already measured on
-    tmux 3.6a, so an empty list needs an UNCONDITIONAL server identity carried in the same
-    connection's response rather than inferred from the absence of rows. This is also the answer to the row below about
-    attesting an ended server.
 
 - [ ] **`tests/integration/` (29 sites)** · `the same ETXTBSY shape, unmeasured`
   - **Claim** — 15 files under `tests/integration/`, `stubs.rs` and `pmtui_fixture.rs` among them,
@@ -267,9 +195,24 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     sank the first `Liveness` attempt: a server exits with its last pane, so a kill that WORKED is
     followed by silence. The distinction is available where it is made — `terminate` knows which
     branch of `session_already_gone` it took — so the fix is to report that, not to re-ask.
-  - **Fix** — a terminate outcome that separates "the kill ran" from "nothing was there to ask",
-    consumed by the destructive callers only. → `docs/decisions.md`, "a server that did not answer
-    has not said no".
+  - **REPRODUCED 2026-12-22, and it is NOT closed by "a kill that failed stops the removal".**
+    `pmtui-codex` rebuilt `aedc818` and ran it with NO replacement server: an inert child still
+    working, only its private socket PATHNAME moved, its pane independently verified. Before:
+    `Ready`, live child, checkout and row present. `session --remove --yes` returned 0,
+    `changed: true`, "proj: removed" — original pane still ALIVE, checkout and row GONE. The
+    connection error was normalized to `Ok(())` by `session_already_gone` BEFORE the new `Err` guard
+    could see it, so that guard never fires on this path. This is the measured, non-hypothetical
+    form of this row.
+  - **Fix, as `pmtui-codex` specified it after the reproduction** — preserve MUTATION EVIDENCE for
+    destructive callers. Exit 0 means an addressed server executed the kill. A connection failure, or
+    an unclassified nonzero, gives NO confirmed kill and must not authorize a cancellation or a
+    cleanup. Idempotent restart callers keep their existing behaviour, which is what
+    `session_already_gone` exists for. Explicitly NOT needed: inferring server identity from stderr,
+    or re-probing after a successful last-pane kill.
+  - **This is a DIFFERENT case from the substitution row** (`session_ops.rs:911`), and both stay
+    open: a strict unconfirmed outcome fixes SILENCE, while binding the kill to the expected server
+    fixes SUBSTITUTION. One API may cover both; the two cases must not be merged into one row.
+    → `docs/decisions.md`, "a server that did not answer has not said no".
 
 - [ ] **spawn_phases.rs:628, :845, src/tmux/activity.rs:348** · `three more readers collapse silence`
   - **Claim** — the attempted-spawn recovery finishes an `Attempted` launch as `outcome_unknown`
