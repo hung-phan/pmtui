@@ -25,15 +25,29 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     spawning for EVERY project on the host, with one `note_once` line to explain it. The on-screen
     `deferred` count does not include held jobs, so the dashboard does not say why nothing starts.
     Found by an independent reviewer of the receipt-disposition change.
-  - **THE BUDGET HALF IS CORRECT, and excluding held jobs would BREAK the ceiling.** Worked through
-    after the row was filed: `live_child_budget` counts queued jobs because the ceiling bounds
-    children that WILL run, not only ones already running — its own comment records the burst of
-    twenty claimed in one pass. A held job is a RESERVED SEAT for a child that may still start: the
-    frame hold leaves the phase untouched, so when the receipt becomes readable `advance` resumes
-    that phase and a pre-launch job launches. Exclude held jobs and the budget admits N fresh ones,
-    then the N held ones release, and MAX_LIVE_CHILDREN is exceeded by N. So "a hold spends the
-    budget" is the ceiling working, not a defect, and the next agent should NOT fix it.
-  - **Why it survives** — only the REPORTING gap is real, and only for a job held in the FRAME loop:
+  - **DO NOT "FIX" IT BY EXCLUDING HELD JOBS FROM THE BUDGET — that breaks the ceiling.** For a job
+    held at a PRE-LAUNCH phase (`Discovered`, `Claimed`, `Staged` with `launch_state: pending`) the
+    seat is a genuine reservation: the frame hold leaves the phase untouched, so when the receipt
+    becomes readable `advance` resumes that exact phase and the job launches. Exclude those and
+    discovery admits N more, they launch, the N held ones release and launch, and
+    `MAX_LIVE_CHILDREN` is exceeded by N.
+  - **That is NOT a universal, and the first version of this row wrongly stated it as one.** The
+    frame hold runs for every job whatever its phase, so a job held at `Readiness` or a post-launch
+    `Staged` ALREADY has a live child — counted once in `live` and again in `jobs.len()` at
+    `spawning.rs`. For those the seat is a double-count, not a reservation. Over-conservative is the
+    safe side and the budget site cannot cheaply tell pre- from post-launch, so the behaviour stands;
+    the JUSTIFICATION had to be narrowed, because advice an agent can disprove in one reading is
+    advice that gets the whole row ignored. Corrected after an independent review refuted it.
+  - **THE OPEN DEFECT IS THAT A HELD SEAT IS NEVER RECLAIMED.** No deadline, no expiry, and nothing
+    in `step_spawns` drops it. With `MAX_LIVE_CHILDREN` (16) such jobs, spawning stops for EVERY
+    project on the host, permanently. Reachable without malice by downgrading pmtui with jobs in
+    flight. "Should the budget exclude held jobs?" is answered no; "does a held seat need a release?"
+    is NOT answered, and the first version of this row deleted the second question along with the
+    first. They are not the same question.
+  - **Why it survives** — releasing the seat means deciding what a held job IS: not live, not
+    finished, not re-queueable. That is a design question with its own evidence to gather, and the
+    spec rules out quarantine-by-rename, so there is no "clear it and move on". Separately, the
+    REPORTING gap remains for a job held in the FRAME loop:
     a job held at DISCOVERY now has its own count and status line, but one held after it was already
     queued has only a `note_once` line. Counting those needs a second counter in `step_spawns`, in a
     different function, racing discovery for the one status line there is — more machinery than the
