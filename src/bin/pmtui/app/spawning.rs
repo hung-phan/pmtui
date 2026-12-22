@@ -96,6 +96,11 @@ pub(crate) struct SpawnBroker {
     /// Monotonic millisecond of the last orphan-receipt sweep ([`App::answer_orphan_receipts`]),
     /// which reads every receipt and so runs at most every [`ORPHAN_SWEEP_EVERY_MS`].
     pub(crate) orphans_swept_ms: Option<u128>,
+    /// How many held requests the status line last ANNOUNCED. A hold does not self-resolve, so
+    /// writing its line every frame overwrote every other status the dashboard produced, every
+    /// 500ms, until a person intervened — a draft-kept notice or a send confirmation never survived
+    /// one idle tick. Announced on CHANGE instead.
+    pub(crate) held_reported: usize,
 }
 
 impl Default for SpawnBroker {
@@ -112,6 +117,7 @@ impl Default for SpawnBroker {
             asked_to_stop: HashMap::new(),
             harvesting: false,
             orphans_swept_ms: None,
+            held_reported: 0,
         }
     }
 }
@@ -437,6 +443,7 @@ impl App {
         let mut fresh = Vec::new();
         let mut budget = self.live_child_budget();
         let mut deferred = 0usize;
+        let mut held = 0usize;
         for owner in &reg.projects {
             let dir = spawn::requests_dir(&entry_state_paths(owner).state_dir());
             let mut owner_resumed = Vec::new();
@@ -491,6 +498,7 @@ impl App {
                              is launched or answered for it \u{2014} {reason}"
                         ),
                     );
+                    held += 1;
                     continue;
                 }
                 let unfinished = match spawn::read_receipt(&dir, &id) {
@@ -549,8 +557,33 @@ impl App {
                 "{deferred} spawn request(s) waiting: {} children are already running",
                 spawn::MAX_LIVE_CHILDREN
             );
-            self.record_status();
         }
+        // A HOLD OUTRANKS A SLOT WAIT ON THIS LINE, so it is written second. A request waiting for a
+        // seat resolves itself when a child exits; a hold does not resolve until a person upgrades
+        // pmtui or restores the receipt, and the `deferred` sentence above would blame "children are
+        // already running" for a request that nothing is running. A held request takes neither a
+        // queue slot nor the `deferred` count, so before this it appeared NOWHERE on screen — only
+        // in a `note_once` line that never repeats.
+        // → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+        // ON CHANGE, NOT EVERY FRAME, and the count is remembered so a hold announces itself once.
+        // `record_status` de-dupes only against the LAST line it logged, so writing both strings in
+        // one pass made each look new to the other and appended BOTH, every refresh — measured at 4
+        // lines a second, which rolls the per-request `note_once` line (the only record of WHICH
+        // receipt and WHY) out of all three log generations within hours. The change's own
+        // diagnostic was destroying the diagnostic that was already there.
+        //
+        // NOT "by this build": `hold_reason` fires for `Unsupported` AND `Unreadable`, and only the
+        // first is answered by a newer pmtui. Truncated bytes and a receipt naming another request
+        // are not, so naming the repair here sent a person to upgrade for a fault an upgrade cannot
+        // touch. The log line carries the discriminating reason; this one points at it.
+        if held != self.spawn.held_reported {
+            self.spawn.held_reported = held;
+            if held > 0 {
+                self.status =
+                    format!("{held} spawn request(s) held: a receipt cannot be read — see the log");
+            }
+        }
+        self.record_status();
     }
 
     /// How many more children may start: [`spawn::MAX_LIVE_CHILDREN`] less the ones already running

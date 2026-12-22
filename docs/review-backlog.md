@@ -18,20 +18,45 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 ## observed, not yet diagnosed (31)
 
-- [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a hold has no release and spends
-  the host-wide child budget`
+- [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a job held after it was queued is
+  reported only in a log line`
   - **Claim** — a job held on an unreadable receipt keeps its queue slot for ever, and
     `live_child_budget` subtracts `self.spawn.jobs.len()`. So `MAX_LIVE_CHILDREN` held jobs stop
     spawning for EVERY project on the host, with one `note_once` line to explain it. The on-screen
     `deferred` count does not include held jobs, so the dashboard does not say why nothing starts.
     Found by an independent reviewer of the receipt-disposition change.
-  - **Why it survives** — the hold itself is correct and the spec explicitly rules out
-    quarantine-by-rename, so there is no "clear it and move on". Releasing the slot means deciding
-    what a held job IS — not live, not finished, not re-queueable — and that is a design question
-    with its own evidence to gather. Reachable without malice by downgrading pmtui with jobs in
-    flight.
-  - **Fix** — unknown. Start by making `deferred` count held jobs so the line says what is
-    happening, which is cheap and independent of the budget question.
+  - **DO NOT "FIX" IT BY EXCLUDING HELD JOBS FROM THE BUDGET — that breaks the ceiling.** For a job
+    held at a PRE-LAUNCH phase (`Discovered`, `Claimed`, `Staged` with `launch_state: pending`) the
+    seat is a genuine reservation: the frame hold leaves the phase untouched, so when the receipt
+    becomes readable `advance` resumes that exact phase and the job launches. Exclude those and
+    discovery admits N more, they launch, the N held ones release and launch, and
+    `MAX_LIVE_CHILDREN` is exceeded by N.
+  - **That is NOT a universal, and the first version of this row wrongly stated it as one.** The
+    frame hold runs for every job whatever its phase, so a job held at `Readiness` or a post-launch
+    `Staged` ALREADY has a live child — counted once in `live` and again in `jobs.len()` at
+    `spawning.rs`. For those the seat is a double-count, not a reservation. Over-conservative is the
+    safe side and the budget site cannot cheaply tell pre- from post-launch, so the behaviour stands;
+    the JUSTIFICATION had to be narrowed, because advice an agent can disprove in one reading is
+    advice that gets the whole row ignored. Corrected after an independent review refuted it.
+  - **THE OPEN DEFECT IS THAT A HELD SEAT IS NEVER RECLAIMED.** No deadline, no expiry, and nothing
+    in `step_spawns` drops it. With `MAX_LIVE_CHILDREN` (16) such jobs, spawning stops for EVERY
+    project on the host, permanently. Reachable without malice by downgrading pmtui with jobs in
+    flight. "Should the budget exclude held jobs?" is answered no; "does a held seat need a release?"
+    is NOT answered, and the first version of this row deleted the second question along with the
+    first. They are not the same question.
+  - **Why it survives** — releasing the seat means deciding what a held job IS: not live, not
+    finished, not re-queueable. That is a design question with its own evidence to gather, and the
+    spec rules out quarantine-by-rename, so there is no "clear it and move on". Separately, the
+    REPORTING gap remains for a job held in the FRAME loop:
+    a job held at DISCOVERY now has its own count and status line, but one held after it was already
+    queued has only a `note_once` line. Counting those needs a second counter in `step_spawns`, in a
+    different function, racing discovery for the one status line there is — more machinery than the
+    rarer case warrants.
+  - **Fix** — none for the budget; see above, and do not "fix" it. For the reporting: a second
+    counter in `step_spawns` whose status loses to discovery's, or a shared counter on
+    `self.spawn` that both sites add to and one line reports. Worth doing only if a frame-held job
+    is ever actually seen in use. The discovery half landed —
+    `docs/progress.md`, "a held request now appears on screen".
 
 - [ ] **`src/bin/pmtui/spawn_cli.rs` · `run_cancel`** · `a false "never asked for" on an unreadable
   requests directory`

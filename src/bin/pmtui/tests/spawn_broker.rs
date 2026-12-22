@@ -2369,7 +2369,95 @@ fn a_receipt_from_a_newer_writer_is_held_rather_than_relaunched() {
             b.rows().iter().all(|row| row.id != "service-2"),
             "and no row was staged for it"
         );
+        // AND IT SAYS SO ON SCREEN. A held request takes neither a queue slot nor the `deferred`
+        // count, so the only trace was a `note_once` line that never repeats — a person watching
+        // rows saw a request that simply never started. The `deferred` sentence would have been a
+        // lie here anyway: nothing is running, so "children are already running" names the wrong
+        // cause.
+        //
+        // IT POINTS AT THE LOG RATHER THAN NAMING A REPAIR. `hold_reason` fires for `Unsupported`
+        // AND `Unreadable`, and only the first is answered by a newer pmtui — two of the three
+        // fixtures this loop drives are `Unreadable` (truncated bytes, and a receipt naming another
+        // request), which no upgrade can parse. An earlier wording said "by this build" and this
+        // assertion locked that misdirection in for all three. Found by an independent review.
+        assert_eq!(
+            b.app.status, "1 spawn request(s) held: a receipt cannot be read — see the log",
+            "the line names the hold, not a slot wait"
+        );
     }
+}
+
+/// A HOLD IS ANNOUNCED ONCE, NOT FOUR TIMES A SECOND. `record_status` de-dupes only against the LAST
+/// line it logged, so writing the `deferred` string and the held string in one pass made each look
+/// new to the other and appended BOTH, every refresh — measured at four lines a second, which rolls
+/// the per-request `note_once` line out of every retained log generation within hours.
+///
+/// THAT LINE IS THE ONLY RECORD OF WHICH RECEIPT AND WHY: the status line carries a count, the note
+/// carries the reason. So the spam destroyed the diagnostic the change exists to provide. Found by an
+/// independent review, which measured it before I did.
+#[test]
+fn a_hold_is_logged_once_and_does_not_evict_the_reason_it_points_at() {
+    let mut b = broker();
+    b.publish(REQ, args(MESSAGE));
+    std::fs::write(
+        spawn::receipt_path(&b.requests(), REQ),
+        format!(
+            r#"{{"schema_version":3,"request_id":"{REQ}","state":"paused_by_operator","claimed_by":null,"session":null,"launch_state":"started","error":null,"next_action":null,"args_hash":"h","kind":"job","updated_at":1}}"#
+        ),
+    )
+    .expect("a receipt this build cannot read");
+
+    for _ in 0..6 {
+        b.discover();
+    }
+
+    let log = std::fs::read_to_string(&b.app.status_log).unwrap_or_default();
+    assert_eq!(
+        log.matches("spawn request(s) held").count(),
+        1,
+        "six passes over an unchanged hold write ONE line: {log}"
+    );
+    assert_eq!(
+        log.matches("cannot be interpreted by this build").count(),
+        1,
+        "and the reason survives, which is the only place the receipt and its fault are named: {log}"
+    );
+}
+
+/// AND IT DOES NOT SQUAT THE STATUS LINE. A hold does not self-resolve — that is the whole argument
+/// for ranking it above a slot wait — so a line rewritten every pass erased every other status the
+/// dashboard produced, every refresh, until a person intervened. `after_input` skips one refresh, so
+/// a keystroke's own feedback survived its own frame and then went at the next idle tick: a
+/// draft-kept notice or a send confirmation, gone in half a second. Found by an independent review.
+///
+/// `deferred` is a weak precedent for writing every pass: it clears itself when a child exits.
+#[test]
+fn an_announced_hold_stops_overwriting_every_other_status() {
+    let mut b = broker();
+    b.publish(REQ, args(MESSAGE));
+    std::fs::write(
+        spawn::receipt_path(&b.requests(), REQ),
+        format!(
+            r#"{{"schema_version":3,"request_id":"{REQ}","state":"paused_by_operator","claimed_by":null,"session":null,"launch_state":"started","error":null,"next_action":null,"args_hash":"h","kind":"job","updated_at":1}}"#
+        ),
+    )
+    .expect("a receipt this build cannot read");
+
+    b.discover();
+    assert!(
+        b.app.status.contains("held"),
+        "announced on the pass that found it: {}",
+        b.app.status
+    );
+
+    // Something else now has something to say, and the hold has not changed.
+    b.app.status = "nothing sent; draft kept".to_string();
+    b.discover();
+
+    assert_eq!(
+        b.app.status, "nothing sent; draft kept",
+        "an unchanged hold does not take the line back"
+    );
 }
 
 /// BUT `unclaimed` STILL LAUNCHES, which is a measured decision and not an oversight.
