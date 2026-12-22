@@ -25,6 +25,32 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-22 — a command that could not look does not get to say what you did
+
+**What changed** — `run_cancel` (`src/bin/pmtui/spawn_cli.rs`) distinguishes `ErrorKind::NotFound`
+from every other read failure. Absent means `invalid_argument`, "this session never asked for X";
+anything else means `request_unwritable`, "rerun this command later".
+
+**Why** — with the requests directory unreadable, both the receipt read and `request_file_present`
+answered false, so `--cancel` asserted "this session never asked for request X" — a positive claim
+about history, from a command that never managed to look. The spawn skill turns that code into
+"stop and ask the human", so a transient permission fault read as a usage error. Found by an
+independent review of the disposition change and recorded as a `docs/review-backlog.md` row; the
+comment that row contradicted claimed the caller's own next write covers this, which holds for
+discovery, `settle_without_row` and the dispatch form but never for `--cancel`, which has no write.
+
+**`ErrorKind` is the same discriminator the receipt side already uses** — `read_receipt_disposition`
+answers `Missing` only when `symlink_metadata` fails, on exactly this reasoning: a read that could
+not look is not a reading of absence.
+
+**Evidence** — asserted in `a_request_the_dashboard_could_never_read_or_write_is_refused_by_the_command`,
+whose fixture is a FILE where the requests directory belongs (ENOTDIR, not EACCES — both reach the
+arm). Making every read failure take the `NotFound` branch kills it. `clippy --all-targets -D
+warnings` and the full suite green.
+
+**Follow-ups** — one `#209` row left: a job held in the frame loop keeps its `spawn.jobs` slot, and
+`live_child_budget` subtracts `jobs.len()`, so held jobs spend the host-wide child budget.
+
 ## 2026-12-22 — a held request now appears on screen
 
 **What changed** — `step_spawns`'s discovery loop counts the requests it holds on an unreadable
