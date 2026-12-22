@@ -153,6 +153,23 @@ pub struct LaunchRecord {
     /// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<String>,
+    /// WHICH SERVER PROCESS answered the `new-session` that started this launch — `<pid>:<start_time>`,
+    /// reported by that invocation itself and written with the `Started` transition.
+    ///
+    /// The socket above is an ADDRESS, and the server behind an address can change: `pmtui-codex`
+    /// moved a live private socket away, started a new server at its former path, and that
+    /// replacement truthfully reported the child absent while the original still held that pane with
+    /// a viewer attached. Both servers answer honestly about themselves, so only an incarnation
+    /// distinguishes them.
+    ///
+    /// `None` IS UNVERIFIABLE, NOT A MISMATCH, and must never compare equal: a row written before
+    /// this field, a tmux that did not report the format, and the window between the `Attempted`
+    /// write (which records the socket, before the launch) and this one all leave it absent. A row
+    /// in that window is NOT repaired by adopting whoever now holds the socket — that is the very
+    /// case this field exists to catch, wearing a migration costume.
+    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 /// One managed project.

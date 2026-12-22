@@ -160,6 +160,7 @@ fn a_job_row_says_so() {
     let mut e = entry("kid");
     assert!(!SessionSummary::of(&e, &view(), NOW, false).job);
     e.launch = Some(LaunchRecord {
+        server: None,
         request_id: "r".into(),
         args_hash: "h".into(),
         state: LaunchState::Started,

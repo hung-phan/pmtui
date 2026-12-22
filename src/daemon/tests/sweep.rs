@@ -37,6 +37,7 @@ fn park_on_ambiguity(paths: &ProjectPaths, stop_id: &str) {
 fn a_job_row_is_skipped_entirely_and_nothing_is_written_under_it() {
     let (dir, mut job) = agent_loop_project("kid", Tier::Autopilot);
     job.launch = Some(crate::registry::LaunchRecord {
+        server: None,
         request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
         args_hash: "h".into(),
         state: crate::registry::LaunchState::Started,
@@ -73,6 +74,7 @@ fn a_chat_row_beside_a_job_is_still_driven() {
     let (_d, chat) = agent_loop_project("human", Tier::Autopilot);
     let (_d2, mut job) = agent_loop_project("kid", Tier::Autopilot);
     job.launch = Some(crate::registry::LaunchRecord {
+        server: None,
         request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
         args_hash: "h".into(),
         state: crate::registry::LaunchState::Started,

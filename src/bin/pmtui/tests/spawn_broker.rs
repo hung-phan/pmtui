@@ -283,6 +283,7 @@ fn a_valid_request_stages_a_disabled_row_then_launches_once_and_ends_ready() {
     assert_eq!(
         staged.launch,
         Some(LaunchRecord {
+            server: None,
             request_id: REQ.into(),
             args_hash: spawn_args.args_hash(),
             state: LaunchState::Pending,
@@ -2097,6 +2098,7 @@ fn a_stale_job_never_stages_a_duplicate_row() {
         row.enabled = false;
         row.spawned_by = Some("service".into());
         row.launch = Some(LaunchRecord {
+            server: None,
             request_id: REQ.into(),
             args_hash: spawn_args.args_hash(),
             state: LaunchState::Pending,
@@ -2694,6 +2696,7 @@ fn a_staged_row_that_names_no_parent_is_not_the_brokers_to_finish() {
         row.id = "loose".into();
         row.enabled = false;
         row.launch = Some(LaunchRecord {
+            server: None,
             request_id: REQ.into(),
             args_hash: "h".into(),
             state: LaunchState::Pending,

@@ -712,6 +712,7 @@ fn a_remove_that_keeps_state_is_reported_as_unchanged() {
     };
     // A launch record naming a BRANCH is what makes the row a worktree job.
     row.launch = Some(agent_manager::registry::LaunchRecord {
+        server: None,
         request_id: "11111111-2222-3333-4444-555555555555".into(),
         args_hash: "h".into(),
         state: agent_manager::registry::LaunchState::Started,
@@ -1205,6 +1206,7 @@ fn a_job_row_refuses_both_new_verbs() {
     let (_d, reg) = fixture();
     let mut registry = Registry::load(&reg).unwrap();
     registry.projects[0].launch = Some(agent_manager::registry::LaunchRecord {
+        server: None,
         request_id: "r1".into(),
         args_hash: "h".into(),
         state: agent_manager::registry::LaunchState::Started,
@@ -1411,6 +1413,7 @@ fn the_audit_verb_refuses_a_job_row() {
     let (dir, reg) = fixture();
     let mut registry = Registry::load(&reg).unwrap();
     registry.projects[0].launch = Some(agent_manager::registry::LaunchRecord {
+        server: None,
         request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
         args_hash: "hash".into(),
         state: agent_manager::registry::LaunchState::Started,
@@ -1903,6 +1906,7 @@ fn jobs_lists_only_the_job_rows() {
     kid.id = "kid-1".into();
     kid.spawned_by = Some("alpha".into());
     kid.launch = Some(agent_manager::registry::LaunchRecord {
+        server: None,
         request_id: "r1".into(),
         args_hash: "h".into(),
         state: agent_manager::registry::LaunchState::Started,

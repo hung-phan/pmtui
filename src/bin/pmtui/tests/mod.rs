@@ -222,6 +222,9 @@ pub(crate) struct PaneInner {
     /// REPLACEMENT — a different process answering at the same address, which is the case a socket
     /// path cannot distinguish. `None` means [`FAKE_SERVER`].
     server: Option<String>,
+    /// Answer a server observation WITHOUT an identity, as an older tmux does when the format
+    /// renders empty. Distinct from `unanswered`: a server DID reply.
+    server_unnamed: bool,
     fail_terminate: bool,
     fail_launch: bool,
     fail_attach: bool,
@@ -418,6 +421,16 @@ impl FakePane {
     fn steps(&self) -> Vec<(String, String, Vec<String>)> {
         self.0.steps.lock().unwrap().clone()
     }
+    /// Answer as a DIFFERENT server process at the same address: the replacement case, where a new
+    /// server occupies a relocated socket's former path and reports the original's session absent
+    /// perfectly truthfully.
+    pub(crate) fn on_server(self, identity: &str) -> Self {
+        self.with(|inner| inner.server = Some(identity.to_string()))
+    }
+    /// Answer WITHOUT naming which server this is — an older tmux, whose format renders empty.
+    pub(crate) fn nameless(self) -> Self {
+        self.with(|inner| inner.server_unnamed = true)
+    }
     /// Which notional server this fake is, defaulting to [`FAKE_SERVER`].
     pub(crate) fn server_identity(&self) -> String {
         self.0
@@ -497,7 +510,7 @@ impl Driver for FakePane {
             return Ok(agent_manager::tmux::ServerAnswer::Unasked);
         }
         Ok(agent_manager::tmux::ServerAnswer::Answered {
-            identity: Some(self.server_identity()),
+            identity: (!self.0.server_unnamed).then(|| self.server_identity()),
             present: self.is_alive(session)?,
         })
     }

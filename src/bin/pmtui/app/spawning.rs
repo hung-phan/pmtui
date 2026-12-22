@@ -164,6 +164,69 @@ pub(crate) enum SpawnPhase {
     Done,
 }
 
+/// WHETHER A SERVER'S "NOT HERE" MAY BE ACTED ON DESTRUCTIVELY.
+///
+/// A socket path is an ADDRESS. The absence it reports is only this launch's absence if the server
+/// reporting it is the one the launch ran on, and two LIVE servers in one PID namespace cannot share
+/// a pid — so a matching identity is what makes a `Gone` this launch's own.
+///
+/// THE THREE NEGATIVE CASES SHARE ONE CLEANUP DECISION and nothing else. A row from before the field
+/// existed, a tmux that did not report the format, and a server that answered under a DIFFERENT
+/// identity all mean "do not delete", and each deserves to be said differently — so they are separate
+/// variants rather than one `false`. None of them compares EQUAL: in particular a missing expectation
+/// must never match a missing observation. `pmtui-codex` specified exactly this split.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Attested {
+    /// The server that answered is the one this launch ran on, and the session is not there.
+    ThisLaunchIsGone,
+    /// A server answered under a different identity: it is NOT the launch's server, which says
+    /// nothing about whether that server still holds the pane.
+    AnotherServer { answered: String },
+    /// A server answered but could not be identified, or the row records no identity to compare.
+    Unverifiable { reason: &'static str },
+    /// Nothing answered at all.
+    NobodyAnswered,
+}
+
+impl Attested {
+    /// The only variant a destructive step may act on.
+    pub(super) fn may_prune(&self) -> bool {
+        matches!(self, Attested::ThisLaunchIsGone)
+    }
+}
+
+/// Compare what a server said with what the launch recorded. `expected` is the row's
+/// `launch.server`; `answer` is one observation from [`agent_manager::tmux::Driver::observe_server`].
+pub(super) fn attest(
+    expected: Option<&str>,
+    answer: &agent_manager::tmux::ServerAnswer,
+) -> Attested {
+    use agent_manager::tmux::ServerAnswer;
+    let ServerAnswer::Answered { identity, present } = answer else {
+        return Attested::NobodyAnswered;
+    };
+    if *present {
+        // The session is THERE. Whose it is does not matter for a destructive step: nothing may be
+        // deleted while a session of that name exists on the server being asked.
+        return Attested::Unverifiable {
+            reason: "a session of that name is still there",
+        };
+    }
+    match (expected, identity.as_deref()) {
+        (Some(want), Some(got)) if want == got => Attested::ThisLaunchIsGone,
+        (Some(_), Some(got)) => Attested::AnotherServer {
+            answered: got.to_string(),
+        },
+        (None, _) => Attested::Unverifiable {
+            reason: "this launch recorded no server",
+        },
+        (Some(_), None) => Attested::Unverifiable {
+            reason: "the server that answered did not say which it is",
+        },
+    }
+}
+
 /// What one frame of a cancel did, decided while a driver is borrowed and acted on after.
 pub(super) enum CancelStep {
     /// Inside the grace window after the signal: nothing to do this frame.

@@ -16,8 +16,8 @@ use agent_manager::spawn::{self, ErrorCode, ReceiptState, SpawnError, SpawnRecei
 use agent_manager::worktree;
 
 use super::spawning::{
-    CANCEL_GRACE_MS, CancelStep, Endpoint, answer_retires_the_row, job_result_of, job_state_word,
-    job_worktree, receipt_proves_this_child, receipt_session,
+    Attested, CANCEL_GRACE_MS, CancelStep, Endpoint, answer_retires_the_row, attest, job_result_of,
+    job_state_word, job_worktree, receipt_proves_this_child, receipt_session,
 };
 use crate::*;
 
@@ -146,9 +146,23 @@ impl App {
             // What separates the two is not a second probe. It is WHAT MAY BE DONE with the answer.
             // → `docs/decisions.md`, "publishing an outcome and pruning its files are two
             // authorities".
-            let attested = said == agent_manager::tmux::Liveness::Gone;
+            //
+            // AND "WHICH SERVER SAID SO" IS PART OF THE ANSWER. A socket path is an address, so a
+            // NEW server at a relocated socket's former path reports this child absent perfectly
+            // truthfully while the original still holds its pane — measured by `pmtui-codex`, which
+            // deleted a live job's checkout that way with a viewer attached. The row records the
+            // server its launch ran on; only that server's absence is this launch's absence.
+            // → `docs/decisions.md`, "a socket path is an address, not a server process".
+            let recorded = row.launch.as_ref().and_then(|l| l.server.clone());
+            let verdict = probe
+                .observe_server(&session)
+                .map(|answer| attest(recorded.as_deref(), &answer))
+                .unwrap_or(Attested::NobodyAnswered);
             drop(foreign);
-            self.finish_job_row(&row, &endpoint, attested);
+            if !verdict.may_prune() {
+                self.note_server_doubt(&row, &verdict);
+            }
+            self.finish_job_row(&row, &endpoint, verdict.may_prune());
         }
         self.spawn.harvesting = false;
     }
@@ -427,6 +441,33 @@ impl App {
             format!("{name} \u{b7} cancelled \u{2014} its row could not be cleared yet")
         };
         self.record_status();
+    }
+
+    /// SAY WHICH DOUBT IT WAS. The three negative verdicts share one cleanup decision and nothing
+    /// else, so a person reading a kept row learns whether nobody answered, whether the answer came
+    /// from a different server, or whether no identity could be compared at all.
+    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    fn note_server_doubt(&mut self, row: &ProjectEntry, verdict: &Attested) {
+        let name = self.shown_name(None, &row.id);
+        let (key, detail) = match verdict {
+            Attested::ThisLaunchIsGone => return,
+            Attested::NobodyAnswered => return,
+            Attested::AnotherServer { answered } => (
+                "server-substituted",
+                format!(
+                    "a tmux server answered about {name}, but it is {answered} rather than the one \
+                     its launch ran on, so it cannot say whether that terminal is gone"
+                ),
+            ),
+            Attested::Unverifiable { reason } => (
+                "server-unverifiable",
+                format!("{name}'s terminal cannot be attested: {reason}"),
+            ),
+        };
+        self.note_once(
+            format!("{key}:{}", row.id),
+            format!("spawn: {detail} \u{2014} its files are kept"),
+        );
     }
 
     /// THE WRAPPER'S OWN EXIT SIGNAL, and nothing else: proof that the foreground job finished,

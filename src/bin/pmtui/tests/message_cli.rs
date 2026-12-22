@@ -1057,6 +1057,7 @@ fn make_job(registry: &std::path::Path, id: &str) {
         .find(|entry| entry.id == id)
         .expect("the fixture row");
     row.launch = Some(LaunchRecord {
+        server: None,
         request_id: "req-1".into(),
         args_hash: "hash".into(),
         state: LaunchState::Started,

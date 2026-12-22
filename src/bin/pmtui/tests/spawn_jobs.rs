@@ -54,6 +54,11 @@ fn fixture(kind: LaunchKind, log: &str, last: Option<&str>, code: Option<&str>) 
         "kid",
         &child_root,
         Some(LaunchRecord {
+            // AND THE SERVER PROCESS IT RAN ON, which the launch itself reports and the `Started`
+            // write records. A row recording none is the LEGACY case — a row from before this
+            // field, or one promoted by a dashboard that did not launch it — and it has its own
+            // tests. → `docs/decisions.md`, "a socket path is an address, not a server process".
+            server: Some(crate::tests::FAKE_SERVER.into()),
             request_id: REQUEST.into(),
             args_hash: "h".into(),
             state: LaunchState::Started,
@@ -1403,6 +1408,132 @@ fn retirement_waits_for_an_attached_human() {
     sweep(&mut alone, &fx);
     assert_eq!(receipt(&fx).expect("answered").state, ReceiptState::Done);
     assert_eq!(rows(&fx), vec!["parent"]);
+}
+
+/// A DIFFERENT SERVER AT THE SAME ADDRESS IS NOT THIS LAUNCH'S ANSWER.
+///
+/// `pmtui-codex`'s fourth case, and the one that is older than the tri-state: it moved a live
+/// private socket away, started a NEW tmux server at its former path, and that replacement listed
+/// its sessions successfully and correctly omitted the child — while `list-clients` on the ORIGINAL
+/// still showed a viewer attached to the original pane. The broker published `Done`, removed the row
+/// and deleted the worktree with the pane alive and the checkout gone. Both servers answered
+/// honestly about themselves; a socket path could not tell them apart, and only the recorded
+/// incarnation can. → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn a_replacement_server_at_the_same_address_cannot_retire_this_launch() {
+    let fx = done_fixture_with_records("am-other", true);
+    let mut app = app_for(&fx, FakePane::default());
+    // The address is the same; the process behind it is not.
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default().on_server("stranger:9")));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Done,
+        "the job's own record still answers its parent"
+    );
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "but a stranger's absence is not this launch's absence, so nothing is deleted"
+    );
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("stranger:9") && line.contains("rather than the one")),
+        "and it names the server that answered: {:?}",
+        crate::tests::log_lines(&app)
+    );
+}
+
+/// A SERVER THAT CANNOT NAME ITSELF HAS NOT ATTESTED EITHER, which is what an older tmux leaves when
+/// the format renders empty. It is not a mismatch and it must not compare equal to the row's own
+/// missing identity. → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn a_server_that_does_not_say_which_it_is_cannot_retire_a_launch() {
+    let fx = done_fixture_with_records("am-other", true);
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default().nameless()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(receipt(&fx).expect("answered").state, ReceiptState::Done);
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its files are kept");
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("did not say which it is")),
+        "and says so distinctly: {:?}",
+        crate::tests::log_lines(&app)
+    );
+}
+
+/// AND A ROW FROM BEFORE THE FIELD KEEPS ITS FILES, rather than being matched against whoever holds
+/// the socket now. A legacy row and a nameless server are BOTH unknown, and two unknowns are not a
+/// match — a backfill from the current occupant is the replacement case wearing a migration costume.
+/// `pmtui-codex` was explicit about this one. → `docs/decisions.md`, "a socket path is an address,
+/// not a server process".
+#[test]
+fn a_row_that_records_no_server_is_never_matched_against_the_current_occupant() {
+    let fx = done_fixture_with_records("am-other", true);
+    Registry::update(&fx.registry, |reg| {
+        for row in reg.projects.iter_mut().filter(|row| row.id == "kid") {
+            if let Some(launch) = row.launch.as_mut() {
+                launch.server = None;
+            }
+        }
+    })
+    .expect("a row from before the field");
+    let mut app = app_for(&fx, FakePane::default());
+    // A server IS there, and it answers truthfully that the session is not.
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(receipt(&fx).expect("answered").state, ReceiptState::Done);
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "a legacy row is not retired on a stranger's word"
+    );
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("recorded no server")),
+        "and the reason is its own, not the nameless one: {:?}",
+        crate::tests::log_lines(&app)
+    );
+}
+
+/// AND TWO UNKNOWNS ARE NOT A MATCH. A legacy row records no server; an older tmux names none. Both
+/// are absent, and an absence is not a value — reading `None == None` as "the same server" would
+/// retire exactly the rows with the least evidence behind them, on exactly the hosts that can supply
+/// the least. `pmtui-codex` named this rule before I wrote the comparison, and my own mutation run
+/// proved nothing was holding it: making the two compare equal broke no test until this one.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn a_launch_with_no_server_does_not_match_a_server_with_no_name() {
+    let fx = done_fixture_with_records("am-other", true);
+    Registry::update(&fx.registry, |reg| {
+        for row in reg.projects.iter_mut().filter(|row| row.id == "kid") {
+            if let Some(launch) = row.launch.as_mut() {
+                launch.server = None;
+            }
+        }
+    })
+    .expect("a row from before the field");
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default().nameless()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(receipt(&fx).expect("answered").state, ReceiptState::Done);
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "neither side named a server, so nothing was attested"
+    );
 }
 
 /// AND AN ENDPOINT THAT CANNOT BE REACHED KEEPS EVERY FILE, however complete the job's own record is.

@@ -120,6 +120,7 @@ fn a_job_row_is_refused_terminally() {
     job.spawned_by = Some("parent".into());
     // `is_job` reads the LAUNCH kind, not a flag on the row.
     job.launch = Some(LaunchRecord {
+        server: None,
         request_id: "r1".into(),
         args_hash: "h".into(),
         state: LaunchState::Started,
@@ -289,6 +290,7 @@ fn remove_refuses_a_row_whose_launch_names_another_server() {
     Registry::update(&reg, |r| {
         for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
             entry.launch = Some(LaunchRecord {
+                server: None,
                 request_id: "r1".into(),
                 args_hash: "h".into(),
                 state: LaunchState::Started,
@@ -345,6 +347,7 @@ fn remove_refuses_a_launched_row_that_records_no_server() {
     Registry::update(&reg, |r| {
         for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
             entry.launch = Some(LaunchRecord {
+                server: None,
                 request_id: "r1".into(),
                 args_hash: "h".into(),
                 state: LaunchState::Started,
@@ -408,6 +411,7 @@ fn retire_drops_the_row_without_touching_any_terminal() {
         r.projects.push(row("keepme", &root));
         for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
             entry.launch = Some(LaunchRecord {
+                server: None,
                 request_id: "r1".into(),
                 args_hash: "h".into(),
                 state: LaunchState::Started,
@@ -556,6 +560,7 @@ fn remove_proceeds_when_the_row_names_this_server() {
     Registry::update(&reg, |r| {
         for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
             entry.launch = Some(LaunchRecord {
+                server: None,
                 request_id: "r1".into(),
                 args_hash: "h".into(),
                 state: LaunchState::Started,
@@ -641,6 +646,7 @@ fn send_message_refuses_a_job_row() {
     let mut r = Registry::default();
     let mut job = row("kid", &root);
     job.launch = Some(LaunchRecord {
+        server: None,
         request_id: "r1".into(),
         args_hash: "h".into(),
         state: LaunchState::Started,
@@ -677,6 +683,7 @@ fn with_child(kind: LaunchKind) -> (tempfile::TempDir, std::path::PathBuf, std::
     let mut kid = row("kid", &root);
     kid.spawned_by = Some("mum".into());
     kid.launch = Some(LaunchRecord {
+        server: None,
         request_id: REQ_ID.into(),
         args_hash: "h".into(),
         state: LaunchState::Started,
@@ -1320,6 +1327,7 @@ fn restarting_a_job_row_is_terminal() {
     let (_d, reg, root) = fixture();
     let mut registry = Registry::load(&reg).unwrap();
     registry.projects[0].launch = Some(LaunchRecord {
+        server: None,
         request_id: "r1".into(),
         args_hash: "h".into(),
         state: LaunchState::Started,
