@@ -227,6 +227,10 @@ pub(crate) struct PaneInner {
     /// renders empty. Distinct from `unanswered`: a server DID reply.
     server_unnamed: bool,
     fail_terminate: bool,
+    /// `terminate` answers `Killed::Unconfirmed` while the SERVER STILL ANSWERS every observation.
+    /// Distinct from `unanswered`, which also silences `observe_server` and so never reaches a kill:
+    /// this is the arm where `attest` says `StillRunning` and the kill then proves nothing.
+    unconfirmed_terminate: bool,
     fail_launch: bool,
     fail_attach: bool,
     /// Every `(session, cols, rows)` handed to `resize_window`, in call order — how the
@@ -513,6 +517,13 @@ impl FakePane {
     pub(crate) fn unanswered(self) -> Self {
         self.with(|inner| inner.unanswered = true)
     }
+
+    /// A kill that returns `Ok` having killed NOTHING, with the pane left alive and the server still
+    /// answering. The cancel path only reaches its kill on a `StillRunning` verdict, so `unanswered`
+    /// cannot express this state.
+    pub(crate) fn unconfirmed_terminate(self) -> Self {
+        self.with(|inner| inner.unconfirmed_terminate = true)
+    }
 }
 
 impl Driver for FakePane {
@@ -623,7 +634,7 @@ impl Driver for FakePane {
         // address" for `observe_server`, and a kill at an address nothing answers gets the same
         // treatment — the session is deliberately LEFT ALIVE here, because that is the state the
         // reproduced defect ran in: a live pane behind a socket name that no longer reaches it.
-        if self.0.unanswered {
+        if self.0.unanswered || self.0.unconfirmed_terminate {
             return Ok(agent_manager::tmux::Killed::Unconfirmed {
                 detail: "error connecting to (No such file or directory)".into(),
             });

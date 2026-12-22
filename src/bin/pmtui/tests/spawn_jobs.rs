@@ -642,6 +642,45 @@ fn a_cancel_whose_kill_fails_answers_nothing() {
     assert!(log.contains("could not kill kid"), "{log}");
 }
 
+/// A KILL NOBODY ANSWERED IS THE SAME AS A KILL THAT FAILED, on this path too. The sibling above
+/// covers a kill that ERRORS; this covers the arm where `terminate` returns `Ok` and nothing was
+/// killed, which is the state `pmtui-codex` reproduced by moving a live child's socket pathname. The
+/// child is deliberately still ALIVE, so publishing `cancelled` here would be the reproduced defect
+/// on the cancel path. → `docs/decisions.md`, "a kill nobody answered is not a kill".
+#[test]
+fn a_cancel_whose_kill_nobody_answered_answers_nothing() {
+    let fx = fixture(LaunchKind::Job, "", None, None);
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::live_quiet(&fx.child_session).unconfirmed_terminate();
+    let mut app = app_for(&fx, pane.clone());
+    let clock = std::rc::Rc::new(std::cell::Cell::new(10_000u128));
+    let now = clock.clone();
+    app.spawn.now_ms = Box::new(move || now.get());
+
+    sweep(&mut app, &fx);
+    clock.set(10_000 + CANCEL_GRACE_MS);
+    sweep(&mut app, &fx);
+
+    assert!(
+        pane.terminated().contains(&fx.child_session),
+        "the kill was attempted"
+    );
+    assert!(
+        pane.is_alive(&fx.child_session).unwrap(),
+        "and the child is STILL RUNNING, which is why the answer must not be `cancelled`"
+    );
+    assert!(receipt(&fx).is_none(), "so nothing was answered");
+    assert!(
+        rows(&fx).contains(&"kid".to_string()),
+        "and the row is still there"
+    );
+    let log = std::fs::read_to_string(&app.status_log).unwrap_or_default();
+    assert!(
+        log.contains("could not kill kid") && log.contains("error connecting to"),
+        "and the log carries what tmux actually said: {log}"
+    );
+}
+
 /// ONE WORKTREE PER JOB, EVEN IF THE LAUNCH IS ASKED TWICE. A relaunch must not make a second branch or
 /// throw away what the first one already wrote, so preparing again returns the SAME worktree.
 #[test]

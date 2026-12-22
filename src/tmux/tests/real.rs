@@ -1698,3 +1698,52 @@ fn a_server_identity_is_two_numbers_or_nothing() {
         );
     }
 }
+
+/// THE TWO `terminate` BRANCHES REAL TMUX CANNOT BE MADE TO PRODUCE, through a stub `tmux` that
+/// prints a chosen stderr. `terminate_separates_a_kill_from_an_absence_from_a_silence` covers the
+/// three variants a real server answers; these two are the arms that decide what happens to a
+/// wording nobody predicted, and the destructive callers read exactly that.
+/// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+#[test]
+fn an_absence_that_names_no_target_is_unconfirmed_and_an_unknown_failure_is_an_error() {
+    use crate::tmux::{Driver, Killed, TmuxDriver};
+
+    let dir = tempfile::tempdir().unwrap();
+    let stub = dir.path().join("tmux");
+
+    let case = |stderr: &str| {
+        std::fs::write(
+            &stub,
+            format!("#!/bin/sh\nprintf '%s' \"{stderr}\" >&2\nexit 1\n"),
+        )
+        .unwrap();
+        crate::state::test_support::make_executable(&stub);
+        let mut driver = TmuxDriver::with_socket("pm-stub");
+        driver.tmux = stub.to_string_lossy().to_string();
+        driver.terminate("pm-wanted")
+    };
+
+    // `no sessions` answers about the SERVER, not about `pm-wanted`, so it cannot settle this kill.
+    // It stays `Ok`, because `session_already_gone` still owns the idempotence contract.
+    assert!(
+        matches!(case("no sessions"), Ok(Killed::Unconfirmed { .. })),
+        "a server-level absence does not name the target"
+    );
+    // The pathname hazard, exactly: the wording is there but the NAME is not, so the classification
+    // must not be settled by a substring something else chose.
+    assert!(
+        matches!(
+            case("can't find session: pm-somebody-else"),
+            Ok(Killed::Unconfirmed { .. })
+        ),
+        "an absence about ANOTHER session is not this session's absence"
+    );
+    // And a wording in no arm at all is an error, not a quiet success. This is the live-but-EMPTY
+    // server measured on 3.6a, which is a recorded backlog row rather than a new absence substring.
+    let unknown = case("no current target").expect_err("an unclassified failure is an Err");
+    assert!(
+        unknown.to_string().contains("pm-wanted")
+            && unknown.to_string().contains("no current target"),
+        "and it carries both the target and what tmux said: {unknown}"
+    );
+}
