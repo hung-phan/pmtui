@@ -372,6 +372,31 @@ fn remove_refuses_a_launched_row_that_records_no_server() {
         "{}",
         why.message()
     );
+    // THE ID LEADS, so `lead_with_name` can swap the display name in and so the first 80 columns
+    // of `self.status` carry the verdict. The previous wording put the id mid-sentence, which
+    // defeated both.
+    assert!(
+        why.message().starts_with("alpha was not changed:"),
+        "the refusal must lead with the id: {}",
+        why.message()
+    );
+    // EVERY LOSS IT WOULD CAUSE IS NAMED. An audit found the old sentence claimed the checkout
+    // unconditionally — `prune` refuses a DIRTY one, pinned by
+    // `removing_a_job_with_uncommitted_work_keeps_its_worktree_and_state` — and never mentioned
+    // the log and state purge or the `cancelled` receipt, which is job-terminal and so permanent.
+    // THIS FIXTURE HAS NO WORKTREE (`branch: None`, `base_commit: None`), which is exactly why the
+    // checkout half of the old message was asserted nowhere in the tree.
+    for loss in [
+        "could end an unrelated terminal",
+        "delete its log, state and any clean checkout",
+        "answer its parent as cancelled here",
+    ] {
+        assert!(
+            why.message().contains(loss),
+            "the refusal must name {loss:?}: {}",
+            why.message()
+        );
+    }
     assert!(
         pane.terminated().is_empty(),
         "nothing is killed on a guess: {:?}",
@@ -383,7 +408,8 @@ fn remove_refuses_a_launched_row_that_records_no_server() {
             .projects
             .iter()
             .any(|p| p.id == "alpha"),
-        "and the row stays, because clearing it would delete a checkout that may be in use"
+        "and the row stays, because clearing it would purge this session's log and state, answer \
+         its parent as cancelled on the wrong server, and delete a clean checkout still in use"
     );
 }
 

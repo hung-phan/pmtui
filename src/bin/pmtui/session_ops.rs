@@ -925,10 +925,21 @@ fn reach_for_removal(
         // row safely needs a verb of its own that keeps the checkout, the branch and the state, and
         // a receipt state that says "abandoned, whereabouts unknown" rather than "stopped" — and
         // the receipt contract has no such state. → `docs/review-backlog.md`.
+        // NAMES ALL THREE LOSSES, AND LEADS WITH THE ID. An independent audit of the previous
+        // wording found it overclaimed one loss and omitted two: `prune` REFUSES a dirty worktree
+        // (`worktree.rs`) and then `state_kept` skips the purge, so "would delete a checkout" is
+        // true only of a CLEAN one — while the log and state subtree go whenever the prune does
+        // not fail, and the parent is answered `cancelled` naming THIS server, which is
+        // job-terminal and so permanent. For a row with no recorded worktree the purge is the
+        // ONLY destruction, and the old sentence mentioned none of it.
+        // LEADING WITH THE ID is not cosmetic: this lands in `self.status`, which truncates, so a
+        // reader saw only "nothing records which tmux server alpha was launched on. Ending a ter"
+        // and never reached a single consequence. It also lets `lead_with_name` swap in the
+        // display name, which it could not do while the id sat mid-sentence.
         Endpoint::Unknown if launched_something => Reach::Refuse(Refusal::Terminal(format!(
-            "nothing records which tmux server {} was launched on. Ending a terminal of that name \
-             here could end an unrelated one, and clearing the row would delete a checkout that \
-             may still be in use, so nothing was changed.",
+            "{} was not changed: nothing records which tmux server it ran on, so removing it here \
+             could end an unrelated terminal, delete its log, state and any clean checkout, and \
+             answer its parent as cancelled here.",
             row.id
         ))),
         Endpoint::Unknown => Reach::EndIt,
