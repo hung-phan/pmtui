@@ -68,7 +68,7 @@ pub fn result_schema_json() -> String {
 
 /// `text` shortened to `max` bytes on a character boundary, with [`TRUNCATION_MARKER`] appended when
 /// anything was dropped.
-fn clamp(text: &str, max: usize) -> String {
+pub(super) fn clamp(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }

@@ -292,6 +292,12 @@ These guarantees hold for all three commands:
   and the published request stays.
 - A receipt continues after its request. A repeat after cleanup therefore returns the final answer, and
   MUST NOT make a second child.
+- A receipt that is present and cannot be interpreted MUST NOT be read as an absent one. The product
+  MUST NOT launch, re-stage, publish an outcome over it, retire the row that produced it, or clear a
+  pending stop on that evidence; a command MUST say the receipt cannot be read and MUST NOT report on
+  the child. A listing MUST still show the request. The one exception is a receipt carrying
+  `unclaimed`, which the product MAY read as absent: that word is a listing's own, no receipt may
+  hold it, and a forged one would otherwise take a request id for ever.
 - If a command gets no request id, it makes one and reports it.
 - A command MUST NOT show the Message. A receipt MUST NOT hold the Message.
 - To ask twice for a stop is the same as to ask one time. The command reports that it asked for the stop,

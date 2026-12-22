@@ -245,6 +245,7 @@ fn error_codes_and_next_action_kinds_use_the_spec_names() {
         (ErrorCode::LaunchFailed, "launch_failed"),
         (ErrorCode::ReadinessUnknown, "readiness_unknown"),
         (ErrorCode::JobFailed, "job_failed"),
+        (ErrorCode::ReceiptUnreadable, "receipt_unreadable"),
     ];
     // THE TIE THAT WAS MISSING. `job_failed` is the code the spawn skill tells an agent to branch
     // on, and it was absent from this list: a rename would have broken every reader and nothing

@@ -2324,6 +2324,144 @@ fn deleting_a_staged_row_never_reopens_its_request() {
     assert_eq!(b.rows().len(), 1);
 }
 
+/// A RECEIPT THIS BUILD CANNOT INTERPRET LAUNCHES NOTHING, and is not rewritten either.
+///
+/// A receipt crosses VERSIONS, and its enums are closed, so a value from a newer writer fails to
+/// deserialize the whole file. Every reader that collapsed that into "there is no receipt" then read
+/// the request as fresh — and two of them LAUNCH. This module's own writer-bound comment
+/// (`src/spawn/files.rs`) describes the same sequence for an oversized receipt and fixed it by
+/// bounding the writer; this is the reader's half.
+///
+/// A FUTURE NON-TERMINAL STATE on purpose: `pmtui-codex` asked for it so that an implementation
+/// which simply finalizes everything it cannot read fails here. Tomorrow's state might mean paused.
+/// → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
+#[test]
+fn a_receipt_from_a_newer_writer_is_held_rather_than_relaunched() {
+    for raw in [
+        // A state this build has never heard of, and NOT a terminal-looking one.
+        r#"{"schema_version":3,"request_id":"REQ","state":"paused_by_operator","claimed_by":null,"session":null,"launch_state":"started","error":null,"next_action":null,"args_hash":"h","kind":"job","updated_at":1}"#,
+        // Malformed bytes: a real receipt that was truncated mid-write.
+        r#"{"schema_version":3,"request_id":"REQ","state":"ready","#,
+        // A receipt for another request, sitting at this id's path.
+        r#"{"schema_version":3,"request_id":"0199f2a0-9999-7000-8000-abcdefabcdef","state":"ready","claimed_by":null,"session":null,"launch_state":null,"error":null,"next_action":null,"args_hash":"h","kind":"job","updated_at":1}"#,
+    ] {
+        let mut b = broker();
+        b.publish(REQ, args(MESSAGE));
+        let path = spawn::receipt_path(&b.requests(), REQ);
+        std::fs::write(&path, raw.replace("REQ", REQ)).expect("a receipt this build cannot read");
+        let before = std::fs::read(&path).expect("read it back");
+
+        for _ in 0..4 {
+            b.step();
+        }
+
+        assert!(
+            b.pane.steps().is_empty(),
+            "nothing is launched on a receipt that cannot be interpreted: {:?}",
+            b.pane.steps()
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("still there"),
+            before,
+            "and the file is not rewritten, so a reader that CAN interpret it still finds it"
+        );
+        assert!(
+            b.rows().iter().all(|row| row.id != "service-2"),
+            "and no row was staged for it"
+        );
+    }
+}
+
+/// BUT `unclaimed` STILL LAUNCHES, which is a measured decision and not an oversight.
+///
+/// No receipt may carry `unclaimed` — it is `--status`'s word for a request with no receipt at all,
+/// and putting it in `ReceiptState` made it DESERIALIZABLE, which a review measured as a way to burn
+/// a request id: `proves_staged` reads any state that is not `claimed` as proof a row was staged, so
+/// a forged receipt saying "nothing picked this up" made the broker refuse the request for ever. It
+/// is read as absence on purpose. A disposition that held everything it could not parse would
+/// reverse that quietly, and the existing test for it asserts only that the parse FAILS — nothing
+/// held the consequence until this.
+/// → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+#[test]
+fn a_forged_unclaimed_receipt_is_still_read_as_no_receipt_at_all() {
+    let mut b = broker();
+    b.publish(REQ, args(MESSAGE));
+    std::fs::write(
+        spawn::receipt_path(&b.requests(), REQ),
+        format!(
+            r#"{{"schema_version":1,"request_id":"{REQ}","state":"unclaimed","kind":"job","updated_at":1}}"#
+        ),
+    )
+    .expect("a receipt no writer would produce");
+
+    for _ in 0..4 {
+        b.step();
+    }
+
+    assert_eq!(
+        b.pane.steps().len(),
+        1,
+        "a value this build KNOWS is illegal is absence, so the request is claimed and launched"
+    );
+}
+
+/// AND THE HOLD IS RE-READ ON THE FRAME THAT ACTS, not only the one that enqueues.
+///
+/// `step_spawns` runs discovery ONCE, behind `recovered`, and then every frame takes the job queue
+/// out of memory and advances each phase directly — so a check made only at discovery is made once,
+/// for items queued BEFORE the receipt changed, and the next frame acts on them without reading the
+/// file again. `pmtui-codex` asked for exactly this case after reading that function, and for the
+/// byte-identical assertion, which catches a hold that refuses to launch and rewrites the file
+/// anyway. → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
+#[test]
+fn a_receipt_that_becomes_unreadable_between_two_frames_stops_the_launch() {
+    let mut b = broker();
+    b.publish(REQ, args(MESSAGE));
+    // ONE frame: enough to discover and stage, not to launch.
+    b.step();
+    assert!(
+        b.pane.steps().is_empty(),
+        "the launch has not happened yet, which is what makes this a gap"
+    );
+
+    let path = spawn::receipt_path(&b.requests(), REQ);
+    let staged = std::fs::read(&path).expect("a staged receipt exists");
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"schema_version":3,"request_id":"{REQ}","state":"paused_by_operator","claimed_by":null,"session":null,"launch_state":"started","error":null,"next_action":null,"args_hash":"h","kind":"job","updated_at":1}}"#
+        ),
+    )
+    .expect("a newer writer replaces it");
+    let replaced = std::fs::read(&path).expect("read it back");
+
+    for _ in 0..4 {
+        b.step();
+    }
+
+    assert!(
+        b.pane.steps().is_empty(),
+        "the frame that ACTS re-reads the receipt, so the queued job does not launch: {:?}",
+        b.pane.steps()
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("still there"),
+        replaced,
+        "and nothing wrote over it"
+    );
+
+    // RESTORED, and now exactly one launch: the hold is not a permanent settled entry.
+    std::fs::write(&path, &staged).expect("restore the staged receipt");
+    for _ in 0..4 {
+        b.step();
+    }
+    assert_eq!(
+        b.pane.steps().len(),
+        1,
+        "exactly one launch once a reader can interpret it again"
+    );
+}
+
 #[test]
 fn a_receipt_past_claimed_proves_its_request_staged_a_row() {
     let staged_session = || {

@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::spawn_cli::*;
+use crate::spawn_status::StatusState;
 use agent_manager::registry::{LaunchKind, LaunchState};
 use agent_manager::spawn::{
     self, ErrorCode, NextAction, NextActionKind, ReceiptSession, ReceiptState, SpawnArgs,
@@ -759,8 +760,22 @@ fn every_receipt_state_has_a_plain_status_word() {
         "a state was added to the enum and not to this list"
     );
     for (state, word) in pairs {
-        assert_eq!(status_word(state), word, "{state:?}");
+        assert_eq!(status_word(StatusState::Receipt(state)), word, "{state:?}");
     }
+    // AND THE ONE WORD NO RECEIPT CAN SAY ABOUT ITSELF. It is not in `ReceiptState::ALL`, so the
+    // length assertion above cannot reach it, and it must never read like a lifecycle state: an
+    // `unreadable` entry says nothing about whether the child is running, finished or waiting.
+    assert_eq!(
+        status_word(StatusState::Unreadable),
+        "receipt cannot be read"
+    );
+    assert!(
+        ReceiptState::ALL
+            .iter()
+            .all(|state| serde_json::to_value(state).expect("state") != "unreadable"),
+        "`unreadable` must stay a word only the LISTING can say, so a parent reading it knows the \
+         receipt is the problem rather than the child"
+    );
 }
 
 /// TWO CHILDREN ANSWERED IN THE SAME SECOND still list in a FIXED order, because a parent that reads
@@ -1135,7 +1150,13 @@ fn a_non_final_receipt_at_deadline_is_in_progress() {
     assert_eq!(doc["state"], "in_progress");
     assert_eq!(doc["receipt"]["state"], "launching");
 
-    // A receipt the command cannot read counts as no receipt yet: the dashboard replaces it.
+    // A RECEIPT THE COMMAND CANNOT READ ENDS THE WAIT. This asserted `queued` on the premise that
+    // "the dashboard replaces it", and that premise is now false in both halves: `write_receipt`
+    // goes through `write_json_atomic`, so pmtui's own writer never leaves a torn file for anyone
+    // to wait out, and the broker HOLDS on a receipt it cannot read rather than writing the next
+    // transition over it. So polling re-reads the same bytes until the deadline and then reports
+    // `in_progress` — a parent left polling a child it will never hear about.
+    // → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
     let session = Session::new();
     let requests = session.requests();
     let mut waiter = FakeWaiter::with(|n| {
@@ -1147,7 +1168,12 @@ fn a_non_final_receipt_at_deadline_is_in_progress() {
         &cli(&["--message", "m", "--request-id", REQUEST_ID, "--wait", "1"]),
         &mut waiter,
     );
-    assert_eq!((out.state, out.receipt), (CliState::Queued, None));
+    assert_eq!(
+        (out.state, out.error.as_ref().map(|e| e.code)),
+        (CliState::Failed, Some(ErrorCode::ReceiptUnreadable)),
+        "and it says the receipt is the problem, not the child: {out:?}"
+    );
+    assert_eq!(exit_code(&out), 1, "retrying reads the same bytes");
 }
 
 #[test]
@@ -2164,7 +2190,7 @@ fn spawn_status_lists_a_staged_request_that_no_broker_has_claimed() {
             .collect::<Vec<_>>(),
         vec![(
             REQUEST_ID,
-            ReceiptState::Unclaimed,
+            StatusState::Receipt(ReceiptState::Unclaimed),
             Some("Fix flaky fork test")
         )],
         "the staged request is listed, with the title its parent asked for"
@@ -2177,7 +2203,7 @@ fn spawn_status_lists_a_staged_request_that_no_broker_has_claimed() {
     );
     assert_eq!(
         (child.kind, child.updated_at),
-        (LaunchKind::Job, CREATED_AT),
+        (Some(LaunchKind::Job), CREATED_AT),
         "the kind and the time come from the REQUEST, the only record there is"
     );
     assert_eq!(
@@ -2228,7 +2254,7 @@ fn spawn_status_does_not_list_a_request_twice_once_its_receipt_exists() {
             .iter()
             .map(|c| (c.request_id.as_str(), c.state))
             .collect::<Vec<_>>(),
-        vec![(REQUEST_ID, ReceiptState::Ready)],
+        vec![(REQUEST_ID, StatusState::Receipt(ReceiptState::Ready))],
         "the receipt wins and the request file adds nothing"
     );
 }
@@ -2258,7 +2284,10 @@ fn an_unclaimed_session_request_is_listed_as_a_session_not_a_job() {
             .iter()
             .map(|c| (c.state, c.kind))
             .collect::<Vec<_>>(),
-        vec![(ReceiptState::Unclaimed, LaunchKind::Chat)],
+        vec![(
+            StatusState::Receipt(ReceiptState::Unclaimed),
+            Some(LaunchKind::Chat)
+        )],
         "a session request reads as a session while it waits: {children:?}"
     );
 }
@@ -2308,9 +2337,8 @@ fn a_full_directory_of_receipts_cannot_crowd_out_an_unclaimed_request() {
         children.len()
     );
     assert!(
-        children
-            .iter()
-            .any(|c| c.request_id == REQUEST_ID && c.state == ReceiptState::Unclaimed),
+        children.iter().any(|c| c.request_id == REQUEST_ID
+            && c.state == StatusState::Receipt(ReceiptState::Unclaimed)),
         "the waiting request is still in the listing among {} entries",
         children.len()
     );
@@ -2337,9 +2365,21 @@ fn an_unreadable_receipt_is_not_reported_as_unclaimed() {
 
     let children = crate::spawn_status::run_status(&session.env()).expect("status");
 
+    assert_eq!(
+        children
+            .iter()
+            .map(|c| (c.request_id.as_str(), c.state, c.kind))
+            .collect::<Vec<_>>(),
+        vec![(REQUEST_ID, StatusState::Unreadable, None)],
+        "a present receipt file yields EXACTLY ONE entry, and it names neither a lifecycle state \
+         nor a kind it cannot know: {children:?}"
+    );
     assert!(
-        children.is_empty(),
-        "an unreadable receipt is reported as nothing, never as `not picked up yet`: {children:?}"
+        children[0]
+            .summary
+            .as_deref()
+            .is_some_and(|summary| !summary.is_empty()),
+        "and it says WHY, because that line is all a parent has to relay: {children:?}"
     );
 }
 
@@ -2377,10 +2417,205 @@ fn a_receipt_claiming_the_unclaimed_state_is_refused_as_unreadable() {
         format!("{error:#}").contains("unclaimed"),
         "the refusal names the state: {error:#}"
     );
+    let children = crate::spawn_status::run_status(&session.env()).expect("status");
+    assert_eq!(
+        children.iter().map(|c| c.state).collect::<Vec<_>>(),
+        vec![StatusState::Unreadable],
+        "and the listing does not fall back to calling the request unclaimed either: {children:?}"
+    );
+}
+
+/// A REPLAY WHOSE RECEIPT CANNOT BE READ IS REFUSED, NEVER REPUBLISHED. A receipt outlives its
+/// request, so once the request file has been cleaned up it is the ONLY thing that knows this id was
+/// already answered — and `read_receipt(…).ok().flatten()` read a receipt from a newer pmtui as
+/// "nothing recorded", so the replay published afresh and the broker made a SECOND child doing work
+/// the first already did.
+///
+/// The request file must still be absent afterwards: that is what "zero launches" means here, since
+/// the broker launches from a request.
+/// → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`, acceptance 2.
+#[test]
+fn a_replay_under_an_unreadable_receipt_is_refused_rather_than_published_again() {
+    let session = Session::new();
+    let dispatch = cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]);
+    session.run(&dispatch, &mut FakeWaiter::new());
+    std::fs::write(
+        spawn::receipt_path(&session.requests(), REQUEST_ID),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": spawn::SCHEMA_VERSION,
+            "request_id": REQUEST_ID,
+            "state": "paused",
+            "kind": "job",
+            "updated_at": CREATED_AT,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // THE TOMBSTONE ALONE, which is the state a finished child leaves behind.
+    std::fs::remove_file(spawn::request_path(&session.requests(), REQUEST_ID)).unwrap();
+
+    let out = session.run(&dispatch, &mut FakeWaiter::new());
+
+    assert_eq!(
+        (out.state, out.error.as_ref().map(|e| e.code)),
+        (CliState::Failed, Some(ErrorCode::ReceiptUnreadable)),
+        "{out:?}"
+    );
     assert!(
-        crate::spawn_status::run_status(&session.env())
-            .expect("status")
-            .is_empty(),
-        "and the listing does not fall back to calling the request unclaimed either"
+        !spawn::request_path(&session.requests(), REQUEST_ID).exists(),
+        "and nothing was published for a broker to launch"
+    );
+}
+
+/// A CANCEL CANNOT ANSWER EITHER OF ITS QUESTIONS FROM A RECEIPT IT CANNOT READ. As "no receipt" it
+/// said this session never asked for the request — which the receipt disproves — or, with the request
+/// file still there, wrote a cancel marker past the two refusals that read the receipt's `kind` and
+/// its terminal state.
+#[test]
+fn a_cancel_on_an_unreadable_receipt_is_refused_rather_than_marked() {
+    let session = Session::new();
+    session.run(
+        &cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]),
+        &mut FakeWaiter::new(),
+    );
+    std::fs::write(
+        spawn::receipt_path(&session.requests(), REQUEST_ID),
+        b"{ this is not json",
+    )
+    .unwrap();
+
+    let out = session.run(
+        &cli(&["--request-id", REQUEST_ID, "--cancel"]),
+        &mut FakeWaiter::new(),
+    );
+
+    assert_eq!(
+        (out.state, out.error.as_ref().map(|e| e.code)),
+        (CliState::Failed, Some(ErrorCode::ReceiptUnreadable)),
+        "{out:?}"
+    );
+    assert!(
+        !spawn::cancel_path(&session.requests(), REQUEST_ID).exists(),
+        "and no marker was left for the dashboard to act on blindly"
+    );
+}
+
+/// THE RAW STATE SPELLING SURVIVES INTO THE LISTING. The one useful thing a parent can tell a human
+/// about a receipt from a newer pmtui is the word that pmtui used; a bare `#[serde(other)]` inside
+/// `ReceiptState` would have thrown it away, which is why the catch-all lives in `ReceiptRead`.
+///
+/// It also pins the WIRE name. `unreadable` is a word only this listing can say, so a parent that
+/// branches on `state` can tell "the receipt is the problem" from any lifecycle state.
+#[test]
+fn a_receipt_from_a_newer_writer_lists_the_state_it_names() {
+    let session = Session::new();
+    let mut waiter = FakeWaiter::new();
+    session.run(
+        &cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]),
+        &mut waiter,
+    );
+    std::fs::write(
+        spawn::receipt_path(&session.requests(), REQUEST_ID),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": spawn::SCHEMA_VERSION,
+            "request_id": REQUEST_ID,
+            "state": "paused",
+            "kind": "job",
+            "updated_at": CREATED_AT,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let children = crate::spawn_status::run_status(&session.env()).expect("status");
+
+    assert!(
+        children[0]
+            .summary
+            .as_deref()
+            .is_some_and(|summary| summary.contains("\"paused\"")),
+        "the summary quotes the word the newer writer used: {children:?}"
+    );
+    assert!(
+        crate::spawn_status::render_status_json(&children).contains("\"state\": \"unreadable\""),
+        "and the wire name is `unreadable`, not a lifecycle state"
+    );
+    assert!(
+        crate::spawn_status::render_status_plain(&children).starts_with("receipt cannot be read"),
+        "and the line a human reads leads with the problem"
+    );
+}
+
+/// ONE REQUEST, ONE ENTRY — EVEN WHEN THE RECEIPT PATH IS A DANGLING SYMLINK. The dedup filter used
+/// `Path::exists`, which FOLLOWS the link and is false for a dangling one, while the receipts arm
+/// lists by file NAME and listed it anyway. So one such link produced TWO entries for one request:
+/// an `unreadable` one, and an `unclaimed` one that positively claims nothing picked the request up
+/// — exactly the harmful claim an earlier review measured. Found by two independent reviewers.
+/// → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+#[test]
+fn a_dangling_receipt_symlink_does_not_list_one_request_twice() {
+    let session = Session::new();
+    let mut waiter = FakeWaiter::new();
+    session.run(
+        &cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]),
+        &mut waiter,
+    );
+    let path = spawn::receipt_path(&session.requests(), REQUEST_ID);
+    std::os::unix::fs::symlink(session.requests().join("gone.json"), &path).unwrap();
+    assert!(!path.exists(), "the fixture is a DANGLING link");
+
+    let children = crate::spawn_status::run_status(&session.env()).expect("status");
+
+    assert_eq!(
+        children.iter().map(|c| c.state).collect::<Vec<_>>(),
+        vec![StatusState::Unreadable],
+        "the link speaks for the id, so the request is NOT also reported as not picked up: \
+         {children:?}"
+    );
+    assert_ne!(
+        children[0].updated_at, 0,
+        "and its time comes from the LINK, which is there, not from the target that is not — \
+         `metadata` follows and fails, which would sort this entry to the FRONT of a listing \
+         documented as newest-last: {children:?}"
+    );
+}
+
+/// A STATE NAME FROM THE FILE IS NOT A BUDGET THE FILE SETS. serde's "unknown variant" error QUOTES
+/// the offending value, so an unbounded `state` string became an unbounded summary — and `--status`
+/// carries up to `MAX_RECEIPTS_LISTED` of them in one document an agent reads on every wake. The
+/// receipt cap bounds ONE file; it is not this document's bound.
+#[test]
+fn an_enormous_state_name_does_not_become_an_enormous_summary() {
+    let session = Session::new();
+    let mut waiter = FakeWaiter::new();
+    session.run(
+        &cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]),
+        &mut waiter,
+    );
+    std::fs::write(
+        spawn::receipt_path(&session.requests(), REQUEST_ID),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": spawn::SCHEMA_VERSION,
+            "request_id": REQUEST_ID,
+            "state": "z".repeat(40_000),
+            "kind": "job",
+            "updated_at": CREATED_AT,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let children = crate::spawn_status::run_status(&session.env()).expect("status");
+
+    let summary = children[0].summary.as_deref().expect("a reason");
+    assert!(
+        summary.len() < 1_000,
+        "one entry's reason stays a sentence, not a dump: {} bytes",
+        summary.len()
+    );
+    assert_eq!(
+        children[0].state,
+        StatusState::Unreadable,
+        "and it is still reported rather than dropped for being awkward"
     );
 }

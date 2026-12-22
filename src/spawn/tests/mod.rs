@@ -1,5 +1,6 @@
 //! Behavior-focused tests for the spawn request/receipt protocol, grouped by concern.
 
+mod disposition;
 mod files;
 mod prompt;
 mod receipt;

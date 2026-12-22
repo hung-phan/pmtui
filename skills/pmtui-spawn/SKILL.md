@@ -48,10 +48,12 @@ not run the commands below.
    ```
 
    You get one line per child, with its state and what it reported, and no ids to remember. Check it
-   once at each later pause or wake, until its `state` is no longer `in_progress`. A `queued` request
-   is absent from this listing. Ask about it with the dispatch command again, with the same
-   `--request-id` and arguments. Never make a new id for the same task. Cancel a child when it is no
-   longer worth the wait.
+   once at each later pause or wake, until its `state` is one the list below calls an answer. This
+   listing uses the RECEIPT's words. So it never says `in_progress` or `queued`. A starting child is
+   `claimed`, `staged` or `launching`. A running job is `ready`. A request no dashboard has taken is
+   `unclaimed`. Ask about any of those with the dispatch command again, with the same `--request-id`
+   and arguments. Never make a new id for the same task. Cancel a child when it is no longer worth
+   the wait.
 6. To stop a child you no longer want, cancel it by id:
 
    ```bash
@@ -82,6 +84,15 @@ not run the commands below.
   attaches to the child's row in the dashboard.
 - `failed`: act on `error.code`, as "What each error code means" below says.
 - `outcome_unknown`: stop and tell the human. Never spawn a replacement.
+- `unreadable`: only `--status` shows this state. A receipt is there and this pmtui cannot read it,
+  so nothing here says what the child did. Tell the human, name the `request_id` and relay
+  `summary`. Never spawn a replacement: the id is taken, and the child may be running.
+- `ready`: only `--status` shows this state. For a JOB it means the run is still going, so go to
+  step 5. For a SESSION it means the teammate is up. Read `kind` to tell them apart.
+- `claimed`, `staged`, `launching`: only `--status` shows these. A dashboard took the request and
+  the child is starting. Go to step 5.
+- Any other state: a newer pmtui wrote a word this one does not list. Stop, tell the human the
+  state and the `request_id`, and spawn no replacement.
 
 **Check 1: read the `work` fields by their form.** The dispatch command nests the receipt, which
 OMITS an empty field. So in its output, read `work.commit`, `work.touched` and `work.uncommitted`
@@ -108,6 +119,10 @@ A `failed` state carries `error.code`. Act on it:
   the argument, then retry with a new id.
 - `job_failed`: the child ran, and it reports that the task failed. Read `result.summary`, then
   decide. Any retry needs a new id.
+- `receipt_unreadable`: a receipt is already there for this id and this pmtui cannot read it. Stop.
+  Tell the human the `request_id` and the message. NEVER retry and never make a new id for the same
+  task: the id is taken, and the child it speaks for may be running. The human repairs it by
+  upgrading pmtui or restoring the receipt.
 - Any other code: stop and tell the human the code and its message.
 
 ## Let a second child check the work
