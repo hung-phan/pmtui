@@ -722,7 +722,6 @@ fn armed_drain_never_disarms_while_a_daemon_holds_the_lock() {
 #[test]
 fn start_pmd_beside_starts_the_sibling_and_names_each_failure() {
     use crate::daemonctl::start_pmd_beside;
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let registry = dir.path().join("registry.json");
     let owner = dir.path().join("owner.lock");
@@ -759,7 +758,7 @@ fn start_pmd_beside_starts_the_sibling_and_names_each_failure() {
     std::fs::remove_dir(bin.join("pmd")).unwrap();
     // A sibling that runs: started, with the arguments a pmd needs.
     std::fs::write(bin.join("pmd"), "#!/bin/sh\necho \"$@\"\n").unwrap();
-    std::fs::set_permissions(bin.join("pmd"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::tests::make_executable(&bin.join("pmd"));
     assert_eq!(
         start_pmd_beside(&registry, "pm-start-d", &owner, Ok(exe.clone())),
         DaemonEnsure::Started

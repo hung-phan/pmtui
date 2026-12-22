@@ -113,8 +113,7 @@ fn stub_ssh(dir: &std::path::Path) -> String {
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::tests::make_executable(&path);
     path.display().to_string()
 }
 
@@ -179,8 +178,7 @@ pub(super) fn stub_ssh_refusing(dir: &std::path::Path) -> String {
         format!("#!/bin/sh\nprintf '%s\\n' '{doc}'\nexit 3\n"),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::tests::make_executable(&path);
     path.display().to_string()
 }
 
@@ -1255,8 +1253,7 @@ fn an_unreachable_host_is_not_reported_as_needing_an_update() {
     app.projects[0].mode = Mode::AgentLoop;
     let path = d.path().join("ssh-down");
     std::fs::write(&path, "#!/bin/sh\nexit 255\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::tests::make_executable(&path);
     let host = RemoteHost {
         ssh: "devbox.invalid".into(),
         label: Some("devbox".into()),
@@ -3088,8 +3085,7 @@ fn an_older_far_host_gets_the_verb_again_without_start_pmd() {
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::tests::make_executable(&path);
     let host = RemoteHost {
         ssh: "devbox.invalid".into(),
         label: Some("devbox".into()),

@@ -15,7 +15,6 @@ use crate::update::{Check, Next, Outcome, RUNNING, Status, next, status};
 /// every exit code. A stub is the only way to reach "GitHub is unreachable" without unplugging the
 /// network.
 fn stub_installer(dir: &std::path::Path, stdout: &str, code: i32) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let script = dir.join("install.sh");
     std::fs::write(
         &script,
@@ -24,7 +23,7 @@ fn stub_installer(dir: &std::path::Path, stdout: &str, code: i32) -> std::path::
         format!("#!/bin/sh\nprintf '%b' '{stdout}'\nexit {code}\n"),
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::tests::make_executable(&script);
     script
 }
 
@@ -34,14 +33,13 @@ fn stub_installer(dir: &std::path::Path, stdout: &str, code: i32) -> std::path::
 /// it rejects the argument on stderr and exits 1. That exit is also "could not ask GitHub", which is
 /// exactly why the row has to judge on the two key lines instead.
 fn old_installer(dir: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let script = dir.join("old-install.sh");
     std::fs::write(
         &script,
         "#!/bin/sh\nprintf '\u{2717} unknown argument: %s (try --help)\\n' \"$1\" >&2\nexit 1\n",
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::tests::make_executable(&script);
     script
 }
 

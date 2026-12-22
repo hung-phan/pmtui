@@ -45,4 +45,7 @@ pub use records::{
 pub use turn_signal::{TURN_SIGNAL_LAG_MAX, TurnSignalHealth, turn_signal_health};
 
 #[cfg(test)]
+pub mod test_support;
+
+#[cfg(test)]
 mod tests;

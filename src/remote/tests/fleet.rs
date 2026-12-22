@@ -1,5 +1,6 @@
 //! What the dashboard is allowed to believe about a host it cannot currently see.
 
+use crate::state::test_support::make_executable;
 use std::time::{Duration, Instant};
 
 use crate::remote::fleet::{
@@ -310,10 +311,7 @@ fn stub(dir: &std::path::Path, name: &str, stdout: &str, code: i32) -> RemoteHos
     )
     .unwrap();
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    make_executable(&path);
     RemoteHost {
         ssh: "h.invalid".into(),
         label: Some("h".into()),
@@ -361,11 +359,7 @@ fn a_failed_fetch_names_the_reason() {
         "#!/bin/sh\necho '** WARNING: a banner' >&2\necho 'ssh: connect failed' >&2\nexit 255\n",
     )
     .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    make_executable(&path);
     let h = RemoteHost {
         ssh: "h.invalid".into(),
         label: None,
@@ -815,10 +809,9 @@ fn an_unparseable_outbox_answer_is_dropped() {
 /// A host whose stub is the SCRIPT BODY, for the cases that need it to do more than print.
 #[cfg(unix)]
 fn stub_script(dir: &std::path::Path, name: &str, body: &str) -> RemoteHost {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&path);
     RemoteHost {
         ssh: "h.invalid".into(),
         label: Some("h".into()),
@@ -1438,11 +1431,7 @@ fn a_channel_keeps_the_far_sides_stdin_open() {
         format!("#!/bin/sh\nprintf '%s' '{greeting}'\ncat >/dev/null\n"),
     )
     .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    make_executable(&stub);
     let host = RemoteHost {
         ssh: "h.invalid".into(),
         label: Some("h".into()),
@@ -1636,11 +1625,7 @@ fn a_channel_whose_far_side_exits_empties_its_own_slot() {
     }
     .to_line();
     std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s' '{greeting}'\n")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    make_executable(&stub);
     let host = RemoteHost {
         ssh: "h.invalid".into(),
         label: Some("h".into()),
@@ -1670,11 +1655,7 @@ fn a_far_side_that_refuses_latches_off_but_an_unreachable_one_does_not() {
     for (code, again) in [(2, false), (127, false), (255, true)] {
         let stub = d.path().join(format!("ssh-exit-{code}"));
         std::fs::write(&stub, format!("#!/bin/sh\nexit {code}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        make_executable(&stub);
         let host = RemoteHost {
             ssh: "h.invalid".into(),
             label: Some("h".into()),
@@ -1705,11 +1686,7 @@ fn a_second_channel_refuses_to_overwrite_the_slot() {
     }
     .to_line();
     std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s' '{greeting}'\n")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    make_executable(&stub);
     let host = RemoteHost {
         ssh: "h.invalid".into(),
         label: Some("h".into()),
@@ -1779,11 +1756,7 @@ fn starting_a_channel_keeps_the_guard_for_a_host_that_refused() {
     let d = tempfile::tempdir().unwrap();
     let stub = d.path().join("ssh-refuses");
     std::fs::write(&stub, "#!/bin/sh\nexit 2\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    make_executable(&stub);
     let host = RemoteHost {
         ssh: "h.invalid".into(),
         label: Some("h".into()),

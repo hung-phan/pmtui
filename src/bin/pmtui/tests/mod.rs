@@ -1739,3 +1739,37 @@ fn the_default_driver_factory_pins_the_socket_it_is_asked_for() {
         "a driver built for another server must report that server"
     );
 }
+
+/// Make `path` executable, on an inode no descriptor in this process has ever named.
+///
+/// A fresh executable cannot be exec'd while any live process holds a write descriptor to its
+/// inode, and `cargo test` forks children on other threads throughout a run: a child forked in the
+/// instant between a thread's `write` and its `close` inherits that descriptor and keeps it until
+/// it execs, so an exec in that window fails `ETXTBSY`. So the written file is RENAMED aside, and a
+/// child `cp` creates a brand new inode under the original name.
+///
+/// Measured in this crate: `restarting_confirms_locally_and_is_performed_by_the_host` failed
+/// `alpha: could not reach devbox (Text file busy (os error 26))` on a quiet machine. The library's
+/// `state::test_support::make_executable` is `#[cfg(test)]`-gated INSIDE the lib crate, so this
+/// separate binary crate cannot see it; this is the same function.
+/// → `docs/decisions.md`, "a stub nobody can exec yet is not a failure".
+#[cfg(unix)]
+pub(crate) fn make_executable(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let written = path.with_extension("written");
+    std::fs::rename(path, &written).expect("move the written stub aside");
+    let copied = std::process::Command::new("cp")
+        .arg(&written)
+        .arg(path)
+        .status()
+        .expect("cp runs");
+    assert!(
+        copied.success(),
+        "cp {} -> {}",
+        written.display(),
+        path.display()
+    );
+    // `chmod` opens nothing, so it cannot reintroduce a descriptor a fork could inherit.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("make the stub executable");
+}

@@ -33,8 +33,7 @@ pub(super) fn answering_host(
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::tests::make_executable(&path);
     let hosts: Vec<_> = labels
         .iter()
         .enumerate()
@@ -352,8 +351,7 @@ fn an_older_far_host_gets_the_create_again_without_start_pmd() {
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::tests::make_executable(&path);
     app.remote = agent_manager::remote::fleet::RemoteFleet::idle_for_test(vec![
         agent_manager::remote::RemoteHost {
             ssh: "devbox.invalid".into(),
