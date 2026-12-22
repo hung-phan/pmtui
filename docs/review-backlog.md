@@ -58,8 +58,9 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     is ever actually seen in use. The discovery half landed —
     `docs/progress.md`, "a held request now appears on screen".
 
-- [ ] **`src/bin/pmtui/spawn_cli.rs` · `run_cancel`** · `a false "never asked for" on an unreadable
-  requests directory`
+- [x] **`src/bin/pmtui/spawn_cli.rs` · `run_cancel`** · `a false "never asked for" on an unreadable
+  requests directory` — FIXED; `docs/progress.md`, "a command that could not look does not get to
+  say what you did". Delete this row once its decision entry exists.
   - **Claim** — with the requests directory unopenable, `read_receipt_disposition` answers `Missing`
     (by the deliberate "a read that could not even look is not a receipt" rule) and
     `request_file_present` is also false, so `--cancel` returns `invalid_argument`, "this session
@@ -464,8 +465,24 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     showed in December, where a startup race failed about two runs in three on one OS and never on
     the other. Treat "load" as REJECTED for these two rows and "macOS timing" as the open
     hypothesis.
-  - **Fix** — Unknown, and not worth hunting from Linux: 80 runs cannot see it. The next useful
-    measurement is on the laptop, looping each test 20 times at IDLE. If they fail there, the cause
+  - **AND THEN IT FAILED ON LINUX, which refutes "macOS timing" (2026-12-22).** CI's `real-tmux` job
+    runs on ubuntu and failed `autopilot_off_stops_the_nudges_without_killing_the_session` at 76
+    passed / 1 failed, on PR #214 — a change to `--cancel`'s `ErrorKind` discrimination plus comments
+    and docs, touching no autopilot, no nudge and no key handling. Three things separate this from
+    the earlier observations. It is LINUX, where 40 runs (20 idle, 20 under 32 busy loops) had been
+    clean. It failed at a DIFFERENT assertion — `turned_on`, "`m` should turn autopilot ON", not
+    `fx.up`. And the captured pane carried pmd NUDGE TEXT ("native worker skill is unavailable")
+    where the row label `a-loop → Autopilot` was expected, which is agent output competing for the
+    same pane rather than pmtui failing to paint at all.
+    Attribution checked rather than assumed: the test passes in isolation on that branch in 74s, and
+    the docs-only PR #215 passed `real-tmux` on the same `main` base inside the same hour. So the
+    change is not implicated, and the open hypothesis is now the 15-second
+    `wait_for_pane_text_within` for a label that agent output can push out of the capture — not the
+    platform.
+  - **Fix** — Unknown. "Not worth hunting from Linux" no longer holds, because Linux now reproduces
+    it. The useful next measurement is to loop THIS assertion on Linux and capture the pane on each
+    failure, to see whether the label never appeared or appeared and was overwritten. The older
+    suggestion below is kept for the record: looping each test 20 times at IDLE on the laptop. If they fail there, the cause
     is the platform and the row becomes diagnosable; if they pass, the trigger is narrower than
     either load or platform alone. If it ever does fail on an idle machine: find which sweep
     overwrites `last_status` after a successful live selection, and whether the pane re-presents the

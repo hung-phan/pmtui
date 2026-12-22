@@ -543,14 +543,37 @@ fn run_cancel(dir: &Path, request_id: &str) -> CliOutput {
         return receipt_unreadable(request_id, detail);
     }
     let receipt = disposition.understood().cloned();
-    if receipt.is_none() && !request_file_present(dir, request_id) {
-        return CliOutput::failed(
-            request_id,
-            ErrorCode::InvalidArgument,
-            format!(
-                "this session never asked for request {request_id}, so there is nothing to cancel"
-            ),
-        );
+    if receipt.is_none() {
+        // A DIRECTORY THIS COMMAND COULD NOT READ IS NOT A REQUEST THAT WAS NEVER MADE. Both
+        // answered false through `request_file_present`, so an unreadable `spawn-requests/` was
+        // reported as `invalid_argument` — "this session never asked for X" — a positive claim about
+        // history, made without ever attempting the read that would have produced the honest code.
+        // `ErrorKind` is the discriminator the receipt side already relies on: `NotFound` is the only
+        // absence, and everything else means the reader could not look.
+        // → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+        match std::fs::symlink_metadata(spawn::request_path(dir, request_id)) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return CliOutput::failed(
+                    request_id,
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "this session never asked for request {request_id}, so there is nothing to \
+                         cancel"
+                    ),
+                );
+            }
+            Err(error) => {
+                return CliOutput::failed(
+                    request_id,
+                    ErrorCode::RequestUnwritable,
+                    format!(
+                        "request {request_id} could not be read ({error}), so whether this session \
+                         asked for it is unknown \u{2014} rerun this command later"
+                    ),
+                );
+            }
+        }
     }
     // A SESSION IS NOT CANCELLABLE, and this is the refusal that keeps it from being a loop with no
     // exit. The harvest only ever considers job rows, so a cancel marker on a session would be
@@ -610,6 +633,10 @@ fn conflict(request_id: &str, existing: Option<SpawnReceipt>) -> CliOutput {
 }
 
 /// Whether the request file for `id` is still in `dir` (as any kind of entry).
+/// ONLY ENOENT CAN REACH THIS from its remaining caller, which sits behind a receipt this process
+/// already opened and parsed in `dir` — so the directory is traversable there. A spurious `false`
+/// would also return the receipt it just read rather than republishing, which is the safe direction.
+/// `run_cancel` has neither property and discriminates on `ErrorKind` itself.
 fn request_file_present(dir: &Path, id: &str) -> bool {
     std::fs::symlink_metadata(spawn::request_path(dir, id)).is_ok()
 }
