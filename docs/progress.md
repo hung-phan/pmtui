@@ -45,8 +45,20 @@ identity. Then three mutations on the comparison, each killing exactly one named
 that killed nothing, which is the finding: making two unknowns compare equal broke no test, so the
 rule `pmtui-codex` stated before I wrote the code had nothing holding it. There is a test now.
 
-**Follow-ups** — a real-session check of the policy end to end, and `pmtui-codex` on the diff rather
-than on my summary of it.
+**And what the review found in the fix itself** — `pmtui-codex` read the diff and found three
+defects, each real. The worst was not a wrong delete but a FALSE FINAL ANSWER: asking twice let a
+replacement server's absence skip the completion requirement and publish `ended_without_result` for a
+child held before it emitted anything. The second was mine to see and I did not: the kept-row note
+told the operator to press `d`, and it followed that instruction and deleted the live job's checkout
+through `session --remove --yes`. The third was that the cancel never consulted the identity at all.
+It also found the parser accepting `ID:garbage:value` — the same line a mutation of mine had reached
+minutes earlier, where the dangerous shape is `ID:1234:` from a tmux that does not populate
+`start_time`, because that compares equal to itself and attests on a pid alone.
+
+**Follow-ups** — removal still compares socket names and ignores a failed terminate; an
+artifact-preserving forget verb does not exist; chat children record no identity though `d`, `remove`
+and restart reach their terminals; and binding a destructive step to the answering connection is
+unbuilt. All four are `docs/review-backlog.md` rows, and none of them is claimed as done.
 
 
 ## 2026-12-22 — Release v0.4.8

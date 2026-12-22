@@ -16,7 +16,43 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (24)
+## observed, not yet diagnosed (27)
+
+- [ ] **`src/models/tests/codex.rs:30`** · `the model-discovery probe fails once under a full run`
+  - **Claim** — `discovers_models_from_successful_command` failed once in a full `cargo test` with
+    "probe failed" and an empty stdout, then passed 2 of 2 alone and 2 of 2 in full runs afterwards.
+    It re-invokes the test binary as a CHILD process (`discovery_probe`), so it is in the same family
+    as the `ETXTBSY` and fixed-socket-name flakes: a test that depends on spawning something while
+    the rest of the binary is spawning too.
+  - **Why it survives** — seen once, and the three flakes found today all came from the same shape
+    rather than from the code under test; but it is a UNIT test, so CI's `tests` job can hit it and a
+    red `tests` job blocks a release gate the way v0.3.11's did.
+  - **Fix** — capture the child's stderr into the failure message first, so the next occurrence says
+    WHY the probe failed instead of only that it did.
+
+- [ ] **`src/bin/pmtui/session_ops.rs:911, :1004`** · `manual removal routes around the new safeguard`
+  - **Claim, MEASURED** — `pmtui-codex` ran `session --remove --yes --json` on a completed, WATCHED
+    job that the harvest had deliberately retained: it returned 0 "removed", the row and the working
+    checkout disappeared, and the original pane stayed alive. Removal compares socket NAMES only and
+    ignores `terminate`'s result. The replacement server had been stable for seconds, so this is not
+    the filed microseconds-between-probe-and-kill race.
+  - **Why it survives** — removal is the HUMAN's command and this behaviour predates the identity
+    work; the fix this round made was to stop RECOMMENDING it right after identifying a different
+    answering server. Refusing a removal the operator explicitly asked for needs a verb that forgets
+    a row while keeping its artifacts, which does not exist.
+  - **Fix** — compare the recorded incarnation in `reach_for_removal`, refuse an unsafe removal
+    before a kill or prune, and add an artifact-preserving forget. `pmtui-codex` was explicit that
+    automatic pruning and an explicit forget are separate things. → `docs/decisions.md`, "a socket
+    path is an address, not a server process".
+
+- [ ] **chat children have no recorded incarnation** · `and d, remove and restart reach their terminals`
+  - **Claim** — the identity is recorded for JOB launches only. I claimed nothing destructive reads a
+    chat child's terminal, and `pmtui-codex` corrected it: `d`, `session --remove` and restart all
+    operate on them, so the claim was false as a product statement rather than merely narrow.
+  - **Why it survives** — the automatic harvest, which is where a machine deletes a checkout without
+    anyone asking, covers jobs only. A chat child is ended by a person who meant to end it.
+  - **Fix** — record the identity for interactive launches too, which means `launch_interactive`
+    reporting it the way `spawn_step` now does, and keeping its idempotence contract intact.
 
 - [ ] **`src/bin/pmtui/tests/pmd.rs:744`** · `a FIXED socket name under a parallel test run`
   - **Claim** — `start_pmd_beside_starts_the_sibling_and_names_each_failure` failed once in a full

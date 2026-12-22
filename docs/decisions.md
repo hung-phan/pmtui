@@ -77,6 +77,31 @@ is answered by whatever process holds it. Also rejected: querying the identity a
 has to come from the `new-session` that made the session (`-P -F`), because a later query is a second
 observation and can answer about a different server than the one that hosted the launch.
 
+**ONE CLASSIFICATION DECIDES THE WHOLE OUTCOME, not just the cleanup.** The first version of this
+asked twice — a liveness probe decided whether the wrapper's exit was required, and the identity
+decided only whether to prune — and `pmtui-codex` showed what that costs: with the child held BEFORE
+it emitted anything, a replacement server's absence skipped the completion requirement and published
+`ended_without_result`, which a job is given ONCE, while the original pane and its viewer were alive.
+A stable mismatch needs no race between two calls; it only needs two questions. So only
+`ThisLaunchIsGone` may finalize alone, and every other verdict may publish only on the wrapper's
+independent completion. The rowless orphan sweep has the same rule and no row to fall back on, so
+`ReceiptSession` carries the identity too — an empty one is unverifiable and never finalizes.
+
+**IDENTITY FIRST, PRESENCE SECOND.** A tmux session name comes from the row's id and root alone, so
+every server can hold one. A session of that name on a server that is not this launch's is a NAMESAKE:
+it must not stand in for this launch, and it must not block a genuinely wrapper-proven outcome either.
+The cancel path reads the same observation — a raw `Running` from a stable replacement authorized a
+TERM and then a KILL against a namesake, and a raw `Gone` from it licensed the prune on a mismatch
+already known.
+
+**AND THE NOTE MUST NOT WALK THE OPERATOR AROUND THE SAFEGUARD.** The kept-row note said "press d to
+clear it". `pmtui-codex` followed that instruction on exactly the row this change retains:
+`session --remove --yes` returned 0, the row and the working checkout disappeared, and the original
+pane stayed alive, because removal compares socket NAMES and ignores a failed terminate. The
+instruction predates this work; offering it immediately after identifying a different answering server
+did not. Hardening removal, refusing an unsafe manual one before a kill or prune, and an explicitly
+artifact-preserving forget verb are all separate changes, tracked in `docs/review-backlog.md`.
+
 **Consequence.** The socket still goes down with the `Attempted` write, BEFORE the launch; the
 identity goes down with `Started`, after it. A dashboard dying between those two writes leaves a row
 whose address is known and whose server is not, and that window STAYS unknown — the recovery promote
@@ -89,7 +114,10 @@ particular a missing expectation never matches a missing observation. A mutation
 was holding that last rule: making two unknowns compare equal broke no test, and it would have retired
 exactly the rows with the least evidence behind them on the hosts able to supply the least.
 
-The migration cost is accepted deliberately: a legacy row keeps its files until a human presses `d`.
+The migration cost is accepted deliberately: a legacy row keeps its files until a person clears it by
+hand. THE SCOPE IS THE JOB HARVEST ONLY. An earlier draft of this claimed nothing destructive reads a
+chat child's terminal, which `pmtui-codex` corrected: `d`, `session --remove` and restart all do. The
+claim is now scoped, and the chat side is a backlog row rather than something this covers.
 → "publishing an outcome and pruning its files are two authorities" (2026-12-22) for the split this
 builds on.
 
