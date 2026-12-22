@@ -217,8 +217,140 @@ pub fn load_request_entry(
     }
 }
 
+/// WHAT A READER COULD MAKE OF A RECEIPT FILE, as distinct from the job's lifecycle.
+///
+/// A receipt crosses VERSIONS: a child's dashboard writes it and a parent's CLI reads it, and the
+/// two can be different builds. `ReceiptState`, `ErrorCode` and `NextActionKind` are closed serde
+/// enums, so a value a reader has never heard of fails to deserialize THE WHOLE FILE — and every
+/// caller that collapsed that into "there is no receipt" then treated the request as fresh. Two of
+/// them LAUNCH. This module's own writer-bound comment below says the same thing about an oversized
+/// receipt, and fixed it by bounding the writer; this is the reader's half.
+///
+/// ONLY `Missing` IS ABSENCE. Everything else means a file is there, so the request id is spoken
+/// for, and a reader that cannot interpret it must not act as though nothing had happened.
+/// → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReceiptRead {
+    /// No file at all. The only absence there is.
+    Missing,
+    /// Parsed, and every value in it is one this build knows.
+    Understood(Box<SpawnReceipt>),
+    /// A value this build KNOWS, and knows no receipt may carry. Read as absence on purpose, which
+    /// is the behaviour `docs/decisions.md`'s "an unclaimed request is reported, not omitted"
+    /// measured and chose: a forged `unclaimed` would otherwise burn a request id for ever.
+    /// Distinct from [`ReceiptRead::Unsupported`] because this build understands what it says.
+    Illegal { detail: String },
+    /// A value this build has NEVER HEARD OF — a state, an error code or a next action from a newer
+    /// writer. The raw spelling is kept for diagnostics rather than thrown away, which is why this
+    /// is not a `#[serde(other)]` variant inside `ReceiptState`.
+    Unsupported {
+        raw_state: Option<String>,
+        detail: String,
+    },
+    /// Present, and this build could not read or parse it at all: malformed bytes, an I/O fault, a
+    /// file over the cap, or a receipt naming a different request.
+    Unreadable { detail: String },
+}
+
+impl ReceiptRead {
+    /// The receipt when every value in it was understood, and nothing otherwise.
+    pub fn understood(&self) -> Option<&SpawnReceipt> {
+        match self {
+            ReceiptRead::Understood(receipt) => Some(receipt),
+            _ => None,
+        }
+    }
+
+    /// WHY A READER IS HOLDING, for a person to act on, and `None` when it is not.
+    ///
+    /// `Missing` and `Understood` are not holds, and neither is `Illegal`: that one reads as
+    /// absence BY A MEASURED DECISION, because a forged `unclaimed` would otherwise burn a request
+    /// id for ever. Returning a reason for it would silently reverse that.
+    /// → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    pub fn hold_reason(&self) -> Option<&str> {
+        match self {
+            ReceiptRead::Unsupported { detail, .. } | ReceiptRead::Unreadable { detail } => {
+                Some(detail)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// [`ReceiptRead`] for `id`: the one reader that distinguishes absence from "cannot interpret".
+pub fn read_receipt_disposition(dir: &Path, id: &str) -> ReceiptRead {
+    match read_receipt(dir, id) {
+        Ok(Some(receipt)) => ReceiptRead::Understood(Box::new(receipt)),
+        Ok(None) => ReceiptRead::Missing,
+        Err(error) => classify_unreadable(dir, id, &format!("{error:#}")),
+    }
+}
+
+/// Which KIND of unreadable this is, by looking at the bytes as generic JSON.
+///
+/// A second parse rather than a cleverer first one, because the first parse must keep refusing
+/// everything it refuses today — the `unclaimed` guard and the request-id check are load-bearing and
+/// each has its own measured decision.
+fn classify_unreadable(dir: &Path, id: &str, detail: &str) -> ReceiptRead {
+    let Ok(file) = open_no_follow(&receipt_path(dir, id)) else {
+        return ReceiptRead::Unreadable {
+            detail: detail.to_string(),
+        };
+    };
+    let Ok(bytes) = read_capped(file) else {
+        return ReceiptRead::Unreadable {
+            detail: detail.to_string(),
+        };
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return ReceiptRead::Unreadable {
+            detail: detail.to_string(),
+        };
+    };
+    let raw_state = value
+        .get("state")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    // ILLEGAL, NOT UNKNOWN: this build knows exactly what `unclaimed` means and that no receipt may
+    // carry it. → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    if raw_state.as_deref() == Some("unclaimed") {
+        return ReceiptRead::Illegal {
+            detail: detail.to_string(),
+        };
+    }
+    // A receipt for ANOTHER request, sitting at this id's path. It says nothing about this request,
+    // and its presence still speaks for the id.
+    if value
+        .get("request_id")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|named| named != id)
+    {
+        return ReceiptRead::Unreadable {
+            detail: detail.to_string(),
+        };
+    }
+    let unknown_state = raw_state.as_deref().is_some_and(|state| {
+        serde_json::from_str::<ReceiptState>(&format!("\"{state}\"")).is_err()
+    });
+    if unknown_state {
+        return ReceiptRead::Unsupported {
+            raw_state,
+            detail: detail.to_string(),
+        };
+    }
+    // Well-formed JSON whose `state` this build knows, so something else in it is from a newer
+    // writer: a nested error code, a next action, a field shape.
+    ReceiptRead::Unsupported {
+        raw_state,
+        detail: detail.to_string(),
+    }
+}
+
 /// The receipt for `id`, or `None` when there is none yet. Read with the same no-follow,
 /// non-blocking, size-capped reader as requests, and refused when it names another request.
+///
+/// PREFER [`read_receipt_disposition`] anywhere the answer decides whether to launch, answer or
+/// delete: this signature cannot tell "there is none" from "I cannot read the one that is there".
 pub fn read_receipt(dir: &Path, id: &str) -> Result<Option<SpawnReceipt>> {
     ensure_valid_id(id)?;
     let path = receipt_path(dir, id);

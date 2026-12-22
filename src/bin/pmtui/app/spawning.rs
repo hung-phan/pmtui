@@ -473,6 +473,23 @@ impl App {
                     break;
                 }
                 opened += 1;
+                // AN UNREADABLE RECEIPT IS NOT AN ABSENT ONE. `Err` used to fall in with
+                // `Ok(None)` here, so a receipt from a newer writer — or a truncated one — made the
+                // request look FRESH and this queued it for launch, producing a second child for
+                // work the first already did. The file is there, so the id is spoken for; this
+                // dashboard holds and says why rather than acting on evidence it cannot read.
+                // → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
+                let disposition = spawn::read_receipt_disposition(&dir, &id);
+                if let Some(reason) = disposition.hold_reason() {
+                    self.note_once(
+                        format!("receipt-unreadable:{id}"),
+                        format!(
+                            "spawn: {id}'s receipt cannot be interpreted by this build, so nothing \
+                             is launched or answered for it \u{2014} {reason}"
+                        ),
+                    );
+                    continue;
+                }
                 let unfinished = match spawn::read_receipt(&dir, &id) {
                     Ok(Some(receipt)) if receipt.state.is_final() => {
                         self.spawn
@@ -575,6 +592,28 @@ impl App {
         }
         let mut jobs = std::mem::take(&mut self.spawn.jobs);
         for job in &mut jobs {
+            // THE HOLD IS RE-READ ON THE FRAME THAT ACTS. Discovery runs ONCE, behind `recovered`,
+            // and this loop advances a queue taken from memory — so a receipt that becomes
+            // unreadable AFTER a job was queued and BEFORE it launched would otherwise be acted on
+            // by a frame that never looked at the file. `pmtui-codex` named this gap from reading
+            // this function, and its test caught my first implementation, which held only at
+            // discovery. The phase is left EXACTLY as it was, so a reader that can interpret the
+            // receipt later resumes from the same place.
+            // → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
+            if let Some(dir) = job.dir.as_deref() {
+                let disposition = spawn::read_receipt_disposition(dir, job.id());
+                if let Some(reason) = disposition.hold_reason() {
+                    let id = job.id().to_string();
+                    self.note_once(
+                        format!("receipt-unreadable:{id}"),
+                        format!(
+                            "spawn: {id}'s receipt cannot be interpreted by this build, so its job \
+                             is left exactly as it stands \u{2014} {reason}"
+                        ),
+                    );
+                    continue;
+                }
+            }
             let phase = std::mem::replace(&mut job.phase, SpawnPhase::Done);
             job.phase = self.advance(job, phase);
         }

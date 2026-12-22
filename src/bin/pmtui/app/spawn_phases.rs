@@ -103,10 +103,32 @@ impl App {
     /// `outcome_unknown`; any other is `failed`, because its staged row was removed. Without such
     /// proof nothing was staged, and the pre-check (`claim`) restarts at validation.
     fn settle_without_row(&mut self, job: &SpawnJob, claim: bool) -> SpawnPhase {
-        let previous = job
+        // THE SECOND LAUNCH PATH, and the one a review did not name: with `claim` set, an
+        // unreadable receipt made `previous` `None`, `claim && previous.is_none()` held, and this
+        // RE-STAGED the request. The module's own writer-bound comment describes the same sequence
+        // for an oversized receipt. A file this build cannot interpret speaks for the id, so the
+        // request waits for a reader that can rather than being started again.
+        // → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
+        let disposition = job
             .dir
             .as_deref()
-            .and_then(|dir| spawn::read_receipt(dir, job.id()).ok().flatten())
+            .map(|dir| spawn::read_receipt_disposition(dir, job.id()));
+        if let Some(reason) = disposition
+            .as_ref()
+            .and_then(spawn::ReceiptRead::hold_reason)
+        {
+            let id = job.id().to_string();
+            self.note_once(
+                format!("receipt-unreadable:{id}"),
+                format!(
+                    "spawn: {id}'s receipt cannot be interpreted by this build, so its request is \
+                     neither staged nor answered \u{2014} {reason}"
+                ),
+            );
+            return SpawnPhase::Done;
+        }
+        let previous = disposition
+            .and_then(|read| read.understood().cloned())
             .filter(proves_staged);
         if claim && previous.is_none() {
             return self.claim(job);
