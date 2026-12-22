@@ -107,6 +107,12 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     checkout disappeared, and the original pane stayed alive. Removal compares socket NAMES only and
     ignores `terminate`'s result. The replacement server had been stable for seconds, so this is not
     the filed microseconds-between-probe-and-kill race.
+  - **HALF OF THAT CLAIM IS NOW STALE** (2026-12-22). "Ignores `terminate`'s result" was fixed —
+    `remove` refuses on an `Err` before `drop_row` runs. → `docs/decisions.md`, "a kill that failed
+    stops the removal". That does NOT close this row and it does not touch the measured case above,
+    because the replacement server answered `kill-session` perfectly well: a kill aimed at the wrong
+    server succeeds, so there is no `Err` to refuse on. What remains is the whole of it — removal
+    compares socket NAMES, and a name is not an incarnation.
   - **Why it survives** — removal is the HUMAN's command and this behaviour predates the identity
     work; the fix this round made was to stop RECOMMENDING it right after identifying a different
     answering server. Refusing a removal the operator explicitly asked for needs a verb that forgets
@@ -122,8 +128,28 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     operate on them, so the claim was false as a product statement rather than merely narrow.
   - **Why it survives** — the automatic harvest, which is where a machine deletes a checkout without
     anyone asking, covers jobs only. A chat child is ended by a person who meant to end it.
-  - **Fix** — record the identity for interactive launches too, which means `launch_interactive`
-    reporting it the way `spawn_step` now does, and keeping its idempotence contract intact.
+  - **THAT FIX WAS DESIGNED, REVIEWED AND REFUSED** (2026-12-22). Do not build it from this row.
+    → `docs/decisions.md`, "a chat child records no server incarnation, and that is correct". The
+    design was exactly what the line below proposes — `launch_interactive` reporting the identity the
+    way `spawn_step` does — and an independent review refuted its motivation: every reader of an
+    `Attested` verdict is gated on `LaunchKind::Job`. The three `attest` call sites are
+    `spawn_harvest.rs:142`, `:272` and `:416`, gated by the candidate filter at `:62-66` and the
+    `receipt.kind != LaunchKind::Job` refusal at `:219`. So a chat child cannot reach the verdict an
+    identity would inform, and a chat row is never retired by design — stated in words by
+    `a_session_request_launches_an_interactive_child_that_is_never_retired`, with `--cancel` refusing
+    a chat receipt for the same reason. Recording the identity would change nothing, and it is not
+    free: `LaunchOutcome` derives `Copy`, the launch would move from `.status()` to `.output()`, the
+    `ScriptedTmux` stub would have to emit the format, and
+    `interactive_launch_passes_each_managed_var_with_dash_e_before_the_command` asserts exact slice
+    equality on everything after `-y <rows>`.
+  - **The CLAIM still stands as a product statement** — `d`, `session --remove` and restart really do
+    operate on chat children. They are human verbs that do not read `Attested`, which is why the
+    claim being true does not make the fix right. What the decision entry carries forward instead is
+    the `AlreadyAlive` trap, for whoever revisits this: an identity may be taken ONLY from a
+    `new-session` this process issued that reported success, because on `AlreadyAlive` our
+    `new-session` never ran and recording whoever answers takes ownership from a stranger's PRESENCE.
+  - **Fix** — none from here. If the forget verb ever needs to attest a chat terminal, start from the
+    decision entry's trap and its note that the guard belongs at the driver, not the broker.
 
 - [ ] **`src/bin/pmtui/tests/pmd.rs:744`** · `a FIXED socket name under a parallel test run`
   - **Claim** — `start_pmd_beside_starts_the_sibling_and_names_each_failure` failed once in a full
@@ -278,6 +304,17 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     forget is an explicit END TO TRACKING and is not a cancellation: it must preserve artifacts and
     be unambiguous to poll, status and replay.
     → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+  - **THAT VERB IS DESIGNED AND NOT BUILDABLE AS WRITTEN** (2026-12-22). Read
+    [`2026-12-22-forget-a-row-without-deleting-its-work.md`](superpowers/specs/2026-12-22-forget-a-row-without-deleting-its-work.md)
+    BEFORE starting: three revisions, three independent reviews, three refuted central claims, and
+    five open gates listed at the top of it. The mechanism is settled as MARK the row rather than
+    delete it, and the budget question that decided that is answered; what is not settled includes
+    where the mark is stored, which breaks against `record_outcome`, `is_staged_spawn` and pmd's
+    `enabled` sweep in three different ways.
+  - **What this row's refusal now SAYS was fixed separately** (2026-12-22): the message named one
+    loss, overstated it, and omitted two, and it was truncated by the status line before any of them.
+    → `docs/decisions.md`, "a refusal names every loss it prevents, and leads with the id". The dead
+    end itself is unchanged — that is what this row is still open for.
 
 - [ ] **session_ops.rs** · `the files are purged outside the lease that protects the row`
   - **Claim** — `retire` revalidates the launch, and the leased `retain` checks it again, but the
