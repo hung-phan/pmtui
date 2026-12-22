@@ -2880,7 +2880,11 @@ fn a_cancel_on_a_stranger_publishes_the_outcome_and_keeps_the_files() {
 /// once the receipt path worked again the durable answer was `ended_without_result` rather than
 /// `cancelled`. That is the same write-order regression already fixed on the ordinary cancel path,
 /// reintroduced in a new branch that duplicated the tail instead of sharing it. The branch is gone;
-/// every arm now reaches ONE answer-then-marker ordering.
+/// the branch is gone, so the arm that publishes `cancelled` writes the answer before clearing the
+/// marker — which is where the rule applies, since the marker is the only record that a cancel was
+/// wanted. The result-wins arm clears first on purpose: the job's own result is durable evidence and
+/// the ordinary harvest republishes it. `pmtui-codex` tested that arm and corrected the broader claim
+/// I had made about it.
 /// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
 #[test]
 fn a_cancel_on_a_stranger_keeps_its_intent_when_the_answer_cannot_be_written() {

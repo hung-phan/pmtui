@@ -404,11 +404,18 @@ impl App {
             }
             // A STRANGER, A NAMELESS SERVER, A LEGACY ROW OR SILENCE. The job's own record is
             // independent of whoever holds that address, so a wrapper exit still answers the parent
-            // — through the SAME ordering as every other arm below, which is the point: an earlier
+            // — through the SAME tail as every other arm below, which is the point: an earlier
             // version of this branch cleared the cancel marker BEFORE writing the receipt, and
             // `pmtui-codex` measured the intent lost when that write failed. Reintroducing, in a new
             // branch, the exact regression already fixed in the old one is what duplicating the tail
-            // cost. → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+            // cost.
+            //
+            // THE ORDERING RULE IS ABOUT PUBLISHING `cancelled`, precisely: the answer goes down
+            // before the marker is cleared THERE, because the marker is the only record that a
+            // cancel was wanted. The result-wins arm clears first on purpose — the job's own result
+            // is durable evidence that outlives the failure, and the ordinary harvest republishes it
+            // — and `pmtui-codex` corrected a broader claim of mine after testing that arm.
+            // → `docs/decisions.md`, "retirement proves an exit, removal ends one".
             _ if wrapper_finished => CancelStep::FinishedUnseen,
             _ => CancelStep::Waiting,
         };

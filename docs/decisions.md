@@ -94,6 +94,22 @@ The cancel path reads the same observation — a raw `Running` from a stable rep
 TERM and then a KILL against a namesake, and a raw `Gone` from it licensed the prune on a mismatch
 already known.
 
+**THE ANSWER BEFORE THE MARKER, where the marker is the only record.** A cancel's intent lives in a
+marker file, so publishing `cancelled` writes the receipt FIRST and clears the marker only once the
+answer is durable. The mismatch arm got its own copy of that tail and promptly lost the ordering —
+`pmtui-codex` injected a failing receipt write with the marker still removable and watched one sweep
+erase the intent, after which the durable answer became `ended_without_result`. The duplicate is gone.
+The result-wins arm clears first ON PURPOSE: the job's own result is durable evidence that outlives
+the failure, and the ordinary harvest republishes it, which `pmtui-codex` confirmed by testing that
+arm separately after correcting a broader claim of mine.
+
+**AND NOTHING ASKS A SECOND TIME.** An identity-blind `liveness` call sat after the verdict and could
+overturn it in either direction — a matching `StillRunning`, the socket changing, then a stranger's
+`Gone` read as licence to finalize and prune; or a matching `Gone` followed by a stranger's `Running`
+sending a TERM to that stranger. It is deleted, and the cancel branches on the original verdict.
+`pmtui-codex` separated this from the narrower interval between a validated observation and the
+signal that follows it, which remains its own backlog row.
+
 **AND THE NOTE MUST NOT WALK THE OPERATOR AROUND THE SAFEGUARD.** The kept-row note said "press d to
 clear it". `pmtui-codex` followed that instruction on exactly the row this change retains:
 `session --remove --yes` returned 0, the row and the working checkout disappeared, and the original
