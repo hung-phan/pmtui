@@ -633,6 +633,10 @@ fn conflict(request_id: &str, existing: Option<SpawnReceipt>) -> CliOutput {
 }
 
 /// Whether the request file for `id` is still in `dir` (as any kind of entry).
+/// ONLY ENOENT CAN REACH THIS from its remaining caller, which sits behind a receipt this process
+/// already opened and parsed in `dir` — so the directory is traversable there. A spurious `false`
+/// would also return the receipt it just read rather than republishing, which is the safe direction.
+/// `run_cancel` has neither property and discriminates on `ErrorKind` itself.
 fn request_file_present(dir: &Path, id: &str) -> bool {
     std::fs::symlink_metadata(spawn::request_path(dir, id)).is_ok()
 }

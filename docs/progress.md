@@ -34,7 +34,11 @@ anything else means `request_unwritable`, "rerun this command later".
 **Why** — with the requests directory unreadable, both the receipt read and `request_file_present`
 answered false, so `--cancel` asserted "this session never asked for request X" — a positive claim
 about history, from a command that never managed to look. The spawn skill turns that code into
-"stop and ask the human", so a transient permission fault read as a usage error. Found by an
+"nothing ran. Fix the argument, then retry with a NEW id" — so a transient permission fault made an
+agent abandon the request id and dispatch under a fresh one, which the same skill forbids everywhere
+else ("Never make a new id for the same task"). An earlier draft of this entry said the skill tells
+the agent to stop and ask a human; that is MILDER than the truth, and an independent review caught
+it. Found by an
 independent review of the disposition change and recorded as a `docs/review-backlog.md` row; the
 comment that row contradicted claimed the caller's own next write covers this, which holds for
 discovery, `settle_without_row` and the dispatch form but never for `--cancel`, which has no write.
