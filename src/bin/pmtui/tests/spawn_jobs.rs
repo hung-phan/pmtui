@@ -1441,9 +1441,64 @@ fn a_replacement_server_at_the_same_address_cannot_retire_this_launch() {
     assert!(
         crate::tests::log_lines(&app)
             .iter()
-            .any(|line| line.contains("stranger:9") && line.contains("rather than the one")),
+            .any(|line| line.contains("stranger:9") && line.contains("different tmux server")),
         "and it names the server that answered: {:?}",
         crate::tests::log_lines(&app)
+    );
+}
+
+/// A STRANGER'S ABSENCE CANNOT FINALIZE AN OUTCOME EITHER, which is the half of this that writing a
+/// FALSE FINAL ANSWER depends on rather than deleting anything.
+///
+/// `pmtui-codex` reran the handover with the child held BEFORE it emitted any result: no done-signal,
+/// no result, original pane and viewer alive. The replacement server's absence published
+/// `ended_without_result` — a final answer, which a job is given ONCE — while the job was still
+/// running. The cause was asking twice: a legacy `liveness` decided whether the wrapper's exit was
+/// required, and the identity decided only whether to prune. One classification now decides both, so
+/// only a matching absence may finalize alone.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn a_replacement_server_cannot_finalize_a_job_that_left_no_proof() {
+    // No result and no done-signal: nothing the child left says it finished.
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    let _ = std::fs::remove_file(fx.child_paths.job_log());
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket = Box::new(|_| Box::new(FakePane::default().on_server("stranger:9")));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "a stranger's absence is not this launch's, so nothing final is written"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "and its row stays");
+}
+
+/// BUT A NAMESAKE ON A STRANGER'S SERVER DOES NOT BLOCK A GENUINE RESULT. The tmux name comes from
+/// the row's id and root alone, so every server can hold one; a namesake is not this launch, and the
+/// wrapper's own exit is independent of whoever answers at an address.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn a_namesake_on_another_server_does_not_block_a_wrapper_proven_answer() {
+    let fx = done_fixture_with_records("am-other", true);
+    let session = fx.child_session.clone();
+    let mut app = app_for(&fx, FakePane::default());
+    // A stranger that HAS a session of that name: alive there, and nothing to do with this launch.
+    app.driver_for_socket =
+        Box::new(move |_| Box::new(FakePane::live(&session, "").on_server("stranger:9")));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Done,
+        "the wrapper's exit answers the parent regardless of who holds that name elsewhere"
+    );
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "and nothing is deleted on a stranger's word"
     );
 }
 
@@ -1500,7 +1555,7 @@ fn a_row_that_records_no_server_is_never_matched_against_the_current_occupant() 
     assert!(
         crate::tests::log_lines(&app)
             .iter()
-            .any(|line| line.contains("recorded no server")),
+            .any(|line| line.contains("before server identity was recorded")),
         "and the reason is its own, not the nameless one: {:?}",
         crate::tests::log_lines(&app)
     );
@@ -1573,14 +1628,14 @@ fn an_unreachable_endpoint_publishes_the_answer_and_keeps_the_files() {
         "but nothing is pruned while no server has spoken about the endpoint"
     );
     // AND IT SAYS SO WHERE IT LASTS. The status line is the next keystroke's to overwrite, and a
-    // real 100-column dashboard cuts it mid-sentence; this row stays until a server answers or a
-    // person clears it, so the log has to carry the reason AND the way out.
+    // real 100-column dashboard cuts it mid-sentence; this row stays until a server answers, so the
+    // log has to carry the reason. It must NOT carry "press d": `pmtui-codex` followed that
+    // instruction on exactly this row and `session --remove --yes` deleted the live job's checkout.
     assert!(
         crate::tests::log_lines(&app)
             .iter()
-            .any(|line| line.contains("its row and working copy are kept")
-                && line.contains("press d")),
-        "the log says why the row is still there, and what clears it: {:?}",
+            .any(|line| line.contains("reported completion") && line.contains("may still be open")),
+        "the log says why the row is still there, without offering the unsafe way out: {:?}",
         crate::tests::log_lines(&app)
     );
 }
@@ -2168,6 +2223,8 @@ fn orphan(age: i64) -> Fixture {
         // A pid no live process holds: the dashboard that claimed it is gone.
         claimed_by: Some(format!("pid:{}", u32::MAX - 7)),
         session: Some(spawn::ReceiptSession {
+            // The server PROCESS the launch ran on, which a rowless receipt is the only record of.
+            server: crate::tests::FAKE_SERVER.into(),
             id: "kid".into(),
             title: Some("Grandchild".into()),
             display_name: None,
@@ -2747,6 +2804,72 @@ fn a_cancel_is_settled_by_the_wrappers_exit_when_no_server_answers() {
         rows(&fx),
         vec!["parent", "kid"],
         "and its files are kept: the outcome is known, the endpoint is not"
+    );
+}
+
+/// A CANCEL NEVER SIGNALS A NAMESAKE ON A STRANGER'S SERVER.
+///
+/// `pmtui-codex` measured both halves against a replacement that had been stable for SECONDS, so no
+/// race between calls is involved: a raw `Running` from it authorized a TERM and then a KILL against
+/// a session that merely shares the name — every server can hold one, because the name comes from
+/// the row's id and root alone — and a raw `Gone` from it became `AlreadyGone` with the prune
+/// licensed, on a mismatch already known.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn a_cancel_does_not_signal_a_namesake_on_another_server() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let session = fx.child_session.clone();
+    let stranger = FakePane::live(&session, "working").on_server("stranger:9");
+    let seen = stranger.clone();
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket = Box::new(move |_| Box::new(stranger.clone()));
+
+    sweep(&mut app, &fx);
+
+    assert!(
+        seen.stop_requests().is_empty() && seen.terminated().is_empty(),
+        "nothing is signalled or killed on a server this launch never ran on: {:?} {:?}",
+        seen.stop_requests(),
+        seen.terminated()
+    );
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "and with no wrapper exit the request stays pending rather than being answered"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+}
+
+/// AND A STRANGER'S `Gone` DOES NOT LICENSE THE PRUNE, even though the job really did finish: the
+/// wrapper's exit answers the parent, and nothing else follows from a server that is not this
+/// launch's. → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn a_cancel_on_a_stranger_publishes_the_outcome_and_keeps_the_files() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    std::fs::write(fx.child_paths.job_done_signal(), "143").expect("its wrapper's exit");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let stranger = FakePane::default().on_server("stranger:9");
+    let seen = stranger.clone();
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket = Box::new(move |_| Box::new(stranger.clone()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled,
+        "the wrapper's own exit still answers the parent"
+    );
+    assert!(
+        seen.terminated().is_empty(),
+        "but nothing was killed: {:?}",
+        seen.terminated()
+    );
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "and its files are kept, because no server of this launch's has spoken"
     );
 }
 

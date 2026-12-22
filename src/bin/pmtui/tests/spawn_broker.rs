@@ -2297,6 +2297,7 @@ fn a_receipt_past_claimed_proves_its_request_staged_a_row() {
         let b = broker();
         let paths = ProjectPaths::for_session(&b.root, "service-2");
         spawn::ReceiptSession {
+            server: String::new(),
             id: "service-2".into(),
             title: None,
             display_name: None,
@@ -2937,6 +2938,8 @@ fn refresh_answers_a_ready_receipt_whose_row_is_gone() {
         state: ReceiptState::Ready,
         claimed_by: Some(format!("pid:{}", u32::MAX - 7)),
         session: Some(spawn::ReceiptSession {
+            // The server PROCESS the launch ran on, which a rowless receipt is the only record of.
+            server: crate::tests::FAKE_SERVER.into(),
             id: "service-9".into(),
             title: Some("Grandchild".into()),
             display_name: None,

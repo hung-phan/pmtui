@@ -1614,3 +1614,52 @@ fn an_unreadable_capture_never_proves_a_codex_submit() {
         );
     }
 }
+
+/// AN IDENTITY IS TWO NUMBERS, OR IT IS NOT AN IDENTITY.
+///
+/// A tmux that does not populate `#{start_time}` renders it empty, so the line arrives as `ID:1234:`.
+/// A shape check that only required two parts around a colon let that through, and `"1234:"` compares
+/// EQUAL to itself — which attests a server on its pid alone, and pid reuse is the thing the start
+/// time is here to rule out. Found twice independently: by a mutation that deleted both filters and
+/// broke no test, and by `pmtui-codex` reading the same line.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn a_server_identity_is_two_numbers_or_nothing() {
+    use crate::tmux::real::parse_server_identity;
+
+    assert_eq!(
+        parse_server_identity("ID:1234:1797907372\nS:here\n").as_deref(),
+        Some("1234:1797907372"),
+        "the ordinary answer, with a listing after it"
+    );
+    assert_eq!(
+        parse_server_identity("ID:1234:1797907372").as_deref(),
+        Some("1234:1797907372"),
+        "and on its own, which is what a live but EMPTY server returns"
+    );
+
+    for refused in [
+        // An older tmux that does not populate the start time: the part is EMPTY, and this is the
+        // case that made the shape check dangerous rather than merely weak.
+        "ID:1234:",
+        "ID::1797907372",
+        "ID:",
+        // Only one part: a pid with nothing to pin it to a particular incarnation.
+        "ID:1234",
+        // Not numbers. `pmtui-codex` raised this one against the shape check directly.
+        "ID:garbage:value",
+        "ID:1234:later",
+        "ID:-1:5",
+        // Three parts is not this format either, however numeric.
+        "ID:1:2:3",
+        // No identity line at all, which is a server that answered the listing and nothing else.
+        "S:here\nS:sibling\n",
+        "",
+    ] {
+        assert_eq!(
+            parse_server_identity(refused),
+            None,
+            "unverifiable, not a value: {refused:?}"
+        );
+    }
+}

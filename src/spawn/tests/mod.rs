@@ -59,6 +59,7 @@ fn receipt(id: &str, state: ReceiptState) -> SpawnReceipt {
 fn ready_receipt(id: &str) -> SpawnReceipt {
     SpawnReceipt {
         session: Some(ReceiptSession {
+            server: String::new(),
             id: "service-2".into(),
             title: Some("Fix flaky fork test".into()),
             display_name: None,

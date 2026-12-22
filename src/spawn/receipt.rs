@@ -189,6 +189,13 @@ pub struct ReceiptSession {
     /// behaviour before the field existed.
     #[serde(default)]
     pub socket: String,
+    /// WHICH SERVER PROCESS answered the launch, `<pid>:<start_time>`, for the reader that has no
+    /// row left to ask. The socket above is an ADDRESS, and the process behind an address can
+    /// change — a receipt is the ONLY record an orphan sweep has, so without this it finalizes a
+    /// FINAL answer on a stranger's word. Empty when unknown, which is unverifiable and never
+    /// compares equal. → `docs/decisions.md`, "a socket path is an address, not a server process".
+    #[serde(default)]
+    pub server: String,
     pub state_dir: PathBuf,
 }
 

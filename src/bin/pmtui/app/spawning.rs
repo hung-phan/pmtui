@@ -178,10 +178,15 @@ pub(crate) enum SpawnPhase {
 /// → `docs/decisions.md`, "a socket path is an address, not a server process".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Attested {
-    /// The server that answered is the one this launch ran on, and the session is not there.
+    /// The server that answered is the one this launch ran on, and the session is not there. The
+    /// ONLY verdict that may finalize an outcome without the wrapper's own proof, and the only one
+    /// that may delete anything.
     ThisLaunchIsGone,
+    /// The launch's own server answered and the session IS there: it is still running.
+    StillRunning,
     /// A server answered under a different identity: it is NOT the launch's server, which says
-    /// nothing about whether that server still holds the pane.
+    /// nothing about whether that server still holds the pane. Whether a session of that NAME sits
+    /// on the stranger is irrelevant — a namesake is not this launch.
     AnotherServer { answered: String },
     /// A server answered but could not be identified, or the row records no identity to compare.
     Unverifiable { reason: &'static str },
@@ -190,8 +195,19 @@ pub(super) enum Attested {
 }
 
 impl Attested {
-    /// The only variant a destructive step may act on.
+    /// The only verdict a destructive step may act on.
     pub(super) fn may_prune(&self) -> bool {
+        matches!(self, Attested::ThisLaunchIsGone)
+    }
+
+    /// Whether this verdict alone may write a FINAL outcome.
+    ///
+    /// Only a matching absence may. `pmtui-codex` measured what the alternative costs: with the
+    /// child held before it emitted anything, a replacement server's absence published
+    /// `ended_without_result` — a final answer — while the original pane and its viewer were still
+    /// alive. Everything else may publish only on the wrapper's independent completion.
+    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    pub(super) fn may_finalize_alone(&self) -> bool {
         matches!(self, Attested::ThisLaunchIsGone)
     }
 }
@@ -206,20 +222,23 @@ pub(super) fn attest(
     let ServerAnswer::Answered { identity, present } = answer else {
         return Attested::NobodyAnswered;
     };
-    if *present {
-        // The session is THERE. Whose it is does not matter for a destructive step: nothing may be
-        // deleted while a session of that name exists on the server being asked.
-        return Attested::Unverifiable {
-            reason: "a session of that name is still there",
-        };
-    }
+    // IDENTITY FIRST, PRESENCE SECOND. A session of that name on a server that is NOT this launch's
+    // is a NAMESAKE — the tmux name comes from the row's id and root alone, so every server can have
+    // one — and a namesake must neither block a genuinely wrapper-proven outcome nor stand in for
+    // this launch. Presence is only this launch's business when the server reporting it is.
     match (expected, identity.as_deref()) {
-        (Some(want), Some(got)) if want == got => Attested::ThisLaunchIsGone,
+        (Some(want), Some(got)) if want == got => {
+            if *present {
+                Attested::StillRunning
+            } else {
+                Attested::ThisLaunchIsGone
+            }
+        }
         (Some(_), Some(got)) => Attested::AnotherServer {
             answered: got.to_string(),
         },
         (None, _) => Attested::Unverifiable {
-            reason: "this launch recorded no server",
+            reason: "it was launched before server identity was recorded",
         },
         (Some(_), None) => Attested::Unverifiable {
             reason: "the server that answered did not say which it is",
@@ -988,6 +1007,14 @@ pub(crate) fn receipt_session(row: &ProjectEntry, endpoint: &Endpoint) -> Receip
         spawned_by: row.spawned_by.clone().unwrap_or_default(),
         tmux_session: session_name(&row.id, &row.root),
         socket: endpoint.socket().unwrap_or_default().to_string(),
+        // AND THE SERVER PROCESS, from the row, for a reader that will have no row. Empty until the
+        // `Started` write records it, and empty for ever on a launch that never reported one — both
+        // of which are unverifiable rather than a match.
+        server: row
+            .launch
+            .as_ref()
+            .and_then(|launch| launch.server.clone())
+            .unwrap_or_default(),
         state_dir: entry_state_paths(row).state_dir(),
     }
 }

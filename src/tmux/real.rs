@@ -482,16 +482,26 @@ fn arm_parent_death(c: &mut Command) {
 fn arm_parent_death(_c: &mut Command) {}
 
 /// The `ID:<pid>:<start_time>` line out of a tmux format response, or `None` when it is absent or
-/// has an empty part. An identity that cannot be read is UNVERIFIABLE, which is not the same as a
+/// not two NUMBERS. An identity that cannot be read is UNVERIFIABLE, which is not the same as a
 /// mismatch and must never compare equal to anything.
+///
+/// BOTH PARTS ARE PARSED AS NUMBERS, not merely checked for being non-empty. A tmux that does not
+/// populate `#{start_time}` renders it EMPTY, so the line arrives as `ID:1234:` — and a shape check
+/// that only required two parts around a colon let that through as `"1234:"`, which then compares
+/// EQUAL to itself and attests on a pid alone. Pid reuse is exactly what the start time is here to
+/// rule out. Found twice independently: by a mutation that deleted both filters and broke no test,
+/// and by `pmtui-codex` reading the same line.
 /// → `docs/decisions.md`, "a socket path is an address, not a server process".
-fn parse_server_identity(text: &str) -> Option<String> {
-    text.lines()
+pub(super) fn parse_server_identity(text: &str) -> Option<String> {
+    let id = text
+        .lines()
         .find_map(|line| line.strip_prefix("ID:"))
-        .map(str::trim)
-        .filter(|id| !id.is_empty() && id.split(':').count() == 2)
-        .filter(|id| id.split(':').all(|part| !part.is_empty()))
-        .map(str::to_string)
+        .map(str::trim)?;
+    let (pid, started) = id.split_once(':')?;
+    // `u64` both: a pid and a unix second are non-negative, and anything else is not this format.
+    pid.parse::<u64>().ok()?;
+    started.parse::<u64>().ok()?;
+    Some(id.to_string())
 }
 
 impl Driver for TmuxDriver {
