@@ -67,9 +67,17 @@ whose comment says the location cue must not be what narrowness removes. The pla
 exactly the styling that carries the meaning. `.claude/skills/pmtui-ui-testing/SKILL.md` gains that
 as a gotcha, because the skill said to capture colours without saying when doing so is mandatory.
 
-NOT run: no `cargo` gate, because no source file changed. The review did not build, test, or exercise
-real tmux either — its breakage claim about the `-e` ordering assertion is read from the slice
-equality, not observed failing, and the decision entry inherits that limit.
+That skill edit then FAILED CI, which is worth recording rather than quietly fixing. An earlier draft
+of this entry said no `cargo` gate was run "because no source file changed" — wrong, and wrong in a
+way the suite catches: `src/skills/tests/plain_language.rs` enforces ASD-STE100 on every SHIPPED
+skill, so a `.claude/skills/**/SKILL.md` edit is under `cargo test` exactly as source is. The gotcha
+as first written tripped both `every_shipped_skill_keeps_its_sentences_short` (22 and 28 words
+against a 20-word cap) and `no_shipped_skill_stacks_clauses_behind_an_em_dash`. Rewritten in short
+sentences with no em-dash aside; `cargo test --lib skills::plain_language` is 4 passed, 0 failed.
+
+The review did not build, test, or exercise real tmux either — its breakage claim about the `-e`
+ordering assertion is read from the slice equality, not observed failing, and the decision entry
+inherits that limit.
 
 **Follow-ups** — The forget verb stays unbuilt behind its two open decisions; if it ever needs to
 attest a chat terminal, the decision entry carries the `AlreadyAlive` trap and says the guard belongs
