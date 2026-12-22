@@ -36,7 +36,7 @@ pub use dialog::{
     PaneDialog, PaneDialogClass, PaneDialogMode, classify_dialog, dialog_option_is_concrete,
 };
 pub use driver::{
-    DoneSignal, Driver, Liveness, Observation, ServerAnswer, StepHandle, observe, read_done_signal,
+    DoneSignal, Driver, Observation, ServerAnswer, StepHandle, observe, read_done_signal,
 };
 pub use launch::{
     ENV_BIN, ENV_REGISTRY, ENV_SESSION, ENV_STATE_DIR, LaunchError, LaunchOutcome, ManagedEnv,

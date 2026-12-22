@@ -214,8 +214,9 @@ pub(crate) struct PaneInner {
     /// `request_stop` records the call and then fails, which is how a cancel test reaches the arm
     /// that must still record the attempt so the next frame reaches the kill.
     fail_stop: bool,
-    /// `liveness` answers `Unasked` — no server replied — while `is_alive` still says false. The
-    /// default `Driver::liveness` cannot express that, because it reads a bool.
+    /// NOBODY REPLIED: `observe_server` answers `Unasked` while `is_alive` still says false, which
+    /// is the one distinction a bool cannot carry. Named for the fact rather than for the method,
+    /// because the method that used to express it (`Driver::liveness`) was superseded and removed.
     unanswered: bool,
     /// WHICH SERVER PROCESS THIS FAKE IS. One notional server per fake, so a launch and a later
     /// observation name the same incarnation without a test arming anything; set it to arm a
@@ -520,18 +521,6 @@ impl Driver for FakePane {
         Ok(agent_manager::tmux::ServerAnswer::Answered {
             identity: (!self.0.server_unnamed).then(|| self.server_identity()),
             present: self.is_alive(session)?,
-        })
-    }
-
-    fn liveness(&self, session: &str) -> Result<agent_manager::tmux::Liveness> {
-        use agent_manager::tmux::Liveness;
-        if self.0.unanswered {
-            return Ok(Liveness::Unasked);
-        }
-        Ok(if self.is_alive(session)? {
-            Liveness::Running
-        } else {
-            Liveness::Gone
         })
     }
 

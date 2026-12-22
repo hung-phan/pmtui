@@ -43,29 +43,6 @@ pub enum Observation {
     Orphaned,
 }
 
-/// WHAT A SERVER SAID about a session, as distinct from what this process could find out.
-///
-/// `is_alive` collapses the last two: `has-session` exits non-zero for a session a live server does
-/// not have AND for a socket no server is on, and the exit code cannot tell them apart. Measured
-/// against real tmux: a live server without the session says `can't find session: <name>`, a socket
-/// with no server says `error connecting to <path> (No such file or directory)`, and a socket path
-/// that is a plain file says `no server running on <path>`.
-/// → `docs/decisions.md`, "a server that did not answer has not said no".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Liveness {
-    /// A server answered, and the session is there.
-    Running,
-    /// A SERVER ANSWERED and the session is not there. Proof that SOMETHING at that address looked
-    /// and did not find it — which is NOT proof that this launch's own server said so, because a
-    /// socket path is an address and the process behind it can change. Deleting or finalizing needs
-    /// [`ServerAnswer`] and the row's recorded identity.
-    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
-    Gone,
-    /// NOTHING ANSWERED. The server may have exited and taken the session with it, or this process
-    /// may not be able to reach that socket at all. It is proof of nothing either way.
-    Unasked,
-}
-
 /// WHICH SERVER ANSWERED, as an incarnation rather than an address.
 ///
 /// A socket PATH names an address, and the server process behind it can change: `pmtui-codex` moved
@@ -115,32 +92,11 @@ pub trait Driver: Send + Sync {
     ///
     /// TWO-VALUED, AND THAT IS ITS LIMIT: a server that answered "no such session" and a server
     /// that did not answer at all both come back `Ok(false)`. Every caller that would DELETE or
-    /// FINALIZE something on the answer wants [`Driver::liveness`] instead.
+    /// FINALIZE something on the answer wants [`Driver::observe_server`] instead, which names the
+    /// server that answered. A two-valued probe cannot, and an earlier three-valued one could not
+    /// either: `Liveness` separated the two silences but not the two SERVERS, so it was superseded
+    /// and then removed. → `docs/decisions.md`, "a socket path is an address, not a server process".
     fn is_alive(&self, session: &str) -> Result<bool>;
-
-    /// [`Driver::is_alive`] with the one distinction it cannot make: did a server ANSWER?
-    ///
-    /// Defaulted onto `is_alive`, so no existing driver has to change — and the default maps a
-    /// `false` to [`Liveness::Unasked`], NOT to `Gone`. A two-valued `false` already means both "a
-    /// server said no" and "I could not observe", so a default that promoted it to proof would make
-    /// every future `Driver` authoritative BY ACCIDENT, which is the one thing this type exists to
-    /// prevent. A driver that can prove absence says so by overriding this.
-    ///
-    /// SUPERSEDED FOR EVERY DESTRUCTIVE DECISION, and it has NO production caller left: a socket
-    /// path is an address, so "a server answered that it is not here" does not say WHICH server
-    /// answered, and the readers that used to delete or finalize on this now use
-    /// [`Driver::observe_server`]. Reach for that one. This is kept for its measured contract and
-    /// its tests; removing it is a `docs/review-backlog.md` row. An independent review found this
-    /// doc block had slid onto the method below it, leaving a superseded API documented as
-    /// authoritative and the next reader's obvious choice.
-    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
-    fn liveness(&self, session: &str) -> Result<Liveness> {
-        Ok(if self.is_alive(session)? {
-            Liveness::Running
-        } else {
-            Liveness::Unasked
-        })
-    }
 
     /// WHO ANSWERED AND WHETHER THE TARGET IS THERE, in ONE observation.
     ///
