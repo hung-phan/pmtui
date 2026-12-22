@@ -247,3 +247,36 @@ fn fake_driver_exercises_state_failure_and_cleanup_paths() {
     assert!(!d.has_clients("step").unwrap());
     assert_eq!(d.session_created("step").unwrap(), None);
 }
+
+/// THE DEFAULT `liveness`, which every driver that does not override it inherits — the fake
+/// included. A two-valued `false` already means both "a server said no" and "I could not observe",
+/// so the default must map it to [`Liveness::Unasked`]: promoting it to `Gone` would make every
+/// future `Driver` authoritative BY ACCIDENT, and `Gone` is the one answer a caller may delete,
+/// retire or finalize anything on. The real driver proves absence and overrides this.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[test]
+fn the_default_liveness_never_claims_an_absence_it_cannot_prove() {
+    use crate::tmux::Liveness;
+    let d = FakeDriver::new();
+    let dir = tempdir().unwrap();
+    let env = ManagedEnv::default();
+
+    assert_eq!(
+        d.liveness("never-started").unwrap(),
+        Liveness::Unasked,
+        "a fake that was never told cannot have been told no"
+    );
+    assert_eq!(
+        d.socket(),
+        None,
+        "and it names no server, which is the other default here"
+    );
+
+    d.launch_interactive("up", dir.path(), &["true".into()], &env)
+        .unwrap();
+    assert_eq!(
+        d.liveness("up").unwrap(),
+        Liveness::Running,
+        "a session the fake knows is up IS an answer"
+    );
+}
