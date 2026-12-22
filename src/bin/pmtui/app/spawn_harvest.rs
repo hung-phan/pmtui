@@ -21,6 +21,20 @@ use super::spawning::{
 };
 use crate::*;
 
+/// THE ROW'S RECORDED SERVER, with an EMPTY string treated as absent.
+///
+/// The receipt reader already does this, and two readers of one field disagreeing about what empty
+/// means is how a hand-edited or third-party `state.json` gets a different verdict from each. It
+/// fails closed either way — `parse_server_identity` can never return an empty identity, so an empty
+/// expectation could only ever mismatch — but "fails closed by luck" is not a rule. Found by an
+/// independent review. → `docs/decisions.md`, "a socket path is an address, not a server process".
+fn recorded_server(row: &ProjectEntry) -> Option<String> {
+    row.launch
+        .as_ref()
+        .and_then(|launch| launch.server.clone())
+        .filter(|id| !id.is_empty())
+}
+
 impl App {
     /// RETIRE EVERY FINISHED JOB, from the registry `refresh` just loaded and after the request
     /// scan: a row outlives its receipt going final (`Ready` while the work runs).
@@ -118,7 +132,7 @@ impl App {
             // completion. Silence with no such proof defers, because then neither the endpoint nor
             // the outcome is known. Retirement kills no terminal, so neither path can destroy a pane.
             // → `docs/decisions.md`, "a server that did not answer has not said no".
-            let recorded = row.launch.as_ref().and_then(|l| l.server.clone());
+            let recorded = recorded_server(&row);
             let verdict = probe
                 .observe_server(&session)
                 .map(|answer| attest(recorded.as_deref(), &answer))
@@ -166,7 +180,7 @@ impl App {
             // server its launch ran on; only that server's absence is this launch's absence.
             // → `docs/decisions.md`, "a socket path is an address, not a server process".
             if !verdict.may_prune() {
-                self.note_server_doubt(&row, &verdict);
+                self.note_server_doubt(&row, &verdict, "its row and checkout were kept");
             }
             self.finish_job_row(&row, &endpoint, verdict.may_prune());
         }
@@ -265,13 +279,41 @@ impl App {
                                 session.id
                             ),
                         );
+                    } else if verdict == Attested::StillRunning {
+                        // ALIVE ON ITS OWN SERVER, which is not a doubt at all. The first version of
+                        // this said "the server answering at its address is not the one it ran on"
+                        // for every verdict that could not finalize — including this one, where
+                        // nothing was substituted and the child is demonstrably running, and
+                        // including `Unverifiable`, which is the COMMON case because every receipt
+                        // written before this field carries no identity. A permanent false line, by
+                        // `note_once`'s key, to a person looking at a row the machine refused to
+                        // clean up. Found by an independent review.
+                        self.note_once(
+                            format!("orphan-running:{id}"),
+                            format!(
+                                "spawn: {}'s row is gone but its terminal is still running on the \
+                                 server it was launched on, so nothing is answered for it yet",
+                                session.id
+                            ),
+                        );
                     } else if !verdict.may_finalize_alone() {
+                        // AND THE REST GET THE SAME SPLIT THE HARVEST GIVES THEM, which is what
+                        // `docs/decisions.md` promises and what this reader was not doing.
+                        let detail = match &verdict {
+                            Attested::AnotherServer { answered } => format!(
+                                "the server answering at its address is {answered}, not the one it \
+                                 ran on"
+                            ),
+                            Attested::Unverifiable { reason } => {
+                                format!("its terminal could not be verified \u{2014} {reason}")
+                            }
+                            _ => "its terminal could not be verified".to_string(),
+                        };
                         self.note_once(
                             format!("orphan-unattested:{id}"),
                             format!(
-                                "spawn: {}'s row is gone and the server answering at its address \
-                                 is not the one it ran on, so what it did cannot be established \
-                                 from here",
+                                "spawn: {}'s row is gone and {detail}, so what it did cannot be \
+                                 established from here",
                                 session.id
                             ),
                         );
@@ -343,7 +385,7 @@ impl App {
         };
         let now = (self.spawn.now_ms)();
         let wrapper_finished = self.job_wrapper_finished(row);
-        let recorded = row.launch.as_ref().and_then(|l| l.server.clone());
+        let recorded = recorded_server(row);
         // KEYED BY THE LAUNCH, not by the session name: the name comes from the row's id and root
         // alone, so every server has one, and two children of the same name would have shared a
         // grace window. The request id names this launch and nothing else.
@@ -371,7 +413,18 @@ impl App {
                 .unwrap_or(Attested::NobodyAnswered)
         };
         if !matches!(verdict, Attested::ThisLaunchIsGone | Attested::StillRunning) {
-            self.note_server_doubt(row, &verdict);
+            // THE CANCEL'S CONSEQUENCE IS NOT THE HARVEST'S. Nothing was signalled and nothing was
+            // killed, and with no wrapper exit the parent's request stays `ready` — a person told
+            // only that files were kept would not know the cancel had not been delivered. Found by
+            // an independent review, which traced a recovery-promoted row with no identity: every
+            // verdict there is `Unverifiable`, so a parent's `--cancel` logged one line about a
+            // checkout and then deferred for ever.
+            let kept = if wrapper_finished {
+                "nothing was signalled or killed, and its files were kept"
+            } else {
+                "nothing was signalled or killed, and its cancel is still pending"
+            };
+            self.note_server_doubt(row, &verdict, kept);
         }
         // THE ONE OBSERVATION DECIDES, AND NOTHING ASKS AGAIN. A second, identity-BLIND `liveness`
         // call sat here and could overturn the verdict in either direction: a matching
@@ -498,7 +551,7 @@ impl App {
     /// else, so a person reading a kept row learns whether nobody answered, whether the answer came
     /// from a different server, or whether no identity could be compared at all.
     /// → `docs/decisions.md`, "a socket path is an address, not a server process".
-    fn note_server_doubt(&mut self, row: &ProjectEntry, verdict: &Attested) {
+    fn note_server_doubt(&mut self, row: &ProjectEntry, verdict: &Attested, kept: &str) {
         let name = self.shown_name(None, &row.id);
         let (key, detail) = match verdict {
             Attested::ThisLaunchIsGone | Attested::StillRunning => return,
@@ -506,23 +559,27 @@ impl App {
             // `pmtui-codex`'s own wording, because it wrote it after watching an operator — itself
             // — act on the previous version and delete a live job's checkout.
             Attested::AnotherServer { answered } => (
-                "server-substituted",
+                format!("server-substituted:{answered}"),
                 format!(
                     "this socket now belongs to a different tmux server ({answered}), not the one \
                      {name}'s launch ran on, so the original terminal may still be open"
                 ),
             ),
             Attested::Unverifiable { reason } => (
-                "server-unverifiable",
+                "server-unverifiable".to_string(),
                 format!(
                     "{name}'s terminal could not be verified \u{2014} {reason}, so its terminal \
                      may still be open"
                 ),
             ),
         };
+        // THE KEY CARRIES THE CALLER AND THE ANSWER. One key per row silenced whichever message
+        // came second — a row the harvest had already doubted produced NO line when a cancel later
+        // hit the same doubt — and omitting the answering identity meant a SECOND, different
+        // stranger was never reported. Found by an independent review.
         self.note_once(
-            format!("{key}:{}", row.id),
-            format!("spawn: {detail} \u{2014} its row and checkout were kept"),
+            format!("{key}:{}:{kept}", row.id),
+            format!("spawn: {detail} \u{2014} {kept}"),
         );
     }
 

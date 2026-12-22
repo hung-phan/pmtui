@@ -55,8 +55,11 @@ pub enum Observation {
 pub enum Liveness {
     /// A server answered, and the session is there.
     Running,
-    /// A SERVER ANSWERED and the session is not there. This is proof of absence, and the only
-    /// answer a caller may delete or finalize anything on.
+    /// A SERVER ANSWERED and the session is not there. Proof that SOMETHING at that address looked
+    /// and did not find it — which is NOT proof that this launch's own server said so, because a
+    /// socket path is an address and the process behind it can change. Deleting or finalizing needs
+    /// [`ServerAnswer`] and the row's recorded identity.
+    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
     Gone,
     /// NOTHING ANSWERED. The server may have exited and taken the session with it, or this process
     /// may not be able to reach that socket at all. It is proof of nothing either way.
@@ -122,7 +125,23 @@ pub trait Driver: Send + Sync {
     /// server said no" and "I could not observe", so a default that promoted it to proof would make
     /// every future `Driver` authoritative BY ACCIDENT, which is the one thing this type exists to
     /// prevent. A driver that can prove absence says so by overriding this.
-    /// → `docs/decisions.md`, "a server that did not answer has not said no".
+    ///
+    /// SUPERSEDED FOR EVERY DESTRUCTIVE DECISION, and it has NO production caller left: a socket
+    /// path is an address, so "a server answered that it is not here" does not say WHICH server
+    /// answered, and the readers that used to delete or finalize on this now use
+    /// [`Driver::observe_server`]. Reach for that one. This is kept for its measured contract and
+    /// its tests; removing it is a `docs/review-backlog.md` row. An independent review found this
+    /// doc block had slid onto the method below it, leaving a superseded API documented as
+    /// authoritative and the next reader's obvious choice.
+    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    fn liveness(&self, session: &str) -> Result<Liveness> {
+        Ok(if self.is_alive(session)? {
+            Liveness::Running
+        } else {
+            Liveness::Unasked
+        })
+    }
+
     /// WHO ANSWERED AND WHETHER THE TARGET IS THERE, in ONE observation.
     ///
     /// Additive on purpose: `is_alive` stays the cheap probe every ordinary caller uses, and the
@@ -132,14 +151,6 @@ pub trait Driver: Send + Sync {
     /// → `docs/decisions.md`, "a socket path is an address, not a server process".
     fn observe_server(&self, _session: &str) -> Result<ServerAnswer> {
         Ok(ServerAnswer::Unasked)
-    }
-
-    fn liveness(&self, session: &str) -> Result<Liveness> {
-        Ok(if self.is_alive(session)? {
-            Liveness::Running
-        } else {
-            Liveness::Unasked
-        })
     }
 
     /// The private tmux server socket this driver is pinned to, when it has one.

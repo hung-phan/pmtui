@@ -16,7 +16,20 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (27)
+## observed, not yet diagnosed (28)
+
+- [ ] **`src/tmux/driver.rs` · `Driver::liveness`** · `a superseded API with no production caller`
+  - **Claim** — after the incarnation change, `grep` finds ZERO production callers of
+    `Driver::liveness`: every reader that used to delete or finalize on it now uses
+    `observe_server`. What remains is the trait method, its default, `real.rs`'s 25-line
+    implementation and their tests. An independent review flagged the hazard precisely: the next
+    agent reaching for a liveness probe finds a live, documented, identity-blind API.
+  - **Why it survives** — its tests MEASURE real tmux behaviour that the design still rests on (a
+    live server that looked and did not find it, versus a socket no server is on, versus a live but
+    EMPTY server), and deleting the method deletes those. The doc now says it is superseded and
+    names `observe_server`, which closes the trap without discarding the evidence.
+  - **Fix** — remove the method, the `Liveness` enum and the real implementation, after confirming
+    `observe_server`'s own real-tmux test covers each case the deleted tests prove.
 
 - [ ] **`src/models/tests/codex.rs:30`** · `the model-discovery probe fails once under a full run`
   - **Claim** — `discovers_models_from_successful_command` failed once in a full `cargo test` with

@@ -994,6 +994,39 @@ fn a_child_no_record_can_place_is_offered_no_attach_command() {
     );
 }
 
+/// THE LAUNCH'S OWN REPORT OF ITS SERVER REACHES THE ROW, which is the one write the whole
+/// incarnation rule rests on: without it every job is `Unverifiable`, so no row is ever pruned, every
+/// cancel stalls, and nothing says why.
+///
+/// An independent review found that nothing ASSERTED this. Two mutations — `promote` dropping the
+/// write, and the launch reporting `None` — are each caught, but only by tests named for READINESS,
+/// which is coverage that a later edit to those tests removes without anyone noticing. This asserts
+/// the recorded value against what the driver reported, by name.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn a_launch_records_the_server_its_own_new_session_reported() {
+    let mut b = broker();
+    b.publish(REQ, args(MESSAGE));
+    for _ in 0..3 {
+        b.step();
+    }
+
+    let launch = b
+        .row("service-2")
+        .expect("the child row")
+        .launch
+        .expect("a launch");
+    assert_eq!(
+        launch.server.as_deref(),
+        Some(crate::tests::FAKE_SERVER),
+        "the row records what the launch itself reported, not what a later query would say"
+    );
+    assert_eq!(
+        launch.socket.as_deref(),
+        Some(b.app.socket.as_str()),
+        "beside the address it was launched at, which is written one transition earlier"
+    );
+}
 /// A ROW AN OLDER BUILD WROTE RECORDS NO ENDPOINT, AND NO RECEIPT ATTESTS ONE. This dashboard is
 /// then not entitled to say the child is here: its own server is a GUESS, and the previous shape of
 /// this test asserted that guess. `pmtui-codex` measured where guessing leads, so the answer is now

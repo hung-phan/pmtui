@@ -725,6 +725,59 @@ fn liveness_separates_a_servers_no_from_no_server_at_all() {
     );
 }
 
+/// THE LAUNCH REPORTS ITS OWN SERVER, and `observe_server` later agrees with it.
+///
+/// `spawn_step` takes the identity from `new-session -P -F` rather than from a query afterwards, so a
+/// test of `display-message` proves nothing about it: they are DIFFERENT invocations, and only this
+/// one runs at the moment the launch happens. An independent review pointed out that nothing covered
+/// it. The two values must agree, because the whole comparison is one against the other.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn a_launch_reports_the_same_server_a_later_observation_names() {
+    if !tmux_available() {
+        eprintln!("skipping launch-identity test: tmux not available");
+        return;
+    }
+    use agent_manager::tmux::ServerAnswer;
+    let socket = TmuxSocket::new("pm-launch-id");
+    let agent = TmuxDriver::with_socket(socket.name());
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let handle = agent
+        .spawn_step(
+            "pm-launch-identity",
+            dir.path(),
+            &["sleep".to_string(), "300".to_string()],
+            &dir.path().join("steps").join("job.done"),
+            &dir.path().join("steps").join("job.log"),
+        )
+        .expect("the launch runs");
+    let reported = handle
+        .server
+        .expect("the new-session that made it named its server");
+    assert!(
+        reported.split(':').count() == 2
+            && reported.split(':').all(|part| part.parse::<u64>().is_ok()),
+        "<pid>:<start_time>, both numbers: {reported}"
+    );
+
+    let ServerAnswer::Answered {
+        identity: Some(observed),
+        present,
+    } = agent
+        .observe_server("pm-launch-identity")
+        .expect("answered")
+    else {
+        panic!("the server it launched on answers about it");
+    };
+    assert!(present, "and has the session the launch just made");
+    assert_eq!(
+        observed, reported,
+        "the launch and a later observation name the SAME server, which is what makes comparing them \
+         mean anything"
+    );
+}
+
 /// A SOCKET PATH IS AN ADDRESS, AND `observe_server` NAMES THE PROCESS BEHIND IT.
 ///
 /// `pmtui-codex` moved a live private socket away and started a NEW server at its former path; the
