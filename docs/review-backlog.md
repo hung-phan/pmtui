@@ -130,6 +130,56 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Fix** — carry the answering server's identity from the probe into the destructive call and
     refuse when it cannot be bound, rather than reconnecting by path. → `docs/decisions.md`,
     "publishing an outcome and pruning its files are two authorities".
+  - **THE BOUND KILL IS EXPRESSIBLE, and `pmtui-codex` MEASURED IT on 3.6a** (2026-12-22), which
+    answers the open question of whether `StillRunning` can be killed on the server that was
+    identified. ONE connection: `if-shell -F` testing BOTH `pid` and `start_time`, a true branch of
+    `kill-session -t =<child> ; display-message -p KILLED`, a false branch of
+    `display-message -p MISMATCH`. The three measured outcomes: a wrong start time gives rc 0,
+    `MISMATCH`, and the target still ALIVE; the correct pair with an absent target gives rc 1 and no
+    marker; the correct pair on a server whose only session is the target gives rc 0, `KILLED`, and
+    the next invocation reports no server. **REQUIRE rc 0 AND THE POSITIVE MARKER** — rc 0 alone also
+    occurs on mismatch, so the exit code is not the answer. A client invocation that prints identity
+    and then kills unconditionally is NOT a guard. Encode exact targets in tmux syntax and validate
+    the numeric fields. This binds to the server INCARNATION only; it does not distinguish a recreated
+    same-name session on that same server. If a target vanishes before the bound kill, re-observe for
+    a MATCHING absence before any cleanup, and never accept a raw `AlreadyGone` from an unverified
+    responder. → `docs/decisions.md`, "a kill nobody answered is not a kill".
+  - **REPRODUCED INDEPENDENTLY on this devbox** (tmux 3.6a, server pid 617032), all three cases
+    identical, with a `keeper` session holding the server up: wrong `start_time` printed `MISMATCH`
+    at **rc 0** with the child ALIVE; the correct pair against `=nosuch` printed
+    `can't find session: nosuch` at rc 1 with no marker; the correct pair against `=child` printed
+    `KILLED` at rc 0 and the child was gone. So the rc-0-on-mismatch hazard is measured twice on two
+    machines, and it is the reason the marker — not the exit code — is the guard.
+  - **A ROW THAT CANNOT BE VERIFIED STAYS UNREMOVABLE, AND THAT IS THE SHIPPED ANSWER.** Asked
+    directly whether refusing `Unverifiable` leaves a legacy row permanently unremovable through
+    ordinary `remove`, `pmtui-codex` answered yes, say it explicitly, and ship the refusal anyway:
+    retain the row, the checkout, the branch, the runtime state and the parent receipt, and NAME what
+    was kept and its paths in the refusal. Two alternatives were offered and BOTH REJECTED — an
+    address-only fallback for rows with no recorded identity, and a human "remove anyway" confirmation
+    — on the same ground: neither supplies the missing identity, and while an operator may consent for
+    their own row, the NAME may identify someone else's live terminal. The refusal must not advise a
+    relaunch and must not guess or backfill identity from whoever occupies the address now. This does
+    NOT require building the refused forget verb.
+  - **AND THE ROLLOUT MUST BE SCOPED, or it strands NEW chat children.** `pmtui-codex`, same answer:
+    broker-launched chat children deliberately carry no recorded incarnation, so an unconditional
+    "a launched row with no identity is unverifiable, therefore refuse" rule hits every NEW chat row,
+    not only legacy jobs. Recording identity at `launch_interactive` is the other way out and it was
+    already designed, reviewed and REFUSED — → `docs/decisions.md`, "a chat child records no server
+    incarnation, and that is correct", whose backlog row #223 removed — so the guard must be scoped to
+    rows that carry an incarnation by design. Keep non-broker rows and never-attempted
+    reservations a distinct policy. A matching launch-bound RECEIPT that already recorded the
+    incarnation for that same attempt is historic evidence that may be validated and used; the current
+    occupant of the address is not, and must never be backfilled from.
+  - **THE SCOPE BOUNDARY ALREADY EXISTS IN THE DATA, so this needs no new concept** (read 2026-12-22,
+    not run). `spawn_step` records the launch's own reported identity (`real.rs:570`,
+    `parse_server_identity`), and `launch_interactive` deliberately reports `None`
+    (`spawn_phases.rs:606`). So `launch.server: Option<String>` IS the scope: `Some` means the row
+    carries an incarnation by design and may take the verified path; `None` means a chat child, and a
+    row with no launch record at all means a plain `n` session or a never-attempted reservation. Both
+    of the latter keep today's path, which for `remove` is now the `Killed` guard. The job half is
+    also where the cost is: the automatic harvest deletes a checkout with nobody asking, and it
+    handles jobs only. `a_launch_records_the_server_its_own_new_session_reported`
+    (`tests/spawn_broker.rs:1006`) already pins the one write the whole rule rests on.
 
 
 - [ ] **`tests/integration/` (29 sites)** · `the same ETXTBSY shape, unmeasured`
@@ -197,9 +247,9 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     row would be stuck in needs a server with zero sessions, which an agent host is not.
   - **DO NOT FIX IT BY ADDING THE SUBSTRING.** `pmtui-codex` refused that route on 2026-12-22: a
     diagnostic that names no target cannot be read as an absence, and a bare match lets tmux's own
-    wording choose whether files get deleted. The fix is the identity-aware listing in the row above
-    about a socket path being an address — one connection that answers both "which server is this"
-    and "which sessions does it have".
+    wording choose whether files get deleted. The fix is the identity-aware listing that `observe_server`
+    already does — one connection that answers both "which server is this" and "which sessions does it
+    have". → `docs/decisions.md`, "a socket path is an address, not a server process".
 
 - [ ] **`fork_core.rs:523`, `job_engine/fallback.rs:86`, `job_engine/supervisor.rs:615, :672, :684,
   :696`, `job_engine/mod.rs:824, :828, :849, :852`** · `six destructive callers still act on Err alone`
