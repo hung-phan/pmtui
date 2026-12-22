@@ -25,6 +25,48 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-22 — a design was written, refuted, and withdrawn without being built
+
+**What changed** — docs only. `docs/decisions.md` gains "a chat child records no server incarnation,
+and that is correct". `docs/review-backlog.md`'s autopilot-flake row records the ten-run result. A
+spec, `docs/superpowers/specs/2026-12-22-a-chat-child-records-which-server-started-it.md`, was
+written and then DELETED rather than landed — the decision entry is what survives of it. No source
+file changed.
+
+**Why** — a chat child's `launch.server` is `None` for every one this build has launched, and the
+spec argued that was a gap worth closing. An independent review refuted its motivation before any
+code: every reader of an `Attested` verdict is gated on `LaunchKind::Job`, so the false reason string
+the spec said a person would read cannot be printed for a chat child on any build; and the "never
+prunable" it called a defect is the contract a broker test states in words. The spec's own mechanism
+was sound, which is what made it dangerous — a correct implementation of a change with no reason to
+exist, carrying a `Copy` derive change, a `.status()`→`.output()` switch, a stub that would have to
+emit a new format, and one test that asserts exact slice equality on the very command it would edit.
+
+**Evidence** — the two refutations were checked against the code rather than accepted: the three
+`attest` call sites in `src/` are `spawn_harvest.rs:142`, `:272` and `:416`, gated by the
+`LaunchKind::Job` filter at `:62-66` (covering `:142` and, via the `cancel_asked` arm at `:99`,
+`:416`) and the `receipt.kind != LaunchKind::Job` refusal at `:219` (covering `:272`). All eight
+file:line citations in the new decision entry were opened and confirmed one by one; a ninth — a
+cross-reference to a decisions entry titled "forgetting a row is not deleting its work" — was found
+to name an entry that DOES NOT EXIST and was replaced with the spec link. That is the third false
+claim of this shape this series has produced, and the only one caught by its author.
+
+The autopilot flake measured: ten consecutive runs of
+`autopilot_dial::autopilot_off_stops_the_nudges_without_killing_the_session` on `main` at `fb6d16f`,
+the tree CI failed one run of, came back 10/10 PASS. Linux local evidence is now 50 clean runs
+against one CI failure, so the remaining difference is CI's environment against a local run — not the
+platform, not the load. The loop's actual question is still open: nothing failed, so no pane was
+captured, and whether the row label never appeared or appeared and was overwritten is unanswered.
+
+NOT run: no `cargo` gate, because no source file changed. The review did not build, test, or exercise
+real tmux either — its breakage claim about the `-e` ordering assertion is read from the slice
+equality, not observed failing, and the decision entry inherits that limit.
+
+**Follow-ups** — The forget verb stays unbuilt behind its two open decisions; if it ever needs to
+attest a chat terminal, the decision entry carries the `AlreadyAlive` trap and says the guard belongs
+at the driver, not the broker. `pmtui-codex` has not appeared in the peer list this whole window;
+every review here came from subagents.
+
 ## 2026-12-22 — a command that could not look does not get to say what you did
 
 **What changed** — `run_cancel` (`src/bin/pmtui/spawn_cli.rs`) distinguishes `ErrorKind::NotFound`

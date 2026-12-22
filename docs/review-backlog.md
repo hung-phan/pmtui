@@ -479,9 +479,17 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     change is not implicated, and the open hypothesis is now the 15-second
     `wait_for_pane_text_within` for a label that agent output can push out of the capture — not the
     platform.
+  - **That next measurement has now RUN, and it did not reproduce.** Ten consecutive runs of
+    `autopilot_off_stops_the_nudges_without_killing_the_session` alone on this Linux devbox, on
+    `main` at `fb6d16f` — the same tree CI failed one run of — came back 10/10 PASS. So no pane was
+    captured at a failure, and the question the loop was built to answer (did the label never appear,
+    or appear and get overwritten?) is STILL OPEN. What the loop does settle is where to look:
+    Linux local evidence is now 50 clean runs (20 idle, 20 under 32 busy loops, 10 here) against one
+    CI failure, so the difference is CI's environment against a local run, and no longer the platform
+    and no longer the load. The one piece of evidence still worth its weight is the CI pane itself —
+    pmd nudge text where `a-loop → Autopilot` belonged — and only a failing run yields another.
   - **Fix** — Unknown. "Not worth hunting from Linux" no longer holds, because Linux now reproduces
-    it. The useful next measurement is to loop THIS assertion on Linux and capture the pane on each
-    failure, to see whether the label never appeared or appeared and was overwritten. The older
+    it. The older
     suggestion below is kept for the record: looping each test 20 times at IDLE on the laptop. If they fail there, the cause
     is the platform and the row becomes diagnosable; if they pass, the trigger is narrower than
     either load or platform alone. If it ever does fail on an idle machine: find which sweep
