@@ -27,6 +27,12 @@ pub struct StepHandle {
     pub session: String,
     pub done_signal: PathBuf,
     pub log: PathBuf,
+    /// WHICH SERVER PROCESS THIS LAUNCH ACTUALLY RAN ON, reported by the `new-session` that started
+    /// it rather than by a query afterwards — a later query is a second observation and can answer
+    /// about a different server than the one that hosted the launch. `None` when tmux did not
+    /// report it, which is UNVERIFIABLE and never compares equal. See [`ServerAnswer`].
+    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    pub server: Option<String>,
 }
 
 /// Outcome of observing a launched step.
@@ -54,6 +60,37 @@ pub enum Liveness {
     Gone,
     /// NOTHING ANSWERED. The server may have exited and taken the session with it, or this process
     /// may not be able to reach that socket at all. It is proof of nothing either way.
+    Unasked,
+}
+
+/// WHICH SERVER ANSWERED, as an incarnation rather than an address.
+///
+/// A socket PATH names an address, and the server process behind it can change: `pmtui-codex` moved
+/// a live private socket away, started a new server at its former path, and that replacement
+/// correctly reported the child absent while the ORIGINAL server still held that pane with a viewer
+/// attached. Both servers answer truthfully about themselves; only the identity distinguishes them.
+///
+/// `<pid>:<start_time>`, both reported by tmux itself in the same response as the listing, because a
+/// second query is a second observation and can answer about a different server. Measured on 3.6a:
+/// `#{start_time}` is the SERVER'S, not the session's — two sessions created two seconds apart on
+/// one server report the same value — and `display-message -p` answers on a live but EMPTY server,
+/// where `list-sessions` exits 0 with zero lines.
+///
+/// WHAT IT PROVES, AND WHAT IT DOES NOT. Two LIVE servers in one PID namespace cannot share a pid,
+/// so a different answering pid proves the answerer is NOT the expected server. It does not prove the
+/// expected server died; it is not a launch identity; and it does not prove a session of the same
+/// name was never recreated on the same server. `pmtui-codex` named all three after watching me
+/// slide towards the first.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerAnswer {
+    /// A server answered. `identity` is absent when it could not be read at all — an older tmux
+    /// renders the format empty — which is UNVERIFIABLE and must never compare equal to anything.
+    Answered {
+        identity: Option<String>,
+        present: bool,
+    },
+    /// Nothing answered: no server at that address, or this process cannot reach it.
     Unasked,
 }
 
@@ -86,6 +123,17 @@ pub trait Driver: Send + Sync {
     /// every future `Driver` authoritative BY ACCIDENT, which is the one thing this type exists to
     /// prevent. A driver that can prove absence says so by overriding this.
     /// → `docs/decisions.md`, "a server that did not answer has not said no".
+    /// WHO ANSWERED AND WHETHER THE TARGET IS THERE, in ONE observation.
+    ///
+    /// Additive on purpose: `is_alive` stays the cheap probe every ordinary caller uses, and the
+    /// expectation and the comparison live in broker policy rather than here, so a driver that
+    /// claims nothing needs no change. The default claims nothing — `Unasked` — because a driver
+    /// that cannot name the server it reached must not be read as having attested anything.
+    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    fn observe_server(&self, _session: &str) -> Result<ServerAnswer> {
+        Ok(ServerAnswer::Unasked)
+    }
+
     fn liveness(&self, session: &str) -> Result<Liveness> {
         Ok(if self.is_alive(session)? {
             Liveness::Running

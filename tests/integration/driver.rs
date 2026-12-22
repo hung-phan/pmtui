@@ -724,3 +724,114 @@ fn liveness_separates_a_servers_no_from_no_server_at_all() {
         "including about the session it just lost"
     );
 }
+
+/// A SOCKET PATH IS AN ADDRESS, AND `observe_server` NAMES THE PROCESS BEHIND IT.
+///
+/// `pmtui-codex` moved a live private socket away and started a NEW server at its former path; the
+/// replacement truthfully reported the child absent while the ORIGINAL still held that pane. Both
+/// answers are honest about their own server, so nothing short of an identity tells them apart.
+///
+/// Measured rather than asserted from the source: that `#{start_time}` is the SERVER'S and not a
+/// session's, that both facts come back from ONE connection, and that the identity survives a live
+/// but EMPTY server — which is the case `list-sessions` alone cannot carry, because there it exits 0
+/// with zero lines. → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn observe_server_names_the_process_behind_the_socket() {
+    if !tmux_available() {
+        eprintln!("skipping observe_server test: tmux not available");
+        return;
+    }
+    use agent_manager::tmux::ServerAnswer;
+    let socket = TmuxSocket::new("pm-ident");
+    let agent = TmuxDriver::with_socket(socket.name());
+
+    assert_eq!(
+        agent.observe_server("here").unwrap(),
+        ServerAnswer::Unasked,
+        "a socket with no server names nobody"
+    );
+
+    Command::new("tmux")
+        .args(["-L", socket.name(), "new-session", "-d", "-s", "here"])
+        .arg("sleep")
+        .arg("300")
+        .status()
+        .expect("start a server");
+    Command::new("tmux")
+        .args(["-L", socket.name(), "set-option", "-g", "exit-empty", "off"])
+        .status()
+        .expect("keep the server alive when empty");
+
+    let first = agent.observe_server("here").unwrap();
+    let ServerAnswer::Answered {
+        identity: Some(original),
+        present,
+    } = first.clone()
+    else {
+        panic!("a live server names itself and finds its own session: {first:?}");
+    };
+    assert!(present, "the target it does have");
+    assert!(
+        original.split(':').count() == 2 && original.split(':').all(|part| !part.is_empty()),
+        "<pid>:<start_time>, both populated: {original}"
+    );
+
+    // THE IDENTITY IS THE SERVER'S, NOT THE SESSION'S. A second session created later reports the
+    // same pair, which is what makes it usable as an incarnation at all.
+    Command::new("tmux")
+        .args(["-L", socket.name(), "new-session", "-d", "-s", "sibling"])
+        .arg("sleep")
+        .arg("300")
+        .status()
+        .expect("a second session");
+    let ServerAnswer::Answered {
+        identity: Some(with_sibling),
+        ..
+    } = agent.observe_server("sibling").unwrap()
+    else {
+        panic!("still answering");
+    };
+    assert_eq!(
+        with_sibling, original,
+        "a session created later does not change who the server is"
+    );
+
+    // AND IT SURVIVES AN EMPTY SERVER, where a per-row format would carry nothing at all.
+    for name in ["here", "sibling"] {
+        Command::new("tmux")
+            .args(["-L", socket.name(), "kill-session", "-t"])
+            .arg(format!("={name}"))
+            .status()
+            .expect("empty it");
+    }
+    assert_eq!(
+        agent.observe_server("here").unwrap(),
+        ServerAnswer::Answered {
+            identity: Some(original.clone()),
+            present: false,
+        },
+        "an empty server still names itself, and has no sessions"
+    );
+
+    // A DIFFERENT SERVER AT THE SAME ADDRESS answers just as truthfully, under another identity.
+    // This is the whole point: the address did not change, and the process did.
+    crate::probe::kill_server_and_socket(socket.name());
+    Command::new("tmux")
+        .args(["-L", socket.name(), "new-session", "-d", "-s", "stranger"])
+        .arg("sleep")
+        .arg("300")
+        .status()
+        .expect("a replacement at the same address");
+    let ServerAnswer::Answered {
+        identity: Some(replacement),
+        present,
+    } = agent.observe_server("here").unwrap()
+    else {
+        panic!("the replacement answers");
+    };
+    assert!(!present, "and it does not have the original's session");
+    assert_ne!(
+        replacement, original,
+        "but it is a DIFFERENT process, which is the only thing that says so"
+    );
+}

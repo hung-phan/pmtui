@@ -368,6 +368,7 @@ fn wrapper_run_with_unwritable_code_file_publishes_empty_signal_not_zero() {
         session: "gone".to_string(),
         done_signal: done.clone(),
         log,
+        server: None,
     };
     let d = FakeDriver::new();
     d.set_alive("gone", false);

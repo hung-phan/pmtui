@@ -27,6 +27,7 @@ fn handle(dir: &Path, session: &str) -> StepHandle {
         session: session.to_string(),
         done_signal: dir.join(format!("{session}.done")),
         log: dir.join(format!("{session}.log")),
+        server: None,
     }
 }
 

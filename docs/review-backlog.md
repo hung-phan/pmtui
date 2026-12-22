@@ -16,7 +16,20 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (22)
+## observed, not yet diagnosed (23)
+
+- [ ] **`src/tmux/real.rs` · `terminate`, `request_stop`** · `a destructive step opens its own connection`
+  - **Claim** — a probe and the kill that follows it are SEPARATE tmux invocations, so the kill can
+    reach a different server than the one the probe cleared: a socket path is an address, and the
+    server behind it can change between the two calls. The pane PID lookup a `TERM` does is the same
+    shape. Raised by `pmtui-codex` on 2026-12-22 beside the incarnation design, as a hazard in
+    today's code rather than in the fix.
+  - **Why it survives** — it needs the server behind a path to change between two calls microseconds
+    apart, which in normal operation means a human relocating a live socket. One connection fixes
+    the observation race only; binding the MUTATION to the answering server is a separate property.
+  - **Fix** — carry the answering server's identity from the probe into the destructive call and
+    refuse when it cannot be bound, rather than reconnecting by path. → `docs/decisions.md`,
+    "publishing an outcome and pruning its files are two authorities".
 
 - [ ] **`src/tmux/real.rs` · `liveness`** · `a socket path is an address, not a server process`
   - **Claim, MEASURED and PRE-EXISTING** — `pmtui-codex` moved a live private socket away and started
