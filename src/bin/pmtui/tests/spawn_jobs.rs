@@ -807,6 +807,37 @@ fn removing_a_job_with_uncommitted_work_keeps_its_worktree_and_state() {
     );
 }
 
+/// AND REMOVING ONE WHOSE WORKTREE IS CLEAN DELETES IT. The test above pins the half that KEEPS;
+/// nothing pinned the half that destroys, so the destructive behaviour of `remove` was unasserted
+/// in both directions and only its refusal message described it. Found by an independent audit of
+/// that message. This is the shape `pmtui-codex` measured over real tmux, where a removal pruned a
+/// RUNNING child's clean checkout — which is why "clean" is the dangerous case and not the safe one.
+///
+/// IT ASKS THE REPOSITORY, not just the filesystem. `git_worktree` puts the checkout INSIDE the
+/// session state dir, so a bare `!wt.exists()` would also pass when the state purge removed the
+/// directory and `git worktree remove` never ran. Only `worktree list` distinguishes them.
+#[test]
+fn removing_a_job_with_a_clean_worktree_deletes_it_and_the_repository_forgets_it() {
+    let fx = fixture(LaunchKind::Job, "", None, None);
+    let wt = git_worktree(&fx, "pm/kid-5f0c3a1e");
+    let project = project_root(&fx);
+    assert!(wt.exists(), "the fixture starts with a worktree");
+    let mut app = app_for(&fx, FakePane::default());
+
+    app.remove_project(&(None, "kid".into()), &fx.child_session);
+
+    assert!(!rows(&fx).contains(&"kid".to_string()), "the row is gone");
+    assert!(!wt.exists(), "and its clean worktree with it");
+    assert!(
+        !run_git(&project, &["worktree", "list"]).contains("worktree"),
+        "and the repository forgot it, which is what proves the prune ran"
+    );
+    assert!(
+        !fx.child_paths.state_dir().exists(),
+        "and the state purge was not skipped, because nothing refused"
+    );
+}
+
 /// A JOB'S WORK TRAVELS IN ITS RECEIPT: the branch, the commit, and what that commit touched. The parent
 /// learns where the work is without reading a diff, and learns it from the receipt rather than from a
 /// directory that retirement deletes.
