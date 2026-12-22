@@ -210,3 +210,9 @@ nothing on your screen says it is there.
   `sed -e 's/[[:space:]]*$//'` when you want to compare text.
 - **Width.** A bug can appear at one size only. Run steps 3 to 5 again at a narrow width, to catch
   truncation and responsive shedding.
+- **Judging a narrow width from the plain text.** Read the `-e` capture, not the plain one, before
+  you call a narrow-width shed a defect. What sheds is often the LABEL, while the styling that
+  replaces it carries the meaning — and plain text drops the styling. Measured: at 80 columns the
+  view tabs render as `1    2    0`, which reads as three bare digits in `.txt` and as three reversed
+  chips with the current view UNDERLINED in `.ansi`. That is the designed badge-only tier
+  (`render/status.rs`, `TAB_MIN_W` 33 / `TAB_LABELS_W` 84), not a bug.

@@ -58,6 +58,15 @@ against one CI failure, so the remaining difference is CI's environment against 
 platform, not the load. The loop's actual question is still open: nothing failed, so no pane was
 captured, and whether the row label never appeared or appeared and was overwritten is unanswered.
 
+The gallery ran at all three matrix sizes and wrote a complete capture set for each, which the
+harness does not do for a size whose assertions fail. One suspected narrow-width defect was raised
+and withdrawn in the same pass: at 80 columns the view tabs read as `1    2    0`, three bare digits,
+in the plain capture — but the `.ansi` shows three reversed chips with the current view UNDERLINED,
+which is the designed badge-only tier (`render/status.rs`, `TAB_MIN_W` 33 / `TAB_LABELS_W` 84) and
+whose comment says the location cue must not be what narrowness removes. The plain text drops
+exactly the styling that carries the meaning. `.claude/skills/pmtui-ui-testing/SKILL.md` gains that
+as a gotcha, because the skill said to capture colours without saying when doing so is mandatory.
+
 NOT run: no `cargo` gate, because no source file changed. The review did not build, test, or exercise
 real tmux either — its breakage claim about the `-e` ordering assertion is read from the slice
 equality, not observed failing, and the decision entry inherits that limit.
