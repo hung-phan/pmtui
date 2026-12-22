@@ -25,6 +25,28 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-22 — Release v0.4.8
+
+**What changed** — v0.4.8 goes out with #206, which took four review rounds and fixed four real
+defects in how a finished job is answered and cleaned up.
+
+**What it carries** — `Liveness` as a tri-state, so a server that did not answer is no longer read as
+one that said no; the wrapper's exit rather than a streamed result as proof a job finished; the same
+completion proof shared by the harvest and a cancel that lost the race; and the split that matters
+most, between the authority to ANSWER a job and the authority to DELETE its files — a frame no server
+spoke to publishes the receipt and keeps the row, the log and the working copy, saying so in the log
+and naming `d`. Plus the `ETXTBSY` fix for the test flake that had been open since 2026-12-19.
+
+**What was measured** — three data losses `pmtui-codex` reproduced against real private tmux servers,
+each with the checkout deleted while the job's pane was alive; two more defects a review subagent
+found in my own fix; and the whole kept-row path run against real tmux and a real dashboard rather
+than fakes. CI green on the merged head including its own real-tmux and verify jobs.
+
+**Follow-ups** — the server-incarnation change, now measured and designed: `#{pid}:#{start_time}` is
+a complete identity reported by tmux itself in the same response as the listing, which is better than
+the `/proc` route the backlog row records.
+
+
 ## 2026-12-22 — the kept row, seen in a real dashboard
 
 **What changed** — the kept-row status says its reason before the headline, and the harvest now also
