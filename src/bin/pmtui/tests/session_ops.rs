@@ -1775,3 +1775,154 @@ fn a_driven_resume_that_cannot_wake_pmd_refuses() {
         "a driven row is pmd's to start; resume must not launch instead"
     );
 }
+
+// ---- the SUBSTITUTION guard: a matching socket name is not a matching server ----------------
+
+/// A registry holding one launched row that RECORDS the server it ran on, which is what every row
+/// this build launches as a job does. `socket` is the fake's own, so the endpoint PLACES the row
+/// here and only the identity is left to decide.
+fn launched_on(server: &str) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let reg_path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    let mut launched = row("alpha", &root);
+    launched.launch = Some(LaunchRecord {
+        server: Some(server.to_string()),
+        request_id: "r1".into(),
+        args_hash: "h".into(),
+        state: LaunchState::Started,
+        outcome: None,
+        kind: LaunchKind::Job,
+        branch: Some("pm/alpha".into()),
+        base_commit: None,
+        land_target: None,
+        socket: Some("pm-test".into()),
+    });
+    reg.projects.push(launched);
+    reg.save(&reg_path).unwrap();
+    (dir, reg_path, root)
+}
+
+/// THE REPRODUCED DEFECT, AT THE ARM THAT ADMITS IT. A replacement server answering the launch's
+/// socket name has no same-named pane, so the kill it would receive answers `AlreadyGone` and
+/// `kill_is_settled` is satisfied — `pmtui-codex` took a live job's checkout exactly that way. The
+/// identity has to decide before anything is killed, and NOTHING may be killed on a stranger.
+/// → `docs/decisions.md`, "a kill on a stranger is not a kill".
+#[test]
+fn remove_refuses_when_another_server_answers_the_launchs_socket() {
+    let (_d, reg, root) = launched_on("fake:1");
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still working").on_server("stranger:2");
+
+    let why = remove(&reg, "alpha", &session, &pane).expect_err("refused");
+
+    assert!(!why.is_retryable(), "{}", why.message());
+    assert!(
+        why.message().starts_with("alpha was not changed:"),
+        "the refusal leads with the id: {}",
+        why.message()
+    );
+    assert!(
+        why.message().contains("stranger:2"),
+        "and NAMES who answered, which is the only thing that explains the refusal: {}",
+        why.message()
+    );
+    // CODEX'S REQUIREMENT: name what was kept and where. A refusal that does not is one a person
+    // cannot act on, and it is the whole reason retaining is acceptable here.
+    assert!(
+        why.message().contains("Kept:") && why.message().contains("pm/alpha"),
+        "and names the branch it kept: {}",
+        why.message()
+    );
+    // NOTHING WAS KILLED. The earlier `Killed` guard refuses AFTER the kill; this one refuses
+    // BEFORE it, because a kill on a stranger has already done the damage by then.
+    assert!(
+        pane.terminated().is_empty(),
+        "no kill was attempted on a server that is not this launch's"
+    );
+    assert!(
+        agent_manager::tmux::Driver::is_alive(&pane, &session).unwrap(),
+        "and the pane that answered is untouched"
+    );
+}
+
+/// A SERVER THAT WILL NOT SAY WHICH IT IS CANNOT CLEAR THIS ROW EITHER, and `pmtui-codex` rejected
+/// both ways out: an address-only fallback supplies no identity, and a human "remove anyway" cannot
+/// consent on behalf of whoever else owns that name. So the row STAYS, and the refusal says so.
+#[test]
+fn remove_refuses_when_the_answering_server_will_not_identify_itself() {
+    let (_d, reg, root) = launched_on("fake:1");
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still working").nameless();
+
+    let why = remove(&reg, "alpha", &session, &pane).expect_err("refused");
+
+    assert!(
+        why.message().contains("did not say which it is"),
+        "the refusal gives the reason `attest` gave: {}",
+        why.message()
+    );
+    assert!(pane.terminated().is_empty(), "and nothing was killed");
+}
+
+/// THE LAUNCH'S OWN SERVER STILL DECIDES, both ways. A matching identity is the one case where this
+/// process may go on and end the terminal — otherwise the guard would strand every row it was meant
+/// to protect, which is the dead end this product has already refused once.
+#[test]
+fn remove_proceeds_when_the_launchs_own_server_answers() {
+    let (_d, reg, root) = launched_on(crate::tests::FAKE_SERVER);
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still working");
+
+    remove(&reg, "alpha", &session, &pane).expect("its own server answered, so it may be removed");
+
+    assert_eq!(
+        pane.terminated(),
+        vec![session],
+        "and the terminal was ended"
+    );
+}
+
+/// A CHAT CHILD RECORDS NO IDENTITY BY DESIGN, so the guard must not touch it. `pmtui-codex` warned
+/// that an unconditional rule would strand every NEW chat row and not merely a legacy job, and
+/// recording identity at `launch_interactive` was already designed, reviewed and REFUSED.
+/// → `docs/decisions.md`, "a chat child records no server incarnation, and that is correct".
+///
+/// IT MUST BE A REAL LAUNCHED ROW. A row with no `launch` at all takes `Endpoint::Unknown` and never
+/// reaches the guarded arm, so a fixture row would pass this test without testing it — caught by
+/// mutation, when scoping the guard to every launched row left this assertion green.
+#[test]
+fn remove_leaves_a_chat_child_that_records_no_server_on_its_old_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let reg_path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    let mut chat = row("alpha", &root);
+    chat.launch = Some(LaunchRecord {
+        // WHAT `launch_interactive` RECORDS: an endpoint, and deliberately no identity.
+        server: None,
+        socket: Some("pm-test".into()),
+        request_id: "r1".into(),
+        args_hash: "h".into(),
+        state: LaunchState::Started,
+        outcome: None,
+        kind: LaunchKind::Chat,
+        branch: None,
+        base_commit: None,
+        land_target: None,
+    });
+    reg.projects.push(chat);
+    reg.save(&reg_path).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    // A STRANGER ANSWERS, and it still goes ahead: with nothing recorded there is nothing to
+    // compare, so this row keeps exactly the behaviour it had before the guard existed.
+    let pane = FakePane::live(&session, "> chatting").on_server("stranger:2");
+
+    remove(&reg_path, "alpha", &session, &pane)
+        .expect("a chat child records no identity, so the guard must not reach it");
+
+    assert_eq!(pane.terminated(), vec![session]);
+}

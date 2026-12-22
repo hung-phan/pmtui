@@ -902,7 +902,7 @@ fn reach_for_removal(
     reg: &Registry,
     driver: &dyn agent_manager::tmux::Driver,
 ) -> Reach {
-    use crate::app::spawning::Endpoint;
+    use crate::app::spawning::{Attested, Endpoint};
     use agent_manager::registry::LaunchState;
     // A driver that reports no socket cannot disagree with anything.
     let Some(ours) = driver.socket() else {
@@ -920,7 +920,53 @@ fn reach_for_removal(
              that server. Nothing here was changed.",
             row.id
         ))),
-        Endpoint::At(_) => Reach::EndIt,
+        // THE NAME MATCHES; THE SERVER BEHIND IT MIGHT NOT. A socket name is an ADDRESS, and the
+        // server answering it can be a replacement: `pmtui-codex` reproduced a removal taking a live
+        // job's checkout against a stable replacement with no same-named pane, where the kill
+        // answered `AlreadyGone` and `kill_is_settled` was therefore satisfied. That predicate rules
+        // out silence and cannot rule out substitution, so the identity has to be checked HERE,
+        // before anything is killed.
+        //
+        // SCOPED TO ROWS THAT CARRY AN IDENTITY BY DESIGN, on `pmtui-codex`'s warning: a chat child
+        // deliberately records none (`launch_interactive` reports `None`), so an unconditional rule
+        // would refuse every NEW chat row and not merely a legacy job. `launch.server` IS that scope,
+        // which is why this needs no new concept. `attest` is reused rather than reimplemented so one
+        // place decides what an identity match means.
+        // → `docs/decisions.md`, "a kill on a stranger is not a kill".
+        Endpoint::At(_) => match row.launch.as_ref().and_then(|l| l.server.as_deref()) {
+            None => Reach::EndIt,
+            Some(recorded) => {
+                let answer = driver
+                    .observe_server(&agent_manager::tmux::session_name(&row.id, &row.root))
+                    .unwrap_or(agent_manager::tmux::ServerAnswer::Unasked);
+                match crate::app::spawning::attest(Some(recorded), &answer) {
+                    // The launch's OWN server answered. Either it still holds the pane, or it says
+                    // the pane is gone; both are this launch's business and the kill below is bound
+                    // to nothing worse than the probe-then-kill race, which is its own backlog row.
+                    Attested::StillRunning | Attested::ThisLaunchIsGone => Reach::EndIt,
+                    verdict => Reach::Refuse(Refusal::Terminal(format!(
+                        "{} was not changed: {}, so nothing here can prove the terminal it would \
+                         kill is its own. Kept: its row, its log and state under {}{}, and its \
+                         parent was not told it was cancelled.",
+                        row.id,
+                        match &verdict {
+                            Attested::AnotherServer { answered } => format!(
+                                "tmux server {answered} answers at that socket, not the one it was \
+                                 launched on"
+                            ),
+                            Attested::Unverifiable { reason } => (*reason).to_string(),
+                            _ => "no tmux server answered at its socket".to_string(),
+                        },
+                        row.root.display(),
+                        row.launch
+                            .as_ref()
+                            .and_then(|l| l.branch.as_deref())
+                            .map(|b| format!(", and its branch {b}"))
+                            .unwrap_or_default(),
+                    ))),
+                }
+            }
+        },
         // A row with no launch at all is a person's own session, which lives on the server its
         // dashboard runs on. Only a row something was LAUNCHED for can have gone elsewhere.
         //
