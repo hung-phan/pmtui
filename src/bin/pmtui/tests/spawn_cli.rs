@@ -1349,6 +1349,24 @@ fn a_request_the_dashboard_could_never_read_or_write_is_refused_by_the_command()
     assert_eq!(out.state, CliState::Failed);
     assert_eq!(exit_code(&out), 1);
     assert_eq!(out.error.unwrap().code, ErrorCode::RequestUnwritable);
+
+    // AND `--cancel` MUST NOT CLAIM THE REQUEST WAS NEVER MADE. Both the receipt read and
+    // `request_file_present` answer false on a directory nothing can read, so this said "this
+    // session never asked for X" — a positive claim about history, from a command that never
+    // managed to look. `NotFound` is the only absence; everything else is a reader that could not
+    // see. Recorded as a `docs/review-backlog.md` row by a review of the disposition change, and
+    // the same fixture: a FILE where the requests directory belongs.
+    let out = session.run(
+        &cli(&["--request-id", REQUEST_ID, "--cancel"]),
+        &mut FakeWaiter::new(),
+    );
+    let error = out.error.expect("a refusal");
+    assert_eq!(error.code, ErrorCode::RequestUnwritable, "{error:?}");
+    assert!(
+        !error.message.contains("never asked for"),
+        "it must not assert what this session did: {}",
+        error.message
+    );
 }
 
 #[test]

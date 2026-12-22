@@ -58,8 +58,9 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     is ever actually seen in use. The discovery half landed —
     `docs/progress.md`, "a held request now appears on screen".
 
-- [ ] **`src/bin/pmtui/spawn_cli.rs` · `run_cancel`** · `a false "never asked for" on an unreadable
-  requests directory`
+- [x] **`src/bin/pmtui/spawn_cli.rs` · `run_cancel`** · `a false "never asked for" on an unreadable
+  requests directory` — FIXED; `docs/progress.md`, "a command that could not look does not get to
+  say what you did". Delete this row once its decision entry exists.
   - **Claim** — with the requests directory unopenable, `read_receipt_disposition` answers `Missing`
     (by the deliberate "a read that could not even look is not a receipt" rule) and
     `request_file_present` is also false, so `--cancel` returns `invalid_argument`, "this session
