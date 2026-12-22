@@ -214,4 +214,19 @@ fn every_optional_probe_defaults_fail_safe() {
         None,
         "unknown Codex identity ⇒ never guess"
     );
+    // THE DEFAULT ATTESTS NOTHING, which is the fail-safe that matters most here: `Answered` is
+    // what a caller may delete, retire or finalize on, so a default that produced it would make
+    // every future `Driver` authoritative BY ACCIDENT. `is_alive` returns `false` above, and the
+    // default must NOT promote that to "a server answered and said no".
+    //
+    // PINNED HERE BECAUSE IT WAS PINNED NOWHERE. The equivalent property used to be covered for
+    // `Driver::liveness`, by `the_default_liveness_never_claims_an_absence_it_cannot_prove`, and
+    // that method was superseded and removed — so deleting its test would have left the property
+    // untested on the API that replaced it.
+    // → `docs/decisions.md`, "a socket path is an address, not a server process".
+    assert_eq!(
+        d.observe_server("s").unwrap(),
+        crate::tmux::ServerAnswer::Unasked,
+        "a driver that cannot name the server it reached must claim nothing"
+    );
 }

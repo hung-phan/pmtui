@@ -89,19 +89,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Fix** — none planned. Recorded so the next agent knows both arms are deliberate and unpinned
     rather than forgotten.
 
-- [ ] **`src/tmux/driver.rs` · `Driver::liveness`** · `a superseded API with no production caller`
-  - **Claim** — after the incarnation change, `grep` finds ZERO production callers of
-    `Driver::liveness`: every reader that used to delete or finalize on it now uses
-    `observe_server`. What remains is the trait method, its default, `real.rs`'s 25-line
-    implementation and their tests. An independent review flagged the hazard precisely: the next
-    agent reaching for a liveness probe finds a live, documented, identity-blind API.
-  - **Why it survives** — its tests MEASURE real tmux behaviour that the design still rests on (a
-    live server that looked and did not find it, versus a socket no server is on, versus a live but
-    EMPTY server), and deleting the method deletes those. The doc now says it is superseded and
-    names `observe_server`, which closes the trap without discarding the evidence.
-  - **Fix** — remove the method, the `Liveness` enum and the real implementation, after confirming
-    `observe_server`'s own real-tmux test covers each case the deleted tests prove.
-
 - [ ] **`src/models/tests/codex.rs:30`** · `the model-discovery probe fails once under a full run`
   - **Claim** — `discovers_models_from_successful_command` failed once in a full `cargo test` with
     "probe failed" and an empty stdout, then passed 2 of 2 alone and 2 of 2 in full runs afterwards.
@@ -232,7 +219,15 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     the harvest it is the destructive one. The `attested` split bounds it: `Corrupt` plus `Unasked`
     gives `attested = false`, so such a row gets a WRONG published answer and keeps every file.
   - **Fix** — if this matters, the wrapper must write somewhere the job cannot, or sign what it
-    writes. Also note `spawn_step` clears `{done}` but not `{done}.code`.
+    writes.
+  - **The `{done}.code` note is ANSWERED and carries nothing** (checked 2026-12-22, read not run).
+    `spawn_step` does clear only `{done}` (`real.rs:527`), but the wrapper's own
+    `echo $? >{done}.code` TRUNCATES, and it always runs: it is `;`-separated after `{cmd}`, so even
+    a command the shell cannot find reaches it with 127. So a stale `.code` is overwritten before
+    `code=$(cat {done}.code)` reads it one line later, and `rm -f` clears it after. The same holds
+    for `{done}.tmp`, which `printf >` truncates before `mv -f`. The only way to skip the write is
+    the shell dying mid-group, and then the read does not happen either. Nothing to fix; the rest of
+    this row — that the signal lives where the job's own agent can write it — still stands.
 
 - [ ] **src/tmux/real.rs:265, :866** · `a kill that never reached a server reports success`
   - **Claim** — `session_already_gone` counts `no server running` and `error connecting to` as a
