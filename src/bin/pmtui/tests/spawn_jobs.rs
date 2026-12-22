@@ -1441,6 +1441,17 @@ fn an_unreachable_endpoint_publishes_the_answer_and_keeps_the_files() {
         vec!["parent", "kid"],
         "but nothing is pruned while no server has spoken about the endpoint"
     );
+    // AND IT SAYS SO WHERE IT LASTS. The status line is the next keystroke's to overwrite, and a
+    // real 100-column dashboard cuts it mid-sentence; this row stays until a server answers or a
+    // person clears it, so the log has to carry the reason AND the way out.
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("its row and working copy are kept")
+                && line.contains("press d")),
+        "the log says why the row is still there, and what clears it: {:?}",
+        crate::tests::log_lines(&app)
+    );
 }
 
 /// A CODEX JOB'S CONVERSATION IS RECORDED SO A HUMAN CAN PICK IT UP.

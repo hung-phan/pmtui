@@ -723,6 +723,19 @@ impl App {
             // receipt stands, so the frame that finally gets a `Gone` resumes the cleanup through
             // `job_terminal_answer` above — the same resume a contended lease already relies on.
             if !attested {
+                // AND SAY IT WHERE IT LASTS. The status line is the next keystroke's to overwrite,
+                // but this row stays until a server answers or a person clears it — so a note goes
+                // in the log too, which is where someone coming back to a `finished` row that will
+                // not go away looks. Seen in a real dashboard: at 110 columns the status is cut
+                // mid-sentence, and nothing else on screen says why the row is still there.
+                self.note_once(
+                    format!("kept-unattested:{}", row.id),
+                    format!(
+                        "spawn: {name} finished and its parent has the answer, but no tmux server \
+                         answered about its terminal, so its row and working copy are kept \
+                         \u{2014} press d to clear it"
+                    ),
+                );
                 self.disable_row(&row.id);
                 // THE REASON BEFORE THE HEADLINE, as the uncommitted-work line above does. A summary
                 // is as long as the job made it, so a reason in a trailing parenthesis is the first
