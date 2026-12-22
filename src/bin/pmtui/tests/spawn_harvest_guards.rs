@@ -25,6 +25,7 @@ fn child(root: &std::path::Path, engine: Engine) -> ProjectEntry {
         forked_from: None,
         spawned_by: Some("mum".into()),
         launch: Some(LaunchRecord {
+            server: None,
             request_id: "11111111-2222-3333-4444-555555555555".into(),
             args_hash: "h".into(),
             state: LaunchState::Started,

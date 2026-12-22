@@ -166,6 +166,8 @@ fn a_retired_child_is_named_by_label() {
         forked_from: None,
         spawned_by: Some("parent".into()),
         launch: Some(LaunchRecord {
+            // The server PROCESS its launch ran on, which is what licenses the prune below.
+            server: Some(crate::tests::FAKE_SERVER.into()),
             request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
             args_hash: "h".into(),
             state: LaunchState::Started,

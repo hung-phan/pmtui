@@ -16,7 +16,81 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (22)
+## observed, not yet diagnosed (28)
+
+- [ ] **`src/tmux/driver.rs` · `Driver::liveness`** · `a superseded API with no production caller`
+  - **Claim** — after the incarnation change, `grep` finds ZERO production callers of
+    `Driver::liveness`: every reader that used to delete or finalize on it now uses
+    `observe_server`. What remains is the trait method, its default, `real.rs`'s 25-line
+    implementation and their tests. An independent review flagged the hazard precisely: the next
+    agent reaching for a liveness probe finds a live, documented, identity-blind API.
+  - **Why it survives** — its tests MEASURE real tmux behaviour that the design still rests on (a
+    live server that looked and did not find it, versus a socket no server is on, versus a live but
+    EMPTY server), and deleting the method deletes those. The doc now says it is superseded and
+    names `observe_server`, which closes the trap without discarding the evidence.
+  - **Fix** — remove the method, the `Liveness` enum and the real implementation, after confirming
+    `observe_server`'s own real-tmux test covers each case the deleted tests prove.
+
+- [ ] **`src/models/tests/codex.rs:30`** · `the model-discovery probe fails once under a full run`
+  - **Claim** — `discovers_models_from_successful_command` failed once in a full `cargo test` with
+    "probe failed" and an empty stdout, then passed 2 of 2 alone and 2 of 2 in full runs afterwards.
+    It re-invokes the test binary as a CHILD process (`discovery_probe`), so it is in the same family
+    as the `ETXTBSY` and fixed-socket-name flakes: a test that depends on spawning something while
+    the rest of the binary is spawning too.
+  - **Why it survives** — seen once, and the three flakes found today all came from the same shape
+    rather than from the code under test; but it is a UNIT test, so CI's `tests` job can hit it and a
+    red `tests` job blocks a release gate the way v0.3.11's did.
+  - **Fix** — capture the child's stderr into the failure message first, so the next occurrence says
+    WHY the probe failed instead of only that it did.
+
+- [ ] **`src/bin/pmtui/session_ops.rs:911, :1004`** · `manual removal routes around the new safeguard`
+  - **Claim, MEASURED** — `pmtui-codex` ran `session --remove --yes --json` on a completed, WATCHED
+    job that the harvest had deliberately retained: it returned 0 "removed", the row and the working
+    checkout disappeared, and the original pane stayed alive. Removal compares socket NAMES only and
+    ignores `terminate`'s result. The replacement server had been stable for seconds, so this is not
+    the filed microseconds-between-probe-and-kill race.
+  - **Why it survives** — removal is the HUMAN's command and this behaviour predates the identity
+    work; the fix this round made was to stop RECOMMENDING it right after identifying a different
+    answering server. Refusing a removal the operator explicitly asked for needs a verb that forgets
+    a row while keeping its artifacts, which does not exist.
+  - **Fix** — compare the recorded incarnation in `reach_for_removal`, refuse an unsafe removal
+    before a kill or prune, and add an artifact-preserving forget. `pmtui-codex` was explicit that
+    automatic pruning and an explicit forget are separate things. → `docs/decisions.md`, "a socket
+    path is an address, not a server process".
+
+- [ ] **chat children have no recorded incarnation** · `and d, remove and restart reach their terminals`
+  - **Claim** — the identity is recorded for JOB launches only. I claimed nothing destructive reads a
+    chat child's terminal, and `pmtui-codex` corrected it: `d`, `session --remove` and restart all
+    operate on them, so the claim was false as a product statement rather than merely narrow.
+  - **Why it survives** — the automatic harvest, which is where a machine deletes a checkout without
+    anyone asking, covers jobs only. A chat child is ended by a person who meant to end it.
+  - **Fix** — record the identity for interactive launches too, which means `launch_interactive`
+    reporting it the way `spawn_step` now does, and keeping its idempotence contract intact.
+
+- [ ] **`src/bin/pmtui/tests/pmd.rs:744`** · `a FIXED socket name under a parallel test run`
+  - **Claim** — `start_pmd_beside_starts_the_sibling_and_names_each_failure` failed once in a full
+    `cargo test` with `Failed("socket pm-start-b belongs to another registry")` where it expected
+    `Failed("could not locate pmd")`, then passed 3 of 3 alone and 2 of 2 in full runs afterwards.
+    The socket name is a literal shared by the whole test binary, and the single-instance lock is
+    keyed on it, so a sibling thread holding that name reorders which failure this one reaches.
+  - **Why it survives** — it is a UNIT test, so CI's `tests` job can hit it and a red `tests` job
+    blocks a release gate the way v0.3.11's did; but it has been seen exactly once, and the fix is
+    the same per-process naming the `fleet.rs` flake needed, not a behaviour change.
+  - **Fix** — give the socket a per-process suffix, as `TmuxSocket::new` does for the integration
+    suite, so no two tests in one binary can claim the same name.
+
+- [ ] **`src/tmux/real.rs` · `terminate`, `request_stop`** · `a destructive step opens its own connection`
+  - **Claim** — a probe and the kill that follows it are SEPARATE tmux invocations, so the kill can
+    reach a different server than the one the probe cleared: a socket path is an address, and the
+    server behind it can change between the two calls. The pane PID lookup a `TERM` does is the same
+    shape. Raised by `pmtui-codex` on 2026-12-22 beside the incarnation design, as a hazard in
+    today's code rather than in the fix.
+  - **Why it survives** — it needs the server behind a path to change between two calls microseconds
+    apart, which in normal operation means a human relocating a live socket. One connection fixes
+    the observation race only; binding the MUTATION to the answering server is a separate property.
+  - **Fix** — carry the answering server's identity from the probe into the destructive call and
+    refuse when it cannot be bound, rather than reconnecting by path. → `docs/decisions.md`,
+    "publishing an outcome and pruning its files are two authorities".
 
 - [ ] **`src/tmux/real.rs` · `liveness`** · `a socket path is an address, not a server process`
   - **Claim, MEASURED and PRE-EXISTING** — `pmtui-codex` moved a live private socket away and started

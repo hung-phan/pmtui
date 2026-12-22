@@ -221,6 +221,7 @@ fn json(text: &str) -> serde_json::Value {
 
 fn child_session() -> ReceiptSession {
     ReceiptSession {
+        server: String::new(),
         id: "service-2".into(),
         title: Some("Fix flaky fork test".into()),
         display_name: None,

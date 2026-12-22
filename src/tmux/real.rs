@@ -481,6 +481,29 @@ fn arm_parent_death(c: &mut Command) {
 #[cfg(not(target_os = "linux"))]
 fn arm_parent_death(_c: &mut Command) {}
 
+/// The `ID:<pid>:<start_time>` line out of a tmux format response, or `None` when it is absent or
+/// not two NUMBERS. An identity that cannot be read is UNVERIFIABLE, which is not the same as a
+/// mismatch and must never compare equal to anything.
+///
+/// BOTH PARTS ARE PARSED AS NUMBERS, not merely checked for being non-empty. A tmux that does not
+/// populate `#{start_time}` renders it EMPTY, so the line arrives as `ID:1234:` — and a shape check
+/// that only required two parts around a colon let that through as `"1234:"`, which then compares
+/// EQUAL to itself and attests on a pid alone. Pid reuse is exactly what the start time is here to
+/// rule out. Found twice independently: by a mutation that deleted both filters and broke no test,
+/// and by `pmtui-codex` reading the same line.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+pub(super) fn parse_server_identity(text: &str) -> Option<String> {
+    let id = text
+        .lines()
+        .find_map(|line| line.strip_prefix("ID:"))
+        .map(str::trim)?;
+    let (pid, started) = id.split_once(':')?;
+    // `u64` both: a pid and a unix second are non-negative, and anything else is not this format.
+    pid.parse::<u64>().ok()?;
+    started.parse::<u64>().ok()?;
+    Some(id.to_string())
+}
+
 impl Driver for TmuxDriver {
     fn spawn_step(
         &self,
@@ -510,7 +533,12 @@ impl Driver for TmuxDriver {
         std::fs::write(&wrapper, wrapper_script(command, done_signal, log))
             .with_context(|| format!("write wrapper {}", wrapper.display()))?;
         let cmd_str = format!("sh {}", shq(&wrapper.to_string_lossy()));
-        let status = self
+        // `-P -F` SO THE LAUNCH ITSELF NAMES ITS SERVER. Asking afterwards is a second observation,
+        // and between the two the address can be answered by a different process — which is the
+        // whole defect this identity exists for. Measured on 3.6a: `-P -F` on `new-session` prints
+        // the format for the session it just made, and `#{pid}`/`#{start_time}` there are the
+        // SERVER's. → `docs/decisions.md`, "a socket path is an address, not a server process".
+        let made = self
             .base()
             .arg("new-session")
             .arg("-d")
@@ -518,18 +546,21 @@ impl Driver for TmuxDriver {
             .arg(session)
             .arg("-c")
             .arg(cwd)
+            .arg("-P")
+            .arg("-F")
+            .arg("ID:#{pid}:#{start_time}")
             .arg(&cmd_str)
-            .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .output()
             .context("run tmux new-session")?;
-        if !status.success() {
+        if !made.status.success() {
             bail!("tmux new-session failed for session {session}");
         }
         Ok(StepHandle {
             session: session.to_string(),
             done_signal: done_signal.to_path_buf(),
             log: log.to_path_buf(),
+            server: parse_server_identity(&String::from_utf8_lossy(&made.stdout)),
         })
     }
 
@@ -790,6 +821,42 @@ impl Driver for TmuxDriver {
         } else {
             Liveness::Gone
         })
+    }
+
+    /// ONE CONNECTION, carrying the answering server's identity AND the listing.
+    ///
+    /// `display-message -p` first because it answers on a live but EMPTY server, where
+    /// `list-sessions` exits 0 with zero lines — so the identity is unconditional rather than riding
+    /// on a row that may not exist. The two run as one tmux command sequence, so they cannot report
+    /// about different servers; a second query would be a second observation.
+    ///
+    /// A `has-session` fast path is deliberately ABSENT. A positive answer from it is not identity
+    /// proof, and this probe exists to be the thing a destructive step may rely on.
+    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    fn observe_server(&self, session: &str) -> Result<crate::tmux::ServerAnswer> {
+        use crate::tmux::ServerAnswer;
+        let out = self
+            .base()
+            .arg("display-message")
+            .arg("-p")
+            .arg("ID:#{pid}:#{start_time}")
+            .arg(";")
+            .arg("list-sessions")
+            .arg("-F")
+            .arg("S:#{session_name}")
+            .stderr(Stdio::null())
+            .output()
+            .context("run tmux display-message and list-sessions")?;
+        if !out.status.success() {
+            return Ok(ServerAnswer::Unasked);
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let identity = parse_server_identity(&text);
+        let present = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("S:"))
+            .any(|name| name == session);
+        Ok(ServerAnswer::Answered { identity, present })
     }
 
     fn capture_tail(&self, session: &str, lines: usize) -> Result<String> {

@@ -155,6 +155,7 @@ fn worker_model_round_trips() {
 
 fn launch(state: LaunchState, outcome: Option<SpawnOutcome>) -> LaunchRecord {
     LaunchRecord {
+        server: None,
         request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
         args_hash: "ab12".into(),
         state,

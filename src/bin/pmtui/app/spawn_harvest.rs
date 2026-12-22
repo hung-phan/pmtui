@@ -16,10 +16,24 @@ use agent_manager::spawn::{self, ErrorCode, ReceiptState, SpawnError, SpawnRecei
 use agent_manager::worktree;
 
 use super::spawning::{
-    CANCEL_GRACE_MS, CancelStep, Endpoint, answer_retires_the_row, job_result_of, job_state_word,
-    job_worktree, receipt_proves_this_child, receipt_session,
+    Attested, CANCEL_GRACE_MS, CancelStep, Endpoint, answer_retires_the_row, attest, job_result_of,
+    job_state_word, job_worktree, receipt_proves_this_child, receipt_session,
 };
 use crate::*;
+
+/// THE ROW'S RECORDED SERVER, with an EMPTY string treated as absent.
+///
+/// The receipt reader already does this, and two readers of one field disagreeing about what empty
+/// means is how a hand-edited or third-party `state.json` gets a different verdict from each. It
+/// fails closed either way — `parse_server_identity` can never return an empty identity, so an empty
+/// expectation could only ever mismatch — but "fails closed by luck" is not a rule. Found by an
+/// independent review. → `docs/decisions.md`, "a socket path is an address, not a server process".
+fn recorded_server(row: &ProjectEntry) -> Option<String> {
+    row.launch
+        .as_ref()
+        .and_then(|launch| launch.server.clone())
+        .filter(|id| !id.is_empty())
+}
 
 impl App {
     /// RETIRE EVERY FINISHED JOB, from the registry `refresh` just loaded and after the request
@@ -118,19 +132,31 @@ impl App {
             // completion. Silence with no such proof defers, because then neither the endpoint nor
             // the outcome is known. Retirement kills no terminal, so neither path can destroy a pane.
             // → `docs/decisions.md`, "a server that did not answer has not said no".
-            let said = probe
-                .liveness(&session)
-                .unwrap_or(agent_manager::tmux::Liveness::Unasked);
-            if said == agent_manager::tmux::Liveness::Running {
+            let recorded = recorded_server(&row);
+            let verdict = probe
+                .observe_server(&session)
+                .map(|answer| attest(recorded.as_deref(), &answer))
+                .unwrap_or(Attested::NobodyAnswered);
+            drop(foreign);
+            if verdict == Attested::StillRunning {
                 continue;
             }
-            if said == agent_manager::tmux::Liveness::Unasked && !self.job_wrapper_finished(&row) {
+            // ONE CLASSIFICATION FOR THE WHOLE DECISION. This used to ask twice: `liveness` decided
+            // whether the wrapper's exit was required, and the identity decided only whether to
+            // prune. So a REPLACEMENT server's absence skipped the completion requirement and wrote
+            // a FINAL answer — `pmtui-codex` held a child before it emitted anything, moved its
+            // socket, and watched `ended_without_result` published while the original pane and its
+            // viewer were still alive. A stable mismatch needs no race between two calls; it only
+            // needs two questions. → `docs/decisions.md`, "a socket path is an address, not a server
+            // process".
+            if !verdict.may_finalize_alone() && !self.job_wrapper_finished(&row) {
                 let name = self.shown_name(None, &row.id);
                 self.note_once(
                     format!("endpoint-silent:{}", row.id),
                     format!(
-                        "spawn: no tmux server answered about {name}, and its wrapper recorded no \
-                         exit, so whether it finished cannot be established from here"
+                        "spawn: nothing has confirmed that {name}'s terminal is gone, and its \
+                         wrapper recorded no exit, so whether it finished cannot be established \
+                         from here"
                     ),
                 );
                 continue;
@@ -146,9 +172,17 @@ impl App {
             // What separates the two is not a second probe. It is WHAT MAY BE DONE with the answer.
             // → `docs/decisions.md`, "publishing an outcome and pruning its files are two
             // authorities".
-            let attested = said == agent_manager::tmux::Liveness::Gone;
-            drop(foreign);
-            self.finish_job_row(&row, &endpoint, attested);
+            //
+            // AND "WHICH SERVER SAID SO" IS PART OF THE ANSWER. A socket path is an address, so a
+            // NEW server at a relocated socket's former path reports this child absent perfectly
+            // truthfully while the original still holds its pane — measured by `pmtui-codex`, which
+            // deleted a live job's checkout that way with a viewer attached. The row records the
+            // server its launch ran on; only that server's absence is this launch's absence.
+            // → `docs/decisions.md`, "a socket path is an address, not a server process".
+            if !verdict.may_prune() {
+                self.note_server_doubt(&row, &verdict, "its row and checkout were kept");
+            }
+            self.finish_job_row(&row, &endpoint, verdict.may_prune());
         }
         self.spawn.harvesting = false;
     }
@@ -222,18 +256,64 @@ impl App {
                 {
                     continue;
                 }
-                let said = probe
-                    .liveness(&session.tmux_session)
-                    .unwrap_or(agent_manager::tmux::Liveness::Unasked);
-                if said != agent_manager::tmux::Liveness::Gone
+                // AND THE RECEIPT'S OWN SERVER, not merely its address. A rowless receipt is the
+                // only record there is, so a stranger at that address would otherwise write the
+                // FINAL `ended_without_result` for a child still running on the original — the same
+                // substitution the harvest above now refuses, in the one reader that has no row to
+                // fall back on. `pmtui-codex` named this reader specifically.
+                // → `docs/decisions.md`, "a socket path is an address, not a server process".
+                let expected = (!session.server.is_empty()).then_some(session.server.as_str());
+                let verdict = probe
+                    .observe_server(&session.tmux_session)
+                    .map(|answer| attest(expected, &answer))
+                    .unwrap_or(Attested::NobodyAnswered);
+                if !verdict.may_finalize_alone()
                     || probe.has_clients(&session.tmux_session).unwrap_or(true)
                 {
-                    if said == agent_manager::tmux::Liveness::Unasked {
+                    if verdict == Attested::NobodyAnswered {
                         self.note_once(
                             format!("orphan-unanswered:{id}"),
                             format!(
                                 "spawn: no tmux server answered about {}, whose row is gone, so \
                                  what it did cannot be established from here",
+                                session.id
+                            ),
+                        );
+                    } else if verdict == Attested::StillRunning {
+                        // ALIVE ON ITS OWN SERVER, which is not a doubt at all. The first version of
+                        // this said "the server answering at its address is not the one it ran on"
+                        // for every verdict that could not finalize — including this one, where
+                        // nothing was substituted and the child is demonstrably running, and
+                        // including `Unverifiable`, which is the COMMON case because every receipt
+                        // written before this field carries no identity. A permanent false line, by
+                        // `note_once`'s key, to a person looking at a row the machine refused to
+                        // clean up. Found by an independent review.
+                        self.note_once(
+                            format!("orphan-running:{id}"),
+                            format!(
+                                "spawn: {}'s row is gone but its terminal is still running on the \
+                                 server it was launched on, so nothing is answered for it yet",
+                                session.id
+                            ),
+                        );
+                    } else if !verdict.may_finalize_alone() {
+                        // AND THE REST GET THE SAME SPLIT THE HARVEST GIVES THEM, which is what
+                        // `docs/decisions.md` promises and what this reader was not doing.
+                        let detail = match &verdict {
+                            Attested::AnotherServer { answered } => format!(
+                                "the server answering at its address is {answered}, not the one it \
+                                 ran on"
+                            ),
+                            Attested::Unverifiable { reason } => {
+                                format!("its terminal could not be verified \u{2014} {reason}")
+                            }
+                            _ => "its terminal could not be verified".to_string(),
+                        };
+                        self.note_once(
+                            format!("orphan-unattested:{id}"),
+                            format!(
+                                "spawn: {}'s row is gone and {detail}, so what it did cannot be \
+                                 established from here",
                                 session.id
                             ),
                         );
@@ -305,6 +385,7 @@ impl App {
         };
         let now = (self.spawn.now_ms)();
         let wrapper_finished = self.job_wrapper_finished(row);
+        let recorded = recorded_server(row);
         // KEYED BY THE LAUNCH, not by the session name: the name comes from the row's id and root
         // alone, so every server has one, and two children of the same name would have shared a
         // grace window. The request id names this launch and nothing else.
@@ -315,33 +396,54 @@ impl App {
         let asked = self.spawn.asked_to_stop.get(&clock_key).copied();
         // THE PROBE AND THE ACTION IN ONE BORROW, decided before anything is written: the steps
         // below need `&mut self`, which cannot coexist with a driver borrowed from it.
-        let acted = {
+        // WHICH SERVER ANSWERS DECIDES WHETHER THIS CANCEL MAY ACT AT ALL. A raw `Running` from a
+        // REPLACEMENT server authorized a TERM and then a KILL against a NAMESAKE — the tmux name
+        // comes from the row's id and root alone, so every server can hold one — and a raw `Gone`
+        // from a stranger became `AlreadyGone` with the prune licensed, on a mismatch already known.
+        // Measured by `pmtui-codex` against a replacement that had been stable for seconds, so no
+        // race between calls is needed. On a wrong or unknown answer this publishes a documented
+        // wrapper outcome and nothing else, and with no completion it leaves the request PENDING.
+        // → `docs/decisions.md`, "a socket path is an address, not a server process".
+        let verdict = {
             let foreign = self.foreign_driver(socket);
             let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
-            // AN ANSWER NOBODY GAVE AUTHORIZES NOTHING, in EITHER direction. Reading silence as
-            // "gone" writes `cancelled` over a job that may be working; reading it as "alive" sends
-            // a signal and then a kill at a name nobody could confirm. So it defers and the next
-            // frame asks again — and that now covers the missing server as well as the unrunnable
-            // tmux, which is the case `is_alive` could not report because it never failed.
-            // → `docs/decisions.md`, "a server that did not answer has not said no".
-            match probe.liveness(session) {
-                // THE SAME COMPLETION PROOF THE HARVEST USES. Without it a cancel that lost the
-                // race was stuck for ever: the job finished normally, its wrapper recorded the
-                // exit, its server exited with its last pane — and this returned `Waiting` before
-                // the result-wins check below could give the job its own outcome. Measured by
-                // `pmtui-codex`: `ready` with the cancel marker still pending and the row retained.
-                // `Err` COLLAPSES INTO SILENCE HERE TOO, because the harvest's
-                // `unwrap_or(Unasked)` does the same: a tmux that cannot be run at all told us
-                // nothing, exactly like a server that was not there. Leaving `Err` above this arm
-                // left one of the two paths stalling for ever on the very case the other finished —
-                // found by a review subagent, which read the decision entry's "one meaning for
-                // both" and checked it.
-                Err(_) | Ok(agent_manager::tmux::Liveness::Unasked) if wrapper_finished => {
-                    CancelStep::FinishedUnseen
-                }
-                Err(_) | Ok(agent_manager::tmux::Liveness::Unasked) => CancelStep::Waiting,
-                Ok(agent_manager::tmux::Liveness::Gone) => CancelStep::AlreadyGone,
-                Ok(agent_manager::tmux::Liveness::Running) => match asked {
+            probe
+                .observe_server(session)
+                .map(|answer| attest(recorded.as_deref(), &answer))
+                .unwrap_or(Attested::NobodyAnswered)
+        };
+        if !matches!(verdict, Attested::ThisLaunchIsGone | Attested::StillRunning) {
+            // THE CANCEL'S CONSEQUENCE IS NOT THE HARVEST'S. Nothing was signalled and nothing was
+            // killed, and with no wrapper exit the parent's request stays `ready` — a person told
+            // only that files were kept would not know the cancel had not been delivered. Found by
+            // an independent review, which traced a recovery-promoted row with no identity: every
+            // verdict there is `Unverifiable`, so a parent's `--cancel` logged one line about a
+            // checkout and then deferred for ever.
+            let kept = if wrapper_finished {
+                "nothing was signalled or killed, and its files were kept"
+            } else {
+                "nothing was signalled or killed, and its cancel is still pending"
+            };
+            self.note_server_doubt(row, &verdict, kept);
+        }
+        // THE ONE OBSERVATION DECIDES, AND NOTHING ASKS AGAIN. A second, identity-BLIND `liveness`
+        // call sat here and could overturn the verdict in either direction: a matching
+        // `StillRunning`, then the socket changing, then a stranger's `Gone` read as `AlreadyGone`
+        // and the prune licensed — or a matching `Gone` followed by a stranger's `Running` sending a
+        // TERM to that stranger. `pmtui-codex` separated this from the filed probe-then-kill race:
+        // dropping the redundant probe closes the finalize-and-prune edge without binding the
+        // mutation to the connection, which is still its own change.
+        //
+        // `Err` AND SILENCE MEAN THE SAME THING, as the harvest's `unwrap_or(Unasked)` does: a tmux
+        // that cannot be run told us nothing, exactly like a server that was not there. A wrapper
+        // exit is what lets either finish a cancel that lost its race, rather than stalling for ever.
+        // → `docs/decisions.md`, "a socket path is an address, not a server process".
+        let acted = match &verdict {
+            Attested::ThisLaunchIsGone => CancelStep::AlreadyGone,
+            Attested::StillRunning => {
+                let foreign = self.foreign_driver(socket);
+                let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
+                match asked {
                     Some(at) if now.saturating_sub(at) < CANCEL_GRACE_MS => CancelStep::Waiting,
                     Some(_) => match probe.terminate(session) {
                         Ok(()) => CancelStep::Killed,
@@ -351,8 +453,24 @@ impl App {
                         Ok(()) => CancelStep::Signalled,
                         Err(error) => CancelStep::Failed("signal", format!("{error:#}")),
                     },
-                },
+                }
             }
+            // A STRANGER, A NAMELESS SERVER, A LEGACY ROW OR SILENCE. The job's own record is
+            // independent of whoever holds that address, so a wrapper exit still answers the parent
+            // — through the SAME tail as every other arm below, which is the point: an earlier
+            // version of this branch cleared the cancel marker BEFORE writing the receipt, and
+            // `pmtui-codex` measured the intent lost when that write failed. Reintroducing, in a new
+            // branch, the exact regression already fixed in the old one is what duplicating the tail
+            // cost.
+            //
+            // THE ORDERING RULE IS ABOUT PUBLISHING `cancelled`, precisely: the answer goes down
+            // before the marker is cleared THERE, because the marker is the only record that a
+            // cancel was wanted. The result-wins arm clears first on purpose — the job's own result
+            // is durable evidence that outlives the failure, and the ordinary harvest republishes it
+            // — and `pmtui-codex` corrected a broader claim of mine after testing that arm.
+            // → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+            _ if wrapper_finished => CancelStep::FinishedUnseen,
+            _ => CancelStep::Waiting,
         };
         match acted {
             CancelStep::Waiting => return,
@@ -427,6 +545,42 @@ impl App {
             format!("{name} \u{b7} cancelled \u{2014} its row could not be cleared yet")
         };
         self.record_status();
+    }
+
+    /// SAY WHICH DOUBT IT WAS. The three negative verdicts share one cleanup decision and nothing
+    /// else, so a person reading a kept row learns whether nobody answered, whether the answer came
+    /// from a different server, or whether no identity could be compared at all.
+    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    fn note_server_doubt(&mut self, row: &ProjectEntry, verdict: &Attested, kept: &str) {
+        let name = self.shown_name(None, &row.id);
+        let (key, detail) = match verdict {
+            Attested::ThisLaunchIsGone | Attested::StillRunning => return,
+            Attested::NobodyAnswered => return,
+            // `pmtui-codex`'s own wording, because it wrote it after watching an operator — itself
+            // — act on the previous version and delete a live job's checkout.
+            Attested::AnotherServer { answered } => (
+                format!("server-substituted:{answered}"),
+                format!(
+                    "this socket now belongs to a different tmux server ({answered}), not the one \
+                     {name}'s launch ran on, so the original terminal may still be open"
+                ),
+            ),
+            Attested::Unverifiable { reason } => (
+                "server-unverifiable".to_string(),
+                format!(
+                    "{name}'s terminal could not be verified \u{2014} {reason}, so its terminal \
+                     may still be open"
+                ),
+            ),
+        };
+        // THE KEY CARRIES THE CALLER AND THE ANSWER. One key per row silenced whichever message
+        // came second — a row the harvest had already doubted produced NO line when a cancel later
+        // hit the same doubt — and omitting the answering identity meant a SECOND, different
+        // stranger was never reported. Found by an independent review.
+        self.note_once(
+            format!("{key}:{}:{kept}", row.id),
+            format!("spawn: {detail} \u{2014} {kept}"),
+        );
     }
 
     /// THE WRAPPER'S OWN EXIT SIGNAL, and nothing else: proof that the foreground job finished,
@@ -728,12 +882,25 @@ impl App {
                 // in the log too, which is where someone coming back to a `finished` row that will
                 // not go away looks. Seen in a real dashboard: at 110 columns the status is cut
                 // mid-sentence, and nothing else on screen says why the row is still there.
+                //
+                // AND IT MUST NOT SEND THEM ROUND THE SAFEGUARD. This said "press d to clear
+                // it", and `pmtui-codex` followed that instruction on exactly the row this change
+                // retains: `session --remove --yes` returned 0, the row and the working checkout
+                // disappeared, and the original pane stayed alive — because removal compares socket
+                // NAMES and ignores a failed terminate. The instruction predates this work, but
+                // offering it right after identifying a different answering server is new, so the
+                // offer goes. A verb that forgets a row while keeping its artifacts is a separate
+                // change; until it exists the honest thing is to say what is true and stop.
+                //
+                // "NOT CONFIRMED", NOT "NOBODY ANSWERED": silence is one of several doubts, and
+                // `note_server_doubt` has already named whichever it was — claiming silence here
+                // contradicted the line directly above it. Seen in a real dashboard.
                 self.note_once(
                     format!("kept-unattested:{}", row.id),
                     format!(
-                        "spawn: {name} finished and its parent has the answer, but no tmux server \
-                         answered about its terminal, so its row and working copy are kept \
-                         \u{2014} press d to clear it"
+                        "spawn: {name} reported completion, and no tmux server has confirmed its \
+                         terminal is gone \u{2014} the original terminal may still be open, so its \
+                         row and working copy are kept"
                     ),
                 );
                 self.disable_row(&row.id);

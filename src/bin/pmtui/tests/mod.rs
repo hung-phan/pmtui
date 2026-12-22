@@ -217,6 +217,14 @@ pub(crate) struct PaneInner {
     /// `liveness` answers `Unasked` — no server replied — while `is_alive` still says false. The
     /// default `Driver::liveness` cannot express that, because it reads a bool.
     unanswered: bool,
+    /// WHICH SERVER PROCESS THIS FAKE IS. One notional server per fake, so a launch and a later
+    /// observation name the same incarnation without a test arming anything; set it to arm a
+    /// REPLACEMENT — a different process answering at the same address, which is the case a socket
+    /// path cannot distinguish. `None` means [`FAKE_SERVER`].
+    server: Option<String>,
+    /// Answer a server observation WITHOUT an identity, as an older tmux does when the format
+    /// renders empty. Distinct from `unanswered`: a server DID reply.
+    server_unnamed: bool,
     fail_terminate: bool,
     fail_launch: bool,
     fail_attach: bool,
@@ -277,6 +285,9 @@ fn scripted_frame<T: Clone>(frames: Option<&Vec<T>>, index: usize) -> Option<T> 
 /// can keep a handle after boxing one into `App::agent_tmux`, and it RECORDS
 /// every capture — that is how a test proves pmtui captures the SELECTED row's
 /// `pmloop-…` session and nothing else.
+/// The one server a fake is, unless a test arms a replacement with [`FakePane::as_server`].
+pub(crate) const FAKE_SERVER: &str = "fake:1";
+
 #[derive(Clone, Default)]
 pub(crate) struct FakePane(std::sync::Arc<PaneInner>);
 
@@ -410,6 +421,23 @@ impl FakePane {
     fn steps(&self) -> Vec<(String, String, Vec<String>)> {
         self.0.steps.lock().unwrap().clone()
     }
+    /// Answer as a DIFFERENT server process at the same address: the replacement case, where a new
+    /// server occupies a relocated socket's former path and reports the original's session absent
+    /// perfectly truthfully.
+    pub(crate) fn on_server(self, identity: &str) -> Self {
+        self.with(|inner| inner.server = Some(identity.to_string()))
+    }
+    /// Answer WITHOUT naming which server this is — an older tmux, whose format renders empty.
+    pub(crate) fn nameless(self) -> Self {
+        self.with(|inner| inner.server_unnamed = true)
+    }
+    /// Which notional server this fake is, defaulting to [`FAKE_SERVER`].
+    pub(crate) fn server_identity(&self) -> String {
+        self.0
+            .server
+            .clone()
+            .unwrap_or_else(|| FAKE_SERVER.to_string())
+    }
     /// Every `(session, env)` passed to `launch_interactive`, in call order.
     pub(crate) fn launched_env(&self) -> Vec<(String, tmux::ManagedEnv)> {
         self.0.launch_envs.lock().unwrap().clone()
@@ -477,6 +505,16 @@ impl Driver for FakePane {
         Some(self.0.socket.as_deref().unwrap_or("pm-test"))
     }
 
+    fn observe_server(&self, session: &str) -> Result<agent_manager::tmux::ServerAnswer> {
+        if self.0.unanswered {
+            return Ok(agent_manager::tmux::ServerAnswer::Unasked);
+        }
+        Ok(agent_manager::tmux::ServerAnswer::Answered {
+            identity: (!self.0.server_unnamed).then(|| self.server_identity()),
+            present: self.is_alive(session)?,
+        })
+    }
+
     fn liveness(&self, session: &str) -> Result<agent_manager::tmux::Liveness> {
         use agent_manager::tmux::Liveness;
         if self.0.unanswered {
@@ -530,6 +568,7 @@ impl Driver for FakePane {
             session: session.to_string(),
             done_signal: done_signal.to_path_buf(),
             log: log.to_path_buf(),
+            server: Some(self.server_identity()),
         })
     }
     fn is_alive(&self, session: &str) -> Result<bool> {

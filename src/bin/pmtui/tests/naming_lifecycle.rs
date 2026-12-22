@@ -137,6 +137,7 @@ fn a_start_refusal_names_the_label() {
     let mut app = labelled_app(dir.path(), Tier::Standard);
     Registry::update(&app.registry_path.clone(), |reg| {
         reg.projects[0].launch = Some(agent_manager::registry::LaunchRecord {
+            server: None,
             request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
             args_hash: "h".into(),
             state: agent_manager::registry::LaunchState::Started,

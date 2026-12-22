@@ -1369,6 +1369,7 @@ fn refresh_marks_a_staged_spawn_row_and_never_as_an_incomplete_fork() {
             // A hand-edited registry could carry fork lineage too; staging still wins.
             row.forked_from = Some("parent".into());
             row.launch = Some(LaunchRecord {
+                server: None,
                 request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
                 args_hash: "hash".into(),
                 state,

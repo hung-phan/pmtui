@@ -234,6 +234,9 @@ impl App {
                 // chooses the server, and records it with the `Attempted` transition. Naming one
                 // here would attest an attempt that has not happened.
                 socket: None,
+                // AND NO INCARNATION EITHER, for the same reason twice over: nothing has launched,
+                // and the identity comes from the launch itself rather than from a query.
+                server: None,
                 // THE REQUEST DECIDES, and a request that does not say asked for a job. This was a
                 // constant, which made the interactive arm of `launch_child` unreachable — the
                 // whole chat path was built, then the job wrapper took over its only entry point.
@@ -327,7 +330,8 @@ impl App {
         engine: Engine,
         session: &str,
         conversation: &str,
-    ) -> std::result::Result<LaunchOutcome, agent_manager::tmux::LaunchError> {
+    ) -> std::result::Result<(LaunchOutcome, Option<String>), agent_manager::tmux::LaunchError>
+    {
         let schema = paths.job_schema();
         if let Some(dir) = schema.parent()
             && let Err(error) = std::fs::create_dir_all(dir)
@@ -378,7 +382,12 @@ impl App {
             &paths.job_done_signal(),
             &paths.job_log(),
         ) {
-            Ok(_handle) => Ok(LaunchOutcome::Started),
+            // THE IDENTITY TRAVELS WITH THE OUTCOME. `promote` runs in this same frame and is the
+            // `Started` write, so the server the launch actually ran on is recorded without a
+            // second query — which would be a second observation, able to answer about a different
+            // server than the one that hosted this launch.
+            // → `docs/decisions.md`, "a socket path is an address, not a server process".
+            Ok(handle) => Ok((LaunchOutcome::Started, handle.server)),
             Err(error) => Err(agent_manager::tmux::LaunchError::NewSessionFailed(format!(
                 "{error:#}"
             ))),
@@ -553,16 +562,19 @@ impl App {
                 row.initial_prompt.as_deref(),
             );
             let env = self.managed_env(&row.id, &row.root);
+            // A chat child records no incarnation yet: nothing destructive reads one for it, and
+            // `launch_interactive` has its own idempotence contract to keep.
             self.agent_tmux
                 .launch_interactive(&session, &row.root, &argv, &env)
+                .map(|outcome| (outcome, None))
         };
         drop(lease);
         match launched {
-            Ok(LaunchOutcome::Started) => self.promote(job, child, &row),
+            Ok((LaunchOutcome::Started, server)) => self.promote(job, child, &row, server),
             Err(error) if error.proven_not_started() => {
                 self.discard_unstarted(job, child, &row, LaunchState::Attempted, error.to_string())
             }
-            Ok(LaunchOutcome::AlreadyAlive) => self.finish_attempted(
+            Ok((LaunchOutcome::AlreadyAlive, _)) => self.finish_attempted(
                 job,
                 &child,
                 SpawnError {
@@ -626,7 +638,14 @@ impl App {
                     ),
                 );
                 if self.child_terminal_running(&child) {
-                    return self.promote(job, child, &row);
+                    // NO IDENTITY: THIS DASHBOARD DID NOT LAUNCH IT. An `Attempted` row with a live
+                    // terminal is the recovery case — the launch happened in a window another
+                    // dashboard died in, or before this one took the lease — so the server it ran
+                    // on is unknown here and STAYS unknown. Asking who holds the socket now would
+                    // answer with whoever is there, which is the very substitution the identity
+                    // exists to detect. → `docs/decisions.md`, "a socket path is an address, not a
+                    // server process".
+                    return self.promote(job, child, &row, None);
                 }
                 // "ITS TERMINAL IS GONE" IS ONLY TRUE IF WE KNEW WHERE TO LOOK. The parent reads
                 // this, and `outcome_unknown` on its own reads as "it is over" — so when no record
@@ -681,10 +700,28 @@ impl App {
     /// [`App::finish_attempted`] for an attempt that can never be proven, are the only places the
     /// broker enables a row. A write that fails leaves `attempted` with a live terminal, which the
     /// next frame promotes the same way.
-    fn promote(&mut self, job: &SpawnJob, child: SpawnChild, row: &ProjectEntry) -> SpawnPhase {
+    fn promote(
+        &mut self,
+        job: &SpawnJob,
+        child: SpawnChild,
+        row: &ProjectEntry,
+        server: Option<String>,
+    ) -> SpawnPhase {
         let promoted = self.update_child(job, &child, Some(LaunchState::Attempted), |entry| {
             entry.enabled = true;
             set_launch_state(entry, LaunchState::Started);
+            if let Some(launch) = entry.launch.as_mut() {
+                // THE INCARNATION, WITH THE `Started` WRITE. The socket went down with `Attempted`
+                // BEFORE the launch, so a dashboard that dies between the two leaves a row whose
+                // address is known and whose server is not — which is the "identity unknown" window,
+                // and it stays unknown. It is not repaired by asking who holds the socket now.
+                // → `docs/decisions.md`, "a socket path is an address, not a server process".
+                // ONLY EVER SET, never cleared: a later promotion that knows nothing must not
+                // erase what the launching frame recorded.
+                if server.is_some() {
+                    launch.server = server.clone();
+                }
+            }
         });
         match promoted {
             Ok(_) => {

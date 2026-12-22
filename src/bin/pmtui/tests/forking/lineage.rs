@@ -9,6 +9,7 @@ fn make_source_a_spawned_child(fixture: &ForkFixture, parent: &str) {
         let source = &mut registry.projects[0];
         source.spawned_by = Some(parent.into());
         source.launch = Some(agent_manager::registry::LaunchRecord {
+            server: None,
             request_id: "550e8400-e29b-41d4-a716-446655440000".into(),
             args_hash: "hash".into(),
             state: agent_manager::registry::LaunchState::Started,

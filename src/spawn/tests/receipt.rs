@@ -187,6 +187,8 @@ fn receipt_json_uses_snake_case_and_never_contains_a_message_field() {
             "id",
             "model",
             "root",
+            // WHICH SERVER PROCESS answered the launch, for a reader with no row left to ask.
+            "server",
             // The server the child runs on, so a reader probes the right one.
             "socket",
             "spawned_by",

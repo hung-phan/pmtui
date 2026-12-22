@@ -228,7 +228,19 @@ impl FakeDriver {
     }
 }
 
+/// THE ONE SERVER A FAKE IS. A fake has exactly one notional server, so every launch it makes and
+/// every observation it answers name the same incarnation — which is what lets a test about
+/// attestation pass without arming anything, and a test about a REPLACEMENT arm a different one.
+pub const FAKE_SERVER: &str = "fake:1";
+
 impl Driver for FakeDriver {
+    fn observe_server(&self, session: &str) -> Result<crate::tmux::ServerAnswer> {
+        Ok(crate::tmux::ServerAnswer::Answered {
+            identity: Some(FAKE_SERVER.to_string()),
+            present: self.is_alive(session)?,
+        })
+    }
+
     fn spawn_step(
         &self,
         session: &str,
@@ -244,6 +256,7 @@ impl Driver for FakeDriver {
             session: session.to_string(),
             done_signal: done_signal.to_path_buf(),
             log: log.to_path_buf(),
+            server: Some(FAKE_SERVER.to_string()),
         })
     }
     fn is_alive(&self, session: &str) -> Result<bool> {
