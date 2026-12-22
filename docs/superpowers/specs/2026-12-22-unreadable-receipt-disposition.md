@@ -1,7 +1,15 @@
 # An unreadable receipt is not an absent one
 
-**Status**: designed, not built. Four rounds with `pmtui-codex`; every claim below about the code was
-read in the tree at `3c59daf`.
+**Status**: BUILT and merged as `d88eff3` (#209), plus the two acceptance items below that it did not
+cover. Four rounds with `pmtui-codex`; every claim below about the code was read in the tree at
+`3c59daf`.
+
+**What this document got wrong, for the next reader.** The table of nine call sites below is
+INCOMPLETE: there were eleven, and the two it missed were both in `spawn_harvest.rs` — one of them
+`job_terminal_answer`, the guard that authorizes retiring a row and pruning its worktree. Two
+independent reviews found it after the holds had already shipped. An enumeration built from a grep of
+one function name is not a proof of coverage.
+→ `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
 
 ## The defect
 
@@ -80,6 +88,17 @@ Each of these must make ZERO launches and ZERO receipt rewrites:
    anyway.
 
 Then restore to a valid `Ready` or `Done` on the same actor and confirm normal processing resumes.
+
+**All eight are covered.** 1-3, 5 and 6 by the broker and CLI tests in `#209`; 7 by
+`a_receipt_that_becomes_unreadable_between_two_frames_stops_the_launch`; 4 by
+`a_future_nested_value_does_not_claim_the_state_is_unknown` (`src/spawn/tests/disposition.rs`) and
+`a_receipt_with_a_future_next_action_offers_a_parent_no_command_to_run`; and the restore by
+`restoring_a_readable_receipt_lets_the_same_dashboard_finish_the_held_job`.
+
+AN UNKNOWN `next_action` CANNOT BE EXECUTED BECAUSE NOTHING EXECUTES ONE. pmtui writes its own and
+the single production reader PRINTS it as `; next: <argv>`; an unknown `kind` fails the whole-receipt
+parse, so the command refuses and the parent is offered no argv at all. That shape is what satisfies
+the item — the test pins the printing, which is the part a person could act on.
 
 ## Limits stated out loud
 

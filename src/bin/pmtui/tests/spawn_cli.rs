@@ -2580,6 +2580,50 @@ fn a_dangling_receipt_symlink_does_not_list_one_request_twice() {
     );
 }
 
+/// A `next_action` FROM A NEWER WRITER IS NEVER OFFERED TO A PARENT. pmtui executes no `next_action`
+/// at all — it writes its own and the one production reader PRINTS it, as `; next: <argv>`. So the
+/// acceptance item "an unknown `next_action` is NOT executed" is satisfied by the shape of the code;
+/// what needed pinning is that the refusal also stops the printing, because a line that offers an
+/// argv is an invitation a person acts on.
+/// → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`, acceptance 4.
+#[test]
+fn a_receipt_with_a_future_next_action_offers_a_parent_no_command_to_run() {
+    let session = Session::new();
+    session.run(
+        &cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]),
+        &mut FakeWaiter::new(),
+    );
+    std::fs::write(
+        spawn::receipt_path(&session.requests(), REQUEST_ID),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": spawn::SCHEMA_VERSION,
+            "request_id": REQUEST_ID,
+            "state": "ready",
+            "kind": "job",
+            "updated_at": CREATED_AT,
+            "next_action": { "kind": "detach_and_pray", "argv": ["rm", "-rf", "/tmp/whatever"] },
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let out = session.run(
+        &cli(&["--request-id", REQUEST_ID, "--cancel"]),
+        &mut FakeWaiter::new(),
+    );
+
+    assert_eq!(
+        (out.state, out.error.as_ref().map(|e| e.code)),
+        (CliState::Failed, Some(ErrorCode::ReceiptUnreadable)),
+        "a kind this build does not know fails the WHOLE receipt, so it refuses: {out:?}"
+    );
+    let line = render_plain(&out);
+    assert!(
+        !line.contains("next:") && !line.contains("rm -rf"),
+        "and the parent is offered no command out of a document nothing could parse: {line}"
+    );
+}
+
 /// A STATE NAME FROM THE FILE IS NOT A BUDGET THE FILE SETS. serde's "unknown variant" error QUOTES
 /// the offending value, so an unbounded `state` string became an unbounded summary — and `--status`
 /// carries up to `MAX_RECEIPTS_LISTED` of them in one document an agent reads on every wake. The
