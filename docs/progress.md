@@ -103,6 +103,14 @@ regression pins rather than fix pins and one of them claimed another test's cred
 "two sites left collapsed" count missed `answer_orphan_receipts` — in the file whose lesson this
 change had just written down.
 
+**AND THE STATUS LINE THE HOLD WRITES DID NOT FIT 80 COLUMNS.** Laid out at the gallery's
+constrained width, `{name} · finished, and its files are kept because its parent's receipt cannot be
+read — {reason}` was cut at "cannot be re", losing the only words that said what was wrong — the same
+class of loss `docs/decisions.md`'s "the kept row, seen in a real dashboard" already measured once.
+Reworded to `finished, its files kept until its receipt can be read`, which is 60 characters before
+the row's name, reads as CONDITIONAL rather than final, and matches `kept-unattested`'s wording in
+the same position.
+
 **The docs reviewer found eight false claims in my own entries**, all corrected here and in
 `docs/decisions.md`: "nine call sites" (eleven), "every reader now reads the disposition" (two are
 deliberately left collapsed because neither can act), `registry_unreadable` called CLI-only (the

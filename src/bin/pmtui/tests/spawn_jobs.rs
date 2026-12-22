@@ -2972,6 +2972,20 @@ fn a_finished_job_leaves_a_receipt_it_cannot_read_and_keeps_its_row() {
         vec!["parent", "kid"],
         "and its row is kept, so its worktree and log are kept with it"
     );
+    // AND THE ROW SAYS SO. A hold lasts until a person upgrades pmtui or restores the file, so a row
+    // left enabled reads on screen as a running job for ever — the `note_once` line never repeats.
+    // Its siblings split by DURATION, not shape: `answer-write-failed` stays enabled because the
+    // next frame retries it; `kept-unattested` disables because its wait has no clock either.
+    let kept = Registry::load(&fx.registry)
+        .expect("load")
+        .projects
+        .into_iter()
+        .find(|p| p.id == "kid")
+        .expect("row kept");
+    assert!(
+        !kept.enabled,
+        "a job held on an unreadable receipt is inert, not running"
+    );
 }
 
 /// A RECORDED OUTCOME THIS BUILD CANNOT READ IS NOT OVERWRITTEN WITH `cancelled`. The terminal-state

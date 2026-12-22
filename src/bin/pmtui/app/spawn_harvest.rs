@@ -759,9 +759,14 @@ impl App {
                 // pmtui or restores the file. A `note_once` line never repeats, so a held job that
                 // stayed enabled read on screen as a running one for ever. Found by a third review.
                 self.disable_row(&row.id);
+                // SHORT ENOUGH TO SURVIVE 80 COLUMNS, and phrased so the keeping reads as
+                // conditional: measured by laying the line out at 80, where the longer wording was
+                // cut at "cannot be re" and lost the only words that said what was wrong. Same
+                // shape as `kept-unattested` below, which sits in this position for the same
+                // reason. → `docs/decisions.md`, "the kept row, seen in a real dashboard".
                 self.status = format!(
-                    "{name} \u{b7} finished, and its files are kept because its parent's receipt \
-                     cannot be read \u{2014} {reason}"
+                    "{name} \u{b7} finished, its files kept until its receipt can be read \
+                     \u{2014} {reason}"
                 );
                 self.record_status();
                 return;
