@@ -124,13 +124,13 @@ impl App {
             if said == agent_manager::tmux::Liveness::Running {
                 continue;
             }
-            if said == agent_manager::tmux::Liveness::Unasked && !self.job_reported_itself(&row) {
+            if said == agent_manager::tmux::Liveness::Unasked && !self.job_wrapper_finished(&row) {
                 let name = self.shown_name(None, &row.id);
                 self.note_once(
                     format!("endpoint-silent:{}", row.id),
                     format!(
-                        "spawn: no tmux server answered about {name}, and it left no result, so \
-                         whether it finished cannot be established from here"
+                        "spawn: no tmux server answered about {name}, and its wrapper recorded no \
+                         exit, so whether it finished cannot be established from here"
                     ),
                 );
                 continue;
@@ -295,6 +295,7 @@ impl App {
             return;
         };
         let now = (self.spawn.now_ms)();
+        let wrapper_finished = self.job_wrapper_finished(row);
         // KEYED BY THE LAUNCH, not by the session name: the name comes from the row's id and root
         // alone, so every server has one, and two children of the same name would have shared a
         // grace window. The request id names this launch and nothing else.
@@ -315,6 +316,14 @@ impl App {
             // tmux, which is the case `is_alive` could not report because it never failed.
             // → `docs/decisions.md`, "a server that did not answer has not said no".
             match probe.liveness(session) {
+                // THE SAME COMPLETION PROOF THE HARVEST USES. Without it a cancel that lost the
+                // race was stuck for ever: the job finished normally, its wrapper recorded the
+                // exit, its server exited with its last pane — and this returned `Waiting` before
+                // the result-wins check below could give the job its own outcome. Measured by
+                // `pmtui-codex`: `ready` with the cancel marker still pending and the row retained.
+                Ok(agent_manager::tmux::Liveness::Unasked) if wrapper_finished => {
+                    CancelStep::AlreadyGone
+                }
                 Err(_) | Ok(agent_manager::tmux::Liveness::Unasked) => CancelStep::Waiting,
                 Ok(agent_manager::tmux::Liveness::Gone) => CancelStep::AlreadyGone,
                 Ok(agent_manager::tmux::Liveness::Running) => match asked {
@@ -394,15 +403,28 @@ impl App {
         self.record_status();
     }
 
-    /// Whether the JOB ITSELF left evidence that it ran to an end: the wrapper's done-signal, or a
-    /// result in its own log. Both are written by the child, in its own state directory, and
-    /// neither depends on a tmux server still being there to ask.
+    /// THE WRAPPER'S OWN EXIT SIGNAL, and nothing else: proof that the foreground job finished,
+    /// written by `wrapper_script` after it waits for the command and tee pipeline, published with a
+    /// final `mv`. It does not depend on a tmux server still being there to ask, which is what lets
+    /// an ordinary completion survive the server exiting with its last pane.
     ///
-    /// This is what makes an ordinary completion survive the server exiting with its last pane.
-    /// → `docs/decisions.md`, "a server that did not answer has not said no".
-    fn job_reported_itself(&self, row: &ProjectEntry) -> bool {
-        let paths = entry_state_paths(row);
-        paths.job_done_signal().exists() || job_result_of(row).is_some()
+    /// A STREAMED RESULT IS NOT THIS. An earlier version accepted `job_result_of` as equivalent, and
+    /// `pmtui-codex` measured what that costs: an inert Claude that emitted a valid result and
+    /// deliberately KEPT RUNNING, with its endpoint made unreachable, was answered `Done`, had its
+    /// row removed and its CHECKOUT DELETED while its pane was still alive. "Retirement kills no
+    /// terminal" does not make deleting a live process's working directory safe.
+    ///
+    /// PARSED, not `exists()`: the wrapper documents a signal that can be empty, and an empty file
+    /// says nothing about an exit.
+    ///
+    /// PER-LAUNCH because `spawn_step` removes the signal before it starts the wrapper — the same
+    /// file, and the same guarantee, the `Gone` path already reads the exit code from.
+    /// → `docs/decisions.md`, "only the wrapper's exit is a completion, and both paths read the
+    /// same one".
+    fn job_wrapper_finished(&self, row: &ProjectEntry) -> bool {
+        std::fs::read_to_string(entry_state_paths(row).job_done_signal())
+            .ok()
+            .is_some_and(|text| text.trim().parse::<i32>().is_ok())
     }
 
     /// Drop a finished job's row and its own state, WITHOUT killing any terminal.

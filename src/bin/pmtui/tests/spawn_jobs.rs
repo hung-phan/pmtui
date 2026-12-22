@@ -2327,6 +2327,42 @@ fn a_job_that_reported_itself_is_retired_even_if_no_server_answers() {
     assert_eq!(rows(&fx), vec!["parent"], "and the row is retired");
 }
 
+/// AND A RESULT IT STREAMED WHILE STILL RUNNING IS NOT AN EXIT. A job writes its `result` line and
+/// then keeps going; only its WRAPPER records the exit, after the command and tee pipeline finish.
+///
+/// `pmtui-codex` measured both halves against real private servers: an inert claude emitted a valid
+/// result and deliberately stayed alive with no done-signal. Reachable, the row was correctly kept.
+/// With only the recorded socket pathname made unavailable, the earlier rule answered `done`, removed
+/// the row and DELETED the checkout while the pane was still alive.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[test]
+fn a_result_streamed_without_a_wrapper_exit_does_not_retire_a_silent_row() {
+    let fx = records_of(
+        fixture(
+            LaunchKind::Job,
+            &claude_result("done", "tidied the thing"),
+            None,
+            // No done-signal: the wrapper has not reached its final `mv`, so the job may be running.
+            None,
+        ),
+        LaunchKind::Job,
+        "am-other",
+        true,
+    );
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "a result the job streamed mid-run is not proof that it exited"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "and its row stays");
+}
+
 /// BUT SILENCE WITH NOTHING TO SHOW FOR IT DEFERS. Then neither the endpoint nor the outcome is
 /// known, and retiring would answer the parent from a guess.
 #[test]
@@ -2351,7 +2387,7 @@ fn a_job_with_no_answer_and_no_result_is_left_alone() {
     assert!(
         crate::tests::log_lines(&app)
             .iter()
-            .any(|line| line.contains("left no result")),
+            .any(|line| line.contains("recorded no exit")),
         "and it says why: {:?}",
         crate::tests::log_lines(&app)
     );
@@ -2362,6 +2398,8 @@ fn a_job_with_no_answer_and_no_result_is_left_alone() {
 #[test]
 fn a_cancel_defers_while_no_server_answers() {
     let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    // Nothing the child left says it ever finished: the wrapper recorded no exit either.
+    std::fs::remove_file(fx.child_paths.job_done_signal()).expect("no completion proof");
     spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
     let pane = FakePane::default();
     let mut app = app_for(&fx, pane.clone());
@@ -2383,6 +2421,39 @@ fn a_cancel_defers_while_no_server_answers() {
         seen.terminated()
     );
     assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+}
+
+/// BUT A CANCEL THAT LOST THE RACE IS SETTLED BY THE WRAPPER'S OWN EXIT, not deferred for ever.
+///
+/// `pmtui-codex` measured the stall: the job finished normally, its wrapper wrote the exit, and its
+/// server exited with its last pane. Deferring on that silence left the row `ready` with the cancel
+/// marker pending and its checkout retained, on every frame from then on. The wrapper's exit is the
+/// same completion proof the ordinary harvest uses.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[test]
+fn a_cancel_is_settled_by_the_wrappers_exit_when_no_server_answers() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    let silent = FakePane::default().with(|i| i.unanswered = true);
+    let seen = silent.clone();
+    app.driver_for_socket = Box::new(move |_| Box::new(silent.clone()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled,
+        "the wrapper's recorded exit settles the cancel the silent server cannot"
+    );
+    assert!(
+        seen.stop_requests().is_empty() && seen.terminated().is_empty(),
+        "and still nothing is signalled or killed on a guess: {:?} {:?}",
+        seen.stop_requests(),
+        seen.terminated()
+    );
+    assert_eq!(rows(&fx), vec!["parent"], "and the row is retired");
 }
 
 /// A CANCEL IS DELIVERED TO THE SERVER THE CHILD IS ON, not skipped because this one cannot see it.
