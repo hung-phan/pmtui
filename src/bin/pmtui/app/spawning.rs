@@ -183,7 +183,7 @@ pub(crate) enum SpawnPhase {
 /// must never match a missing observation. `pmtui-codex` specified exactly this split.
 /// → `docs/decisions.md`, "a socket path is an address, not a server process".
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Attested {
+pub(crate) enum Attested {
     /// The server that answered is the one this launch ran on, and the session is not there. The
     /// ONLY verdict that may finalize an outcome without the wrapper's own proof, and the only one
     /// that may delete anything.
@@ -220,7 +220,7 @@ impl Attested {
 
 /// Compare what a server said with what the launch recorded. `expected` is the row's
 /// `launch.server`; `answer` is one observation from [`agent_manager::tmux::Driver::observe_server`].
-pub(super) fn attest(
+pub(crate) fn attest(
     expected: Option<&str>,
     answer: &agent_manager::tmux::ServerAnswer,
 ) -> Attested {

@@ -16,7 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (30)
+## observed, not yet diagnosed (29)
 
 - [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a job held after it was queued is
   reported only in a log line`
@@ -84,27 +84,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     red `tests` job blocks a release gate the way v0.3.11's did.
   - **Fix** — capture the child's stderr into the failure message first, so the next occurrence says
     WHY the probe failed instead of only that it did.
-
-- [ ] **`src/bin/pmtui/session_ops.rs:911, :1004`** · `manual removal routes around the new safeguard`
-  - **Claim, MEASURED** — `pmtui-codex` ran `session --remove --yes --json` on a completed, WATCHED
-    job that the harvest had deliberately retained: it returned 0 "removed", the row and the working
-    checkout disappeared, and the original pane stayed alive. Removal compares socket NAMES only and
-    ignores `terminate`'s result. The replacement server had been stable for seconds, so this is not
-    the filed microseconds-between-probe-and-kill race.
-  - **HALF OF THAT CLAIM IS NOW STALE** (2026-12-22). "Ignores `terminate`'s result" was fixed —
-    `remove` refuses on an `Err` before `drop_row` runs. → `docs/decisions.md`, "a kill that failed
-    stops the removal". That does NOT close this row and it does not touch the measured case above,
-    because the replacement server answered `kill-session` perfectly well: a kill aimed at the wrong
-    server succeeds, so there is no `Err` to refuse on. What remains is the whole of it — removal
-    compares socket NAMES, and a name is not an incarnation.
-  - **Why it survives** — removal is the HUMAN's command and this behaviour predates the identity
-    work; the fix this round made was to stop RECOMMENDING it right after identifying a different
-    answering server. Refusing a removal the operator explicitly asked for needs a verb that forgets
-    a row while keeping its artifacts, which does not exist.
-  - **Fix** — compare the recorded incarnation in `reach_for_removal`, refuse an unsafe removal
-    before a kill or prune, and add an artifact-preserving forget. `pmtui-codex` was explicit that
-    automatic pruning and an explicit forget are separate things. → `docs/decisions.md`, "a socket
-    path is an address, not a server process".
 
 - [ ] **`src/bin/pmtui/tests/pmd.rs:744`** · `a FIXED socket name under a parallel test run`
   - **Claim** — `start_pmd_beside_starts_the_sibling_and_names_each_failure` failed once in a full
