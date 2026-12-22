@@ -1012,7 +1012,22 @@ pub(crate) fn remove(
     // The caller's name is used rather than one derived from the row, because when the row is
     // gone there is nothing to derive from. For a row that exists the two agree: both are
     // `session_name(id, root)`.
-    let _ = driver.terminate(session);
+    // AND A KILL THAT FAILED STOPS THE REMOVAL. `let _ =` discarded `Err` exactly like an
+    // already-gone, so `permission denied` or an unrunnable tmux left the agent RUNNING while
+    // `drop_row` went on to publish a final `cancelled`, purge the state subtree and prune a clean
+    // checkout. `terminate` is IDEMPOTENT BY CONTRACT — every "there is nothing there" wording is
+    // `Ok` via `session_already_gone` — so only a genuine failure reaches this arm, and failing
+    // closed costs only the dead end the `Endpoint::Unknown` refusal above already accepts.
+    // Terminal rather than Retryable: `Retryable` means a contended write lease, and the causes
+    // here (a denied kill, tmux not on PATH) do not clear by asking again.
+    // → `docs/review-backlog.md`, "a kill that never reached a server reports success".
+    if let Err(error) = driver.terminate(session) {
+        return Err(Refusal::Terminal(format!(
+            "{id} was not changed: its terminal could not be stopped ({}), so nothing was deleted \
+             and its parent was not told it was cancelled.",
+            crate::display::truncate(&error.to_string(), 120)
+        )));
+    }
 
     let Some(row) = row else {
         return Err(Refusal::Terminal(format!("{id} is gone from the list")));

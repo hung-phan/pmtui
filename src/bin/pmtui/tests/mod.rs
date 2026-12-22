@@ -495,6 +495,14 @@ impl FakePane {
         f(inner);
         self
     }
+
+    /// Make `terminate` FAIL, as a named builder rather than through `with`. The tests under
+    /// `session_ops.rs` reach this fake through `#[path]` from the production module, so they are
+    /// `crate::session_ops::tests` and not descendants of `crate::tests` — `PaneInner`'s fields are
+    /// private to them. Every other knob those tests need is already a method for the same reason.
+    pub(crate) fn failing_terminate(self) -> Self {
+        self.with(|inner| inner.fail_terminate = true)
+    }
 }
 
 impl Driver for FakePane {
