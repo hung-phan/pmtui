@@ -18,23 +18,31 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 ## observed, not yet diagnosed (31)
 
-- [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a hold has no release and spends
-  the host-wide child budget`
+- [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a job held after it was queued is
+  reported only in a log line`
   - **Claim** — a job held on an unreadable receipt keeps its queue slot for ever, and
     `live_child_budget` subtracts `self.spawn.jobs.len()`. So `MAX_LIVE_CHILDREN` held jobs stop
     spawning for EVERY project on the host, with one `note_once` line to explain it. The on-screen
     `deferred` count does not include held jobs, so the dashboard does not say why nothing starts.
     Found by an independent reviewer of the receipt-disposition change.
-  - **Why it survives** — the hold itself is correct and the spec explicitly rules out
-    quarantine-by-rename, so there is no "clear it and move on". Releasing the slot means deciding
-    what a held job IS — not live, not finished, not re-queueable — and that is a design question
-    with its own evidence to gather. Reachable without malice by downgrading pmtui with jobs in
-    flight.
-  - **Fix** — unknown for the budget itself. The reporting half LANDED: the discovery loop counts
-    held requests and writes its own status line, which a hold wins over a slot wait
-    (`docs/progress.md`, "a held request now appears on screen"). What remains is only the budget:
-    a job held in the FRAME loop still keeps its `self.spawn.jobs` slot, and `live_child_budget`
-    subtracts `jobs.len()`.
+  - **THE BUDGET HALF IS CORRECT, and excluding held jobs would BREAK the ceiling.** Worked through
+    after the row was filed: `live_child_budget` counts queued jobs because the ceiling bounds
+    children that WILL run, not only ones already running — its own comment records the burst of
+    twenty claimed in one pass. A held job is a RESERVED SEAT for a child that may still start: the
+    frame hold leaves the phase untouched, so when the receipt becomes readable `advance` resumes
+    that phase and a pre-launch job launches. Exclude held jobs and the budget admits N fresh ones,
+    then the N held ones release, and MAX_LIVE_CHILDREN is exceeded by N. So "a hold spends the
+    budget" is the ceiling working, not a defect, and the next agent should NOT fix it.
+  - **Why it survives** — only the REPORTING gap is real, and only for a job held in the FRAME loop:
+    a job held at DISCOVERY now has its own count and status line, but one held after it was already
+    queued has only a `note_once` line. Counting those needs a second counter in `step_spawns`, in a
+    different function, racing discovery for the one status line there is — more machinery than the
+    rarer case warrants.
+  - **Fix** — none for the budget; see above, and do not "fix" it. For the reporting: a second
+    counter in `step_spawns` whose status loses to discovery's, or a shared counter on
+    `self.spawn` that both sites add to and one line reports. Worth doing only if a frame-held job
+    is ever actually seen in use. The discovery half landed —
+    `docs/progress.md`, "a held request now appears on screen".
 
 - [ ] **`src/bin/pmtui/spawn_cli.rs` · `run_cancel`** · `a false "never asked for" on an unreadable
   requests directory`
