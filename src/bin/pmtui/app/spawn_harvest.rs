@@ -85,6 +85,10 @@ impl App {
                         )
                 })
             })
+            // NOT FILTERED ON `enabled`. A hold on an unreadable receipt DISABLES the row (so it
+            // stops reading as running), and a row this sweep skipped could never be released once
+            // its receipt became readable. Pinned by
+            // `restoring_a_readable_receipt_lets_the_same_dashboard_finish_the_held_job`.
             .map(|row| (row.clone(), session_name(&row.id, &row.root)))
             .collect();
         for (row, session) in candidates {

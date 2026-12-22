@@ -2988,6 +2988,56 @@ fn a_finished_job_leaves_a_receipt_it_cannot_read_and_keeps_its_row() {
     );
 }
 
+/// AND THE HOLD RELEASES ON THE SAME ACTOR. A hold that outlives its cause is a stall nobody can
+/// clear, so restoring a readable receipt must let the SAME dashboard finish the job it was holding —
+/// no restart, no second process, no re-dispatch.
+///
+/// THE ONE THING THAT COULD HAVE BROKEN THIS is the `disable_row` the hold now does: if the harvest
+/// filtered on `enabled` the way it filters on `launch.kind` and `launch.state`, disabling the row
+/// would have made the hold permanent and the release unreachable. It does not, and this is what
+/// says so. The spec's last acceptance item.
+/// → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
+#[test]
+fn restoring_a_readable_receipt_lets_the_same_dashboard_finish_the_held_job() {
+    let fx = done_fixture_with_records("am-other", true);
+    let receipt_path = spawn::receipt_path(&fx.parent_requests, REQUEST);
+    // THE VALID RECEIPT THE FIXTURE STAGED, kept so the restore is a real restore rather than a
+    // deletion — absence and a readable receipt take DIFFERENT arms of `job_terminal_answer`, and
+    // the spec asks for the `ready`/`done` one.
+    let staged = std::fs::read(&receipt_path).expect("the staged receipt");
+    let from_the_future = serde_json::to_vec_pretty(&serde_json::json!({
+        "schema_version": spawn::RECEIPT_SCHEMA_VERSION,
+        "request_id": REQUEST,
+        "state": "paused_by_operator",
+        "kind": "job",
+        "updated_at": 1,
+    }))
+    .unwrap();
+    std::fs::write(&receipt_path, &from_the_future).expect("a newer pmtui's answer");
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+
+    sweep(&mut app, &fx);
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "held to begin with");
+    assert_eq!(
+        std::fs::read(&receipt_path).expect("still there"),
+        from_the_future,
+        "and the hold wrote nothing"
+    );
+
+    // THE OPERATOR UPGRADES pmtui, OR RESTORES THE RECEIPT. Either way the next frame can read it.
+    std::fs::write(&receipt_path, &staged).expect("restore the staged receipt");
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Done,
+        "the same actor publishes the outcome it was holding, with no restart"
+    );
+}
+
 /// A RECORDED OUTCOME THIS BUILD CANNOT READ IS NOT OVERWRITTEN WITH `cancelled`. The terminal-state
 /// guard read a receipt it had failed to parse as "nothing recorded", so the cancel arm published
 /// over the durable answer the parent may already hold — on no evidence at all.
