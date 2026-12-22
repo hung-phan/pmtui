@@ -2369,6 +2369,15 @@ fn a_receipt_from_a_newer_writer_is_held_rather_than_relaunched() {
             b.rows().iter().all(|row| row.id != "service-2"),
             "and no row was staged for it"
         );
+        // AND IT SAYS SO ON SCREEN. A held request takes neither a queue slot nor the `deferred`
+        // count, so the only trace was a `note_once` line that never repeats — a person watching
+        // rows saw a request that simply never started. The `deferred` sentence would have been a
+        // lie here anyway: nothing is running, so "children are already running" names the wrong
+        // cause.
+        assert_eq!(
+            b.app.status, "1 spawn request(s) held: a receipt cannot be read by this build",
+            "the line names the hold, not a slot wait"
+        );
     }
 }
 

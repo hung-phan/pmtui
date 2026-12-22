@@ -30,8 +30,11 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     what a held job IS — not live, not finished, not re-queueable — and that is a design question
     with its own evidence to gather. Reachable without malice by downgrading pmtui with jobs in
     flight.
-  - **Fix** — unknown. Start by making `deferred` count held jobs so the line says what is
-    happening, which is cheap and independent of the budget question.
+  - **Fix** — unknown for the budget itself. The reporting half LANDED: the discovery loop counts
+    held requests and writes its own status line, which a hold wins over a slot wait
+    (`docs/progress.md`, "a held request now appears on screen"). What remains is only the budget:
+    a job held in the FRAME loop still keeps its `self.spawn.jobs` slot, and `live_child_budget`
+    subtracts `jobs.len()`.
 
 - [ ] **`src/bin/pmtui/spawn_cli.rs` · `run_cancel`** · `a false "never asked for" on an unreadable
   requests directory`

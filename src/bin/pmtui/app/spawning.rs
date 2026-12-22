@@ -437,6 +437,7 @@ impl App {
         let mut fresh = Vec::new();
         let mut budget = self.live_child_budget();
         let mut deferred = 0usize;
+        let mut held = 0usize;
         for owner in &reg.projects {
             let dir = spawn::requests_dir(&entry_state_paths(owner).state_dir());
             let mut owner_resumed = Vec::new();
@@ -491,6 +492,7 @@ impl App {
                              is launched or answered for it \u{2014} {reason}"
                         ),
                     );
+                    held += 1;
                     continue;
                 }
                 let unfinished = match spawn::read_receipt(&dir, &id) {
@@ -549,6 +551,18 @@ impl App {
                 "{deferred} spawn request(s) waiting: {} children are already running",
                 spawn::MAX_LIVE_CHILDREN
             );
+            self.record_status();
+        }
+        // A HOLD OUTRANKS A SLOT WAIT ON THIS LINE, so it is written second. A request waiting for a
+        // seat resolves itself when a child exits; a hold does not resolve until a person upgrades
+        // pmtui or restores the receipt, and the `deferred` sentence above would blame "children are
+        // already running" for a request that nothing is running. A held request takes neither a
+        // queue slot nor the `deferred` count, so before this it appeared NOWHERE on screen — only
+        // in a `note_once` line that never repeats.
+        // → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+        if held > 0 {
+            self.status =
+                format!("{held} spawn request(s) held: a receipt cannot be read by this build");
             self.record_status();
         }
     }
