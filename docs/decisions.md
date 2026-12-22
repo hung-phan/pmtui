@@ -39,6 +39,97 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-22 — a receipt a reader cannot interpret is not an absent one
+
+**Decision.** `ReceiptRead` (`src/spawn/files.rs`) is a READ-SIDE disposition, separate from the job
+lifecycle: `Missing` / `Understood` / `Illegal` / `Unsupported` / `Unreadable`. ONLY `Missing` is
+absence. `hold_reason()` names the dispositions that stop a caller from acting, and `Illegal` is
+deliberately NOT one of them. Every reader that collapsed `read_receipt`'s `Err` into "there is no
+receipt" now reads the disposition: discovery, `settle_without_row`, the acting frame of
+`step_spawns`, `spawn --status`, the dispatch replay, `--cancel`, `--wait`, and the dashboard's
+cancel receipt.
+
+**Evidence.** `ReceiptState`, `ErrorCode` and `NextActionKind` are closed serde enums and a receipt
+crosses VERSIONS — a child's dashboard writes it, a parent's CLI reads it. Nine call sites read a
+value they had never heard of as nothing recorded; two of them LAUNCH. No new wire format is needed
+to reach it: a truncated or partially written file does it today. `pmtui-codex` specified the shape
+over four rounds and wrote the acceptance list, which is in
+`docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
+
+**Its discovery-to-launch case caught the first implementation.** I held at discovery and at the
+pre-check, and the case FAILED on the first run: `step_spawns` runs discovery once behind
+`if !self.spawn.recovered`, then every frame takes the queue from memory and advances each phase
+directly, so a job queued before the receipt changed launched from a frame that never read the
+file. The hold is now re-read on the frame that ACTS. The case's byte-identical receipt assertion
+is the one I would not have written, and it earns its place: it catches a hold that correctly
+refuses to launch and rewrites the file anyway.
+
+**`unclaimed` stays absence, by the earlier measurement.** → "an unclaimed request is reported, not
+omitted". A forged `unclaimed` receipt would otherwise burn a request id for ever, and the test that
+existed asserts only that the PARSE fails — not what the broker then does. A disposition that held
+everything unparseable would have reversed that silently. Hence `Illegal`, and hence `hold_reason`
+rather than a match on the variants at each site.
+
+**A read that could not even LOOK is not a receipt.** Measured: `read_receipt` answers `Err` both
+for a file it could not use and for a DIRECTORY it could not open, so an unreadable
+`spawn-requests/` was reported as `receipt_unreadable` ("retrying will not help") where the honest
+answer is `request_unwritable` ("try later"). `read_receipt_disposition` now answers `Missing` when
+`symlink_metadata` on the path fails — a dangling symlink still counts as something occupying the
+id. Safe as `Missing` because nothing can launch through a directory that cannot be opened: the
+broker cannot read the REQUEST either, and the caller's own next write fails on the same fault with
+its own code. Found by `a_request_the_dashboard_could_never_read_or_write_is_refused_by_the_command`,
+which already existed.
+
+**A HOLD IS AN `Err`, NOT AN `Ok(())`.** `session_ops::write_cancel_receipt` returning `Ok(())` for
+a hold made the harvest clear the cancel marker without an answer having been written — the write-
+order regression `a_cancel_on_a_stranger_keeps_its_intent_when_the_answer_cannot_be_written` guards,
+reintroduced from the other side. `Err` keeps the marker pending and reaches a human's `d` as a
+warning, so their removal still goes through.
+
+**A `--wait` on a receipt it cannot read is futile, which reverses a stated premise.** The comment
+at that site said an unreadable receipt "counts as no receipt yet: the dashboard replaces it". That
+is now false twice over: `write_receipt` goes through `write_json_atomic`, so pmtui's own writer
+never leaves a torn file for anyone to wait out, and the broker HOLDS on a receipt it cannot read
+rather than writing the next transition over it. So the poll re-reads the same bytes until the
+deadline and reports `in_progress` — a parent left polling a child it will never hear about. The
+wait now ends with the refusal.
+
+**Exit 1, and a new `ErrorCode::ReceiptUnreadable`.** `docs/INTERFACES.md`'s 3 means "ask again", and
+asking again reads the same bytes. The code is new rather than reused because every existing one
+carries a different instruction: `request_conflict` says rerun with the original arguments, and
+`request_unwritable` says try later. `registry_unreadable` is the precedent for a CLI-only code in
+this enum.
+
+**`--status` gains the entry, with its own state word.** `StatusState::Receipt(_) | Unreadable` lives
+in `src/bin/pmtui/spawn_status.rs` and is WRITE-ONLY: nothing deserializes a listing back into a
+receipt, so `unreadable` can never become a value a receipt file carries. That is the whole reason
+the catch-all is not a `#[serde(other)]` variant inside `ReceiptState`. A
+PRESENT RECEIPT FILE NOW YIELDS EXACTLY ONE ENTRY: the dedup filter had already taken the request
+out of the unclaimed arm on the strength of that file, so `.ok().flatten()?` made the child vanish
+from the one command whose whole job is to say what became of each child. `kind` is `null` on that
+entry, because the receipt is the only thing that knows it.
+
+**THE STATE NAME REPLACES SERDE'S MESSAGE, and that came from running the binary.** Dogfooded with
+the real `pmtui spawn` against a scratch session and a receipt naming `paused_for_review`: serde's
+"unknown variant" error enumerates every state this build knows, so one child's line was 380
+characters, the clamp cut it mid-word, and the only actionable fact was the first twenty. Nothing in
+that list is something an agent can act on. `Unsupported`'s detail is now
+`its state "paused_for_review" is not one this build knows`, which keeps the spelling the spec asked
+for — in the message rather than in a field. The `raw_state` field went with the change: once the
+detail carried the word, nothing read the field, and a field nobody reads is not a diagnostic.
+`Unreadable` keeps serde's message, because for malformed bytes it is the only information there is.
+Both clamps stay: the state name comes out of the file and is bounded only by `read_capped`.
+
+**Alternative rejected.** Quarantine by rename: absence is exactly what re-enables dispatch. Also
+rejected: a `#[serde(other)]` variant in `ReceiptState`, which loses the spelling and makes the
+value writable; and deciding "unknown is terminal" in the broker, which would publish an outcome
+over a child that may be paused or recoverable.
+
+**Consequence.** A reader-first fix protects only readers that received it. An old installed binary,
+or a downgrade, remains a WRITER rollout boundary that this does not close.
+
+---
+
 ## 2026-12-22 — a socket path is an address, not a server process
 
 **Decision.** A row records the server PROCESS its launch ran on — `<pid>:<start_time>`, both reported

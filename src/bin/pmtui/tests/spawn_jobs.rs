@@ -2346,7 +2346,7 @@ fn a_ready_receipt_whose_row_and_terminal_are_gone_ends_without_result() {
         "the rest of the receipt is kept"
     );
     assert_eq!(
-        crate::spawn_status::status_word(answered.state),
+        crate::spawn_status::status_word(crate::spawn_status::StatusState::Receipt(answered.state)),
         "ended without a result"
     );
 }
@@ -2927,6 +2927,52 @@ fn a_cancel_on_a_stranger_keeps_its_intent_when_the_answer_cannot_be_written() {
         "cancelled, because the intent was still there to be honoured"
     );
     assert!(!marker.exists(), "and only now is the intent cleared");
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its files are kept");
+}
+
+/// A RECORDED OUTCOME THIS BUILD CANNOT READ IS NOT OVERWRITTEN WITH `cancelled`. The terminal-state
+/// guard read a receipt it had failed to parse as "nothing recorded", so the cancel arm published
+/// over the durable answer the parent may already hold — on no evidence at all.
+///
+/// A FUTURE STATE rather than a directory in the receipt's place: that fixture fails the RENAME, so
+/// it proves the write-order rule and nothing about the read. Here the write would succeed, which is
+/// the whole point. The bytes must be identical afterwards, because a hold that refuses to publish
+/// and rewrites the file anyway is the failure mode this cannot distinguish otherwise.
+/// → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+#[test]
+fn a_cancel_leaves_a_receipt_it_cannot_read_exactly_as_it_found_it() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    std::fs::write(fx.child_paths.job_done_signal(), "143").expect("its wrapper's exit");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let marker = spawn::cancel_path(&fx.parent_requests, REQUEST);
+    let receipt_path = spawn::receipt_path(&fx.parent_requests, REQUEST);
+    let from_the_future = serde_json::to_vec_pretty(&serde_json::json!({
+        "schema_version": spawn::RECEIPT_SCHEMA_VERSION,
+        "request_id": REQUEST,
+        "state": "paused",
+        "kind": "job",
+        "updated_at": 1,
+    }))
+    .unwrap();
+    std::fs::write(&receipt_path, &from_the_future).expect("a newer pmtui's answer");
+
+    let stranger = FakePane::default().on_server("stranger:9");
+    let mut app = app_for(&fx, FakePane::default());
+    {
+        let stranger = stranger.clone();
+        app.driver_for_socket = Box::new(move |_| Box::new(stranger.clone()));
+    }
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        std::fs::read(&receipt_path).expect("still there"),
+        from_the_future,
+        "the answer this build cannot read is left byte for byte as it was"
+    );
+    assert!(
+        marker.exists(),
+        "and the cancel intent stays pending, because nobody has answered it"
+    );
     assert_eq!(rows(&fx), vec!["parent", "kid"], "its files are kept");
 }
 

@@ -66,8 +66,24 @@ waiting for a free child seat) and `in_progress`, each naming the request id to 
 `null` in every other state and whenever `error` is set. Both renderers take it from
 `spawn_cli::pending_detail`, so the wordings cannot drift.
 
+A RECEIPT THIS BUILD CANNOT INTERPRET IS NOT AN ABSENT ONE. `ReceiptState`, `ErrorCode` and
+`NextActionKind` are closed enums and a receipt crosses versions, so a value from a newer writer
+fails to deserialize the whole file. The dispatch replay, `--cancel` and `--wait` then REFUSE with
+`error.code: receipt_unreadable` and exit 1, rather than acting as though nothing had been recorded:
+the id is spoken for, and the child it speaks for may be running. Exit 1 and not 3 because asking
+again reads the same bytes — the receipt has to become readable, through a newer pmtui or a restored
+file. The one exception is a receipt carrying `unclaimed`, which is read as absence on purpose so a
+forged one cannot burn a request id for ever. → `docs/decisions.md`, "a receipt a reader cannot
+interpret is not an absent one".
+
 `--status`: always 0 whenever it could read its own directory, because a listing is not an outcome.
-Its `state` field carries any `ReceiptState`, and `ready` there means the job is STILL RUNNING. It
+Its `state` field carries any `ReceiptState`, plus `unreadable` for a receipt file that is there and
+cannot be interpreted — a word only this listing says, never a value a receipt holds. A PRESENT
+RECEIPT FILE YIELDS EXACTLY ONE ENTRY whichever it is, because the request behind it is already
+excluded from the `unclaimed` arm on the strength of that file. An `unreadable` entry carries the
+`request_id`, the reason in `summary` with the raw `state` spelling the newer writer used, and the
+file's modification time as `updated_at`; `id`, `title`, `work` and `kind` are `null`, `kind`
+because the receipt is the only thing that knows it. `ready` means the job is STILL RUNNING. It
 also lists a request WITH NO RECEIPT as `unclaimed`, the one state no receipt file ever holds: only
 a dashboard claims a request, so on a host whose dashboard is closed requests wait and the listing
 used to answer `children: []`. Such an entry carries the `request_id`, the `title` its parent asked

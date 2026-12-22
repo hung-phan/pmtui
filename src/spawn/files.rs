@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context as _, Result, anyhow, ensure};
 use rustix::fs::{Mode, OFlags};
 
+use super::result::clamp;
 use super::{
     MAX_RECEIPTS_LISTED, MAX_REQUEST_BYTES, REQUESTS_DIR, ReceiptState, SCHEMA_VERSION,
     SpawnReceipt, SpawnRequest,
@@ -241,12 +242,12 @@ pub enum ReceiptRead {
     /// Distinct from [`ReceiptRead::Unsupported`] because this build understands what it says.
     Illegal { detail: String },
     /// A value this build has NEVER HEARD OF — a state, an error code or a next action from a newer
-    /// writer. The raw spelling is kept for diagnostics rather than thrown away, which is why this
-    /// is not a `#[serde(other)]` variant inside `ReceiptState`.
-    Unsupported {
-        raw_state: Option<String>,
-        detail: String,
-    },
+    /// writer. `detail` QUOTES the raw spelling rather than throwing it away, which is why the
+    /// catch-all is here and not a `#[serde(other)]` variant inside `ReceiptState`.
+    ///
+    /// Separate from [`ReceiptRead::Unreadable`] because the repair differs: this one is answered by
+    /// a newer pmtui, that one by restoring the file.
+    Unsupported { detail: String },
     /// Present, and this build could not read or parse it at all: malformed bytes, an I/O fault, a
     /// file over the cap, or a receipt naming a different request.
     Unreadable { detail: String },
@@ -269,7 +270,7 @@ impl ReceiptRead {
     /// → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
     pub fn hold_reason(&self) -> Option<&str> {
         match self {
-            ReceiptRead::Unsupported { detail, .. } | ReceiptRead::Unreadable { detail } => {
+            ReceiptRead::Unsupported { detail } | ReceiptRead::Unreadable { detail } => {
                 Some(detail)
             }
             _ => None,
@@ -282,9 +283,31 @@ pub fn read_receipt_disposition(dir: &Path, id: &str) -> ReceiptRead {
     match read_receipt(dir, id) {
         Ok(Some(receipt)) => ReceiptRead::Understood(Box::new(receipt)),
         Ok(None) => ReceiptRead::Missing,
-        Err(error) => classify_unreadable(dir, id, &format!("{error:#}")),
+        // A READ THAT COULD NOT EVEN LOOK IS NOT A RECEIPT. `read_receipt` answers `Err` both for a
+        // file it could not use and for a DIRECTORY it could not open, and the second says nothing
+        // about this id — measured: an unreadable `spawn-requests/` reported `receipt_unreadable`
+        // ("retrying will not help") where the honest answer is `request_unwritable` ("try later").
+        // `symlink_metadata` rather than `exists`, so a dangling symlink at the path still counts as
+        // something occupying the id. Safe as `Missing` because nothing can launch through a
+        // directory that cannot be opened: the broker cannot read the REQUEST either, and the
+        // caller's own next write fails on the same fault, with its own code.
+        Err(_) if fs::symlink_metadata(receipt_path(dir, id)).is_err() => ReceiptRead::Missing,
+        // CLAMPED AT THE SOURCE, so every reader of a detail is bounded by one rule. A serde
+        // "unknown variant" error QUOTES the offending value, which comes from the file and is
+        // bounded only by `read_capped` — and `spawn --status` carries up to `MAX_RECEIPTS_LISTED`
+        // of these details in one document an agent reads on every wake.
+        Err(error) => classify_unreadable(
+            dir,
+            id,
+            &clamp(&format!("{error:#}"), DISPOSITION_DETAIL_MAX),
+        ),
     }
 }
+
+/// How much of a disposition's diagnostic detail survives. A sentence for a person to act on, not a
+/// dump: 256 entries × this is still a few tens of KiB in a listing, where `DETAIL_MAX` (16 KiB)
+/// would be megabytes.
+const DISPOSITION_DETAIL_MAX: usize = 240;
 
 /// Which KIND of unreadable this is, by looking at the bytes as generic JSON.
 ///
@@ -310,7 +333,8 @@ fn classify_unreadable(dir: &Path, id: &str, detail: &str) -> ReceiptRead {
     let raw_state = value
         .get("state")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_string);
+        // Bounded for the same reason the detail is: it comes straight out of the file.
+        .map(|state| clamp(state, DISPOSITION_DETAIL_MAX));
     // ILLEGAL, NOT UNKNOWN: this build knows exactly what `unclaimed` means and that no receipt may
     // carry it. → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
     if raw_state.as_deref() == Some("unclaimed") {
@@ -329,20 +353,21 @@ fn classify_unreadable(dir: &Path, id: &str, detail: &str) -> ReceiptRead {
             detail: detail.to_string(),
         };
     }
-    let unknown_state = raw_state.as_deref().is_some_and(|state| {
-        serde_json::from_str::<ReceiptState>(&format!("\"{state}\"")).is_err()
-    });
-    if unknown_state {
-        return ReceiptRead::Unsupported {
-            raw_state,
-            detail: detail.to_string(),
-        };
-    }
-    // Well-formed JSON whose `state` this build knows, so something else in it is from a newer
-    // writer: a nested error code, a next action, a field shape.
+    // Well-formed JSON a newer writer wrote: either the `state` itself is a word this build has
+    // never heard of, or the state is known and something nested is from the future — an error
+    // code, a next action, a field shape. ONE variant for both, because the consequence is the same
+    // and `raw_state` already tells a reader which it was.
+    //
+    // THE STATE NAME REPLACES SERDE'S MESSAGE, rather than being prefixed to it. Measured by running
+    // the real binary: serde's "unknown variant" error enumerates every state this build knows, so
+    // the clamp cut the line mid-word and a parent's one line per child was 380 characters of which
+    // the only actionable fact was the first twenty. Nothing in the list is something an agent can
+    // act on. Where there is no `raw_state` the error is the only information there is, so it stays.
     ReceiptRead::Unsupported {
-        raw_state,
-        detail: detail.to_string(),
+        detail: match &raw_state {
+            Some(raw) => format!("its state {raw:?} is not one this build knows"),
+            None => detail.to_string(),
+        },
     }
 }
 

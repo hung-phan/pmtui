@@ -25,6 +25,50 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-22 — the readers that answered now refuse
+
+**What changed** — `ReceiptRead` and `read_receipt_disposition` in `src/spawn/files.rs`, with
+`hold_reason()` as the single place that says which dispositions stop a caller. Holds at the three
+launch sites (`spawning.rs` discovery, `spawn_phases.rs::settle_without_row`, and the acting frame
+of `step_spawns`). Refusals with a new `ErrorCode::ReceiptUnreadable` at the dispatch replay,
+`--cancel` and `--wait` in `spawn_cli.rs`, and an `Err` hold in
+`session_ops::write_cancel_receipt`. `spawn --status` gained `StatusState::Unreadable` and now
+lists the entry it used to drop. `skills/pmtui-spawn/SKILL.md` gained the `unreadable` bullet and a
+catch-all for any state a newer pmtui names.
+
+**Why** — a receipt crosses versions and nine readers collapsed "cannot parse" into "nothing
+recorded". Two of them launch, so an unknown value became a second child doing work the first
+already did. A truncated file reaches it today without any new wire format.
+
+**Evidence** — the full gate green: `cargo build --locked`, `fmt --check`, `clippy --all-targets -D
+warnings`, 3156 tests, `cargo audit`, `install_sh_test.sh`, `repo_contract_test.sh`. Ten mutations
+across the two commits, each killed by exactly one named test: dropping the acting frame's re-read;
+making `Illegal` hold; never reporting a hold reason; restoring the listing's old invisibility;
+asserting a `kind`; reading `unreadable` as `running`; dropping the raw state from the summary;
+removing either clamp; and each of the four new refusals. A fourth mutation in the first commit
+survived and the answer was DELETION — `reads_as_absent` had no caller.
+
+**Three findings of my own, two of them from tests that already existed.** `pmtui-codex`'s
+discovery-to-launch case failed my first implementation exactly as it predicted. An EACCES on the
+requests DIRECTORY was being reported as `receipt_unreadable` when the honest code is
+`request_unwritable`, caught by `a_request_the_dashboard_could_never_read_or_write_is_refused_by_the_command`.
+And returning `Ok(())` for a hold in `write_cancel_receipt` made the harvest clear the cancel marker
+with no answer written, caught by `a_cancel_on_a_stranger_keeps_its_intent_when_the_answer_cannot_be_written`.
+I also reversed a stated premise with evidence rather than reasoning: "the dashboard replaces it" no
+longer holds for a torn receipt, because the writer is atomic and the broker now holds.
+
+**Dogfooded** — the real `pmtui spawn` binary against a scratch session with a receipt naming
+`paused_for_review`: `--status`, the replay and `--cancel` all behave, and the receipt's md5 was
+unchanged afterwards. It found a message problem no test would have: serde's variant list crowded
+out the one actionable fact, so `Unsupported`'s detail now names the state and drops the list, and
+the unread `raw_state` field went with it.
+
+**Not run yet** — `coverage_test.sh` on this branch; the ignored real-tmux suite is running.
+
+**Follow-ups** — a future nested `error.code` and `next_action`, and restoring to a valid `Ready` or
+`Done` to prove processing resumes. The WRITER rollout boundary stays open: an old installed binary
+still re-dispatches.
+
 ## 2026-12-22 — an unreadable receipt is not an absent one (designed)
 
 **What changed** — nothing in the code yet. `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`

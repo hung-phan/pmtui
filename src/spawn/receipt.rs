@@ -120,6 +120,11 @@ pub enum ErrorCode {
     /// an `error.code` — v1's contract is "act on `error.code`", and a job failure must not be the one
     /// `failed` that has none. The result's summary is the message, and `result` carries the rest.
     JobFailed,
+    /// A receipt is THERE for this request and this build could not interpret it, so the command
+    /// refuses rather than answering as though nothing had been recorded. Retrying does not help —
+    /// the receipt has to become readable, by an upgrade or by restoring it.
+    /// → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
+    ReceiptUnreadable,
 }
 
 impl ErrorCode {
@@ -127,7 +132,7 @@ impl ErrorCode {
     /// pair list is the same length, so a new code cannot ship with an untested name — which is
     /// what happened to [`Self::JobFailed`], the one code the spawn skill tells an agent to branch
     /// on by name.
-    pub const ALL: [ErrorCode; 13] = [
+    pub const ALL: [ErrorCode; 14] = [
         Self::NotInASession,
         Self::InvalidArgument,
         Self::RequestConflict,
@@ -141,6 +146,7 @@ impl ErrorCode {
         Self::LaunchFailed,
         Self::ReadinessUnknown,
         Self::JobFailed,
+        Self::ReceiptUnreadable,
     ];
 }
 

@@ -1169,9 +1169,25 @@ pub(crate) fn write_cancel_receipt(
     };
     // A job's RECORDED outcome is never overwritten: it is the durable answer the parent already
     // has. Only a session's `ready`, which is not terminal, is replaced.
-    if spawn::read_receipt(&dir, &launch.request_id)
-        .ok()
-        .flatten()
+    // AND A RECORDED OUTCOME IT CANNOT READ IS STILL A RECORDED OUTCOME. As "no receipt" this
+    // overwrote a receipt it had just failed to parse with `cancelled`, destroying a durable answer
+    // the parent may already hold.
+    //
+    // `Err`, NOT `Ok(())`: the two are different answers to the caller. `Ok` means the parent has
+    // been told, and the harvest clears the cancel marker on it — which would lose the intent along
+    // with the answer, the very write-order regression `a_cancel_on_a_stranger_keeps_its_intent…`
+    // guards. `Err` keeps the marker there and reaches a human's `d` as a warning, so their removal
+    // still goes through.
+    let disposition = spawn::read_receipt_disposition(&dir, &launch.request_id);
+    if let Some(detail) = disposition.hold_reason() {
+        return Err(format!(
+            "{}'s parent already has a receipt this pmtui cannot read, so it was left alone: \
+             {detail}",
+            row.id
+        ));
+    }
+    if disposition
+        .understood()
         .is_some_and(|found| found.state.is_job_terminal())
     {
         return Ok(());

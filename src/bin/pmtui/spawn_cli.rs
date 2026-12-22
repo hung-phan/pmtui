@@ -148,6 +148,24 @@ impl CliOutput {
     }
 }
 
+/// The refusal a command owes a request whose receipt is THERE and cannot be interpreted.
+///
+/// EXIT 1, not 3. `docs/INTERFACES.md`'s 3 means "ask again", and asking again reads the same bytes
+/// — the receipt has to become readable first, through a newer pmtui or a restored file. Answering
+/// as though nothing had been recorded is what re-dispatched the task: the id is spoken for, and the
+/// child it speaks for may be running.
+/// → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
+fn receipt_unreadable(request_id: &str, detail: &str) -> CliOutput {
+    CliOutput::failed(
+        request_id,
+        ErrorCode::ReceiptUnreadable,
+        format!(
+            "request {request_id} already has a receipt this pmtui cannot read, so nothing here \
+             says what became of its child: {detail}"
+        ),
+    )
+}
+
 /// The command's only notion of time while it waits, so a test can wait 20 s instantly.
 pub(crate) trait Waiter {
     /// Milliseconds on a monotonic clock.
@@ -452,7 +470,19 @@ pub(crate) fn run_spawn(
     // A receipt outlives its request (the dashboard keeps it as a tombstone), so it answers a
     // replay even after the request file was cleaned up: other arguments under its id are a
     // conflict, and a final answer is returned rather than asked again.
-    if let Some(previous) = spawn::read_receipt(&dir, &request_id).ok().flatten() {
+    // AND A RECEIPT IT CANNOT READ STILL SPEAKS FOR THE ID. Collapsing that into "no receipt" sent
+    // this replay on to `publish_request`, which publishes afresh once the request file has been
+    // cleaned up — a second child doing work the first already did.
+    //
+    // `hold_reason`, not a match on the variants: it is the one place that decides which
+    // dispositions STOP a caller from acting, and `Illegal` deliberately is not one of them — a
+    // forged `unclaimed` must not burn a request id for ever.
+    // → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    let disposition = spawn::read_receipt_disposition(&dir, &request_id);
+    if let Some(detail) = disposition.hold_reason() {
+        return receipt_unreadable(&request_id, detail);
+    }
+    if let Some(previous) = disposition.understood().cloned() {
         let hash = request.args.args_hash();
         if previous
             .args_hash
@@ -503,7 +533,16 @@ pub(crate) fn run_spawn(
 /// the state is `cancel_requested`: the dashboard, not this command, does the stopping, so the caller
 /// polls the receipt as it does for everything else.
 fn run_cancel(dir: &Path, request_id: &str) -> CliOutput {
-    let receipt = spawn::read_receipt(dir, request_id).ok().flatten();
+    // A RECEIPT IT CANNOT READ ANSWERS NEITHER QUESTION THIS COMMAND ASKS. As "no receipt" it said
+    // "this session never asked for request X" when the receipt proves it did, and — with the
+    // request file still there — wrote a cancel marker without seeing the two refusals below: a
+    // session's marker is never acted on and polls at 3 for ever, and a job that already finished
+    // gets its delivered outcome reported as `cancelled`.
+    let disposition = spawn::read_receipt_disposition(dir, request_id);
+    if let Some(detail) = disposition.hold_reason() {
+        return receipt_unreadable(request_id, detail);
+    }
+    let receipt = disposition.understood().cloned();
     if receipt.is_none() && !request_file_present(dir, request_id) {
         return CliOutput::failed(
             request_id,
@@ -632,8 +671,12 @@ fn same_request(existing: &SpawnRequest, request: &SpawnRequest) -> bool {
         && existing.args.args_hash() == request.args.args_hash()
 }
 
-/// Poll the receipt every [`POLL_MS`] until it is final or `wait_s` has passed. A receipt that
-/// cannot be read counts as none yet: only the dashboard writes it, and it replaces it whole.
+/// Poll the receipt every [`POLL_MS`] until it is final or `wait_s` has passed.
+///
+/// A receipt this build CANNOT INTERPRET ends the wait with a refusal rather than counting as none
+/// yet: polling re-reads the same bytes, so the only thing a longer wait buys is a timeout reported
+/// as `in_progress` — a parent then polls a child it will never hear about. A receipt that is simply
+/// not there yet still counts as none: only the dashboard writes one, and it replaces it whole.
 fn wait_for_receipt(
     dir: &Path,
     id: &str,
@@ -643,7 +686,11 @@ fn wait_for_receipt(
 ) -> CliOutput {
     let deadline = waiter.now_ms() + u128::from(wait_s) * 1000;
     loop {
-        let receipt = spawn::read_receipt(dir, id).ok().flatten();
+        let disposition = spawn::read_receipt_disposition(dir, id);
+        if let Some(detail) = disposition.hold_reason() {
+            return receipt_unreadable(id, detail);
+        }
+        let receipt = disposition.understood().cloned();
         let now = waiter.now_ms();
         let finished = receipt
             .as_ref()

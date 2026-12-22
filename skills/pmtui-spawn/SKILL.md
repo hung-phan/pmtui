@@ -82,6 +82,11 @@ not run the commands below.
   attaches to the child's row in the dashboard.
 - `failed`: act on `error.code`, as "What each error code means" below says.
 - `outcome_unknown`: stop and tell the human. Never spawn a replacement.
+- `unreadable`: only `--status` shows this state. A receipt is there and this pmtui cannot read it,
+  so nothing here says what the child did. Tell the human, name the `request_id` and relay
+  `summary`. Never spawn a replacement: the id is taken, and the child may be running.
+- Any other state: a newer pmtui wrote a word this one does not list. Stop, tell the human the
+  state and the `request_id`, and spawn no replacement.
 
 **Check 1: read the `work` fields by their form.** The dispatch command nests the receipt, which
 OMITS an empty field. So in its output, read `work.commit`, `work.touched` and `work.uncommitted`
