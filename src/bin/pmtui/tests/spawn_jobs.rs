@@ -2873,6 +2873,59 @@ fn a_cancel_on_a_stranger_publishes_the_outcome_and_keeps_the_files() {
     );
 }
 
+/// A CANCEL INTENT OUTLIVES A FAILED ANSWER, on the mismatch branch as on every other.
+///
+/// `pmtui-codex` injected a failing receipt write with the marker still writable, a foreign-server
+/// mismatch, `job.done=143` and no streamed result: after one sweep the cancel marker was GONE, and
+/// once the receipt path worked again the durable answer was `ended_without_result` rather than
+/// `cancelled`. That is the same write-order regression already fixed on the ordinary cancel path,
+/// reintroduced in a new branch that duplicated the tail instead of sharing it. The branch is gone;
+/// every arm now reaches ONE answer-then-marker ordering.
+/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+#[test]
+fn a_cancel_on_a_stranger_keeps_its_intent_when_the_answer_cannot_be_written() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    std::fs::write(fx.child_paths.job_done_signal(), "143").expect("its wrapper's exit");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let marker = spawn::cancel_path(&fx.parent_requests, REQUEST);
+    assert!(marker.exists(), "the intent is on disk to begin with");
+
+    // THE ANSWER CANNOT BE WRITTEN, WHILE THE MARKER STAYS REMOVABLE. A read-only parent directory
+    // would block BOTH — unlinking the marker needs the same write permission as creating the
+    // receipt — so the test would pass for the wrong reason. My first version did exactly that, and
+    // the write-order mutation survived it. A DIRECTORY in the receipt's place fails the rename and
+    // nothing else.
+    let receipt_path = spawn::receipt_path(&fx.parent_requests, REQUEST);
+    let _ = std::fs::remove_file(&receipt_path);
+    std::fs::create_dir(&receipt_path).expect("a receipt path that cannot be written");
+    let stranger = FakePane::default().on_server("stranger:9");
+    let mut app = app_for(&fx, FakePane::default());
+    {
+        let stranger = stranger.clone();
+        app.driver_for_socket = Box::new(move |_| Box::new(stranger.clone()));
+    }
+    sweep(&mut app, &fx);
+
+    assert!(
+        marker.exists(),
+        "the cancel intent survives an answer that could not be written"
+    );
+
+    // AND THE RETRY GIVES THE RIGHT ANSWER, not the harvest's own.
+    std::fs::remove_dir(&receipt_path).expect("let it be written again");
+    let mut again = app_for(&fx, FakePane::default());
+    again.driver_for_socket = Box::new(move |_| Box::new(stranger.clone()));
+    sweep(&mut again, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled,
+        "cancelled, because the intent was still there to be honoured"
+    );
+    assert!(!marker.exists(), "and only now is the intent cleared");
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its files are kept");
+}
+
 /// A CANCEL IS DELIVERED TO THE SERVER THE CHILD IS ON, not skipped because this one cannot see it.
 ///
 /// This REPLACES an earlier assertion that a foreign child was "left for that dashboard". Leaving it

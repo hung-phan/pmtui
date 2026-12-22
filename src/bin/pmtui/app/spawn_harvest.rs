@@ -370,57 +370,27 @@ impl App {
                 .map(|answer| attest(recorded.as_deref(), &answer))
                 .unwrap_or(Attested::NobodyAnswered)
         };
-        let ours = matches!(verdict, Attested::ThisLaunchIsGone | Attested::StillRunning);
-        if !ours {
+        if !matches!(verdict, Attested::ThisLaunchIsGone | Attested::StillRunning) {
             self.note_server_doubt(row, &verdict);
-            if !wrapper_finished {
-                return;
-            }
-            // The job's own record is independent of whoever holds that address, so its outcome
-            // still reaches the parent — but nothing is signalled, killed or deleted.
-            self.clear_cancel_marker(row);
-            if job_result_of(row).is_some() {
-                self.finish_job_row(row, &self.row_endpoint(row), false);
-            } else if self
-                .write_cancel_receipt(row, &format!("{} was cancelled by its parent", row.id))
-            {
-                self.disable_row(&row.id);
-                let name = self.shown_name(None, &row.id);
-                self.status = format!(
-                    "{name} \u{b7} cancelled \u{2014} its files are kept until its terminal is \
-                     confirmed gone"
-                );
-                self.record_status();
-            }
-            return;
         }
-        let acted = {
-            let foreign = self.foreign_driver(socket);
-            let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
-            // AN ANSWER NOBODY GAVE AUTHORIZES NOTHING, in EITHER direction. Reading silence as
-            // "gone" writes `cancelled` over a job that may be working; reading it as "alive" sends
-            // a signal and then a kill at a name nobody could confirm. So it defers and the next
-            // frame asks again — and that now covers the missing server as well as the unrunnable
-            // tmux, which is the case `is_alive` could not report because it never failed.
-            // → `docs/decisions.md`, "a server that did not answer has not said no".
-            match probe.liveness(session) {
-                // THE SAME COMPLETION PROOF THE HARVEST USES. Without it a cancel that lost the
-                // race was stuck for ever: the job finished normally, its wrapper recorded the
-                // exit, its server exited with its last pane — and this returned `Waiting` before
-                // the result-wins check below could give the job its own outcome. Measured by
-                // `pmtui-codex`: `ready` with the cancel marker still pending and the row retained.
-                // `Err` COLLAPSES INTO SILENCE HERE TOO, because the harvest's
-                // `unwrap_or(Unasked)` does the same: a tmux that cannot be run at all told us
-                // nothing, exactly like a server that was not there. Leaving `Err` above this arm
-                // left one of the two paths stalling for ever on the very case the other finished —
-                // found by a review subagent, which read the decision entry's "one meaning for
-                // both" and checked it.
-                Err(_) | Ok(agent_manager::tmux::Liveness::Unasked) if wrapper_finished => {
-                    CancelStep::FinishedUnseen
-                }
-                Err(_) | Ok(agent_manager::tmux::Liveness::Unasked) => CancelStep::Waiting,
-                Ok(agent_manager::tmux::Liveness::Gone) => CancelStep::AlreadyGone,
-                Ok(agent_manager::tmux::Liveness::Running) => match asked {
+        // THE ONE OBSERVATION DECIDES, AND NOTHING ASKS AGAIN. A second, identity-BLIND `liveness`
+        // call sat here and could overturn the verdict in either direction: a matching
+        // `StillRunning`, then the socket changing, then a stranger's `Gone` read as `AlreadyGone`
+        // and the prune licensed — or a matching `Gone` followed by a stranger's `Running` sending a
+        // TERM to that stranger. `pmtui-codex` separated this from the filed probe-then-kill race:
+        // dropping the redundant probe closes the finalize-and-prune edge without binding the
+        // mutation to the connection, which is still its own change.
+        //
+        // `Err` AND SILENCE MEAN THE SAME THING, as the harvest's `unwrap_or(Unasked)` does: a tmux
+        // that cannot be run told us nothing, exactly like a server that was not there. A wrapper
+        // exit is what lets either finish a cancel that lost its race, rather than stalling for ever.
+        // → `docs/decisions.md`, "a socket path is an address, not a server process".
+        let acted = match &verdict {
+            Attested::ThisLaunchIsGone => CancelStep::AlreadyGone,
+            Attested::StillRunning => {
+                let foreign = self.foreign_driver(socket);
+                let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
+                match asked {
                     Some(at) if now.saturating_sub(at) < CANCEL_GRACE_MS => CancelStep::Waiting,
                     Some(_) => match probe.terminate(session) {
                         Ok(()) => CancelStep::Killed,
@@ -430,8 +400,17 @@ impl App {
                         Ok(()) => CancelStep::Signalled,
                         Err(error) => CancelStep::Failed("signal", format!("{error:#}")),
                     },
-                },
+                }
             }
+            // A STRANGER, A NAMELESS SERVER, A LEGACY ROW OR SILENCE. The job's own record is
+            // independent of whoever holds that address, so a wrapper exit still answers the parent
+            // — through the SAME ordering as every other arm below, which is the point: an earlier
+            // version of this branch cleared the cancel marker BEFORE writing the receipt, and
+            // `pmtui-codex` measured the intent lost when that write failed. Reintroducing, in a new
+            // branch, the exact regression already fixed in the old one is what duplicating the tail
+            // cost. → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+            _ if wrapper_finished => CancelStep::FinishedUnseen,
+            _ => CancelStep::Waiting,
         };
         match acted {
             CancelStep::Waiting => return,
