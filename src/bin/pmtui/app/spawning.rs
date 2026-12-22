@@ -482,7 +482,10 @@ impl App {
                 let disposition = spawn::read_receipt_disposition(&dir, &id);
                 if let Some(reason) = disposition.hold_reason() {
                     self.note_once(
-                        format!("receipt-unreadable:{id}"),
+                        // A KEY PER SITE. All three hold sites shared one key, and `note_once`
+                        // is insert-only, so whichever fired first silenced the other two — and the
+                        // three wordings exist precisely to say which stage is holding.
+                        format!("receipt-unreadable-discovery:{id}"),
                         format!(
                             "spawn: {id}'s receipt cannot be interpreted by this build, so nothing \
                              is launched or answered for it \u{2014} {reason}"
@@ -605,7 +608,7 @@ impl App {
                 if let Some(reason) = disposition.hold_reason() {
                     let id = job.id().to_string();
                     self.note_once(
-                        format!("receipt-unreadable:{id}"),
+                        format!("receipt-unreadable-frame:{id}"),
                         format!(
                             "spawn: {id}'s receipt cannot be interpreted by this build, so its job \
                              is left exactly as it stands \u{2014} {reason}"

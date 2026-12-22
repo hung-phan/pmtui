@@ -153,7 +153,12 @@ pub(crate) fn run_status(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Chi
         // instead reported an oversized, truncated or EACCES receipt as `unclaimed` — a positive
         // claim that nothing picked the request up, which the skill turns into "tell the human no
         // dashboard is running", beside a child that may well be running. Measured by a review.
-        .filter(|id| !spawn::receipt_path(&dir, id).exists())
+        // `symlink_metadata`, NOT `exists`: `exists` FOLLOWS the link and answers false for a
+        // dangling one, while `list_receipt_ids` lists by file NAME and lists it anyway — so one
+        // dangling `<id>.receipt.json` produced TWO entries for one request, an `unreadable` one and
+        // an `unclaimed` one that positively claims nothing picked the request up. The same lstat
+        // the request side already uses (`request_file_present`, `publish_request`).
+        .filter(|id| spawn::receipt_path(&dir, id).symlink_metadata().is_err())
         .filter_map(|id| {
             let req = spawn::load_request_entry(&dir, &id, &session).ok()?;
             Some(ChildStatus {
@@ -232,7 +237,7 @@ pub(crate) fn run_status(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Chi
 /// The summary is the disposition's own `detail`, which QUOTES the raw `state` spelling when the
 /// file had one — the word the newer writer used is the one thing a parent can usefully relay.
 fn unreadable_entry(dir: &std::path::Path, id: &str, detail: &str) -> ChildStatus {
-    let updated_at = std::fs::metadata(spawn::receipt_path(dir, id))
+    let updated_at = std::fs::symlink_metadata(spawn::receipt_path(dir, id))
         .and_then(|meta| meta.modified())
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())

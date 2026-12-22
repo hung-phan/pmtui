@@ -683,26 +683,38 @@ impl App {
         job_worktree(row).is_some_and(|wt| worktree::collect(&wt).dirty)
     }
 
-    /// Whether this job's parent already holds a final answer for it, which a later pass must not
-    /// replace. A receipt that is merely `ready` (launched and running) is not an answer.
-    /// The DURABLE answer this job already has, when it has one. A parent that left the session list
-    /// has no answer to read, which is not the same as an answer that says nothing.
+    /// The DURABLE answer this job already has, when it has one, which a later pass must not
+    /// replace. A receipt that is merely `ready` (launched and running) is not an answer. A parent
+    /// that left the session list has no answer to read, which is not the same as an answer that
+    /// says nothing.
+    ///
+    /// `Err(reason)` IS NOT "NO ANSWER". A receipt this build cannot interpret is still the parent's
+    /// answer, and reading it as absence let `finish_job_row` write a fresh receipt OVER it and then
+    /// retire the row — deleting the only copy of the work. This is the guard that authorizes that
+    /// cleanup, so it is the one place the distinction has to be made.
+    /// → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
     fn job_terminal_answer(
         &self,
         row: &ProjectEntry,
         launch: &LaunchRecord,
-    ) -> Option<ReceiptState> {
-        let dir = self.parent_requests_dir(row)?;
-        let receipt = spawn::read_receipt(&dir, &launch.request_id)
-            .ok()
-            .flatten()?;
+    ) -> Result<Option<ReceiptState>, String> {
+        let Some(dir) = self.parent_requests_dir(row) else {
+            return Ok(None);
+        };
+        let disposition = spawn::read_receipt_disposition(&dir, &launch.request_id);
+        if let Some(reason) = disposition.hold_reason() {
+            return Err(reason.to_string());
+        }
+        let Some(receipt) = disposition.understood() else {
+            return Ok(None);
+        };
         // ABOUT THIS CHILD, by the same identity rule the endpoint resolver uses. This answer
         // authorizes destructive cleanup, and a request id is reused, so a receipt that merely
         // sits at the path is not proof that THIS row's work is the work that finished.
-        if !receipt_proves_this_child(&receipt, row, launch) {
-            return None;
+        if !receipt_proves_this_child(receipt, row, launch) {
+            return Ok(None);
         }
-        receipt.state.is_job_terminal().then_some(receipt.state)
+        Ok(receipt.state.is_job_terminal().then_some(receipt.state))
     }
 
     /// Finish the cleanup of a row whose answer is already written. Reports nothing on success: the
@@ -727,7 +739,24 @@ impl App {
         let Some(launch) = row.launch.as_ref() else {
             return;
         };
-        if let Some(answered) = self.job_terminal_answer(row, launch) {
+        let answered = match self.job_terminal_answer(row, launch) {
+            Ok(answered) => answered,
+            // THE SAME "UNKNOWN, SO KEEP EVERYTHING" ARM the unreadable session list takes below.
+            // Writing a fresh answer here would replace a receipt this build could not read, and
+            // retiring the row would then delete the worktree, the log and the result with it.
+            Err(reason) => {
+                self.note_once(
+                    format!("answer-unreadable:{}", row.id),
+                    format!(
+                        "spawn: {}'s parent already holds a receipt this build cannot read, so its \
+                         row, its log and its worktree are kept \u{2014} {reason}",
+                        row.id
+                    ),
+                );
+                return;
+            }
+        };
+        if let Some(answered) = answered {
             // ANSWERED ALREADY, AND ITS ROW IS STILL HERE: a previous pass wrote the durable answer
             // and then failed to finish the cleanup — a contended registry lease is enough. The
             // answer is never rewritten, but the cleanup is idempotent and MUST be resumable, or

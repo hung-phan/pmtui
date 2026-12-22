@@ -16,7 +16,47 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (28)
+## observed, not yet diagnosed (31)
+
+- [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a hold has no release and spends
+  the host-wide child budget`
+  - **Claim** — a job held on an unreadable receipt keeps its queue slot for ever, and
+    `live_child_budget` subtracts `self.spawn.jobs.len()`. So `MAX_LIVE_CHILDREN` held jobs stop
+    spawning for EVERY project on the host, with one `note_once` line to explain it. The on-screen
+    `deferred` count does not include held jobs, so the dashboard does not say why nothing starts.
+    Found by an independent reviewer of the receipt-disposition change.
+  - **Why it survives** — the hold itself is correct and the spec explicitly rules out
+    quarantine-by-rename, so there is no "clear it and move on". Releasing the slot means deciding
+    what a held job IS — not live, not finished, not re-queueable — and that is a design question
+    with its own evidence to gather. Reachable without malice by downgrading pmtui with jobs in
+    flight.
+  - **Fix** — unknown. Start by making `deferred` count held jobs so the line says what is
+    happening, which is cheap and independent of the budget question.
+
+- [ ] **`src/bin/pmtui/spawn_cli.rs` · `run_cancel`** · `a false "never asked for" on an unreadable
+  requests directory`
+  - **Claim** — with the requests directory unopenable, `read_receipt_disposition` answers `Missing`
+    (by the deliberate "a read that could not even look is not a receipt" rule) and
+    `request_file_present` is also false, so `--cancel` returns `invalid_argument`, "this session
+    never asked for request X, so there is nothing to cancel" — a positive false claim, without ever
+    attempting the write that would have produced the honest `request_unwritable`. PRE-EXISTING; the
+    new comment in `read_receipt_disposition` asserts the caller's own next write covers this, which
+    holds for discovery, `settle_without_row` and the dispatch form but NOT for this one.
+  - **Why it survives** — the honest answer needs `run_cancel` to distinguish "no request" from
+    "could not look", which is a third state its refusal does not have today.
+  - **Fix** — have `run_cancel` stat the directory before claiming the session never asked, and
+    report `request_unwritable` when it cannot be read. Correct the comment either way.
+
+- [ ] **`src/bin/pmtui/app/spawn_phases.rs` · `settle_without_row`** · `the hold's release is
+  untested because the branch is unreachable`
+  - **Claim** — the hold here returns the job's incoming phase (it used to return `SpawnPhase::Done`,
+    which dropped the request for the life of the process). Tests drive only `step_spawns`, whose own
+    hold fires first, so reaching this branch needs the receipt to become unreadable between two
+    reads a few hundred microseconds apart. A mutation of this arm therefore survives.
+  - **Why it survives** — a test would have to call the phase function directly, which no test in
+    this file does, and the artificial fixture would pin the internals rather than the behaviour.
+  - **Fix** — none planned. Recorded so the next agent knows the arm is deliberate and unpinned
+    rather than forgotten.
 
 - [ ] **`src/tmux/driver.rs` · `Driver::liveness`** · `a superseded API with no production caller`
   - **Claim** — after the incarnation change, `grep` finds ZERO production callers of

@@ -2930,6 +2930,50 @@ fn a_cancel_on_a_stranger_keeps_its_intent_when_the_answer_cannot_be_written() {
     assert_eq!(rows(&fx), vec!["parent", "kid"], "its files are kept");
 }
 
+/// A RECORDED OUTCOME THIS BUILD CANNOT READ IS NOT OVERWRITTEN BY THE COMPLETION EITHER, AND ITS
+/// ROW IS NOT RETIRED. `job_terminal_answer` is the guard whose own doc says the recorded answer is
+/// one "a later pass must not replace", and it collapsed the error into `None` — so `finish_job_row`
+/// wrote a fresh receipt over the parent's answer and then retired the row, taking the worktree, the
+/// log and the result with it. Two independent reviewers found this in the same hour; one
+/// reproduced it with a probe (receipt rewritten to `done`, row gone, worktree pruned).
+///
+/// THE TENTH CALL SITE, which the design spec's own table of nine never counted — and the only one
+/// of the eleven that DELETES. The byte-identical assertion is what separates "did not retire" from
+/// "did not write": an implementation that keeps the row and rewrites the file anyway still
+/// destroys the answer.
+/// → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+#[test]
+fn a_finished_job_leaves_a_receipt_it_cannot_read_and_keeps_its_row() {
+    let fx = done_fixture_with_records("am-other", true);
+    let receipt_path = spawn::receipt_path(&fx.parent_requests, REQUEST);
+    let from_the_future = serde_json::to_vec_pretty(&serde_json::json!({
+        "schema_version": spawn::RECEIPT_SCHEMA_VERSION,
+        "request_id": REQUEST,
+        "state": "paused_by_operator",
+        "kind": "job",
+        "updated_at": 1,
+    }))
+    .unwrap();
+    std::fs::write(&receipt_path, &from_the_future).expect("a newer pmtui's answer");
+
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        std::fs::read(&receipt_path).expect("still there"),
+        from_the_future,
+        "the parent's answer is left byte for byte as it was"
+    );
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "and its row is kept, so its worktree and log are kept with it"
+    );
+}
+
 /// A RECORDED OUTCOME THIS BUILD CANNOT READ IS NOT OVERWRITTEN WITH `cancelled`. The terminal-state
 /// guard read a receipt it had failed to parse as "nothing recorded", so the cancel arm published
 /// over the durable answer the parent may already hold — on no evidence at all.

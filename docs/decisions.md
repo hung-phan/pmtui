@@ -44,15 +44,25 @@ source. Where an entry has no date, the evidence predates this record; version m
 **Decision.** `ReceiptRead` (`src/spawn/files.rs`) is a READ-SIDE disposition, separate from the job
 lifecycle: `Missing` / `Understood` / `Illegal` / `Unsupported` / `Unreadable`. ONLY `Missing` is
 absence. `hold_reason()` names the dispositions that stop a caller from acting, and `Illegal` is
-deliberately NOT one of them. Every reader that collapsed `read_receipt`'s `Err` into "there is no
-receipt" now reads the disposition: discovery, `settle_without_row`, the acting frame of
-`step_spawns`, `spawn --status`, the dispatch replay, `--cancel`, `--wait`, and the dashboard's
-cancel receipt.
+deliberately NOT one of them. Every reader that collapsed `read_receipt`'s `Err` AND COULD ACT ON IT
+now reads the disposition: discovery, `settle_without_row`, the acting frame of `step_spawns`,
+`spawn --status`, the dispatch replay, `--cancel`, `--wait`, the dashboard's cancel receipt, and
+`job_terminal_answer`.
+
+TWO SITES ARE LEFT COLLAPSED ON PURPOSE, because neither can act. `spawn_cli.rs`'s receipt attached
+to a `request_conflict` sits behind the new hold, so the worst it does is render `receipt: null` on
+a conflict; `endpoint_of` answers `Endpoint::Unknown`, which its own doc already defines as proof of
+nothing and which keeps every file.
 
 **Evidence.** `ReceiptState`, `ErrorCode` and `NextActionKind` are closed serde enums and a receipt
-crosses VERSIONS — a child's dashboard writes it, a parent's CLI reads it. Nine call sites read a
-value they had never heard of as nothing recorded; two of them LAUNCH. No new wire format is needed
-to reach it: a truncated or partially written file does it today. `pmtui-codex` specified the shape
+crosses VERSIONS — a child's dashboard writes it, a parent's CLI reads it. ELEVEN production call
+sites read a value they had never heard of as nothing recorded — the nine the spec tabulates, plus
+two in `spawn_harvest.rs` it never counted. Two of the eleven LAUNCH and one DELETES. No new wire
+format is needed to reach it, and NO IN-PRODUCT WRITER produces one either: every receipt write goes
+through `write_json_atomic`, so reaching this needs an external writer, a restore, a downgrade, or
+media corruption. The spec's "a truncated file does it today" is true of the file system and not of
+pmtui, and the oversized case was already closed by `fit_receipt`. That narrows the trigger; it does
+not narrow the consequence, which is a deleted worktree. `pmtui-codex` specified the shape
 over four rounds and wrote the acceptance list, which is in
 `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
 
@@ -97,8 +107,9 @@ wait now ends with the refusal.
 **Exit 1, and a new `ErrorCode::ReceiptUnreadable`.** `docs/INTERFACES.md`'s 3 means "ask again", and
 asking again reads the same bytes. The code is new rather than reused because every existing one
 carries a different instruction: `request_conflict` says rerun with the original arguments, and
-`request_unwritable` says try later. `registry_unreadable` is the precedent for a CLI-only code in
-this enum.
+`request_unwritable` says try later, and `request_unwritable` is the precedent for a code only the
+CLI produces. `registry_unreadable` is NOT one, despite reading like it: the broker writes it into a
+receipt through `self.fail` (`spawn_phases.rs`).
 
 **`--status` gains the entry, with its own state word.** `StatusState::Receipt(_) | Unreadable` lives
 in `src/bin/pmtui/spawn_status.rs` and is WRITE-ONLY: nothing deserializes a listing back into a
@@ -119,6 +130,48 @@ for — in the message rather than in a field. The `raw_state` field went with t
 detail carried the word, nothing read the field, and a field nobody reads is not a diagnostic.
 `Unreadable` keeps serde's message, because for malformed bytes it is the only information there is.
 Both clamps stay: the state name comes out of the file and is bounded only by `read_capped`.
+
+**THE TENTH SITE WAS THE DESTRUCTIVE ONE, AND THE SPEC NEVER COUNTED IT.** `job_terminal_answer`
+(`spawn_harvest.rs`) is the guard whose own doc says the recorded answer "a later pass must not
+replace" — and it collapsed the error. On an unreadable receipt it answered `None`, so
+`finish_job_row` wrote a fresh receipt OVER the parent's answer and then retired the row, deleting
+the worktree, the log and the result. Two independent reviewers found it in the same hour, one of
+them reproducing it with a probe: receipt rewritten to `done`, row gone, worktree pruned. It now
+answers `Err(reason)` and `finish_job_row` takes the same "unknown, so keep everything" arm the
+unreadable session list already had. The lesson is about the SPEC, not the code: an enumeration of
+call sites made from a `git grep` of one function name is not a proof of coverage, and the two sites
+it missed were in the file that does the deleting.
+
+**THE CLASSIFIER MUST MIRROR ITS READER'S ORDER.** `read_receipt` checks the request id FIRST and
+`unclaimed` second; `classify_unreadable` tested `unclaimed` first. So a receipt that was BOTH
+foreign and `unclaimed` came back `Illegal` — read as absence — and the broker claimed, launched,
+and overwrote a file belonging to another request. The detail gave it away by naming the id check
+rather than the state. The order now matches, and the foreign-receipt test covers the `unclaimed`
+spelling too.
+
+**AN UNKNOWN NESTED VALUE MUST NOT BE REPORTED AS AN UNKNOWN STATE.** The dogfood fix above replaced
+serde's message whenever `state` was a string, which asserted a wrong cause for every other future
+value: a receipt with an unknown `error.code` reported `its state "failed" is not one this build
+knows`, about a state this build knows perfectly well. It also sent the operator to the wrong
+repair, since `Unsupported`'s doc says "answered by a newer pmtui" and a receipt missing a required
+field is not. The replacement is now gated on the state actually being unknown. This is the same
+`unknown_state` check I had DELETED earlier in the change as a duplicate branch — the two arms were
+identical then, so collapsing them looked right; what was actually needed was to make them differ.
+
+**A HOLD THAT CANNOT BE RELEASED IS NOT A HOLD.** `settle_without_row` answered `SpawnPhase::Done`
+on a hold, and `step_spawns` drops every `Done` job from the queue while discovery runs once behind
+`recovered` — so the request was abandoned for the life of the process, with no re-read once the
+receipt became readable. It returns the phase it came in with, which is what the sibling hold in
+`step_spawns` does. The three hold sites also shared one `note_once` key, and that set is
+insert-only, so whichever fired first silenced the other two — the three wordings exist precisely to
+say which stage is holding.
+
+**`exists()` FOLLOWS A SYMLINK AND `list_receipt_ids` DOES NOT.** `--status`'s dedup filter used
+`Path::exists`, which is false for a DANGLING link, while the receipts arm lists by file name and
+listed it anyway: one dangling `<id>.receipt.json` produced TWO entries for one request — an
+`unreadable` one and an `unclaimed` one, the latter being exactly the positive "nothing picked this
+up" claim an earlier review measured as harmful. Both sides now use `symlink_metadata`, the lstat
+the request side already used.
 
 **Alternative rejected.** Quarantine by rename: absence is exactly what re-enables dispatch. Also
 rejected: a `#[serde(other)]` variant in `ReceiptState`, which loses the spelling and makes the

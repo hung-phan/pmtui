@@ -806,9 +806,11 @@ fn listing_names_requests_without_opening_them() {
 /// dispatched twice for ever.
 ///
 /// `read_receipt` caps at `MAX_REQUEST_BYTES` and `ReceiptWork::touched` was the receipt's one
-/// unbounded field. An unreadable receipt reads as NO receipt, so `settle_without_row` finds
-/// `previous = None`, re-claims the request, and the next run writes another oversized receipt —
-/// the tombstone guarantee this module states, broken by its own size cap. Found by review.
+/// unbounded field. An unreadable receipt THEN read as no receipt, so `settle_without_row` found
+/// `previous = None`, re-claimed the request, and the next run wrote another oversized receipt —
+/// the tombstone guarantee this module states, broken by its own size cap. Found by review. Readers
+/// now hold on such a file instead of re-dispatching, which makes this a stall rather than a second
+/// child; the writer bound is still what keeps it from happening at all.
 #[test]
 fn a_receipt_with_too_many_touched_paths_is_cut_to_fit_and_says_so() {
     let d = tempfile::tempdir().unwrap();

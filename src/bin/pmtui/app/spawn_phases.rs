@@ -119,13 +119,18 @@ impl App {
         {
             let id = job.id().to_string();
             self.note_once(
-                format!("receipt-unreadable:{id}"),
+                format!("receipt-unreadable-settle:{id}"),
                 format!(
                     "spawn: {id}'s receipt cannot be interpreted by this build, so its request is \
                      neither staged nor answered \u{2014} {reason}"
                 ),
             );
-            return SpawnPhase::Done;
+            // THE PHASE IT CAME IN WITH, never `Done`. `step_spawns` drops every `Done` job from the
+            // queue and discovery runs once behind `recovered`, so answering `Done` here ABANDONED
+            // the request for the life of the process — it would not be looked at again even once
+            // the receipt became readable. The sibling hold in `step_spawns` leaves the phase
+            // untouched for exactly this reason, and a hold that cannot be released is not a hold.
+            return job.phase.clone();
         }
         let previous = disposition
             .and_then(|read| read.understood().cloned())

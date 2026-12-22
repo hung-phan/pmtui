@@ -81,9 +81,11 @@ Its `state` field carries any `ReceiptState`, plus `unreadable` for a receipt fi
 cannot be interpreted — a word only this listing says, never a value a receipt holds. A PRESENT
 RECEIPT FILE YIELDS EXACTLY ONE ENTRY whichever it is, because the request behind it is already
 excluded from the `unclaimed` arm on the strength of that file. An `unreadable` entry carries the
-`request_id`, the reason in `summary` with the raw `state` spelling the newer writer used, and the
-file's modification time as `updated_at`; `id`, `title`, `work` and `kind` are `null`, `kind`
-because the receipt is the only thing that knows it. `ready` means the job is STILL RUNNING. It
+`request_id`, the reason in `summary`, and the file's modification time as `updated_at`; `id`,
+`title`, `work` and `kind` are `null`, `kind` because the receipt is the only thing that knows it.
+The `summary` quotes the raw `state` spelling ONLY when the file parsed as JSON and that `state` is
+a word this build does not know; for malformed bytes, an I/O fault, or a receipt naming another
+request, it is the reader's own error, which may name no state at all. `ready` means the job is STILL RUNNING. It
 also lists a request WITH NO RECEIPT as `unclaimed`, the one state no receipt file ever holds: only
 a dashboard claims a request, so on a host whose dashboard is closed requests wait and the listing
 used to answer `children: []`. Such an entry carries the `request_id`, the `title` its parent asked

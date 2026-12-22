@@ -335,21 +335,26 @@ fn classify_unreadable(dir: &Path, id: &str, detail: &str) -> ReceiptRead {
         .and_then(serde_json::Value::as_str)
         // Bounded for the same reason the detail is: it comes straight out of the file.
         .map(|state| clamp(state, DISPOSITION_DETAIL_MAX));
-    // ILLEGAL, NOT UNKNOWN: this build knows exactly what `unclaimed` means and that no receipt may
-    // carry it. → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
-    if raw_state.as_deref() == Some("unclaimed") {
-        return ReceiptRead::Illegal {
-            detail: detail.to_string(),
-        };
-    }
-    // A receipt for ANOTHER request, sitting at this id's path. It says nothing about this request,
-    // and its presence still speaks for the id.
+    // IN `read_receipt`'S OWN ORDER, and that order matters: it checks the request id FIRST and
+    // `unclaimed` second. Testing `unclaimed` first classified a receipt that is BOTH foreign and
+    // `unclaimed` as `Illegal` — read as absence, so the broker claimed, launched and overwrote a
+    // file belonging to another request. The detail gave it away by naming the id check.
+    //
+    // A receipt for ANOTHER request, sitting at this id's path, says nothing about this request, and
+    // its presence still speaks for the id.
     if value
         .get("request_id")
         .and_then(serde_json::Value::as_str)
         .is_some_and(|named| named != id)
     {
         return ReceiptRead::Unreadable {
+            detail: detail.to_string(),
+        };
+    }
+    // ILLEGAL, NOT UNKNOWN: this build knows exactly what `unclaimed` means and that no receipt may
+    // carry it. → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    if raw_state.as_deref() == Some("unclaimed") {
+        return ReceiptRead::Illegal {
             detail: detail.to_string(),
         };
     }
@@ -363,10 +368,21 @@ fn classify_unreadable(dir: &Path, id: &str, detail: &str) -> ReceiptRead {
     // the clamp cut the line mid-word and a parent's one line per child was 380 characters of which
     // the only actionable fact was the first twenty. Nothing in the list is something an agent can
     // act on. Where there is no `raw_state` the error is the only information there is, so it stays.
+    //
+    // ONLY WHEN THE STATE IS THE THING THIS BUILD DOES NOT KNOW. Replacing the message whenever
+    // `state` was a string asserted a wrong cause for every OTHER future value: a receipt with an
+    // unknown nested `error.code` reported `its state "failed" is not one this build knows`, and
+    // `failed` is a state this build knows perfectly well. The spec requires that an unknown nested
+    // code not obscure a known final state. Where the state IS the unknown, serde's message is a
+    // list of every state this build knows and the spelling is the only fact in it; everywhere else
+    // serde names the offending field and value, which is the only fact there is.
+    let known_state = raw_state
+        .as_deref()
+        .is_some_and(|state| serde_json::from_str::<ReceiptState>(&format!("\"{state}\"")).is_ok());
     ReceiptRead::Unsupported {
         detail: match &raw_state {
-            Some(raw) => format!("its state {raw:?} is not one this build knows"),
-            None => detail.to_string(),
+            Some(raw) if !known_state => format!("its state {raw:?} is not one this build knows"),
+            _ => detail.to_string(),
         },
     }
 }
@@ -413,12 +429,18 @@ pub fn read_receipt(dir: &Path, id: &str) -> Result<Option<SpawnReceipt>> {
 /// A WRITER AND ITS READER MUST AGREE ABOUT ONE BOUND. `read_receipt` refuses anything over
 /// `MAX_REQUEST_BYTES`, and `ReceiptWork::touched` was the receipt's one unbounded field — every
 /// other worker-authored string goes through `JobResult::clamped`. A job that commits enough files
-/// therefore wrote a receipt its own reader rejects, and an unreadable receipt reads as NO receipt:
-/// `settle_without_row` finds `previous = None`, `claim && previous.is_none()` holds, and the
-/// broker dispatches the same Message as a NEW child. The next run writes another oversized
-/// receipt, so it never settles. That is exactly the tombstone guarantee this module states — "a
-/// cleaned-up request can never be answered with a second child" — broken by its own size cap.
-/// Found by a repo-wide review. → `docs/decisions.md`, "a receipt is bounded by its reader".
+/// therefore wrote a receipt its own reader rejects, and at the time an unreadable receipt read as
+/// NO receipt: `settle_without_row` found `previous = None`, `claim && previous.is_none()` held,
+/// and the broker dispatched the same Message as a NEW child. That is exactly the tombstone
+/// guarantee this module states — "a cleaned-up request can never be answered with a second child" —
+/// broken by its own size cap. Found by a repo-wide review.
+/// → `docs/decisions.md`, "a receipt is bounded by its reader".
+///
+/// THE READER'S HALF LANDED SINCE: `read_receipt_disposition` answers `Unreadable` for a file over
+/// the cap and every reader holds on it, so the re-dispatch above is closed from the other side too.
+/// This bound stays load-bearing all the same — a hold is a stall a person has to notice, and
+/// writing a receipt its own reader accepts is what makes the stall unnecessary.
+/// → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
 pub fn write_receipt(dir: &Path, receipt: &SpawnReceipt) -> Result<()> {
     ensure_valid_id(&receipt.request_id)?;
     ensure_real_dir(dir)?;

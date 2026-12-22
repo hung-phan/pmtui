@@ -121,9 +121,13 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   waiting. `spawn::MAX_UNFINISHED_PER_PARENT` (16) only paces concurrent launches; it caps nothing.
   Nothing bounds how deep children go. Any future ceiling must count LIVE children, never rows.
 - A job is ANSWERED ONCE, and one harvest runs at a time. The recorded answer beats anything a later
-  pass can reconstruct.
+  pass can reconstruct — INCLUDING an answer this build cannot read, which is held rather than
+  replaced, on both the completion path and the cancel path.
+  → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
 - `d` writes the `cancelled` receipt for a job AND for a session. A job's recorded terminal outcome
-  is never overwritten — the terminal-state check owns that, not the form.
+  is never overwritten — the terminal-state check owns that, not the form. A receipt this build
+  cannot read is refused AHEAD of that check, and `d` reports it as a warning rather than being
+  blocked by it: a person's removal must not wait on their parent's file.
 
 ## 4. Lifecycle
 

@@ -2546,6 +2546,34 @@ fn a_receipt_from_a_newer_writer_lists_the_state_it_names() {
     );
 }
 
+/// ONE REQUEST, ONE ENTRY — EVEN WHEN THE RECEIPT PATH IS A DANGLING SYMLINK. The dedup filter used
+/// `Path::exists`, which FOLLOWS the link and is false for a dangling one, while the receipts arm
+/// lists by file NAME and listed it anyway. So one such link produced TWO entries for one request:
+/// an `unreadable` one, and an `unclaimed` one that positively claims nothing picked the request up
+/// — exactly the harmful claim an earlier review measured. Found by two independent reviewers.
+/// → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+#[test]
+fn a_dangling_receipt_symlink_does_not_list_one_request_twice() {
+    let session = Session::new();
+    let mut waiter = FakeWaiter::new();
+    session.run(
+        &cli(&["--message", MESSAGE, "--request-id", REQUEST_ID]),
+        &mut waiter,
+    );
+    let path = spawn::receipt_path(&session.requests(), REQUEST_ID);
+    std::os::unix::fs::symlink(session.requests().join("gone.json"), &path).unwrap();
+    assert!(!path.exists(), "the fixture is a DANGLING link");
+
+    let children = crate::spawn_status::run_status(&session.env()).expect("status");
+
+    assert_eq!(
+        children.iter().map(|c| c.state).collect::<Vec<_>>(),
+        vec![StatusState::Unreadable],
+        "the link speaks for the id, so the request is NOT also reported as not picked up: \
+         {children:?}"
+    );
+}
+
 /// A STATE NAME FROM THE FILE IS NOT A BUDGET THE FILE SETS. serde's "unknown variant" error QUOTES
 /// the offending value, so an unbounded `state` string became an unbounded summary — and `--status`
 /// carries up to `MAX_RECEIPTS_LISTED` of them in one document an agent reads on every wake. The
