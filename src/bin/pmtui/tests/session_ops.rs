@@ -619,6 +619,47 @@ fn remove_reaps_a_terminal_whose_row_has_already_left() {
     assert_eq!(pane.terminated(), vec!["pm-ghost-1".to_string()]);
 }
 
+/// A KILL THAT FAILED STOPS THE REMOVAL, and nothing downstream of it runs. The result of
+/// `terminate` used to be discarded with `let _ =`, so a genuine failure — a denied kill, tmux not
+/// on PATH — read exactly like an already-gone session: the agent kept running while the removal
+/// published a final `cancelled` to its parent, purged the state subtree and pruned a clean
+/// checkout. Idempotence is not at risk here, because `session_already_gone` keeps every "nothing
+/// was there" wording on the `Ok` side; only a real failure reaches the refusal.
+/// → `docs/review-backlog.md`, "a kill that never reached a server reports success".
+#[test]
+fn remove_refuses_when_the_terminal_cannot_be_stopped() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still working").failing_terminate();
+
+    let why = remove(&reg, "alpha", &session, &pane).expect_err("refused");
+
+    // TERMINAL, NOT RETRYABLE: `Retryable` means a contended write lease, and a denied kill does
+    // not clear by asking again.
+    assert!(!why.is_retryable(), "{}", why.message());
+    assert!(
+        why.message().starts_with("alpha was not changed:"),
+        "the refusal leads with the id, so `lead_with_name` can swap the display name in and the \
+         verdict survives the status line's truncation: {}",
+        why.message()
+    );
+    assert!(
+        why.message().contains("its terminal could not be stopped"),
+        "{}",
+        why.message()
+    );
+    // AND THE ROW IS STILL THERE, which is the whole point: the agent is running, so its registry
+    // row, its state and its checkout are the only record that it exists.
+    assert!(
+        Registry::load(&reg)
+            .unwrap()
+            .projects
+            .iter()
+            .any(|p| p.id == "alpha"),
+        "the row must survive a failed kill, or a live agent loses its only record"
+    );
+}
+
 /// A corrupt registry refuses the removal, and the row is not dropped.
 #[test]
 fn remove_refuses_a_corrupt_registry() {
