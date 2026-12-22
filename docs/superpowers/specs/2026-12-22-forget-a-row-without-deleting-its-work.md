@@ -1,7 +1,58 @@
 # Forget a row without deleting its work
 
-**Status**: designed, not built. REVISED after an independent review refuted its central claim and
-proved, with a probe, that the predicate values the first version required would DELETE A WORKTREE.
+**Status**: NOT BUILDABLE AS WRITTEN. Three revisions, three independent reviews, three refuted
+central claims. Do not implement from this document until the five gates below are closed. The design
+goal is still right and the defect it names is still real; what keeps failing is this document.
+
+**The record, because it is the most useful thing here.** Each revision fixed the last one's central
+claim and introduced a new one:
+
+- **v1** required `is_job_terminal: false`. A review PROVED with a probe that this deletes a git
+  worktree — the `#209` defect, reintroduced by the document written to avoid it.
+- **v2** fixed that and was built on DELETING the registry row. Its budget bullet had the sign
+  backwards, and its reader table missed nine readers, every one a call-graph neighbour.
+- **v3** (after the mechanism was set to MARK the row) claimed a kept `forgotten` row is safe in the
+  harvest sweep because `job_terminal_answer` returns `Some(Forgotten)` and
+  `answer_retires_the_row(Forgotten)` is false. **That claim is false three times over**, and the
+  review that found it also found nine to twelve further missing readers:
+  1. The sweep's FIRST branch is `if self.cancel_asked(&row) { stop_cancelled_job(…); continue; }`
+     (`spawn_harvest.rs:94-101`). That path never consults `is_job_terminal`, issues `request_stop`
+     then `terminate`, and on a clean worktree calls `retire_row` → `drop_row`, which prunes the
+     checkout. So a pending cancel plus a forget kills the child and deletes the work, while the
+     receipt still says "here is where the work is". The author had read those exact lines two wakes
+     earlier.
+  2. `job_terminal_answer` returns `Ok(None)` when no parent requests directory is listed
+     (`:705-707`) — which is true for a parentless orphan, i.e. defect 1, the row this verb exists
+     for. No protection at all in its own motivating case.
+  3. The guard runs through `receipt_proves_this_child`, which requires `receipt.session.is_some()`
+     (`spawning.rs:1241-1247`). This document specifies the forgotten receipt's `state`, `error.code`
+     and `work` and says NOTHING about `session`. With `session: None` the whole chain answers
+     `Ok(None)`. And a receipt that DOES carry it unlocks `endpoint_of`'s fallback, which is what
+     makes (1) reachable for the rows the sweep used to skip.
+
+  v3 also promised "does NOT kill, terminate, or probe any terminal" while the sweep runs
+  `observe_server` before `finish_job_row` every pass (`:139-143`), so a forgotten row is probed once
+  per refresh for ever, and `note_server_doubt` logs about a row the human asked to stop hearing
+  about.
+
+**The five gates, from that review.** None is closed:
+
+1. **Name where the mark is stored, and prove it.** `ProjectEntry` has no such field. `enabled =
+   false` is re-enabled by `record_outcome` (`spawn_phases.rs:1013`), and makes the row an
+   `is_staged_spawn` adoption candidate whose `recover_row` writes a `Launching` receipt over
+   `forgotten`. A NEW field is erased by any older pmtui or pmd that takes the write lease, because
+   serde ignores unknown fields and `Registry::update` rewrites the whole file — a worse rollout
+   boundary than the `ReceiptState` one this document does name.
+2. **Specify the receipt's `session`**, and the endpoint consequence both ways.
+3. **Guard or refuse the harvest's cancel arm.**
+4. **Decide what `job_terminal_answer` does when no parent is listed.**
+5. **Say where the list filter lives.** `live_child_budget` counts `self.projects`, and
+   `self.projects` IS the drawn list, so filtering in `refresh` releases the seat and destroys the
+   reason for marking, while filtering at the render site leaves a hidden row holding a selection
+   index that `j`/`k` can land on. Acceptance item 11 is one sentence here and a wide change there.
+
+**What survived all three reviews.** The predicate values (`is_final: true`, `is_job_terminal: true`),
+the budget mechanism, and acceptance item 10. Everything else is open.
 
 **What the first version got wrong, kept here because the mistake is the lesson.** It required
 `is_job_terminal: false`. That routes `Forgotten` into `job_terminal_answer`'s "no durable answer"
@@ -35,15 +86,19 @@ refusal with no alternative, or a deletion.
 
 FORGET ENDS TRACKING. It does not end the child, and it does not touch what the child produced.
 
-- Removes the registry row.
+- MARKS the registry row and KEEPS it. It does not remove it. → "the row is kept" below.
 - KEEPS the worktree, the branch, the job log, the result and the runtime state directory.
 - Does NOT kill, terminate, or probe any terminal. A forgotten child may still be running, and the
   whole point is that nobody knows.
 - Tells the parent something TRUE: tracking ended, the outcome is unknown, here is where the work is.
-- Is EAGER and DURABLE: it writes the receipt before it drops the row, by the same write-order rule
-  as the cancel path — the answer first, the state change second, because a dropped row with no
+- Is EAGER and DURABLE: it writes the receipt before it marks the row, by the same write-order rule
+  as the cancel path — the answer first, the state change second, because a marked row with no
   receipt leaves a parent polling for ever.
-- NEVER quarantines by rename. Absence is what re-enables dispatch.
+- NEVER quarantines by rename.
+- Does NOT re-enable dispatch. Versions one and two said "absence is what re-enables dispatch"; with
+  the row kept there is no absence, and a replay under a forgotten id is answered from the durable
+  receipt instead. Acceptance item 4 is unchanged in what it requires and changed in what satisfies
+  it.
 
 It is a HUMAN's verb. Nothing automatic may call it: the automatic harvest is where a machine
 deletes a checkout without anyone asking, and this exists precisely because that went wrong.
@@ -105,13 +160,21 @@ not be replaced", and `Forgotten` answers yes. Rename or split the predicate if 
 not ship `false`. `src/spawn/tests/receipt.rs` pins the exact list, so the flip is test-visible rather
 than silent.
 
-**AND TWO SITES `is_job_terminal` DOES NOT REACH.** `settle_without_row` ("No row names this request"
-— literally the post-forget shape) and `put_receipt`/`record_outcome` do not consult the predicate at
-all. `update_child(...).ok()` swallows "the row is gone" into `None` and `put_receipt` writes
-unconditionally, so a job still in `SpawnPhase::Readiness` at forget time gets `ready` written over
-`forgotten`, with `session: None`, and the parent resumes polling a child nobody tracks. Forget must
-either REFUSE while a job is in flight for that request, or those two must check the disposition
-before writing. Both read from the code, neither executed.
+**AND TWO SITES `is_job_terminal` DOES NOT REACH.** `settle_without_row` and
+`put_receipt`/`record_outcome` do not consult the predicate at all, so a job still in
+`SpawnPhase::Readiness` when its request is forgotten gets `ready` written over `forgotten`, and the
+parent resumes polling a child nobody tracks. Forget must either REFUSE while a job is in flight for
+that request, or those two must check the disposition before writing.
+
+THE REASON HERE WAS VERSION TWO'S AND IS NOW WRONG, which a review caught as a self-contradiction
+against the marking bullet further down. Version two said `update_child(...).ok()` swallows "the row
+is gone" into `None`, and that the overwrite arrives "with `session: None`". Under marking the row is
+PRESENT, so `update_child` succeeds and the session is there. The conclusion survives the mechanism
+change; this explanation of it does not. Two further corrections from that review: `settle_without_row`
+is simply NOT ENTERED while a row exists, so "must not write" overstates it — and it stays unentered
+only because the mark leaves `spawned_by` and `launch.request_id` untouched, which is the SAME
+requirement the budget needs, not a second one. And `record_outcome` mutates the ROW as well as the
+receipt (`spawn_phases.rs:1010-1016`), so a guard that covers only `put_receipt` is not enough.
 
 ## The surface
 
@@ -136,7 +199,10 @@ that matters. Persisted in the receipt's `work`, printed on the command's own li
 Each of these must keep the worktree, the branch and the log:
 
 1. Forget a row whose launch is past `pending` with no recorded server — row 1's case, today
-   unclearable. Assert the row is gone, the checkout is present, and the receipt says `forgotten`.
+   unclearable. Assert the row is MARKED and still present, that it no longer appears in the session
+   list, that the checkout is present, and that the receipt says `forgotten`. Versions one and two
+   asserted the row was gone; under marking that assertion would pass for a verb that deleted the
+   work, so it is replaced by the two halves that distinguish them.
 2. Forget a row whose child is DEMONSTRABLY STILL RUNNING on a live tmux server. Assert no kill, no
    `terminate`, and the pane still alive afterwards.
 3. A parent polling `--wait` on a forgotten request stops at once, exit 1, `tracking_ended`.
@@ -144,12 +210,14 @@ Each of these must keep the worktree, the branch and the log:
 5. `spawn --status` lists it as `forgotten` with the locator.
 6. Forget twice is exit 0 both times. NOT "writes the receipt once" — `write_receipt` is an
    unconditional atomic replace with no read-before-write, so that would need a guard that does not
-   exist. And the second call finds NO ROW, so it must answer from the receipt alone, which the
-   surface rule "refuses a row with no launch" would refuse if read literally. Those two bullets
-   contradicted each other in the first version; the rule is now "refuses when there is neither a row
-   nor a receipt".
+   exist. Under marking the second call finds the row STILL THERE and already marked, which is a
+   simpler second-call shape than version two's "finds no row, so it must answer from the receipt
+   alone"; the rule "refuses when there is neither a row nor a receipt" still holds and is now
+   reachable only when neither was ever created.
 7. **NOTHING MAY OVERWRITE A `forgotten` RECEIPT** — one test per path, because four were found:
-   `job_terminal_answer`, `write_cancel_receipt`, `settle_without_row` and `put_receipt`. This
+   `job_terminal_answer`, `write_cancel_receipt`, `settle_without_row` and `put_receipt`. Under
+   marking, `settle_without_row`'s test changes shape rather than going away: assert the path is NOT
+   ENTERED, because a row always names the request now. `put_receipt` keeps its original test. This
    REPLACES the first version's "the harvest never produces `forgotten`", which was the wrong
    direction and untestable informatively: nothing but the new verb constructs the variant, so the
    grep was the whole test. Its "drive a full sweep over a row in every launch state" was also not
@@ -157,24 +225,94 @@ Each of these must keep the worktree, the branch and the log:
    `Started` plus a `Ready`/`OutcomeUnknown` outcome so three of four states never reach
    `finish_job_row`, and `sweep()` calls only `retire_finished_jobs` while three of the four
    overwrite paths live elsewhere.
-8. One test per row of the reader table above. That table now has nineteen rows and is a CEILING on
-   coverage, not a floor — the first version's twelve missed every path in item 7.
+8. One test per row of the reader table above. THAT TABLE IS STILL INCOMPLETE, and saying "nineteen
+   rows is a CEILING on coverage" repeated version one's mistake at a larger number. A third review
+   named nine to twelve further readers, every one a call-graph neighbour rather than a name match,
+   and they must be in the table before any test list is believed:
+   `cancel_asked`/`stop_cancelled_job`; `parent_to_answer`/`parent_requests_dir`;
+   `receipt_proves_this_child`/`receipt_is_about`; `record_outcome`'s row write;
+   `recover_row`/`row_receipt`/`promote`; `adopt_orphaned_rows`/`is_staged_spawn`; the renderer plus
+   the selection and hit-region index space; `message --list` and the remote fleet reader;
+   `retire_finished_jobs`'s `observe_server` probe and `note_server_doubt`; `endpoint_of`'s receipt
+   fallback; and pmd's own `enabled` sweep (`src/daemon/mod.rs:272`, `:276`, `:359`;
+   `src/daemon/row.rs:52`), which keeps driving a forgotten Autopilot row for ever.
 9. Forget while a job is in flight for that request (`has_job` true), `--cancel` on a forgotten id,
    and `spawn --status` after `retire()` has reaped the request file.
+10. **A forgotten row still counts against `MAX_LIVE_CHILDREN` while its session lives.** Forget a
+    live child at the ceiling and assert the next dispatch is still refused for budget — this is the
+    reason the row is kept, so it is the one acceptance test whose absence would let the whole point
+    be lost silently. Assert the complement too: once that child's session is gone, `session_live`
+    goes false and the seat is released without the row being deleted.
+11. **A forgotten row is not drawn in the session list.** Assert it by COUNTING rows on a seeded
+    dashboard, not by searching for a name — a name search passes against a row that is drawn but
+    truncated off-screen.
 
 ## Limits stated out loud
 
-- **THE BUDGET GOES THE OTHER WAY, and the first version of this document had the sign backwards.**
-  `live_child_budget` is `MAX_LIVE_CHILDREN - (live + jobs.len())`, and `live` counts row VIEWS,
-  rebuilt from the registry every refresh. Drop the row and the seat is RELEASED, not leaked. So a
-  forgotten child keeps running, keeps its tmux session and keeps spending tokens while the ceiling
-  no longer counts it: forget N live children and the dashboard starts N more on top, for a real
-  concurrency of `MAX + N`, unbounded in N. That contradicts `spawning.rs`'s own "the global budget
-  bounds how many children RUN", and "a human's verb, not the harvest's" does not touch it — a person
-  forgetting five live children silently raises the ceiling by five with nothing on screen saying so.
-  A leak would have been the conservative failure; this is the permissive one. UNRESOLVED: either
-  count forgotten-but-live children against the ceiling, or require a second confirmation to forget a
-  child that still answers. Do not build the verb before deciding which.
+- **THE BUDGET — ANSWERED, AND IT IS WHY THE ROW IS KEPT.** The first version had the sign backwards.
+  `live_child_budget` (`src/bin/pmtui/app/spawning.rs:597`) is
+  `MAX_LIVE_CHILDREN - (live + jobs.len())`, and `live` counts row VIEWS filtered on
+  `host.is_none() && spawned_by.is_some() && session_live`, rebuilt from the registry every refresh.
+  Deleting the row RELEASES the seat, so forget N live children and the dashboard starts N more on
+  top: a real concurrency of `MAX + N`, unbounded in N, contradicting `spawning.rs`'s own "the global
+  budget bounds how many children RUN".
+
+  The two candidate answers were not independent of the delete-or-mark question, which is what the
+  earlier version of this bullet missed: **a deleted row leaves nothing to carry the liveness fact.**
+  Counting forgotten-but-live children is impossible under delete and free under mark. That is the
+  whole argument, and it decided the mechanism rather than the other way round. Resolved 2026-12-22:
+  mark the row, keep `spawned_by`, and `session_live` continues to answer for the seat. The budget
+  needs NO new code.
+
+  SAID CAREFULLY, because an earlier draft of this bullet said it carelessly: `docs/DESIGN.md:122`
+  rules that "Any future ceiling must count LIVE children, never rows", and the draft's phrasing — "a
+  deleted row cannot be counted by a function that counts rows" — reads as sanctioning the opposite.
+  It does not. The filter counts `session_live` views; the row is the CARRIER of that fact, not the
+  unit being counted. Nothing here changes `DESIGN.md:122`, and an implementer must not read it as
+  licence to count rows. A change to that rule would need its own `docs/decisions.md` entry, which
+  this is not.
+
+- **WHAT MARKING DISSOLVES.** Two hazards in the reader table exist only because the row vanishes,
+  and a kept row removes them rather than guarding them:
+  - `settle_without_row` ("No row names this request" — version two called that "literally the
+    post-forget shape"). Under marking a row always names the request, so the path is not entered.
+  - `answer_orphan_receipts`. The conclusion holds and THE REASON GIVEN HERE WAS WRONG: it is not
+    "there is no rowless receipt" — a forgotten row can still be removed with `d` afterwards, which
+    produces exactly that. It is the `state != ReceiptState::Ready` guard at `:219`, which skips a
+    `forgotten` receipt whether or not a row exists. The table's own cell said this correctly and
+    this prose replaced a right reason with a wrong one; acting on the wrong one would licence
+    deleting that guard.
+
+  It retires HALF of the "refuse while a job is in flight, or make those two check the disposition"
+  requirement, and an earlier draft of this bullet claimed all of it. `put_receipt`/`record_outcome`
+  is NOT dissolved. Version two's reasoning there was that `update_child(...).ok()` swallows "the row
+  is gone"; under marking the row is present, so `update_child` SUCCEEDS and `put_receipt` still
+  writes unconditionally. A job still in `SpawnPhase::Readiness` when its request is forgotten gets
+  `ready` written over `forgotten` either way. That guard is still needed, and acceptance items 7 and
+  9 still require it.
+
+- **WHAT MARKING ADDS, and it is the one thing to get right.** A kept row is still a harvest
+  candidate: the candidate filter takes `launch.state == Started` with an outcome of
+  `Ready | OutcomeUnknown` (`spawn_harvest.rs:79-87`) and is deliberately NOT filtered on `enabled`
+  (`:88`, pinned by `restoring_a_readable_receipt_lets_the_same_dashboard_finish_the_held_job`), so
+  disabling a forgotten row does not keep it out of the sweep. Traced through, the predicates this
+  document already chose handle it: `job_terminal_answer` returns `Some(Forgotten)` because
+  `is_job_terminal` is true, `answered` is therefore `Some`, and `answer_retires_the_row(Forgotten)`
+  is false, so `finish_job_row` returns having done nothing. The sweep visits a forgotten row every
+  pass and leaves it alone. The cost is one receipt read per forgotten row per pass, which is the
+  same cost a held row already pays.
+
+  **THE PARAGRAPH ABOVE IS FALSE AND IS KEPT AS THE RECORD.** A review traced it: the trace through
+  `finish_job_row` is correct in isolation, but the sweep reaches `finish_job_row` only past three
+  things this document did not account for — the cancel arm that bypasses it, the parent gate that
+  makes it answer `None`, and `receipt_proves_this_child`'s `session` requirement. See the status
+  block at the top for all three with line numbers. A guard IS needed; the claim that the existing
+  predicates suffice was the third central claim of this document to be refuted.
+
+  The new work is therefore BOTH a guard and the mark itself: the row needs a durable forgotten
+  marker, and the session list must stop drawing it while the budget keeps counting it. Those two
+  pull in opposite directions on purpose — invisible to the human, still visible to the ceiling — and
+  `self.projects` being both the budget's input and the drawn list is why gate 5 is not a detail.
 - It does not fix row 2 by itself. Refusing an unsafe removal is a separate change that becomes
   defensible once this exists.
 - `ReceiptState` gains a value, so an OLDER reader fails to parse a forgotten receipt entirely. That
