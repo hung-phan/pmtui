@@ -36,10 +36,7 @@ esac
         )
         .unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::state::test_support::make_executable(&bin);
         Self {
             driver: TmuxDriver {
                 tmux: bin.to_string_lossy().into_owned(),

@@ -106,14 +106,49 @@ impl App {
             // STILL RUNNING, or a human is watching it: either way, not now. A live terminal is the
             // job working; an attached human is someone reading it, and killing a pane out from under
             // them is the one thing retirement must never do.
-            if probe.is_alive(&session).unwrap_or(true) {
+            //
+            // WHAT A SERVER SAYS, AND WHAT THE JOB ITSELF LEFT BEHIND, are two different kinds of
+            // evidence, and for a JOB the second is the stronger one. A tmux server exits with its
+            // last pane, so an ORDINARY completed job leaves no server to answer — making silence
+            // alone a reason to defer would strand the common case for ever, which `pmtui-codex`
+            // measured against a real handover: six seconds after a clean exit the parent receipt
+            // still said `ready` while the job's own done-signal held 0 next to its log.
+            //
+            // So: a server's `Gone` retires the row, and so does silence WITH launch-bound proof of
+            // completion. Silence with no such proof defers, because then neither the endpoint nor
+            // the outcome is known. Retirement kills no terminal, so neither path can destroy a pane.
+            // → `docs/decisions.md`, "a server that did not answer has not said no".
+            let said = probe
+                .liveness(&session)
+                .unwrap_or(agent_manager::tmux::Liveness::Unasked);
+            if said == agent_manager::tmux::Liveness::Running {
                 continue;
             }
-            if probe.has_clients(&session).unwrap_or(false) {
+            if said == agent_manager::tmux::Liveness::Unasked && !self.job_wrapper_finished(&row) {
+                let name = self.shown_name(None, &row.id);
+                self.note_once(
+                    format!("endpoint-silent:{}", row.id),
+                    format!(
+                        "spawn: no tmux server answered about {name}, and its wrapper recorded no \
+                         exit, so whether it finished cannot be established from here"
+                    ),
+                );
                 continue;
             }
+            // AND NOTHING ASKED ABOUT ATTACHMENT. On the only two paths that reach here the
+            // question has no answer worth having: a `Gone` session cannot HAVE a client, and
+            // nothing that failed to answer `liveness` will answer `list-clients` either. A
+            // `has_clients(…).unwrap_or(false)` sat here and read a failed list as "nobody is
+            // attached" — `pmtui-codex` retired a job out from under a REAL attached client by
+            // making the recorded socket pathname unreachable while the client stayed. Flipping it
+            // to `unwrap_or(true)`, which is what every other caller does, strands the ordinary
+            // completion instead: a server that exited with its last pane cannot answer either.
+            // What separates the two is not a second probe. It is WHAT MAY BE DONE with the answer.
+            // → `docs/decisions.md`, "publishing an outcome and pruning its files are two
+            // authorities".
+            let attested = said == agent_manager::tmux::Liveness::Gone;
             drop(foreign);
-            self.finish_job_row(&row, &endpoint);
+            self.finish_job_row(&row, &endpoint, attested);
         }
         self.spawn.harvesting = false;
     }
@@ -171,13 +206,38 @@ impl App {
                 };
                 let foreign = self.foreign_driver(socket);
                 let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
+                // ONLY A SERVER'S OWN "NO" FINALIZES THIS. `ended_without_result` is final, so
+                // `Unasked` — nothing answered on that socket — must not reach it: the server may
+                // have exited with the child, or this process may not be able to reach the socket
+                // at all, and the two are indistinguishable from here.
+                // → `docs/decisions.md`, "a server that did not answer has not said no".
+                // THE CHEAP GUARDS FIRST, and they are also the ones that make the note below
+                // TRUE: probing ahead of them spent a tmux call per receipt per sweep and could
+                // log "whose row is gone" about a row that is plainly still listed. Caught by
+                // `pmtui-codex` reading the reordered code.
                 if reg.projects.iter().any(|row| row.id == session.id)
                     || self.has_job(&owner.id, &id)
                     || claimed_by_another_live_process(receipt.claimed_by.as_deref())
                     || now.saturating_sub(receipt.updated_at) < super::spawning::ORPHAN_GRACE_SECS
-                    || probe.is_alive(&session.tmux_session).unwrap_or(true)
+                {
+                    continue;
+                }
+                let said = probe
+                    .liveness(&session.tmux_session)
+                    .unwrap_or(agent_manager::tmux::Liveness::Unasked);
+                if said != agent_manager::tmux::Liveness::Gone
                     || probe.has_clients(&session.tmux_session).unwrap_or(true)
                 {
+                    if said == agent_manager::tmux::Liveness::Unasked {
+                        self.note_once(
+                            format!("orphan-unanswered:{id}"),
+                            format!(
+                                "spawn: no tmux server answered about {}, whose row is gone, so \
+                                 what it did cannot be established from here",
+                                session.id
+                            ),
+                        );
+                    }
                     continue;
                 }
                 // `ended_without_result`, the harvest's own answer for a terminal gone with no
@@ -244,6 +304,7 @@ impl App {
             return;
         };
         let now = (self.spawn.now_ms)();
+        let wrapper_finished = self.job_wrapper_finished(row);
         // KEYED BY THE LAUNCH, not by the session name: the name comes from the row's id and root
         // alone, so every server has one, and two children of the same name would have shared a
         // grace window. The request id names this launch and nothing else.
@@ -257,15 +318,30 @@ impl App {
         let acted = {
             let foreign = self.foreign_driver(socket);
             let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
-            // A PROBE THAT COULD NOT RUN AUTHORIZES NOTHING, in EITHER direction. A missing
-            // server exits non-zero and reads as a calm `Ok(false)`, so an `Err` means tmux could
-            // not be run at all: reading it as "gone" writes `cancelled` over a job that may be
-            // working, and reading it as "alive" sends a signal and then a kill at a name nobody
-            // could confirm. So it defers, and the next frame asks again.
-            match probe.is_alive(session) {
-                Err(_) => CancelStep::Waiting,
-                Ok(false) => CancelStep::AlreadyGone,
-                Ok(true) => match asked {
+            // AN ANSWER NOBODY GAVE AUTHORIZES NOTHING, in EITHER direction. Reading silence as
+            // "gone" writes `cancelled` over a job that may be working; reading it as "alive" sends
+            // a signal and then a kill at a name nobody could confirm. So it defers and the next
+            // frame asks again — and that now covers the missing server as well as the unrunnable
+            // tmux, which is the case `is_alive` could not report because it never failed.
+            // → `docs/decisions.md`, "a server that did not answer has not said no".
+            match probe.liveness(session) {
+                // THE SAME COMPLETION PROOF THE HARVEST USES. Without it a cancel that lost the
+                // race was stuck for ever: the job finished normally, its wrapper recorded the
+                // exit, its server exited with its last pane — and this returned `Waiting` before
+                // the result-wins check below could give the job its own outcome. Measured by
+                // `pmtui-codex`: `ready` with the cancel marker still pending and the row retained.
+                // `Err` COLLAPSES INTO SILENCE HERE TOO, because the harvest's
+                // `unwrap_or(Unasked)` does the same: a tmux that cannot be run at all told us
+                // nothing, exactly like a server that was not there. Leaving `Err` above this arm
+                // left one of the two paths stalling for ever on the very case the other finished —
+                // found by a review subagent, which read the decision entry's "one meaning for
+                // both" and checked it.
+                Err(_) | Ok(agent_manager::tmux::Liveness::Unasked) if wrapper_finished => {
+                    CancelStep::FinishedUnseen
+                }
+                Err(_) | Ok(agent_manager::tmux::Liveness::Unasked) => CancelStep::Waiting,
+                Ok(agent_manager::tmux::Liveness::Gone) => CancelStep::AlreadyGone,
+                Ok(agent_manager::tmux::Liveness::Running) => match asked {
                     Some(at) if now.saturating_sub(at) < CANCEL_GRACE_MS => CancelStep::Waiting,
                     Some(_) => match probe.terminate(session) {
                         Ok(()) => CancelStep::Killed,
@@ -296,14 +372,17 @@ impl App {
                 self.record_status();
                 return;
             }
-            CancelStep::Killed | CancelStep::AlreadyGone => {}
+            CancelStep::Killed | CancelStep::AlreadyGone | CancelStep::FinishedUnseen => {}
         }
+        // THE KILL, OR A SERVER'S WORD, IS WHAT LICENSES THE PRUNE. `FinishedUnseen` knows the
+        // outcome and nothing about the endpoint, so it answers the parent and keeps the files.
+        let attested = !matches!(acted, CancelStep::FinishedUnseen);
         self.spawn.asked_to_stop.remove(&clock_key);
         // THE CANCEL LOST THE RACE. The job had already reported before anyone asked it to stop, so its
         // own outcome stands: reporting `cancelled` here would throw away work that was delivered.
         if job_result_of(row).is_some() {
             self.clear_cancel_marker(row);
-            self.finish_job_row(row, &self.row_endpoint(row));
+            self.finish_job_row(row, &self.row_endpoint(row), attested);
             return;
         }
         // THE ANSWER BEFORE THE MARKER. Clearing the marker first and then failing to write the
@@ -334,12 +413,61 @@ impl App {
         let Some(launch) = row.launch.as_ref() else {
             return;
         };
+        if !attested {
+            self.disable_row(&row.id);
+            self.status = format!(
+                "{name} \u{b7} cancelled \u{2014} its files are kept until its terminal is confirmed gone"
+            );
+            self.record_status();
+            return;
+        }
         self.status = if self.retire_row(row, launch) {
             format!("retired {name} \u{b7} cancelled")
         } else {
             format!("{name} \u{b7} cancelled \u{2014} its row could not be cleared yet")
         };
         self.record_status();
+    }
+
+    /// THE WRAPPER'S OWN EXIT SIGNAL, and nothing else: proof that the foreground job finished,
+    /// written by `wrapper_script` after it waits for the command and tee pipeline, published with a
+    /// final `mv`. It does not depend on a tmux server still being there to ask, which is what lets
+    /// an ordinary completion survive the server exiting with its last pane.
+    ///
+    /// A STREAMED RESULT IS NOT THIS. An earlier version accepted `job_result_of` as equivalent, and
+    /// `pmtui-codex` measured what that costs: an inert Claude that emitted a valid result and
+    /// deliberately KEPT RUNNING, with its endpoint made unreachable, was answered `Done`, had its
+    /// row removed and its CHECKOUT DELETED while its pane was still alive. "Retirement kills no
+    /// terminal" does not make deleting a live process's working directory safe.
+    ///
+    /// PUBLISHED, not PARSED. The wrapper's last line is `mv`, and it runs that line even when the
+    /// exit code itself was lost: `echo $? >{done}.code` failing (a full or read-only state dir)
+    /// leaves `code` empty and publishes an EMPTY signal deliberately. So an empty file means the
+    /// wrapper reached its end and could not say with what — which is an exit. Reading it as "not
+    /// finished" deferred that row on every frame for ever, with its parent's receipt stuck at
+    /// `ready` and the orphan sweep unable to reach it because the row is still listed. Found by a
+    /// review subagent, from `wrapper_script`'s own comment.
+    ///
+    /// Hence the four-state reader `observe` already uses: `Absent` alone is "not finished".
+    /// `finish_job_row` handles a missing exit code on its own.
+    ///
+    /// SOUND ONLY WHERE IT IS CALLED. `observe` needs a liveness check beside the same file because
+    /// it runs while a session may still be live, and there `Pending` means "not yet". The harvest
+    /// reaches this guard only on the `Gone` and `Unasked` branches — `Running` has already
+    /// returned — so the session being live is not among the cases left. Lifted anywhere else, this
+    /// rule is false. Raised by a review subagent, scoping its own finding.
+    ///
+    /// PER-LAUNCH because `spawn_step` removes the signal before it starts the wrapper — the same
+    /// file, and the same guarantee, the `Gone` path already reads the exit code from.
+    /// → `docs/decisions.md`, "only the wrapper's exit is a completion, and both paths read the
+    /// same one".
+    fn job_wrapper_finished(&self, row: &ProjectEntry) -> bool {
+        matches!(
+            agent_manager::tmux::read_done_signal(&entry_state_paths(row).job_done_signal()),
+            Ok(agent_manager::tmux::DoneSignal::Code(_)
+                | agent_manager::tmux::DoneSignal::Pending
+                | agent_manager::tmux::DoneSignal::Corrupt)
+        )
     }
 
     /// Drop a finished job's row and its own state, WITHOUT killing any terminal.
@@ -441,7 +569,7 @@ impl App {
     /// deletes, so a second pass over the same row can only read an empty directory and report
     /// `ended_without_result` over an outcome that was already correct. Whatever route brought the row
     /// here twice, the recorded answer wins.
-    fn finish_job_row(&mut self, row: &ProjectEntry, endpoint: &Endpoint) {
+    fn finish_job_row(&mut self, row: &ProjectEntry, endpoint: &Endpoint, attested: bool) {
         let Some(launch) = row.launch.as_ref() else {
             return;
         };
@@ -452,7 +580,8 @@ impl App {
             // the row stays enabled for ever under a status line that said it was retired.
             // Measured by `pmtui-codex`, by holding the write lease across a completion.
             // → `docs/decisions.md`, "retirement proves an exit, removal ends one".
-            if answer_retires_the_row(answered) && !self.job_left_uncommitted_work(row) {
+            if answer_retires_the_row(answered) && attested && !self.job_left_uncommitted_work(row)
+            {
                 self.resume_retirement(row, launch);
             }
             return;
@@ -584,6 +713,37 @@ impl App {
                 self.disable_row(&row.id);
                 self.status = format!(
                     "{name} \u{b7} done, with uncommitted work in its worktree \u{2014} {headline}"
+                );
+                self.record_status();
+                return;
+            }
+            // THE ANSWER IS PUBLISHED; THE PRUNE WAITS FOR A SERVER. Without an attested endpoint
+            // nobody can say whether a person is attached to that pane, and deleting a checkout out
+            // from under one is what `docs/SPEC.md` forbids outright. The row is kept and the
+            // receipt stands, so the frame that finally gets a `Gone` resumes the cleanup through
+            // `job_terminal_answer` above — the same resume a contended lease already relies on.
+            if !attested {
+                // AND SAY IT WHERE IT LASTS. The status line is the next keystroke's to overwrite,
+                // but this row stays until a server answers or a person clears it — so a note goes
+                // in the log too, which is where someone coming back to a `finished` row that will
+                // not go away looks. Seen in a real dashboard: at 110 columns the status is cut
+                // mid-sentence, and nothing else on screen says why the row is still there.
+                self.note_once(
+                    format!("kept-unattested:{}", row.id),
+                    format!(
+                        "spawn: {name} finished and its parent has the answer, but no tmux server \
+                         answered about its terminal, so its row and working copy are kept \
+                         \u{2014} press d to clear it"
+                    ),
+                );
+                self.disable_row(&row.id);
+                // THE REASON BEFORE THE HEADLINE, as the uncommitted-work line above does. A summary
+                // is as long as the job made it, so a reason in a trailing parenthesis is the first
+                // thing a narrow pane sheds — and it is the only part telling a person why a row
+                // they expected to vanish is still there.
+                self.status = format!(
+                    "{name} \u{b7} done, its files kept until its terminal is confirmed gone \
+                     \u{2014} {headline}"
                 );
                 self.record_status();
                 return;

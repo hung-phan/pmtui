@@ -16,7 +16,106 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (17)
+## observed, not yet diagnosed (22)
+
+- [ ] **`src/tmux/real.rs` · `liveness`** · `a socket path is an address, not a server process`
+  - **Claim, MEASURED and PRE-EXISTING** — `pmtui-codex` moved a live private socket away and started
+    a NEW tmux server at its former path with a different session. The replacement listed its sessions
+    successfully and correctly omitted the child, so `liveness` answered `Gone`; `list-clients` on the
+    ORIGINAL server still showed a viewer attached to the original child. The broker published `Done`
+    and deleted the row and worktree with the original pane alive and its checkout gone — a
+    `docs/SPEC.md` violation needing no malformed signal, no classifier error, no failed command and
+    no second result. It is NOT a regression of the `Liveness` work: on `9fb87d1` the same state read
+    `is_alive(…).unwrap_or(true)` as `Ok(false)` and then `has_clients` on that same replacement as
+    `Ok(false)`, and pruned identically.
+  - **Why it survives** — it needs a human to relocate a LIVE server's socket; tmux never moves one
+    itself, and a new server at a name whose old server died is the ordinary restart, where pruning is
+    correct. The branch that found it strictly SHRINKS the violation surface rather than widening it.
+  - **Fix, as `pmtui-codex` specified it** — bind the observed server to a process INCARNATION at
+    launch: tmux server pid (`#{pid}`), plus OS process start identity and boot identity where needed,
+    recorded beside `launch.socket`. Accept a later negative listing only from that same incarnation:
+    the original demonstrably exited cannot host a viewer. A different answering incarnation while the
+    original lives, or an identity that cannot be verified, is `Unasked` for this launch — publish a
+    genuine wrapper outcome, retain the files. Take the identity and the listing from ONE responding
+    server (`list-sessions -F '#{pid}:#{session_name}'`) so the two are not a second observation race.
+    PID alone, the path reappearing, elapsed grace and orphan age prove nothing. Rows launched before
+    this evidence exists keep conservative retention. AND THE FORMAT ALONE IS NOT ENOUGH: that
+    `list-sessions` emits ZERO lines on a live EMPTY server, which is the case already measured on
+    tmux 3.6a, so an empty list needs an UNCONDITIONAL server identity carried in the same
+    connection's response rather than inferred from the absence of rows. This is also the answer to the row below about
+    attesting an ended server.
+
+- [ ] **`tests/integration/` (29 sites)** · `the same ETXTBSY shape, unmeasured`
+  - **Claim** — 15 files under `tests/integration/`, `stubs.rs` and `pmtui_fixture.rs` among them,
+    write an executable stub with `std::fs::write` plus `set_permissions(0o755)` and then run it,
+    which is exactly the race measured in the library and binary targets on 2026-12-22.
+  - **Why it survives** — that target runs `--test-threads=1`, so it forks far less than the two
+    parallel targets that DID fail, and it has never been observed failing this way. Converting it
+    would rest on a measurement it did not produce.
+  - **Fix** — when one of them flakes with `Text file busy`, give the integration target the same
+    `make_executable` (a third copy, or a test-only export both targets can reach) and convert all
+    29 at once. → `docs/decisions.md`, "a stub nobody can exec yet is not a failure".
+
+- [ ] **`spawn_harvest.rs`** · `nothing attests that a server ENDED, so a lone job keeps its row`
+  - **Claim** — the prune now waits for a `Liveness::Gone`, and a job that was the only session on
+    its server never gets one: that server exited with its last pane, so every later frame reads
+    `Unasked`. The parent is answered, but the row stays listed and disabled with its worktree,
+    branch and state dir, under a status line about a terminal nothing will ever confirm. Raised by
+    a review subagent (F6) against the fix itself.
+  - **Why it survives** — in ordinary use the agent server hosts the user's other terminals and
+    answers `Gone` on the next frame, so the strand needs a server that had nothing else on it; and
+    `d` still clears it, with full authority, because a human asked. The alternative is the measured
+    data loss. `pmtui-codex` showed a second read of the same unreachable socket cannot separate
+    "that server ended" from "that socket moved", so the second route is not a second probe.
+  - **Fix** — find evidence of an ended server that is not a reread of its socket, or let the orphan
+    sweep reach a row whose receipt is already final. → `docs/decisions.md`, "publishing an outcome
+    and pruning its files are two authorities".
+
+- [ ] **`src/tmux/real.rs:205`** · `the done-signal is written by the process whose death it attests`
+  - **Claim** — `job.done` has been promoted from "the exit code, read after a server attested the
+    death" to "the proof of death", and it lives in the row's state dir under `row.root`, which the
+    job's own agent can write: its prompt names that root for landing. A job that writes `0` there
+    while still running, on a frame where its endpoint does not answer, reproduces the data loss the
+    streamed-result fix closed. Raised by a review subagent (F4).
+  - **Why it survives** — it needs the agent to write a file nothing asks it to write, and the
+    prune now waits for an attested `Gone` regardless, so the worst case is a premature ANSWER
+    rather than a deleted checkout. `spawn_step` bounds the file to a launch, not to the wrapper —
+    the code comment should not say "launch-bound proof" as if those were the same.
+  - **The concrete consequence, from a second read** — `DoneSignal::Corrupt` counts as finished, and
+    the real `wrapper_script` cannot produce a non-numeric value, so a `Corrupt` signal can only have
+    been written by something that is not the wrapper. In `observe` that direction is conservative; in
+    the harvest it is the destructive one. The `attested` split bounds it: `Corrupt` plus `Unasked`
+    gives `attested = false`, so such a row gets a WRONG published answer and keeps every file.
+  - **Fix** — if this matters, the wrapper must write somewhere the job cannot, or sign what it
+    writes. Also note `spawn_step` clears `{done}` but not `{done}.code`.
+
+- [ ] **src/tmux/real.rs:265, :866** · `a kill that never reached a server reports success`
+  - **Claim** — `session_already_gone` counts `no server running` and `error connecting to` as a
+    successful `terminate`, which `terminate`'s IDEMPOTENCE contract requires: a restart on a host
+    whose tmux is not up must not fail. But a destructive caller cannot tell that apart from a kill
+    that landed. In the cancel, once a `Running` probe has passed, an endpoint that becomes
+    unavailable before `kill-session` still yields `Killed`, and the frame goes on to write the
+    final `cancelled`. `session_ops::remove` ignores `terminate`'s result entirely and then writes
+    the cancellation and drops the state. Traced by `pmtui-codex` on 2026-12-21.
+  - **Why it survives** — the naive fix, re-probing after the kill, walks into the problem that
+    sank the first `Liveness` attempt: a server exits with its last pane, so a kill that WORKED is
+    followed by silence. The distinction is available where it is made — `terminate` knows which
+    branch of `session_already_gone` it took — so the fix is to report that, not to re-ask.
+  - **Fix** — a terminate outcome that separates "the kill ran" from "nothing was there to ask",
+    consumed by the destructive callers only. → `docs/decisions.md`, "a server that did not answer
+    has not said no".
+
+- [ ] **spawn_phases.rs:628, :845, src/tmux/activity.rs:348** · `three more readers collapse silence`
+  - **Claim** — the attempted-spawn recovery finishes an `Attempted` launch as `outcome_unknown`
+    and says "its terminal is gone" on a NAMED socket, stopping readiness recovery even if access
+    returns; `tmux::observe` maps a negative boolean with no done-signal to `Orphaned`. Both read a
+    two-valued probe. Raised by `pmtui-codex` alongside the three readers that were fixed, with the
+    explicit warning that these have different effects from deleting a job and that the ~30
+    `is_alive` callers must not be changed blindly.
+  - **Why it survives** — neither answers a parent or deletes state, so neither is in the class the
+    `Liveness` work was scoped to. `outcome_unknown` keeps the row enabled and `Orphaned` is a
+    display state.
+  - **Fix** — take them one at a time, each with its own evidence about what the wrong answer costs.
 
 - [ ] **session_ops.rs** · `a launched row nothing can place cannot be removed at all`
   - **Claim** — `remove` refuses a row whose launch got past `pending` when no record names its
@@ -52,20 +151,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     it.
   - **Fix** — a leased scope that can perform fs work and the registry write together, or an
     ordering that keeps the dirty-worktree guarantee without needing both.
-
-- [ ] **src/tmux/real.rs** · `is_alive cannot say "I could not ask"`
-  - **Claim** — `TmuxDriver::is_alive` is `Ok(status.success())`, so a server that does not host the
-    session, a server that is not running, and a tmux that could not be executed at all are ONE
-    answer: `Ok(false)`. Every caller that must not act on a guess therefore has to carry its own
-    mitigation. Raised by `pmtui-codex` on 2026-12-21 while reviewing the endpoint work, which
-    added one such mitigation (the cancel defers on `Err`) rather than the fix.
-  - **Why it survives** — the fix changes the `Driver` contract: `is_alive` has to distinguish
-    "no such session there" from "that server did not answer", which means reading tmux's stderr
-    and giving every fake the new shape. That is its own change with its own tests, and bolting it
-    onto a cross-socket change would make both unreviewable.
-  - **Fix** — a three-way answer at the `Driver` surface, then delete the caller-side mitigations
-    that stand in for it. → `docs/decisions.md`, "an endpoint nothing names is not an endpoint
-    known to be empty".
 
 - [ ] **message · a remote peer named, not its id** · `"gone from the list" hides the id`
   - **Claim** — `pmtui message --to <name>@<host>` for a live far session whose NAME is `<name>`

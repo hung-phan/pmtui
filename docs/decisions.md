@@ -39,6 +39,181 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-22 — publishing an outcome and pruning its files are two authorities
+
+**Decision.** A finished job's OUTCOME and its FILES are settled by different evidence. The wrapper's
+own exit signal is authority for the outcome, so the parent is answered from it even when no server
+answers. Only a server's `Gone` is authority for the cleanup, because only a server can say whether a
+person is attached to that pane — so an unattested frame publishes the receipt, keeps the row, the
+log and the worktree, and leaves the prune to the frame that finally gets an answer. The receipt is
+durable, so `job_terminal_answer` resumes the cleanup; that is the same resume a contended registry
+lease already relies on. `stop_cancelled_job` carries the same split as `CancelStep::FinishedUnseen`.
+
+**Evidence.** `pmtui-codex`'s third real control, after it cleared the first two: an inert job in a
+clean worktree, `remain-on-exit` on that private pane, a SECOND tmux client attached to it, the
+foreground command exited normally and the wrapper wrote `job.done=0`. It then made the recorded
+socket pathname unreachable WITHOUT disconnecting the client, and querying the same server at its
+relocated socket still showed that client attached. The rule published `Done`, removed the row and
+DELETED the checkout while the pane and its client were still there — a violation of
+`docs/SPEC.md`'s "MUST NOT retire a job while a person is attached", with no forged file and no
+still-running engine. pmtui does not set `remain-on-exit`, but a user's own `~/.tmux.conf` does, and
+this repository already carries several tests for corpse panes.
+
+**Alternative rejected.** Fixing the attachment guard. `has_clients(…).unwrap_or(false)` read a
+failed list as "nobody is attached", which is the unsafe direction and the only caller in the tree
+that chose it. Flipping it to `unwrap_or(true)`, which every other caller uses, strands the ordinary
+completion instead: a server that exited with its last pane cannot answer `list-clients` either. A
+second read of the same unreachable socket cannot separate "that server ended" from "that socket
+moved" — `pmtui-codex`'s words, and the reason the guard was REMOVED rather than repaired. On the two
+paths that reach it the question has no answer worth having: a `Gone` session cannot have a client,
+and nothing that failed `liveness` will answer `list-clients`.
+
+**Consequence, and the cost this accepts.** A job that was the only thing on its server leaves a
+kept, disabled row and its worktree until a server speaks or a human presses `d`. In ordinary use the
+agent server hosts the user's other terminals and answers `Gone`, so the cleanup happens on the next
+frame; the stranded case needs that server to have had nothing else on it. The 2026-12-21 entry's
+warning about stranding the common case is about the PARENT'S ANSWER, which this preserves. A second
+attestation route is a `docs/review-backlog.md` row, raised by the review subagent that found this
+cost.
+
+**It also corrects the entry below it.** "only the wrapper's exit is a completion, and both paths
+read the same one" (2026-12-22) claims an `Unasked` endpoint has one meaning for both paths. That was
+FALSE as written: the harvest collapsed `Err` into silence with `unwrap_or(Unasked)` while the cancel
+left `Err` in its `Waiting` arm, so a tmux that could not be run finished a job on one path and
+stalled it for ever on the other. `Err` now joins the completion arm, and
+`a_cancel_is_settled_by_the_wrappers_exit_when_tmux_cannot_be_run` pins it. The same entry's
+"PARSED, not `exists()`" is superseded too: the wrapper's last line is a `mv` that runs even when
+`echo $? >{done}.code` failed, so it publishes an EMPTY signal deliberately, and demanding a parseable
+integer deferred such a row on every frame for ever. The four-state `read_done_signal` is now shared,
+and for a JOB only `Absent` means "not finished".
+
+That is a JOB POLICY, and `pmtui-codex` corrected an overstatement of it here: `tmux::observe` does
+NOT read an empty signal as finished. It maps empty to `DoneSignal::Pending`, checks liveness, and
+calls it `Orphaned` only once the session is also gone (`src/tmux/driver.rs`). What the wrapper's
+atomic empty marker authorizes is PUBLISHING an outcome — never retirement. The split above is what
+keeps those apart.
+
+---
+
+## 2026-12-22 — a stub nobody can exec yet is not a failure
+
+**Decision.** A test that writes an executable and then runs it does not exec the inode it wrote.
+`make_executable` renames the written file aside and has a `cp` CHILD create a brand new inode under
+the original name, so the inode the test execs was never open for writing in a process `cargo test`
+can fork. It is the one way the parallel test targets create a stub: `state::test_support` for the
+library, and a copy in `src/bin/pmtui/tests/mod.rs` for the binary crate, which cannot see a
+`#[cfg(test)]` module of the library.
+
+**Evidence.** `cargo test --lib` failed in 3 of 4 consecutive runs with
+`ssh: Text file busy (os error 26)`, and in a DIFFERENT test each time — six `remote::tests::fleet`
+tests across four runs. Converting `fleet.rs` alone made that green, and the next full gate failed
+the same way in the BINARY crate:
+`alpha: could not reach devbox (Text file busy (os error 26))`, from
+`remote_gates::restarting_confirms_locally_and_is_performed_by_the_host`, on a quiet machine. Every
+one of these tests already used its own temporary directory and its own file name. The error is
+`ETXTBSY`: Linux refuses to exec an inode while any live process holds a write descriptor to it.
+`std::fs::write` closes immediately, but `cargo test` forks children on other threads throughout a
+run, and a child forked in that instant inherits the descriptor and keeps it until it execs. All 24
+write-then-exec sites in the two parallel targets were converted, and the whole suite was then green
+3 runs out of 3.
+
+**Alternative rejected.** Unique names and separate temporary directories, which these tests ALREADY
+had: the race is per-INODE, so a distinct path does not avoid it. Writing atomically with
+`state::write_atomic` does not help either — a rename keeps the inode. Retrying the exec on
+`ETXTBSY` was rejected because the exec happens in PRODUCTION code (`remote::fleet::fetch` spawning
+`ssh_bin`), so the retry would have to be a pre-exec in the helper, which runs each stub body an
+extra time — and some of these bodies do more than print.
+
+**Consequence.** A new stub written with a bare `std::fs::write` plus `set_permissions(…0o755)`
+re-arms the flake; `make_executable` replaces that line and nothing else, so there is no reason to
+write the old form. `tests/integration/` still has 29 such sites and was NOT converted: that target
+runs `--test-threads=1`, it has never been observed failing this way, and a change there would rest
+on a measurement it did not produce. It is one row in `docs/review-backlog.md`.
+
+---
+
+## 2026-12-22 — only the wrapper's exit is a completion, and both paths read the same one
+
+**Decision.** A job's completion, on a frame where no tmux server answered, is proved by ONE thing:
+its wrapper's own exit signal, parsed as an integer. Not by a `result` line in its log. The harvest
+and `stop_cancelled_job` consult the same check (`job_wrapper_finished`), so an `Unasked` endpoint
+has one meaning for both: `Running` preserves the checkout, `Gone` harvests as before, and silence
+settles only against that marker.
+
+**Evidence.** `pmtui-codex` ran two real private-tmux controls in a disposable git worktree. An
+inert claude emitted a valid schema result and deliberately kept running, with no done-signal
+written. With its endpoint reachable the row was correctly kept: `ready`, pane alive, checkout
+present. With the SAME job and only the recorded socket pathname made temporarily unavailable, the
+earlier rule answered the parent `done`, removed the row and DELETED the checkout while the original
+pane was still alive. `wrapper_script` (`src/tmux/real.rs:208`) waits for the command and tee
+pipeline and only then publishes `job.done` with a final `mv`, so the result line precedes the exit
+by the whole tail of the run.
+
+The inverse was measured in the same round: with a wrapper exit recorded and the child's server
+naturally gone, a cancel queued before the child started left the row `ready` for ever, because
+`stop_cancelled_job` returned `Waiting` on `Unasked` before reaching the result-wins check. The
+ordinary completion proof could never help a cancel that lost the race.
+
+**Alternative rejected.** Treating a streaming result as equivalent to the exit signal — which is
+what the shipped rule did. It is cheap and usually right, and when it is wrong it deletes a running
+job's working tree. Also rejected: `job.done` existing (`.exists()`) rather than parsing. The
+wrapper publishes that path with a rename, but an empty or truncated file is not an exit code, and
+reading the contents costs the same call.
+
+**Consequence.** `job_wrapper_finished` must keep consulting the done-signal ALONE. Re-adding
+`job_result_of` to it restores the measured data loss; a mutation that does exactly that kills
+`a_result_streamed_without_a_wrapper_exit_does_not_retire_a_silent_row` and nothing else. The
+cancel arm's guard is likewise load-bearing in both directions: removing the arm strands the cancel,
+and dropping its `if wrapper_finished` answers `cancelled` from silence.
+→ "a server that did not answer has not said no" (2026-12-21) for the tri-state this builds on.
+
+---
+
+## 2026-12-21 — a server that did not answer has not said no
+
+- **Decision** — `Driver::liveness` answers `Running`, `Gone` or `Unasked`. `Gone` means A SERVER
+  ANSWERED and the session is not there, and it is the only answer a caller may delete, retire or
+  finalize anything on. `Unasked` means nothing replied, which is proof of nothing.
+- **Why `is_alive` could not carry it** — `has-session` exits non-zero for a session a live server
+  does not have AND for a socket no server is on, and the exit code cannot tell them apart. The
+  wording can. MEASURED against real servers rather than reasoned from the source, because the
+  wording is tmux's to change: present → exit 0; live server without it → `can't find session: X`;
+  socket with no server → `error connecting to <path> (No such file or directory)`; socket path that
+  is a plain file → `no server running on <path>`. Only the second comes from a server that looked.
+  `liveness_separates_a_servers_no_from_no_server_at_all` pins all three against real tmux.
+- **ADDITIVE, and that was a correction** — the backlog row called this a `Driver` contract change
+  and I called it "the smallest and most mechanical" of three. It is neither: `is_alive` has about
+  thirty callers, and redefining it would make "no server yet at startup" read as UNKNOWN on every
+  ordinary offline row. So `liveness` is a new method defaulted onto `is_alive`, no existing driver
+  or fake changed, and only the three readers that act destructively moved onto it.
+- **The three readers, and what they stood in for** — the orphan sweep writing a FINAL
+  `ended_without_result` for a rowless receipt, the harvest's retirement probe (which answers the
+  parent and deletes the session's state), and the cancel. All three carried `unwrap_or(true)`,
+  described as "a probe that FAILED counts as alive" — the right direction for the wrong reason,
+  because a socket with no server never failed. It exited 1 like any ordinary absence.
+- **A JOB'S OWN EVIDENCE OUTRANKS ITS TERMINAL** — the first version of this said only a server's
+  `Gone` may retire a row, and that STRANDS THE COMMON CASE: the default tmux server exits with its
+  last pane, so an ordinary completed job leaves nothing to answer about it. Measured over a real
+  handover — six seconds after a clean exit the parent receipt still read `ready` while the job's
+  own done-signal held `0` beside its log. So silence WITH a done-signal or a result retires the
+  row, and silence with neither defers. Retirement kills no terminal, so neither path can destroy a
+  pane.
+- **WORDING IS NOT EVIDENCE; A SUCCESSFUL LISTING IS** — the first classifier read `can't find
+  session` as proof of absence, and that is wrong on the SAME tmux version: a live but empty server
+  (`exit-empty off`, last session killed) answers `no current target` instead, and the real-tmux
+  test passed only because it kept a sibling session alive. Reproduced on 3.6a. `has-session` is
+  now only the cheap positive; a successful `list-sessions` is what makes an absence authoritative,
+  so no diagnostic text is interpreted at all — which also avoids reading an interpolated socket
+  PATH as a server's verdict.
+- **The default maps `false` to `Unasked`, not `Gone`** — a two-valued `false` already means both
+  "a server said no" and "I could not observe", so a default that promoted it would make every
+  future `Driver` authoritative by accident. A driver that can prove absence overrides it. The fake
+  needed an explicit `unanswered` arm before any of this could be tested at all.
+- **Still open, and recorded rather than half-fixed** — `terminate` counts "no server running" as
+  success, which its idempotence contract requires and which a destructive caller cannot tell from
+  a kill that landed; and three more readers collapse silence without answering a parent or
+  deleting state. → `docs/review-backlog.md`.
+
 ## 2026-12-21 — retirement proves an exit, removal ends one
 
 - **Decision** — two operations, not one. `session_ops::retire(reg_path, id)` takes NO driver, so it

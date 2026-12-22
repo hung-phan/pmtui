@@ -25,6 +25,112 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-22 — the kept row, seen in a real dashboard
+
+**What changed** — the kept-row status says its reason before the headline, and the harvest now also
+writes a durable note naming `d`. A comment near `job_wrapper_finished` records that three of the
+four done-signal states count as finished THERE only because `Running` has already returned.
+
+**Why now** — the split landed with its reason in a trailing parenthesis, which a real 100-column
+dashboard cuts mid-sentence, and nothing else on screen or in the log said why a `finished` row would
+not go away. The status line is the next keystroke's to overwrite; this row persists until a server
+answers or a person clears it.
+
+**What was measured** — the whole path run against REAL tmux and a real `pmtui`: a scratch registry
+whose row records a socket with no server, so `liveness` answers from an actual
+`error connecting to …` rather than a fake. The parent's receipt went to `done` carrying the real
+summary, the row stayed and was disabled, and `job.done` and `job.log` were kept. The first attempt
+also proved a path nobody had exercised deliberately: a non-UUID request id made the receipt write
+fail, and the harvest reported it and kept the row and log rather than losing the result.
+
+**Follow-ups** — the server-incarnation change, with `pmtui-codex`'s remedy and its warning that
+`list-sessions` emits zero lines on a live EMPTY server, so the identity cannot ride on a per-row
+format.
+
+
+## 2026-12-22 — the answer and the cleanup stop being one decision
+
+**What changed** — `finish_job_row` takes an `attested` flag and `stop_cancelled_job` gained
+`CancelStep::FinishedUnseen`: an endpoint no server spoke about publishes the receipt and keeps the
+row, the log and the worktree, and the frame that later gets a `Gone` finishes the cleanup. The
+`has_clients` guard in the harvest is removed. `job_wrapper_finished` now uses the four-state
+`read_done_signal` (`Absent` alone means "not finished"), and the cancel's `Err` joins the completion
+arm.
+
+**Why now** — three reviews in one round. `pmtui-codex` cleared the two cases it had measured before
+and then measured a third: a real attached client, `remain-on-exit`, a wrapper exit of 0, and the
+recorded socket made unreachable — published `Done`, removed the row and deleted the checkout under
+the reader, against `docs/SPEC.md`. A review subagent independently found that an EMPTY done-signal,
+which the wrapper publishes on purpose when it cannot read `$?`, now read as "still running" and
+deferred such a row for ever; and that the harvest's `unwrap_or(Unasked)` and the cancel's `Waiting`
+arm gave `Err` opposite meanings, so one path finished the case the other stalled on.
+
+**What was measured** — six mutations this round, each changing exactly one thing, each killing
+exactly one named test: forcing `attested` true in the harvest and in the cancel, dropping the
+resume's `attested`, deleting the `Running` guard, narrowing the done-signal back to `Code(_)`, and
+taking `Err` back out of the completion arm. The real-tmux ignored suite is 77 passed 0 failed, the
+lib suite 1379, `spawn_jobs` 81.
+
+**And the fixture that made three tests lie** — `fixture_with_records` wrote a done-signal of `143`,
+which says "the wrapper exited, killed". Three tests about what happens when NOTHING is known were
+testing a job that had recorded its own exit. The fixture now writes none, and the tests that need
+one write it themselves.
+
+**Follow-ups** — a second way to attest an ended server (the subagent's F6: without one, a job that
+was the only thing on its server keeps a disabled row until a human presses `d`), and the done-signal
+being writable by the job's own agent (its F4). Both are `docs/review-backlog.md` rows.
+
+
+## 2026-12-22 — the test flake was ETXTBSY, not load
+
+**What changed** — all 24 write-then-exec stub sites in the two parallel test targets now call one
+`make_executable(path)`, which renames the written file aside and has a `cp` child create a new
+inode under the original name. It replaces the `set_permissions(…0o755)` line and nothing else.
+`state::test_support` holds it for the library; `src/bin/pmtui/tests/mod.rs` holds the binary
+crate's copy, because a `#[cfg(test)]` module of the library is invisible to a separate crate.
+
+**Why now** — the `fleet.rs` flake row had been open since 2026-12-19 as "observed, not yet
+diagnosed", and it failed this change's own verification gate twice. These are UNIT tests, so CI's
+`tests` job can hit them, which is the shape that blocked the v0.3.11 release gate.
+
+**What was measured** — `cargo test --lib` failed 3 of 4 consecutive runs with `ssh: Text file busy
+(os error 26)`, in a different `fleet` test each time. Converting `fleet.rs` alone made that green
+and the next gate failed identically in the BINARY crate, in `remote_gates`, on a quiet machine —
+which is what turned "ten files are a latent shape" into "convert both targets". Green 3 runs out of
+3 across the whole suite afterwards, 3132 tests each. → `docs/decisions.md`, "a stub nobody can exec
+yet is not a failure" (2026-12-22).
+
+**Follow-ups** — `tests/integration/` has 29 more such sites and was not converted; it runs
+`--test-threads=1` and has never been seen failing this way. One row in `docs/review-backlog.md`.
+
+## 2026-12-22 — a streamed result is not an exit, and a cancel may read the same proof
+
+**What changed** — `job_reported_itself` became `job_wrapper_finished`: it parses the wrapper's
+done-signal as an `i32` and no longer consults the job's streaming result at all. The cancel path
+now reads the same check, so `Liveness::Unasked` plus a recorded exit settles a pending cancel
+instead of deferring for ever.
+
+**Why now** — `pmtui-codex` measured both halves against real private tmux servers (see
+`docs/decisions.md`, "only the wrapper's exit is a completion, and both paths read the same one",
+2026-12-22). The first is data loss: an inert claude that streamed a valid result and stayed alive
+had its checkout DELETED when only the recorded socket pathname was made unavailable. The second is
+a permanent stall: a cancel queued before the child started left the row `ready` with the marker
+pending, because the result-wins check sat below the `Waiting` return.
+
+**What was measured** — three mutations, each changing exactly one thing, each killing exactly one
+named test: `|| job_result_of(row).is_some()` added back to the completion check kills
+`a_result_streamed_without_a_wrapper_exit_does_not_retire_a_silent_row`; deleting the cancel arm
+kills `a_cancel_is_settled_by_the_wrappers_exit_when_no_server_answers`; dropping that arm's
+`if wrapper_finished` kills `a_cancel_defers_while_no_server_answers`. The `spawn_jobs` suite is 77
+tests, all passing. Two existing tests changed premise rather than behaviour: the silence fixtures
+carry a done-signal of `143`, so the two "defers on silence" tests now remove it to keep their names
+true.
+
+**Follow-ups** — `has_clients` still reads a failed list as `false`, which is the same
+collapsed-silence shape in a cheaper guard; it is in `docs/review-backlog.md`. #206 is open and the
+reviewer's hold is not yet lifted.
+
+
 ## 2026-12-21 — two more blockers from the same reviewer, and the split that answers both
 
 **What changed** — `session_ops::retire` (no driver, so it cannot kill), `drop_row` shared with
@@ -67,6 +173,26 @@ line reporting what actually happened. Two more mutations, each reddening its ow
 
 **Follow-ups** — `is_alive` collapsing every non-zero tmux exit to `Ok(false)`, which is a `Driver`
 contract change and is now in `docs/review-backlog.md`.
+
+## 2026-12-21 — a server that did not answer has not said no
+
+**What changed** — `tmux::Liveness` and `Driver::liveness`, the real driver classifying tmux's own
+stderr, a `FakePane` arm that can report silence, and the three destructive readers moved off
+`is_alive`: the orphan sweep's final answer for a rowless receipt, the harvest's retirement probe,
+and the cancel.
+
+**Why** — the last row of three that v0.4.7 shipped with. A review raised it as a `Driver` contract
+gap and I sized it wrong twice over: I called it the most mechanical of the three, and it turned out
+`is_alive` has about thirty callers whose meaning would change. The additive route costs nothing and
+leaves the ordinary offline display alone.
+
+**Evidence** — measured against real servers, four distinct tmux answers, and `can't find session`
+is the only one that proves absence. Five tests, each mutation-verified, one of them against real
+tmux because the wording is tmux's. Reverting each reader to `is_alive` reddens its own test, and
+making the classifier call every non-zero exit a server's "no" reddens the real-tmux one.
+
+**Follow-ups** — the caller-side `unwrap_or(true)` mitigations are gone from these three readers; the
+other ~27 `is_alive` callers are unchanged and still two-valued, which is correct for them.
 
 ## 2026-12-21 — v0.4.7: a child's endpoint is resolved once, and nothing reports what did not happen
 

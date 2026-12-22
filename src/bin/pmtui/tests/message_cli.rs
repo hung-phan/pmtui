@@ -1794,8 +1794,7 @@ fn stub_ssh(path: &Path, stdout: &str, code: i32) {
     .unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::tests::make_executable(path);
     }
 }
 
@@ -2089,8 +2088,7 @@ fn stub_ssh_two_legs(path: &Path, delivery_stdout: &str, delivery_code: i32) {
     .unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::tests::make_executable(path);
     }
 }
 
@@ -2246,8 +2244,7 @@ fn a_cross_host_send_reports_an_ssh_it_could_not_run() {
     .unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::tests::make_executable(&stub);
     }
     // First send deletes the stub on its delivery leg; the SECOND cannot run it at all.
     let _ = cross_host_send(&fx, &state, &stub);

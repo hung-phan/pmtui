@@ -258,8 +258,7 @@ fn stub_ssh(dir: &std::path::Path, name: &str, stdout: &str, code: i32) -> Strin
     .unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::tests::make_executable(&path);
     }
     path.display().to_string()
 }

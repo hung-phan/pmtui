@@ -37,6 +37,26 @@ pub enum Observation {
     Orphaned,
 }
 
+/// WHAT A SERVER SAID about a session, as distinct from what this process could find out.
+///
+/// `is_alive` collapses the last two: `has-session` exits non-zero for a session a live server does
+/// not have AND for a socket no server is on, and the exit code cannot tell them apart. Measured
+/// against real tmux: a live server without the session says `can't find session: <name>`, a socket
+/// with no server says `error connecting to <path> (No such file or directory)`, and a socket path
+/// that is a plain file says `no server running on <path>`.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Liveness {
+    /// A server answered, and the session is there.
+    Running,
+    /// A SERVER ANSWERED and the session is not there. This is proof of absence, and the only
+    /// answer a caller may delete or finalize anything on.
+    Gone,
+    /// NOTHING ANSWERED. The server may have exited and taken the session with it, or this process
+    /// may not be able to reach that socket at all. It is proof of nothing either way.
+    Unasked,
+}
+
 /// The tmux operations the daemon needs. Real: [`TmuxDriver`](super::TmuxDriver); test: `FakeDriver`.
 pub trait Driver: Send + Sync {
     /// Spawn `command` (argv) as a detached session named `session`, running in
@@ -52,7 +72,27 @@ pub trait Driver: Send + Sync {
     ) -> Result<StepHandle>;
 
     /// Is the session still alive?
+    ///
+    /// TWO-VALUED, AND THAT IS ITS LIMIT: a server that answered "no such session" and a server
+    /// that did not answer at all both come back `Ok(false)`. Every caller that would DELETE or
+    /// FINALIZE something on the answer wants [`Driver::liveness`] instead.
     fn is_alive(&self, session: &str) -> Result<bool>;
+
+    /// [`Driver::is_alive`] with the one distinction it cannot make: did a server ANSWER?
+    ///
+    /// Defaulted onto `is_alive`, so no existing driver has to change — and the default maps a
+    /// `false` to [`Liveness::Unasked`], NOT to `Gone`. A two-valued `false` already means both "a
+    /// server said no" and "I could not observe", so a default that promoted it to proof would make
+    /// every future `Driver` authoritative BY ACCIDENT, which is the one thing this type exists to
+    /// prevent. A driver that can prove absence says so by overriding this.
+    /// → `docs/decisions.md`, "a server that did not answer has not said no".
+    fn liveness(&self, session: &str) -> Result<Liveness> {
+        Ok(if self.is_alive(session)? {
+            Liveness::Running
+        } else {
+            Liveness::Unasked
+        })
+    }
 
     /// The private tmux server socket this driver is pinned to, when it has one.
     ///
@@ -289,7 +329,7 @@ pub trait Driver: Send + Sync {
 
 /// What a done-signal file currently says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DoneSignal {
+pub enum DoneSignal {
     /// File does not exist yet.
     Absent,
     /// File exists but is empty/whitespace — a partial write mid-rename, not done.
@@ -329,7 +369,7 @@ pub fn observe(driver: &dyn Driver, handle: &StepHandle) -> Result<Observation> 
 /// Read a done-signal file. Only a genuine I/O fault is an `Err`; a
 /// missing/empty/corrupt file maps to a [`DoneSignal`] variant so callers never
 /// abort on bad content.
-fn read_done_signal(path: &Path) -> Result<DoneSignal> {
+pub fn read_done_signal(path: &Path) -> Result<DoneSignal> {
     match std::fs::read_to_string(path) {
         Ok(s) => {
             let t = s.trim();

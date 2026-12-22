@@ -244,13 +244,14 @@ fn done_fixture_with_records(socket: &str, on_the_row: bool) -> Fixture {
 /// row is authoritative, so the two agree in the ordinary case; a row that records nothing while
 /// its receipt still names the server that launched the child is the MIGRATION case, and there the
 /// receipt is the only record left.
+///
+/// IT WRITES NO DONE-SIGNAL. It used to write `143`, which says "the wrapper exited, killed" — so
+/// three tests about what happens when NOTHING is known about a job were quietly testing a job that
+/// had recorded its own exit, and two of them passed for a reason other than their name. A fixture
+/// for "an ordinary launched row" must not assert an outcome; a test that needs one writes it.
+/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
 fn fixture_with_records(kind: LaunchKind, socket: &str, on_the_row: bool) -> Fixture {
-    records_of(
-        fixture(kind, "", None, Some("143")),
-        kind,
-        socket,
-        on_the_row,
-    )
+    records_of(fixture(kind, "", None, None), kind, socket, on_the_row)
 }
 
 fn records_of(fx: Fixture, kind: LaunchKind, socket: &str, on_the_row: bool) -> Fixture {
@@ -1374,9 +1375,17 @@ fn a_cancel_marker_does_not_touch_a_chat_child() {
     assert!(receipt(&fx).is_none());
 }
 
-/// RETIREMENT WAITS FOR AN ATTACHED HUMAN. Killing a pane out from under someone reading it is the one
-/// thing this sweep must never do, even when the work is over — and the wait is a deferral, not a
-/// decision: the next sweep after they detach finishes the job.
+/// RETIREMENT WAITS FOR AN ATTACHED HUMAN. Killing a pane out from under someone reading it is the
+/// one thing this sweep must never do, even when the work is over — and the wait is a deferral, not
+/// a decision: the next sweep after they detach finishes the job. → `docs/SPEC.md`.
+///
+/// ATTACHED MEANS LIVE. An earlier shape of this armed a fake that reported the session GONE and a
+/// client attached to it at the same time, which real tmux cannot produce: being attached to a
+/// session is what makes it exist. So it was really asserting that a separate `list-clients` guard
+/// ran, and that guard read a FAILED list as "nobody is attached" — which is how `pmtui-codex`
+/// retired a job out from under a real attached client. The guard is gone; what protects a watched
+/// pane is that a live session is never harvested at all.
+/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
 #[test]
 fn retirement_waits_for_an_attached_human() {
     let fx = fixture(
@@ -1385,7 +1394,7 @@ fn retirement_waits_for_an_attached_human() {
         None,
         Some("0"),
     );
-    let mut watched = app_for(&fx, FakePane::attached());
+    let mut watched = app_for(&fx, FakePane::live_attached(&fx.child_session, "working\n"));
     sweep(&mut watched, &fx);
     assert!(receipt(&fx).is_none(), "deferred, not recorded");
     assert!(rows(&fx).contains(&"kid".to_string()));
@@ -1394,6 +1403,55 @@ fn retirement_waits_for_an_attached_human() {
     sweep(&mut alone, &fx);
     assert_eq!(receipt(&fx).expect("answered").state, ReceiptState::Done);
     assert_eq!(rows(&fx), vec!["parent"]);
+}
+
+/// AND AN ENDPOINT THAT CANNOT BE REACHED KEEPS EVERY FILE, however complete the job's own record is.
+///
+/// `pmtui-codex`'s third measured case, and the one that says why a second probe cannot settle this:
+/// an inert job in a clean worktree, `remain-on-exit` on, a real second client attached, the
+/// foreground command exited normally and the wrapper wrote `job.done=0`. Making the RECORDED socket
+/// pathname unreachable — without disconnecting the client — had the old rule publish `done`, remove
+/// the row and DELETE the checkout while the pane and its client were still there. Querying the same
+/// server at its relocated socket still showed the client. The answer is published, because the
+/// wrapper's exit is authority for the OUTCOME; nothing is pruned, because no server has spoken about
+/// the endpoint. → `docs/decisions.md`, "publishing an outcome and pruning its files are two
+/// authorities".
+#[test]
+fn an_unreachable_endpoint_publishes_the_answer_and_keeps_the_files() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    std::fs::write(
+        fx.child_paths.job_log(),
+        claude_result("done", "finished where nobody can look"),
+    )
+    .expect("the job's own record");
+    std::fs::write(fx.child_paths.job_done_signal(), "0").expect("its wrapper's exit");
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Done,
+        "the wrapper's exit is authority for the outcome, so the parent is answered"
+    );
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "but nothing is pruned while no server has spoken about the endpoint"
+    );
+    // AND IT SAYS SO WHERE IT LASTS. The status line is the next keystroke's to overwrite, and a
+    // real 100-column dashboard cuts it mid-sentence; this row stays until a server answers or a
+    // person clears it, so the log has to carry the reason AND the way out.
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("its row and working copy are kept")
+                && line.contains("press d")),
+        "the log says why the row is still there, and what clears it: {:?}",
+        crate::tests::log_lines(&app)
+    );
 }
 
 /// A CODEX JOB'S CONVERSATION IS RECORDED SO A HUMAN CAN PICK IT UP.
@@ -2010,6 +2068,34 @@ fn orphan_sweep(app: &mut App, fx: &Fixture) {
     app.answer_orphan_receipts(&reg);
 }
 
+/// AND A ROWLESS RECEIPT WHOSE SERVER DID NOT ANSWER IS NOT FINALIZED EITHER.
+///
+/// A receipt that NAMES a server is not the same as a server that answered about it.
+/// `ended_without_result` is final, and `has-session` exits non-zero both for a session a live
+/// server does not have and for a socket no server is on — so without the distinction, a socket
+/// this process simply cannot reach reads as proof the child is over.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[test]
+fn a_rowless_receipt_whose_server_is_silent_is_left_unanswered() {
+    let fx = orphan(3_600);
+    let mut app = app_for(&fx, FakePane::default().with(|i| i.unanswered = true));
+
+    orphan_sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("kept").state,
+        ReceiptState::Ready,
+        "silence from a server is not an answer about its child"
+    );
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("no tmux server answered")),
+        "and it says why: {:?}",
+        crate::tests::log_lines(&app)
+    );
+}
+
 /// A ROWLESS RECEIPT THAT NAMES NO SERVER IS NOT FINALIZED. `ended_without_result` is FINAL, and a
 /// receipt with no row has no `LaunchRecord` to fall back to — so when the receipt itself names
 /// nothing, nobody knows what that child did, and this sweep must not decide. Reading an empty
@@ -2270,6 +2356,267 @@ fn a_job_no_record_can_place_is_not_retired_either() {
         "an unplaceable job is not finished from a server nobody said it was on"
     );
     assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+}
+
+/// AN ORDINARY COMPLETION SURVIVES ITS SERVER EXITING WITH IT — as an ANSWER, not as a cleanup.
+///
+/// This is the case a server-answer-only rule strands, and it is the one a coordinator feels: a tmux
+/// server exits when its last pane finishes, so a job that was the only thing on its server leaves
+/// nothing to answer about it. `pmtui-codex` measured it over a real handover — six seconds after a
+/// clean exit the parent receipt still said `ready` while the job's own done-signal held 0 next to
+/// its log. What the job left behind proves the OUTCOME, so the parent is answered.
+///
+/// THE ROW WAITS, THOUGH. Pruning deletes the checkout, and no server has said whether a person is
+/// attached to that pane — a `remain-on-exit` corpse outlives the command, and a user's own
+/// `~/.tmux.conf` is enough to create one. The receipt is durable, so the frame that finally gets a
+/// `Gone` finishes the cleanup through `job_terminal_answer`.
+/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+#[test]
+fn a_job_that_reported_itself_is_answered_even_if_no_server_answers() {
+    let fx = done_fixture_with_records("am-other", true);
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    // Its server is gone along with its last pane, so nothing answers about the session at all.
+    app.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Done,
+        "the job's own result is the answer, and it does not need a server to confirm it"
+    );
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "and its files are kept until a server speaks about the endpoint"
+    );
+}
+
+/// AND THE FRAME THAT FINALLY GETS AN ANSWER FINISHES THE CLEANUP. The receipt is the durable
+/// record, so a row answered while its endpoint was silent is retired by the next sweep that reaches
+/// a server — the same resume a contended registry lease already relies on.
+/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+#[test]
+fn a_later_gone_finishes_the_cleanup_the_silent_frame_left() {
+    let fx = done_fixture_with_records("am-other", true);
+    let mut silent = app_for(&fx, FakePane::default());
+    silent.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+    sweep(&mut silent, &fx);
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "kept on the silent frame");
+
+    // The same row, on a frame where the server answers that the session is not there.
+    let mut answered = app_for(&fx, FakePane::default());
+    answered.driver_for_socket = Box::new(|_| Box::new(FakePane::default()));
+    sweep(&mut answered, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Done,
+        "the answer written earlier is never rewritten"
+    );
+    assert_eq!(rows(&fx), vec!["parent"], "and now the row is retired");
+}
+
+/// AN EMPTY DONE-SIGNAL IS AN EXIT THE WRAPPER COULD NOT NAME, not a job still running.
+///
+/// `wrapper_script`'s last line is a `mv`, and it runs even when the exit code itself was lost:
+/// `echo $? >{done}.code` failing — a full or read-only state dir — leaves the variable empty and
+/// publishes an EMPTY signal on purpose, which `observe` has always read as a finished step. A
+/// completion check that demanded a parseable integer deferred that row on EVERY frame for ever,
+/// with its parent stuck at `ready` and the orphan sweep unable to reach it because the row is
+/// still listed. Found by a review subagent, from the wrapper's own comment.
+/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+#[test]
+fn an_empty_done_signal_is_still_an_exit() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    std::fs::write(fx.child_paths.job_done_signal(), "").expect("a signal with no code in it");
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::EndedWithoutResult,
+        "the wrapper reached its end and could not say with what, which is still an end"
+    );
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "and its files are kept, because no server spoke about the endpoint"
+    );
+}
+
+/// A TMUX THAT CANNOT RUN MEANS THE SAME TO A CANCEL AS A SERVER THAT IS NOT THERE.
+///
+/// The harvest collapses an `Err` into silence (`unwrap_or(Unasked)`), so leaving `Err` below the
+/// cancel's completion arm had one path finish the very case the other stalled on for ever: marker
+/// never cleared, row retained, receipt stuck at `ready`. Found by a review subagent, which read the
+/// claim that an unanswered endpoint has one meaning for both paths and checked it.
+/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+#[test]
+fn a_cancel_is_settled_by_the_wrappers_exit_when_tmux_cannot_be_run() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    std::fs::write(fx.child_paths.job_done_signal(), "0").expect("its wrapper's exit");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let mut app = app_for(&fx, FakePane::default());
+    let broken = FakePane::alive_probe_fails();
+    let seen = broken.clone();
+    app.driver_for_socket = Box::new(move |_| Box::new(broken.clone()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled,
+        "an unrunnable tmux is silence, and the wrapper's exit settles what silence cannot"
+    );
+    assert!(
+        seen.stop_requests().is_empty() && seen.terminated().is_empty(),
+        "and nothing is signalled or killed at an endpoint nobody could reach: {:?} {:?}",
+        seen.stop_requests(),
+        seen.terminated()
+    );
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "its files are kept: the outcome is known, the endpoint is not"
+    );
+}
+
+/// AND A RESULT IT STREAMED WHILE STILL RUNNING IS NOT AN EXIT. A job writes its `result` line and
+/// then keeps going; only its WRAPPER records the exit, after the command and tee pipeline finish.
+///
+/// `pmtui-codex` measured both halves against real private servers: an inert claude emitted a valid
+/// result and deliberately stayed alive with no done-signal. Reachable, the row was correctly kept.
+/// With only the recorded socket pathname made unavailable, the earlier rule answered `done`, removed
+/// the row and DELETED the checkout while the pane was still alive.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[test]
+fn a_result_streamed_without_a_wrapper_exit_does_not_retire_a_silent_row() {
+    let fx = records_of(
+        fixture(
+            LaunchKind::Job,
+            &claude_result("done", "tidied the thing"),
+            None,
+            // No done-signal: the wrapper has not reached its final `mv`, so the job may be running.
+            None,
+        ),
+        LaunchKind::Job,
+        "am-other",
+        true,
+    );
+    let mut app = app_for(&fx, FakePane::default());
+    app.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "a result the job streamed mid-run is not proof that it exited"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "and its row stays");
+}
+
+/// BUT SILENCE WITH NOTHING TO SHOW FOR IT DEFERS. Then neither the endpoint nor the outcome is
+/// known, and retiring would answer the parent from a guess.
+#[test]
+fn a_job_with_no_answer_and_no_result_is_left_alone() {
+    let fx = fixture_with_records(LaunchKind::Job, "am-other", true);
+    // No result either: nothing the child left says it ever finished.
+    let _ = std::fs::remove_file(fx.child_paths.job_log());
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    app.driver_for_socket =
+        Box::new(|_| Box::new(FakePane::default().with(|i| i.unanswered = true)));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "silence plus nothing to show for it is not an answer"
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "and the row stays");
+    assert!(
+        crate::tests::log_lines(&app)
+            .iter()
+            .any(|line| line.contains("recorded no exit")),
+        "and it says why: {:?}",
+        crate::tests::log_lines(&app)
+    );
+}
+
+/// AND A CANCEL DEFERS ON THAT SILENCE, rather than answering `cancelled` or aiming a kill at a
+/// name nobody could confirm. The next frame asks again.
+#[test]
+fn a_cancel_defers_while_no_server_answers() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    let silent = FakePane::default().with(|i| i.unanswered = true);
+    let seen = silent.clone();
+    app.driver_for_socket = Box::new(move |_| Box::new(silent.clone()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("untouched").state,
+        ReceiptState::Ready,
+        "no answer is written on a frame where nobody answered"
+    );
+    assert!(
+        seen.stop_requests().is_empty() && seen.terminated().is_empty(),
+        "and nothing is signalled or killed on a guess: {:?} {:?}",
+        seen.stop_requests(),
+        seen.terminated()
+    );
+    assert_eq!(rows(&fx), vec!["parent", "kid"], "its row stays");
+}
+
+/// BUT A CANCEL THAT LOST THE RACE IS SETTLED BY THE WRAPPER'S OWN EXIT, not deferred for ever.
+///
+/// `pmtui-codex` measured the stall: the job finished normally, its wrapper wrote the exit, and its
+/// server exited with its last pane. Deferring on that silence left the row `ready` with the cancel
+/// marker pending and its checkout retained, on every frame from then on. The wrapper's exit is the
+/// same completion proof the ordinary harvest uses.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[test]
+fn a_cancel_is_settled_by_the_wrappers_exit_when_no_server_answers() {
+    let fx = fixture_on_socket(LaunchKind::Job, "am-other");
+    std::fs::write(fx.child_paths.job_done_signal(), "143").expect("its wrapper's exit");
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::default();
+    let mut app = app_for(&fx, pane.clone());
+    let silent = FakePane::default().with(|i| i.unanswered = true);
+    let seen = silent.clone();
+    app.driver_for_socket = Box::new(move |_| Box::new(silent.clone()));
+
+    sweep(&mut app, &fx);
+
+    assert_eq!(
+        receipt(&fx).expect("answered").state,
+        ReceiptState::Cancelled,
+        "the wrapper's recorded exit settles the cancel the silent server cannot"
+    );
+    assert!(
+        seen.stop_requests().is_empty() && seen.terminated().is_empty(),
+        "and still nothing is signalled or killed on a guess: {:?} {:?}",
+        seen.stop_requests(),
+        seen.terminated()
+    );
+    assert_eq!(
+        rows(&fx),
+        vec!["parent", "kid"],
+        "and its files are kept: the outcome is known, the endpoint is not"
+    );
 }
 
 /// A CANCEL IS DELIVERED TO THE SERVER THE CHILD IS ON, not skipped because this one cannot see it.

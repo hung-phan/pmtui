@@ -654,3 +654,73 @@ fn reap_owned_sessions_kills_only_transient_consults_and_preserves_the_project_t
         "unrelated sessions survive"
     );
 }
+
+/// THE ONE DISTINCTION `is_alive` CANNOT MAKE, against real servers: did anyone answer?
+///
+/// `has-session` exits non-zero both for a session a live server does not have and for a socket no
+/// server is on, so the exit code alone turns silence into "no". Measured here rather than asserted
+/// from the source, because the classifier reads tmux's own wording and that is tmux's to change.
+/// → `docs/decisions.md`, "a server that did not answer has not said no".
+#[test]
+fn liveness_separates_a_servers_no_from_no_server_at_all() {
+    if !tmux_available() {
+        eprintln!("skipping liveness test: tmux not available");
+        return;
+    }
+    let socket = TmuxSocket::new("pm-live");
+    let agent = TmuxDriver::with_socket(socket.name());
+
+    // NOBODY IS THERE YET: no server is on this socket, so nothing has said anything.
+    assert_eq!(
+        agent.liveness("pm-ghost").unwrap(),
+        agent_manager::tmux::Liveness::Unasked,
+        "a socket with no server has not answered"
+    );
+    assert!(
+        !agent.is_alive("pm-ghost").unwrap(),
+        "and `is_alive` still reports it as not alive, as it always did"
+    );
+
+    Command::new("tmux")
+        .args(["-L", socket.name(), "new-session", "-d", "-s", "here"])
+        .arg("sleep")
+        .arg("300")
+        .status()
+        .expect("start a server");
+
+    // A SERVER IS THERE NOW, and it can say both things.
+    assert_eq!(
+        agent.liveness("here").unwrap(),
+        agent_manager::tmux::Liveness::Running
+    );
+    assert_eq!(
+        agent.liveness("pm-ghost").unwrap(),
+        agent_manager::tmux::Liveness::Gone,
+        "a live server that looked and did not find it HAS said no"
+    );
+    assert!(agent.is_alive("here").unwrap());
+    assert!(!agent.is_alive("pm-ghost").unwrap());
+
+    // A LIVE BUT EMPTY SERVER, which is the case that disproved the first version of this. With
+    // `exit-empty off` and the last session killed, `has-session` answers `no current target`
+    // rather than `can't find session`, so a classifier matching that wording read a server that
+    // was right there as silence. A successful LISTING is what makes the absence authoritative.
+    Command::new("tmux")
+        .args(["-L", socket.name(), "set-option", "-g", "exit-empty", "off"])
+        .status()
+        .expect("keep the server alive when empty");
+    Command::new("tmux")
+        .args(["-L", socket.name(), "kill-session", "-t", "=here"])
+        .status()
+        .expect("leave it empty");
+    assert_eq!(
+        agent.liveness("pm-ghost").unwrap(),
+        agent_manager::tmux::Liveness::Gone,
+        "an empty server still answered, and it does not have that session"
+    );
+    assert_eq!(
+        agent.liveness("here").unwrap(),
+        agent_manager::tmux::Liveness::Gone,
+        "including about the session it just lost"
+    );
+}

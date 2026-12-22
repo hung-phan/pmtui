@@ -1941,8 +1941,6 @@ fn a_readiness_probe_error_on_a_dead_pane_check_is_outcome_unknown() {
 
 #[test]
 fn the_attach_argv_names_the_first_executable_tmux_on_path() {
-    use std::os::unix::fs::PermissionsExt;
-
     assert_eq!(tmux_program(None), "tmux");
     let dir = tempfile::tempdir().unwrap();
     let empty = dir.path().join("empty");
@@ -1953,7 +1951,7 @@ fn the_attach_argv_names_the_first_executable_tmux_on_path() {
     std::fs::write(&not_executable, "").unwrap();
     let tmux = bin.join("tmux");
     std::fs::write(&tmux, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::tests::make_executable(&tmux);
     let path = std::env::join_paths([&empty, &bin]).unwrap();
     assert_eq!(tmux_program(Some(&path)), tmux.display().to_string());
     let path = std::env::join_paths([&empty]).unwrap();

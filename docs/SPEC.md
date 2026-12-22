@@ -248,6 +248,9 @@ nothing. State of another session in the same folder MUST stay.
 
 - The product MUST NOT retire the session of a person this way.
 - The product MUST NOT retire a job while a person is attached.
+- The product answers a finished job from what the job itself recorded, and it MUST NOT delete that
+  job's files until a terminal server says the session is gone. Where no server answers, the product
+  answers the parent and keeps the row, the log and the working copy. It says so on the row.
 - The product MUST NOT retire a job before readiness records its own outcome.
 - If a person removes a job row, this is a cancellation, and the product answers it as one.
 - Each session runs on one named terminal server. The product MUST read where a session runs from
