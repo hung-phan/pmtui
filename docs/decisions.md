@@ -39,6 +39,80 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-22 — a stub nobody can exec yet is not a failure
+
+**Decision.** A test that writes an executable and then runs it does not exec the inode it wrote.
+`make_executable` renames the written file aside and has a `cp` CHILD create a brand new inode under
+the original name, so the inode the test execs was never open for writing in a process `cargo test`
+can fork. It is the one way the parallel test targets create a stub: `state::test_support` for the
+library, and a copy in `src/bin/pmtui/tests/mod.rs` for the binary crate, which cannot see a
+`#[cfg(test)]` module of the library.
+
+**Evidence.** `cargo test --lib` failed in 3 of 4 consecutive runs with
+`ssh: Text file busy (os error 26)`, and in a DIFFERENT test each time — six `remote::tests::fleet`
+tests across four runs. Converting `fleet.rs` alone made that green, and the next full gate failed
+the same way in the BINARY crate:
+`alpha: could not reach devbox (Text file busy (os error 26))`, from
+`remote_gates::restarting_confirms_locally_and_is_performed_by_the_host`, on a quiet machine. Every
+one of these tests already used its own temporary directory and its own file name. The error is
+`ETXTBSY`: Linux refuses to exec an inode while any live process holds a write descriptor to it.
+`std::fs::write` closes immediately, but `cargo test` forks children on other threads throughout a
+run, and a child forked in that instant inherits the descriptor and keeps it until it execs. All 24
+write-then-exec sites in the two parallel targets were converted, and the whole suite was then green
+3 runs out of 3.
+
+**Alternative rejected.** Unique names and separate temporary directories, which these tests ALREADY
+had: the race is per-INODE, so a distinct path does not avoid it. Writing atomically with
+`state::write_atomic` does not help either — a rename keeps the inode. Retrying the exec on
+`ETXTBSY` was rejected because the exec happens in PRODUCTION code (`remote::fleet::fetch` spawning
+`ssh_bin`), so the retry would have to be a pre-exec in the helper, which runs each stub body an
+extra time — and some of these bodies do more than print.
+
+**Consequence.** A new stub written with a bare `std::fs::write` plus `set_permissions(…0o755)`
+re-arms the flake; `make_executable` replaces that line and nothing else, so there is no reason to
+write the old form. `tests/integration/` still has 29 such sites and was NOT converted: that target
+runs `--test-threads=1`, it has never been observed failing this way, and a change there would rest
+on a measurement it did not produce. It is one row in `docs/review-backlog.md`.
+
+---
+
+## 2026-12-22 — only the wrapper's exit is a completion, and both paths read the same one
+
+**Decision.** A job's completion, on a frame where no tmux server answered, is proved by ONE thing:
+its wrapper's own exit signal, parsed as an integer. Not by a `result` line in its log. The harvest
+and `stop_cancelled_job` consult the same check (`job_wrapper_finished`), so an `Unasked` endpoint
+has one meaning for both: `Running` preserves the checkout, `Gone` harvests as before, and silence
+settles only against that marker.
+
+**Evidence.** `pmtui-codex` ran two real private-tmux controls in a disposable git worktree. An
+inert claude emitted a valid schema result and deliberately kept running, with no done-signal
+written. With its endpoint reachable the row was correctly kept: `ready`, pane alive, checkout
+present. With the SAME job and only the recorded socket pathname made temporarily unavailable, the
+earlier rule answered the parent `done`, removed the row and DELETED the checkout while the original
+pane was still alive. `wrapper_script` (`src/tmux/real.rs:208`) waits for the command and tee
+pipeline and only then publishes `job.done` with a final `mv`, so the result line precedes the exit
+by the whole tail of the run.
+
+The inverse was measured in the same round: with a wrapper exit recorded and the child's server
+naturally gone, a cancel queued before the child started left the row `ready` for ever, because
+`stop_cancelled_job` returned `Waiting` on `Unasked` before reaching the result-wins check. The
+ordinary completion proof could never help a cancel that lost the race.
+
+**Alternative rejected.** Treating a streaming result as equivalent to the exit signal — which is
+what the shipped rule did. It is cheap and usually right, and when it is wrong it deletes a running
+job's working tree. Also rejected: `job.done` existing (`.exists()`) rather than parsing. The
+wrapper publishes that path with a rename, but an empty or truncated file is not an exit code, and
+reading the contents costs the same call.
+
+**Consequence.** `job_wrapper_finished` must keep consulting the done-signal ALONE. Re-adding
+`job_result_of` to it restores the measured data loss; a mutation that does exactly that kills
+`a_result_streamed_without_a_wrapper_exit_does_not_retire_a_silent_row` and nothing else. The
+cancel arm's guard is likewise load-bearing in both directions: removing the arm strands the cancel,
+and dropping its `if wrapper_finished` answers `cancelled` from silence.
+→ "a server that did not answer has not said no" (2026-12-21) for the tri-state this builds on.
+
+---
+
 ## 2026-12-21 — a server that did not answer has not said no
 
 - **Decision** — `Driver::liveness` answers `Running`, `Gone` or `Unasked`. `Gone` means A SERVER

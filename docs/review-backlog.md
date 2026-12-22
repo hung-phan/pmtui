@@ -16,7 +16,30 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (18)
+## observed, not yet diagnosed (20)
+
+- [ ] **`tests/integration/` (29 sites)** · `the same ETXTBSY shape, unmeasured`
+  - **Claim** — 15 files under `tests/integration/`, `stubs.rs` and `pmtui_fixture.rs` among them,
+    write an executable stub with `std::fs::write` plus `set_permissions(0o755)` and then run it,
+    which is exactly the race measured in the library and binary targets on 2026-12-22.
+  - **Why it survives** — that target runs `--test-threads=1`, so it forks far less than the two
+    parallel targets that DID fail, and it has never been observed failing this way. Converting it
+    would rest on a measurement it did not produce.
+  - **Fix** — when one of them flakes with `Text file busy`, give the integration target the same
+    `make_executable` (a third copy, or a test-only export both targets can reach) and convert all
+    29 at once. → `docs/decisions.md`, "a stub nobody can exec yet is not a failure".
+
+- [ ] **spawn_harvest.rs:138** · `has_clients reads a failed list as "nobody is attached"`
+  - **Claim** — the harvest's human-attached guard is `probe.has_clients(&session).unwrap_or(false)`,
+    so an endpoint that cannot be listed is treated as unattached and the frame proceeds to the
+    destructive steps below it. Same collapsed-silence shape as the three readers already listed,
+    in a cheaper guard. Raised by `pmtui-codex` on 2026-12-22 beside the wrapper-exit fix.
+  - **Why it survives** — the guard now sits BELOW the `Liveness` check, so a frame only reaches it
+    after a server answered about this session. An endpoint that answers `has-session` and then
+    fails `list-clients` is a narrow window, and nothing measured has hit it.
+  - **Fix** — give `has_clients` the same tri-state treatment, or move the attachment question
+    behind the single answer the liveness probe already got. → `docs/decisions.md`, "only the
+    wrapper's exit is a completion, and both paths read the same one".
 
 - [ ] **src/tmux/real.rs:265, :866** · `a kill that never reached a server reports success`
   - **Claim** — `session_already_gone` counts `no server running` and `error connecting to` as a
