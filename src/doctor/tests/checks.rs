@@ -1607,6 +1607,79 @@ fn a_codex_rows_turn_signal_is_advisory_rather_than_a_warning() {
     );
 }
 
+/// A LATCHED DECIDER IS REPORTED, because nothing else says so. `latch_off` prints one stderr line
+/// per run and then every policy-eligible decision escalates with no verdict, which a human reads as
+/// "pmd keeps asking me things". Measured on a real fleet, not invented: see
+/// `docs/decisions.md`, "three right refusals are not a broken decider".
+#[test]
+fn a_latched_decider_is_a_warning_with_its_reason_and_no_false_remedy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("coder");
+    fs::create_dir(&root).unwrap();
+    seed_project(&root, "coder", Engine::Claude);
+    let paths = ProjectPaths::for_session(&root, "coder");
+    let mut ledger: AgentLoopState =
+        serde_json::from_slice(&fs::read(paths.pmstate()).unwrap()).unwrap();
+    ledger.decider_latched = true;
+    ledger.decider_latch_reason = Some("3 consults in a row were unusable".into());
+    fs::write(paths.pmstate(), serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+    write_registry(
+        &options(&dir).registry,
+        vec![project("coder", &root, true, "claude")],
+    );
+
+    let report = inspect_with(&options(&dir), &FakeProbe::healthy(Vec::new()));
+    let check = report
+        .checks
+        .iter()
+        .find(|c| c.id == "project.0.decider_latch")
+        .expect("the latch check ran");
+
+    assert_eq!(check.status, CheckStatus::Warn);
+    assert!(
+        check
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("3 consults in a row")),
+        "the reason is the evidence: {:?}",
+        check.detail
+    );
+    // AND THE REMEDY MUST NOT PROMISE A RESTART. The flag is persisted on purpose
+    // (`the_latch_never_falls_back_to_blanket_approval`), so "restart pmd" would be false.
+    let remedy = check.remediation.clone().unwrap_or_default();
+    assert!(
+        !remedy.contains("restart pmd"),
+        "a restart does NOT clear it: {remedy}"
+    );
+    assert!(
+        remedy.contains("state.json"),
+        "so the remedy must name what actually clears it: {remedy}"
+    );
+}
+
+/// AND A ROW WITH NO LATCH GETS NO CHECK AT ALL, so a healthy fleet's doctor output is not padded
+/// with a line about a feature that is working.
+#[test]
+fn an_unlatched_decider_adds_no_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("coder");
+    fs::create_dir(&root).unwrap();
+    seed_project(&root, "coder", Engine::Claude);
+    write_registry(
+        &options(&dir).registry,
+        vec![project("coder", &root, true, "claude")],
+    );
+
+    let report = inspect_with(&options(&dir), &FakeProbe::healthy(Vec::new()));
+    assert!(
+        !report
+            .checks
+            .iter()
+            .any(|c| c.id == "project.0.decider_latch"),
+        "an unlatched decider is silent"
+    );
+}
+
 /// AND IT DOES NOT REPORT AN ABSENT SIGNAL AS A ZERO. `unwrap_or(0)` made "the hook has not fired
 /// yet" indistinguishable from "the file could not be read", which is the shape that would hide a
 /// permissions fault behind a pass. A fresh codex row has no file at all.

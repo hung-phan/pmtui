@@ -495,6 +495,10 @@ new-session)
 display-message)
   [ "$fail" = display ] && exit 1
   case "$*" in
+    # `observe_server`: ONE invocation whose argv also carries the `list-sessions` after a `;`, so
+    # this branch prints both lines. A server that answers and holds `weird` — which is what keeps
+    # `terminate("weird")` an Err, now that an unclassified failure asks the listing before it bails.
+    *ID:*) printf 'ID:7:9\nS:weird\n' ;;
     *pane_current_command*) [ "$fail" = empty-command ] || echo codex ;;
     *pane_pid*)
       case "$*" in
@@ -1701,10 +1705,13 @@ fn a_server_identity_is_two_numbers_or_nothing() {
     }
 }
 
-/// THE TWO `terminate` BRANCHES REAL TMUX CANNOT BE MADE TO PRODUCE, through a stub `tmux` that
-/// prints a chosen stderr. `terminate_separates_a_kill_from_an_absence_from_a_silence` covers the
-/// three variants a real server answers; these two are the arms that decide what happens to a
-/// wording nobody predicted, and the destructive callers read exactly that.
+/// THE `terminate` BRANCHES REAL TMUX CANNOT BE MADE TO PRODUCE, through a stub `tmux` that prints a
+/// chosen stderr and answers the observation however the case wants.
+/// `terminate_separates_a_kill_from_an_absence_from_a_silence` covers the three variants a real
+/// server answers and `a_live_but_empty_server_is_not_a_failed_kill` the fourth; these are the arms
+/// that decide what happens to a wording nobody predicted, and the destructive callers read exactly
+/// that. A kill that fails while the target is STILL LISTED cannot be staged on real tmux at all,
+/// because a kill of a present session succeeds.
 /// → `docs/decisions.md`, "a kill nobody answered is not a kill".
 #[test]
 fn an_absence_that_names_no_target_is_unconfirmed_and_an_unknown_failure_is_an_error() {
@@ -1713,10 +1720,20 @@ fn an_absence_that_names_no_target_is_unconfirmed_and_an_unknown_failure_is_an_e
     let dir = tempfile::tempdir().unwrap();
     let stub = dir.path().join("tmux");
 
-    let case = |stderr: &str| {
+    // `listing`: what `observe_server` gets back. `None` is a stub that fails every call, so nothing
+    // answers; `Some(lines)` is a server that answers with those `S:` rows.
+    let case = |stderr: &str, listing: Option<&str>| {
+        let answer = match listing {
+            Some(lines) => {
+                format!(
+                    "case \"$*\" in *display-message*) printf 'ID:7:9\\n{lines}'; exit 0 ;; esac\n"
+                )
+            }
+            None => String::new(),
+        };
         std::fs::write(
             &stub,
-            format!("#!/bin/sh\nprintf '%s' \"{stderr}\" >&2\nexit 1\n"),
+            format!("#!/bin/sh\n{answer}printf '%s' \"{stderr}\" >&2\nexit 1\n"),
         )
         .unwrap();
         crate::state::test_support::make_executable(&stub);
@@ -1728,21 +1745,38 @@ fn an_absence_that_names_no_target_is_unconfirmed_and_an_unknown_failure_is_an_e
     // `no sessions` answers about the SERVER, not about `pm-wanted`, so it cannot settle this kill.
     // It stays `Ok`, because `session_already_gone` still owns the idempotence contract.
     assert!(
-        matches!(case("no sessions"), Ok(Killed::Unconfirmed { .. })),
+        matches!(case("no sessions", None), Ok(Killed::Unconfirmed { .. })),
         "a server-level absence does not name the target"
     );
     // The pathname hazard, exactly: the wording is there but the NAME is not, so the classification
     // must not be settled by a substring something else chose.
     assert!(
         matches!(
-            case("can't find session: pm-somebody-else"),
+            case("can't find session: pm-somebody-else", None),
             Ok(Killed::Unconfirmed { .. })
         ),
         "an absence about ANOTHER session is not this session's absence"
     );
-    // And a wording in no arm at all is an error, not a quiet success. This is the live-but-EMPTY
-    // server measured on 3.6a, which is a recorded backlog row rather than a new absence substring.
-    let unknown = case("no current target").expect_err("an unclassified failure is an Err");
+    // A wording in no arm at all, and nothing answers the listing either: unconfirmed, never an
+    // absence. This is the silence half of the live-but-empty fix.
+    assert!(
+        matches!(
+            case("no current target", None),
+            Ok(Killed::Unconfirmed { .. })
+        ),
+        "a server that will not answer the listing settles nothing"
+    );
+    // The same wording, with a server that ANSWERS and does not list the target: a settled absence,
+    // reached by the listing rather than by widening the stderr match.
+    assert_eq!(
+        case("no current target", Some("")).expect("an answered absence is not a failure"),
+        Killed::AlreadyGone,
+        "a server that answered and has no such session is the already-gone case"
+    );
+    // And the target IS listed while the kill failed: a terminal we could not stop, which is the one
+    // thing left for `bail!` to mean.
+    let unknown = case("no current target", Some("S:pm-wanted\n"))
+        .expect_err("a live target we failed to kill is an Err");
     assert!(
         unknown.to_string().contains("pm-wanted")
             && unknown.to_string().contains("no current target"),

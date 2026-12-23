@@ -280,6 +280,22 @@ pub(super) enum ChildTerminal {
     Dialog,
 }
 
+/// WHERE A RECOVERED `attempted` CHILD'S TERMINAL IS — three-valued, because the one reader that
+/// writes "its terminal is gone" must not write it from a negative boolean.
+///
+/// `is_alive` runs `has-session` and answers `Ok(false)` for an unreachable socket exactly as it does
+/// for a session that ended, so a named socket nothing answered at reads as a confirmed absence.
+/// → `docs/decisions.md`, "a named socket nobody answered is not an empty one".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChildPlace {
+    /// A server answered at that socket and holds the session, with a pane that is not dead.
+    Running,
+    /// A server answered at that socket and does not hold a live pane for the session.
+    Gone,
+    /// NOTHING ANSWERED, or no socket is recorded at all: no answer about absence either way.
+    Unanswered,
+}
+
 /// A request that passed validation: the child it describes, defaults resolved from the parent.
 pub(super) struct ChildPlan {
     pub(super) dir: PathBuf,

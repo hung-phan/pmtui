@@ -81,6 +81,34 @@ impl PaneDialog {
         text
     }
 
+    /// The text the FLOOR reads: [`PaneDialog::authority_text`], plus the same rows welded with NO
+    /// space between them.
+    ///
+    /// EACH JOIN IS WRONG ON ITS OWN, and the backlog row called that a choice between two wrong
+    /// answers. It is not a choice. A space rebuilds a WORD-boundary wrap and hides a mid-word one
+    /// (`Shall I pub` / `lish the change now?` joins to `Shall I pub lish …`, and the floor sees no
+    /// `publish`); no space rebuilds the mid-word wrap and welds every word-boundary one
+    /// (`…release to the` + `production registry?` gives `theproduction`). The floor is a one-way
+    /// safety gate that must OVER-READ — that is already why it reads every row rather than the
+    /// question alone — so it takes the UNION: a marker in EITHER reconstruction closes it. The
+    /// cost is a gate that can close on a word no pane ever showed, which is the safe direction.
+    ///
+    /// Only the floor gets this. The decider's consult still reads `authority_text`, which has to
+    /// stay a sentence someone can act on.
+    /// → `docs/decisions.md`, "a mid-word wrap closes the floor too".
+    pub fn floor_text(&self) -> String {
+        if self.wrapped_from.is_empty() {
+            return self.question.clone();
+        }
+        let mut text = self.authority_text();
+        text.push(' ');
+        for row in &self.wrapped_from {
+            text.push_str(row.trim());
+        }
+        text.push_str(self.question.trim());
+        text
+    }
+
     /// The question as a PERSON should read it: the anchor row joined to the rows it continues,
     /// ONLY when they read as one sentence, else the anchor row alone.
     ///

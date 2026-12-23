@@ -17,6 +17,34 @@ use super::nudge::append_context;
 use super::session::mint_uuid_v4;
 use super::{JobScheduler, JobTick};
 
+/// Reap a consult's pane, and SAY SO when tmux could not confirm the kill.
+///
+/// NONE OF THE CALLERS ACTS ON THE KILL, which is why `Unconfirmed` is nonblocking at all four.
+/// Each already holds its own evidence — a passed deadline, an `Orphaned` observation, an
+/// unreadable done-signal, or an exit code read from the signal — and terminates as cleanup AFTER
+/// it. So `Killed::Unconfirmed` cannot make a recorded outcome false, the way it could where the
+/// kill IS the claim (`docs/decisions.md`: "a kill on a stranger is not a kill", "a discard that
+/// proved nothing keeps the row"). A genuine `Err` still gates all four, and a REPLACEMENT NAMESAKE
+/// can still be killed by any of them — that is substitution, which `Killed` does not rule out.
+///
+/// NOR IS IT EXEMPT FROM THE STREAK. `advice_failed` is this session's consult-delivery circuit
+/// breaker, and a transport fault is exactly what it exists to count. A kill can also fail AFTER a
+/// genuine no-result or after a successful exit, and nothing here can tell those apart, so an
+/// exemption would suppress real failures. (`pmtui-codex` ran both cases.)
+///
+/// What `Unconfirmed` does cost is a leaked `pmsup-*` pane with nothing to attribute the stray
+/// session to. The consult's own shell `timeout` and the `OWNED_PREFIXES` sweep bound that on a
+/// REACHABLE socket and promise nothing about an unreachable one, so this line is the breadcrumb.
+/// It stays TERSE on purpose: logging precedes persistence, and a dialog input-lock retry can
+/// re-park and log the same session again, so the line must not describe what the tick recorded.
+/// → `docs/decisions.md`, "a consult's reap is cleanup, not evidence".
+fn reap_consult(driver: &dyn Driver, session: &str) -> Result<()> {
+    if let tmux::Killed::Unconfirmed { detail } = driver.terminate(session)? {
+        eprintln!("pmd: consult session {session} may be leaked — kill unconfirmed ({detail})");
+    }
+    Ok(())
+}
+
 /// Env kill switch for the supervisor (m20, Rule 8). An env var rather than a config
 /// field on purpose: it needs no ledger-schema migration and no serde change. Parsed by
 /// [`advise::supervisor_enabled`], which defaults it ON.
@@ -86,6 +114,13 @@ pub(super) enum AdviceTarget {
     Marker {
         stop_ids: Vec<String>,
         report_seq: u64,
+        /// The SEMANTIC identity of the decision being consulted — `StopDraft::decision_fingerprint`
+        /// (options, context, kind, risk, effect), captured here because `advice_refused` needs to
+        /// know whether a second refusal is about the SAME decision and the draft is gone by then.
+        /// Not `stop_ids`: those change on every report, so a verbatim re-ask after "keep going"
+        /// would read as a new decision and never accumulate — which is the one case the refusal cap
+        /// exists for. → `docs/decisions.md`, "three right refusals are not a broken decider".
+        decision_fingerprint: u64,
     },
     Dialog {
         dialog: tmux::PaneDialog,
@@ -314,6 +349,7 @@ impl JobScheduler {
             ),
         };
         let target = AdviceTarget::Marker {
+            decision_fingerprint: first.decision_fingerprint(),
             stop_ids: vec![first_id.clone()],
             report_seq: next.report_generation,
         };
@@ -612,7 +648,7 @@ impl JobScheduler {
         // the check that makes "no decision this tick" reachable without observing
         // anything at all.
         if now >= inflight.deadline {
-            if let Err(error) = driver.terminate(&inflight.handle.session) {
+            if let Err(error) = reap_consult(driver, &inflight.handle.session) {
                 self.advise = Some(inflight);
                 return Err(error);
             }
@@ -625,11 +661,16 @@ impl JobScheduler {
                 // consult that could not be reaped because a human was using the terminal is
                 // no evidence at all that the transport is broken, and counting it is how
                 // three routine attaches used to latch the feature off in silence.
+                // WHAT `frozen` ACTUALLY MEANS is that a freeze was granted ONCE, not that a
+                // human held the pane for the whole allowance. `pmtui-codex` attached at +10,
+                // detached at +11 and let the consult expire: the old wording then told the human
+                // they had been attached for longer than 210s, which is false. The reason is also
+                // kept independent of whether the kill was confirmed.
                 let refusal = Refusal::NoResult {
                     detail: format!(
-                        "a human was attached to the session for longer than the \
-                         {SUPERVISOR_TIMEOUT_S}s freeze allowance, so this decision was never \
-                         collected — it is yours"
+                        "the deadline was extended once for an attached human and still expired \
+                         after {SUPERVISOR_TIMEOUT_S}s, so this decision was never collected — it \
+                         is yours"
                     ),
                 };
                 let mut audited = base.clone();
@@ -650,7 +691,11 @@ impl JobScheduler {
                     )
                     .map(AdviseStep::Yields);
             }
-            let detail = format!("no answer within {SUPERVISOR_TIMEOUT_S}s");
+            // COLLECTED, NOT PRODUCED. The deadline check runs BEFORE `observe`, so it proves only
+            // that pmd did not collect an answer in time. `pmtui-codex` wrote a valid nonce-bearing
+            // verdict and exit 0 before advancing the clock past the deadline: the tick still
+            // recorded this, streak 1. An answer may well exist on disk.
+            let detail = format!("no answer collected within {SUPERVISOR_TIMEOUT_S}s");
             return self
                 .advice_failed(now, base, &inflight, detail)
                 .map(AdviseStep::Yields);
@@ -682,11 +727,14 @@ impl JobScheduler {
             }
             Ok(tmux::Observation::Completed { exit_code }) => exit_code,
             Ok(tmux::Observation::Orphaned) => {
-                if let Err(error) = driver.terminate(&inflight.handle.session) {
+                if let Err(error) = reap_consult(driver, &inflight.handle.session) {
                     self.advise = Some(inflight);
                     return Err(error);
                 }
-                let detail = "the consult session died without recording an exit code".to_string();
+                // NOT NECESSARILY DEAD. `Observation::Orphaned` also covers a present but
+                // unparseable done-signal on a perfectly live session (`tmux/driver.rs`), so
+                // "the session died" was a claim this arm cannot make.
+                let detail = "the consult recorded no usable exit code".to_string();
                 return self
                     .advice_failed(now, base, &inflight, detail)
                     .map(AdviseStep::Yields);
@@ -694,7 +742,7 @@ impl JobScheduler {
             // A genuine I/O fault reading the done-signal. Treated as "no result" rather
             // than propagated: an unreadable signal must not poison the whole session.
             Err(e) => {
-                if let Err(error) = driver.terminate(&inflight.handle.session) {
+                if let Err(error) = reap_consult(driver, &inflight.handle.session) {
                     self.advise = Some(inflight);
                     return Err(error);
                 }
@@ -706,7 +754,7 @@ impl JobScheduler {
         };
         // Reaped either way, so the session has served its purpose: terminate it before
         // anything else, so a `remain-on-exit` corpse cannot outlive the consult.
-        if let Err(error) = driver.terminate(&inflight.handle.session) {
+        if let Err(error) = reap_consult(driver, &inflight.handle.session) {
             self.advise = Some(inflight);
             return Err(error);
         }
@@ -783,6 +831,7 @@ impl JobScheduler {
         if let AdviceTarget::Marker {
             stop_ids,
             report_seq,
+            ..
         } = &inflight.target
         {
             applied

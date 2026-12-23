@@ -264,10 +264,7 @@ impl SpawnRig {
         let bin = fx.dir.path().join("bin").join("claude");
         let pmtui = fx.dir.path().join("exe").join("pmtui");
         std::fs::write(&bin, stub_script(&logs, &pmtui, stub)).unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_support::make_executable(&bin);
         // Paused, so Enter resumes it and the dashboard starts its terminal detached, exactly as
         // a human's Enter does.
         seed_standard_loop_session(&fx.reg_path, &fx.proj, PARENT);

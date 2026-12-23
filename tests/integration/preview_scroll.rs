@@ -11,9 +11,6 @@ use crate::probe::{TmuxSocket, tmux_available, wait_for_pane_text_within, wait_u
 use agent_manager::tmux::TmuxDriver;
 
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
-#[cfg(unix)]
 fn write_alternate_screen_agent(path: &Path) {
     fs::write(
         path,
@@ -31,7 +28,7 @@ fn write_alternate_screen_agent(path: &Path) {
          done\n",
     )
     .unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::make_executable(path);
 }
 
 fn tmux(socket: &str, args: &[&str]) -> std::process::Output {

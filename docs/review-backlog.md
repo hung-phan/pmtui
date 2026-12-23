@@ -16,7 +16,39 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (26)
+## observed, not yet diagnosed (17)
+
+- [ ] **`src/job_engine/tests/scenarios.rs:374` · `s1_steady_progress_monitors_and_coalesces`** ·
+  `flaked under load, WITH its panic captured`
+  - **Claim, MEASURED 2026-12-23** — failed once during a `cargo test` run while a 13-minute
+    real-tmux suite competed for the machine: `one nudge per confirmed cadence, left: 3, right: 4`.
+    Passed in isolation and in two uncontended full runs of the same tree. The change in flight was
+    in `src/tmux/real.rs`; this fixture uses `FakeDriver` (`src/job_engine/tests/mod.rs:51`), so the
+    change cannot be the cause.
+  - **THE LEAD, and it is better than the sibling flake rows have** — the fixture writes markers with
+    a REAL mtime while the scenario drives a FAKE clock. A nudge-coalescing assertion that counts
+    nudges per cadence is exactly what a real-time/fake-time mismatch perturbs under load.
+  - **Fix** — unknown, but the next step is not another load run: check whether any marker freshness
+    or backdating on this path reads `SystemTime` rather than the injected clock.
+
+- [ ] **`src/job_engine/fallback.rs` · `AdviseHealth::latched`** · `a latched decider has no path
+  back, for the life of the row`
+  - **Claim, MEASURED on this machine 2026-12-23** — `start-up` carried `decider_latched: true` in
+    `state.json`. `note_success` is the only reset, and `supervisor.rs` gates consult START on the
+    latch, so a latched decider never consults, never succeeds, and never resets. The flag is
+    persisted and reloaded, so it outlives every restart. A row latched once escalates every
+    decision unreviewed for ever.
+  - **DO NOT "FIX" IT BY DROPPING THE PERSISTENCE.** Tried 2026-12-23 and refused by
+    `a_nonzero_exit_escalates_and_the_latch_never_falls_back_to_blanket_approval`: a restarted
+    daemon that forgot the latch would consult again and could auto-approve on a transport already
+    proved unusable. Escalating is the safe side, and that test is the reason.
+  - **What IS fixed** — the false latch that made this urgent (three refusals of three DIFFERENT
+    questions) is gone, and `pmd doctor` now reports a latched row with its reason and names
+    `state.json` as the only thing that clears it.
+    → `docs/decisions.md`, "three right refusals are not a broken decider".
+  - **Fix** — a deliberate human reset. Candidates: a tier change into Autopilot clearing it, a
+    `pmd` verb, or one probe consult allowed after a cooldown. It must stay a HUMAN act, because an
+    automatic clear is the refused route above.
 
 - [ ] **`src/worker/tests/turn_end_hooks.rs:104` · `the_version_probe_reads_stdout_and_gives_up_on_failure_or_a_hang`** ·
   `flaked once under full-suite load, and the failing assertion was not captured`
@@ -87,56 +119,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Fix** — have `run_cancel` stat the directory before claiming the session never asked, and
     report `request_unwritable` when it cannot be read. Correct the comment either way.
 
-- [ ] **`src/models/tests/codex.rs:30`** · `the model-discovery probe fails once under a full run`
-  - **Claim** — `discovers_models_from_successful_command` failed once in a full `cargo test` with
-    "probe failed" and an empty stdout, then passed 2 of 2 alone and 2 of 2 in full runs afterwards.
-    It re-invokes the test binary as a CHILD process (`discovery_probe`), so it is in the same family
-    as the `ETXTBSY` and fixed-socket-name flakes: a test that depends on spawning something while
-    the rest of the binary is spawning too.
-  - **Why it survives** — seen once, and the three flakes found today all came from the same shape
-    rather than from the code under test; but it is a UNIT test, so CI's `tests` job can hit it and a
-    red `tests` job blocks a release gate the way v0.3.11's did.
-  - **ITS PRESCRIBED FIX WAS ALREADY IN THE TREE** (checked 2026-12-23). `codex.rs:30` already
-    formatted both stdout AND stderr, and `.output()` captures stderr by default, so stderr was
-    never the gap. The row was written without reading the assertion. What the one observed failure
-    could not say is HOW the child died: a non-zero exit with EMPTY stdout, where libtest writes its
-    own failure summary to stdout, so an ordinary child assertion would have left something there.
-  - **Fix — DONE: the assertion now prints `output.status`**, which renders `signal: 9` or
-    `exit status: 101` and separates a signal or abort from an assertion. The deeper "why did
-    `codex` fail" is NOT reachable: `codex::discover` is documented best-effort and collapses every
-    error and the stub's stderr into an empty `Vec`, so surfacing it would change that signature,
-    its `claude` sibling, and the autopilot cache.
-
-- [ ] **`src/bin/pmtui/tests/pmd.rs:744`** · `a FIXED socket name under a parallel test run`
-  - **Claim** — `start_pmd_beside_starts_the_sibling_and_names_each_failure` failed once in a full
-    `cargo test` with `Failed("socket pm-start-b belongs to another registry")` where it expected
-    `Failed("could not locate pmd")`, then passed 3 of 3 alone and 2 of 2 in full runs afterwards.
-    The socket name is a literal shared by the whole test binary, and the single-instance lock is
-    keyed on it, so a sibling thread holding that name reorders which failure this one reaches.
-  - **Why it survives** — it is a UNIT test, so CI's `tests` job can hit it and a red `tests` job
-    blocks a release gate the way v0.3.11's did; but it has been seen exactly once, and the fix is
-    the same per-process naming the `fleet.rs` flake needed, not a behaviour change.
-  - **THE PRESCRIBED FIX CANNOT WORK, checked 2026-12-23 by reading the lock paths.** A per-process
-    socket suffix changes nothing here, because neither lock this test takes is keyed on the socket
-    NAME alone. `daemon_lock_path(registry, socket)` is registry-scoped and the registry is in the
-    test's own `tempdir`; the owner lock is the path the TEST passes, `dir.path().join("owner.lock")`,
-    also in that tempdir. Both are already unique per run. The only socket-global lock in `lease.rs`
-    is `socket_owner_lock_path`, and `start_pmd_beside` does not use it — it takes `owner` as an
-    argument. So the row's own evidence and its own fix do not meet.
-  - **What the failure actually says.** `belongs to another registry` is returned when
-    `try_acquire(owner)` answers `Ok(None)`, which `lock_outcome` produces only on `EWOULDBLOCK` —
-    another open file description holds that exact path. `flock` is per-description, so a second
-    `try_acquire` on one path blocks even WITHIN this process; the four calls here are sequential and
-    each guard is dropped, so that needs a concurrent holder of a path inside this test's tempdir,
-    which nothing else should be able to name.
-  - **FIXED 2026-12-23, and my own correction above stopped one step short.** I wrote that a
-    concurrent holder "should not be able to name" that tempdir path. It does not need to: it
-    INHERITS the descriptor from a fork. `daemonctl.rs` now uses `acquire_with_retry`, which also
-    closes a PRODUCTION hazard the row never suspected — `App::ensure_daemon` passes the real
-    `socket_owner_lock_path` through that same bare `try_acquire`, so a transient made it answer
-    "belongs to another registry" and start NO daemon. `pmd` already retried on that exact path.
-    → `docs/decisions.md`, "a contended lock is not a live owner, on pmtui's side too".
-
 - [ ] **`src/tmux/real.rs` · `terminate`, `request_stop`** · `a destructive step opens its own connection`
   - **Claim** — a probe and the kill that follows it are SEPARATE tmux invocations, so the kill can
     reach a different server than the one the probe cleared: a socket path is an address, and the
@@ -201,17 +183,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     (`tests/spawn_broker.rs:1006`) already pins the one write the whole rule rests on.
 
 
-- [ ] **`tests/integration/` (29 sites)** · `the same ETXTBSY shape, unmeasured`
-  - **Claim** — 15 files under `tests/integration/`, `stubs.rs` and `pmtui_fixture.rs` among them,
-    write an executable stub with `std::fs::write` plus `set_permissions(0o755)` and then run it,
-    which is exactly the race measured in the library and binary targets on 2026-12-22.
-  - **Why it survives** — that target runs `--test-threads=1`, so it forks far less than the two
-    parallel targets that DID fail, and it has never been observed failing this way. Converting it
-    would rest on a measurement it did not produce.
-  - **Fix** — when one of them flakes with `Text file busy`, give the integration target the same
-    `make_executable` (a third copy, or a test-only export both targets can reach) and convert all
-    29 at once. → `docs/decisions.md`, "a stub nobody can exec yet is not a failure".
-
 - [ ] **`spawn_harvest.rs`** · `nothing attests that a server ENDED, so a lone job keeps its row`
   - **Claim** — the prune now waits for a `Liveness::Gone`, and a job that was the only session on
     its server never gets one: that server exited with its last pane, so every later frame reads
@@ -252,90 +223,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     for `{done}.tmp`, which `printf >` truncates before `mv -f`. The only way to skip the write is
     the shell dying mid-group, and then the read does not happen either. Nothing to fix; the rest of
     this row — that the signal lives where the job's own agent can write it — still stands.
-
-- [ ] **`src/tmux/real.rs` · `terminate`** · `a live but EMPTY server makes a kill an error`
-  - **Claim, MEASURED on tmux 3.6a** — a server that is up with no sessions answers `kill-session -t
-    pm-absent` with exit 1 and `no current target`, which names no session and matches no absence
-    predicate, so `terminate` falls through to `bail!`. `session_ops::remove` then refuses with "its
-    terminal could not be stopped" for a row whose terminal demonstrably does not exist, and the row
-    cannot be removed while that server stays up and empty. Found by an independent attack on the
-    `Killed` patch; measured here, not inferred.
-  - **Why it survives, and it is PRE-EXISTING** — `no current target` was never in
-    `session_already_gone`, so `Result<()>` reached `remove` as `Err` before the `Killed` work too;
-    only the old `let _ = terminate(...)` hid it. The safe direction is to refuse, and the state the
-    row would be stuck in needs a server with zero sessions, which an agent host is not.
-  - **DO NOT FIX IT BY ADDING THE SUBSTRING.** `pmtui-codex` refused that route on 2026-12-22: a
-    diagnostic that names no target cannot be read as an absence, and a bare match lets tmux's own
-    wording choose whether files get deleted. The fix is the identity-aware listing that `observe_server`
-    already does — one connection that answers both "which server is this" and "which sessions does it
-    have". → `docs/decisions.md`, "a socket path is an address, not a server process".
-
-- [ ] **`job_engine/fallback.rs:86`, `job_engine/supervisor.rs:615, :672, :684, :696`** · `five decider
-  reaps still act on Err alone (four, after `interrupt_advice` was examined and rejected)`
-  - **Claim** — these branch on `terminate` returning `Ok` versus `Err`, so a `Killed::Unconfirmed`
-    reads as success. Found by an independent attack on the `Killed` patch; the call sites were read,
-    their behaviour was not run.
-  - **FOUR, NOT TEN. AND THE 2026-12-22 CLAIM THAT `fork_core.rs` DOES NOT EXIST WAS WRONG** — that
-    check used `src/bin/pmtui/app/fork_core.rs`, a path this row never gave, and a wrong path answers
-    "no such file" exactly like a deleted one. The file is `src/bin/pmtui/fork_core.rs`, line 523 is
-    real and destructive, and it is now GUARDED → `docs/decisions.md`, "a discard that proved nothing
-    keeps the row". The original row named ten sites across four files as one class.
-    `mod.rs:824, :828, :849, :852` are `abort` and `interrupt_advice`; `abort`'s two are now guarded
-    → `docs/decisions.md`, "an abort that proved nothing records nothing". What is left is the
-    decider-consult reaps. OF THE TEN, SIX HELD UP: four `supervisor.rs`, plus `fallback.rs` and
-    `interrupt_advice`, both examined below.
-  - **Why they survive, and it is a DIFFERENT COST from the guarded sites** — each reaps a
-    short-lived supervisor consult. Acting on an unconfirmed kill leaks that pane and may repeat a
-    decision. It does not destroy a checkout, answer a parent, or record a session's end, which is
-    what made `remove`, the harvest cancel and `abort` worth guarding. `interrupt_advice` then writes
-    `DeciderOutcome::Interrupted`, which is the closest of the five to a recorded end and is the one
-    to look at first.
-  - **INVESTIGATED 2026-12-23, AND `interrupt_advice` IS NOT WORTH GUARDING** (read, not run). It was
-    the obvious next one — it is the only site of the five that writes an outcome — and the cost does
-    not hold up. On an `Unconfirmed` kill it writes `DeciderOutcome::Interrupted { reason }` and drops
-    the in-memory `advise` tracking. Both halves are defensible. The ledger claim is approximately
-    TRUE from the engine's side, because the run really was abandoned; and nothing consumes a verdict
-    the leaked consult might still produce, since the tracking that would read its done-signal is
-    gone, so no wrong decision is acted on. The leaked PANE is bounded, though
-    "self-healing" OVERSTATED IT and `pmtui-codex` corrected the wording: `OWNED_PREFIXES =
-    ["pmsup-"]` means graceful shutdown and startup ATTEMPT to reap visible `pmsup-*` sessions on
-    their REACHABLE socket, which is no guarantee at all about an unreachable original server. The
-    consult's own shell `timeout` is the other bound. Guarding it would
-    also make `abort` refuse more often, because `abort` calls it with `?` — a real cost against a
-    weak benefit. Contrast `abort`, whose own doc says it stops the agent EDITING and which then
-    records an end: that claim is simply false on an unconfirmed kill.
-  - **The orphan sweep was a THIRD shape the original row missed, and it is now FIXED.**
-    `daemon/reap.rs` counted an `Unconfirmed` kill as reaped. I recorded it as not worth fixing
-    because the sessions came from `list_sessions()` on the same driver moments earlier;
-    `pmtui-codex` refuted that — listing moments earlier proves only that the pane existed THEN.
-    Both reapers now count only `Confirmed`. → `docs/decisions.md`, "a reaped count means a kill this
-    process made".
-  - **Fix** — the four `supervisor.rs` reaps, one at a time, each with its own evidence of what the
-    wrong answer costs there. Do not widen the guard on the strength of `abort`'s reasoning, and do
-    not start from `interrupt_advice`: it was already looked at and rejected above.
-
-- [ ] **spawn_phases.rs:628, :845, src/tmux/activity.rs:348** · `three more readers collapse silence`
-  - **Claim** — the attempted-spawn recovery finishes an `Attempted` launch as `outcome_unknown`
-    and says "its terminal is gone" on a NAMED socket, stopping readiness recovery even if access
-    returns; `tmux::observe` maps a negative boolean with no done-signal to `Orphaned`. Both read a
-    two-valued probe. Raised by `pmtui-codex` alongside the three readers that were fixed, with the
-    explicit warning that these have different effects from deleting a job and that the ~30
-    `is_alive` callers must not be changed blindly.
-  - **Why it survives** — neither answers a parent or deletes state, so neither is in the class the
-    `Liveness` work was scoped to. `outcome_unknown` keeps the row enabled and `Orphaned` is a
-    display state.
-  - **`pmtui-codex` GAVE THIS ROW A CONCRETE CONSEQUENCE on 2026-12-23, at `supervisor.rs:672`.**
-    That site receives `Observation::Orphaned`, and `tmux::observe` still turns `is_alive(false)` plus
-    no done-signal into `Orphaned` INCLUDING when the socket could not be reached. So an unreachable
-    socket abandons a decider consult BEFORE its deadline, escalates a question that was still valid,
-    and increments `no_result_streak` — and three of those latch the decider off. That is more than a
-    leaked pane, though still not lost worker data.
-  - **AND THE FIX BELONGS AT OBSERVATION, NOT AT THE KILL.** `pmtui-codex` was explicit: distinguish
-    "cannot observe yet" from "gone", retry within the EXISTING deadline, and once that deadline
-    expires still escalate. DO NOT MAKE SUCCESSFUL REAPING A PRECONDITION FOR ESCALATION — waiting on
-    a kill acknowledgement here strands an otherwise answerable decision, which is why the four
-    `supervisor.rs` reaps are deliberately unguarded (see the row about them).
-  - **Fix** — take them one at a time, each with its own evidence about what the wrong answer costs.
 
 - [ ] **session_ops.rs** · `a launched row nothing can place cannot be removed at all`
   - **Claim** — `remove` refuses a row whose launch got past `pending` when no record names its
@@ -382,84 +269,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     it.
   - **Fix** — a leased scope that can perform fs work and the registry write together, or an
     ordering that keeps the dirty-worktree guarantee without needing both.
-
-- [ ] **message · a remote peer named, not its id** · `"gone from the list" hides the id`
-  - **Claim** — `pmtui message --to <name>@<host>` for a live far session whose NAME is `<name>`
-    exits 1 with "<name> is gone from the list". The skill says a name is refused with the id
-    to use; across hosts it is not, so the sender believes the peer is gone. Measured 2026-12-19:
-    the same session took the message at once by its id (`agent-manager@<host>`).
-  - **Fix** — resolve or refuse a cross-host name the way a local one is: name the id.
-
-- [ ] **src/bin/pmtui/tests/takeover.rs:268** · `the cleanup-test lock is sometimes held`
-  - **Claim** — `takeover_files_report_path_and_cleanup_errors_without_weakening_the_lock` panics
-    "dashboard owns the cleanup-test lock": `takeover::claim` finds its own tempdir-scoped lock
-    contended. Seen twice in about five parallel `cargo test` runs on 2026-12-19; 3/3 alone.
-  - **Why it survives** — the lock path is scoped by a unique tempdir, so a second owner is not
-    obvious. Untested suspects: a lease leaked by the preceding failing `claim`, or a lock fd
-    briefly inherited by a child another test forks.
-  - **FIXED 2026-12-23, and BOTH prescribed fixes were wrong.** The mechanism is the inherited
-    descriptor already recorded under "a stub nobody can exec yet is not a failure": `flock` is held
-    per OPEN FILE DESCRIPTION, and a child forked between an open and its drop keeps the lock until
-    it execs. The test opens the same path twice in sequence, because the first `claim` fails inside
-    `finish_acquire` on the directory it planted, and that drop-then-reopen is the window. Nothing
-    has to NAME the path. `takeover::claim` now uses `acquire_with_retry`, as `wait_for_lock`
-    already did on the same path. → `docs/decisions.md`, "a contended lock is not a live owner, on
-    pmtui's side too".
-  - **The `lsof` fix could not have worked**, and a duplicate row prescribing "its socket name is
-    fixed" was wrong too — `pmtui_lock_path` hashes `registry\0socket` into the registry's own
-    tempdir. The holder releases at `exec` microseconds later, so an `lsof` after the panic returns
-    empty EVERY time and reads as a refutation. That duplicate row is merged into this one.
-
-- [ ] **src/remote/tests/fleet.rs** · `a unit test that only fails inside the full parallel run`
-  - **Claim, observed not diagnosed** — `remote::tests::fleet::a_far_side_that_refuses_latches_off_but_an_unreachable_one_does_not`
-    failed in 2 of 4 consecutive `cargo test --lib` runs, then passed 6/6 run alone and 4/4 in full
-    runs once the machine was quiet. Both failures landed while a `cargo build` of my own was
-    competing for the machine.
-  - **Why it matters** — it is a UNIT test with no real tmux, so CI's `tests` job can hit it, and a
-    red `tests` job blocks a release gate the way v0.3.11's did.
-  - **A THIRD**, `a_preview_lands_and_is_then_cached`, failed once on a cold `cargo test --lib fleet`
-    (its capture wait is 2s) and passed 5/5 alone. Seen by the review of the preview-eviction change.
-  - **A SECOND test in the same module** then failed the same way while a heavy gate ran in another
-    worktree: `a_channel_keeps_the_far_sides_stdin_open`. Four observations now, two test names, all
-    of them while this machine was loaded, none reproducible when it was quiet.
-  - **Fix** — unknown. The shape matches the known `fork→exec` lease flake: a sibling
-    `Command::spawn` in a parallel test transiently inherits a just-dropped fd. Next measurement is
-    `--test-threads=1` versus default across many runs under load, which separates parallelism from
-    load. That both names live in `src/remote/tests/fleet.rs`, which drives stub ssh child
-    processes, is the strongest hint available.
-
-- [ ] **src/tmux/dialog.rs** · `a mid-column wrap still hides a marker, and nothing records it`
-  - **Claim** — `authority_text()` joins continuation rows with a space, which rebuilds a
-    WORD-boundary wrap and never a mid-word one: ` Shall I pub` / ` lish the change now?` joins to
-    `Shall I pub lish the change now?`, and the floor sees no `publish`. Measured by an independent
-    review.
-  - **Why it is low** — both CLIs word-wrap, so this needs a pane narrow enough to break a single
-    word, which neither was observed to do. It is recorded because it was the ORIGINAL premise of
-    the row this replaced, and that row's replacement called the premise "wrong" — which is true of
-    the two-row claim and not of this one.
-  - **Fix** — joining without a space would rebuild a mid-word wrap and break every word-boundary
-    one, so it is a choice between two wrong answers unless the pane width is known. Leave it until
-    a real pane is seen doing it.
-
-- [ ] **tests/integration/ui_gallery.rs:107** · `the gallery needs 78 columns, and now says so`
-  - **Half done.** The skill no longer names sizes the harness cannot run: `pmtui-ui-testing` states
-    the 78-column floor, keeps only the boundary sizes at or above it (89/90/97/98), and points at
-    the manual scratch-pmtui route for anything narrower, which asserts nothing and so renders at
-    any size. Measured exactly: 76 columns fails, 78 passes, at either height; 63x24, 64x24, 63x28,
-    72x28 and 76x28 all fail, and 78x28, 80x28, 98x28, 100x24 and 100x28 all pass. NOT the
-    100-column `KEYBAR_LABELS_W` threshold, which I assumed first and measured false.
-  - **THE PRODUCT IS CORRECT**, which is why this is a harness row and not a UI one. The first
-    failure is `Restart card action missing`: the test clicks a card chip found by the literal
-    `" r  Restart"`, and a narrow card sheds that chip while the keybar still offers `r` key-only.
-    The action stays reachable; only the click target goes.
-  - **Fix (what is left, and its real scope)** — running below 78 columns is NOT test plumbing. The
-    harness drives real keys and asserts the text each surface shows, across about fourteen stages:
-    the Restart chip, the Answer / Goal / Directive overlay titles, the `^X^E` composer chip,
-    `Switch session`, `NAVIGATION`, `PENDING 4`, `New task` and the rest. Overlay titles go through
-    `overlay_title` truncation and keybar chips shed, so each stage needs a DECISION about what the
-    correct narrow rendering is, which is the UI review work itself. I conditioned the first stage
-    and a second (`goal-multiline`) failed at once; that is how the scope was established. Do not
-    start this as a mechanical fix.
 
 - [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
   - **A MECHANISM FOR "a later sweep wrote the escalation over the selection audit" WAS FOUND AND
@@ -642,31 +451,6 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
 
 ## confirmed by measurement, unfixed (2026-12-19, the fleet suite's own fixtures)
 
-- [ ] **`remote::tests::fleet` goes red under load because its fake `ssh` hits ETXTBSY, not because
-  anything in the product is wrong.** Measured on the devbox: `cargo test` fails 3 of these, and
-  `cargo test remote::tests::fleet` alone still failed 1, with
-  `it says what happened, not 'unreadable listing': ssh: Text file busy (os error 26)`
-  (`src/remote/tests/fleet.rs:884`). The fixtures write a `#!/bin/sh` stub and then exec it, at
-  six-plus near-identical call sites (307, 359, 820, 1436, 1638, 1672, 1707). A sibling test
-  thread's `fork` inherits the still-open write fd in the window before its `exec`, which is
-  exactly `ETXTBSY` at the stub's own exec. No ordering inside one test can close it, because the
-  racing fd belongs to another thread. The victim is RANDOM: three runs picked
-  `an_oversized_listing_is_an_error_rather_than_an_empty_fleet`,
-  `only_a_zero_exit_from_the_far_tmux_is_an_answer_about_panes` and
-  `a_read_inside_its_deadline_answers`, and one full run was clean.
-  WRITE-THEN-`rename` DOES NOT FIX THIS, and an earlier version of this row said it did. `rename`
-  does not change the inode, and the inherited fd refers to the inode, not the path — so the exec of
-  the renamed path still sees a file open for writing. What would work: retry the exec on `ETXTBSY`
-  (wrong here, because the exec is in PRODUCTION `remote::fetch`, and production must not carry a
-  retry for a test artifact), or create each stub ONCE per process rather than per test, which
-  shrinks the window without closing it. There may be no clean fix short of not exec'ing a
-  just-written file, so weigh `#[serial]` on this module against the lost parallelism.
-  This is a TEST-FIXTURE defect only: production never execs a file it just wrote. It is worth
-  fixing because a suite that is red at random on a clean tree trains everyone to read `cargo test`
-  as "the usual fleet failures" and to miss a real one.
-
-## confirmed by peer review, unfixed (2026-12-19, the real-codex gate cannot prove an absence)
-
 - [ ] **`a_real_codex_turn_writes_its_conversation_id` bounds the title turn, it does not observe
   it.** The gate waits up to `SETTLE` (45s) for a second turn byte and asserts `turns == Some(1)`.
   Demonstrated false green: with the guard disabled and its title arm delayed 60s behind a marker,
@@ -684,25 +468,6 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   and the deterministic cover meanwhile is the unit test firing codex's captured title bytes.
 
 ## confirmed by peer review, unfixed (2026-12-20, sequential escalation past the batch)
-
-- [ ] **The `advice_queue` path still surfaces siblings one at a time, and the worker procedure
-  cannot reach it.** For a mixed-policy report, human-owned stops park FIRST while ordinary siblings
-  wait in `advice_queue`. Once the human answers, `src/job_engine/stops.rs:170` schedules a decider
-  review WITHOUT waking the worker, so a sibling can escalate to the human afterwards as its own
-  park. Telling the worker to batch its decisions does nothing here, because the split happens after
-  the report is accepted. Deciding this means choosing whether an ordinary sibling waits for the
-  human's batch to close, which is a sequencing change in the decider path.
-- [ ] **A multi-stop escalation's later questions are not in the decider's situation, and the obvious
-  fixes are all wrong.** `project_situation` quotes `DecisionRecord.summary`, which is the FIRST
-  question only. Do NOT "just render the rest": `asked` holds fingerprints, and storing the text
-  there would bypass the 2,000-character history detail cap. Do NOT add a bare sibling count either —
-  that was built and reverted, because a review measured it pushing a real context line out of the
-  2,048-byte situation budget for no demonstrated verdict benefit. Do NOT join the per-stop decider
-  runs (which DO carry question and options, capped) back to a `DecisionRecord`: there is no stable
-  `stop_id` join, `seq` is the consult sequence, and timestamps are not unique.
-  What is left, IF a decider need is ever demonstrated: a combined display excerpt built at WRITE
-  time from the escalation actually retained, sharing one fixed per-record text budget, with the
-  identity fingerprints kept separate. Nobody has shown that need yet.
 
 ## rejected by the skeptic (5) — do not re-derive
 

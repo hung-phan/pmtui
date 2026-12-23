@@ -159,8 +159,7 @@ pub(crate) fn enter_fixture_with_env(
             ),
         )
         .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::make_executable(&shim);
     }
     assert_eq!(
         staging.join("pmd").exists(),
@@ -182,10 +181,7 @@ pub(crate) fn enter_fixture_with_env(
     std::fs::create_dir_all(&stub_bin).unwrap();
     let stub = stub_bin.join("claude");
     std::fs::write(&stub, "#!/bin/sh\nexec cat\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    crate::test_support::make_executable(&stub);
 
     // Wide pane: `keybar_line` reserves at most a THIRD of the bar for a transient status
     // and truncates the TAIL, so a narrow pane would clip a correct status and fail these

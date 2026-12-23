@@ -70,10 +70,7 @@ fn create_with_autopilot_starts_the_daemon() {
     std::fs::create_dir_all(&stub_bin).unwrap();
     let stub = stub_bin.join("claude");
     std::fs::write(&stub, "#!/bin/sh\nexec cat\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    crate::test_support::make_executable(&stub);
 
     // Wide pane: the status trails the keybar chips and is TRUNCATED into whatever
     // columns are left, so a narrow pane could clip the daemon fragment off the end of

@@ -899,6 +899,53 @@ fn recovery_from_attempted_without_terminal_is_outcome_unknown_without_a_second_
     assert_eq!(launch.outcome, Some(SpawnOutcome::OutcomeUnknown));
 }
 
+/// A SERVER ANSWERED AND DID NOT HOLD IT, which is the only state that may be reported as gone. The
+/// contrast with the test below is the whole point: both answer `outcome_unknown`, and only this one
+/// may say the terminal is gone.
+#[test]
+fn recovery_from_attempted_says_the_terminal_is_gone_when_its_server_answered() {
+    let mut b = staged_then_crashed();
+    set_launch_state(&b, LaunchState::Attempted);
+    set_launch_socket(&b, "am-elsewhere");
+    b.restart(FakePane::default());
+    b.app.driver_for_socket = Box::new(|_| Box::new(FakePane::default()));
+    b.settle();
+
+    let message = b.receipt(REQ).unwrap().error.expect("it says why").message;
+    assert!(message.contains("its terminal is gone"), "{message}");
+}
+
+/// A NAMED SOCKET NOBODY ANSWERED AT IS NOT AN EMPTY ONE.
+///
+/// `has-session` answers `Ok(false)` for an unreachable socket exactly as it does for a session that
+/// ended, and this recovery is the one reader that turns that into "its terminal is gone" in the
+/// parent's receipt — a claim about a child that may be working, whose files are kept and whose row
+/// stays enabled. → `docs/decisions.md`, "a named socket nobody answered is not an empty one".
+#[test]
+fn recovery_from_attempted_does_not_say_the_terminal_is_gone_when_nothing_answered() {
+    let mut b = staged_then_crashed();
+    set_launch_state(&b, LaunchState::Attempted);
+    set_launch_socket(&b, "am-elsewhere");
+    b.restart(FakePane::default());
+    b.app.driver_for_socket = Box::new(|_| Box::new(FakePane::default().unanswered()));
+    b.settle();
+
+    let receipt = b.receipt(REQ).expect("answered");
+    assert_eq!(receipt.state, ReceiptState::OutcomeUnknown);
+    let message = receipt.error.expect("it says why").message;
+    assert!(
+        !message.contains("its terminal is gone"),
+        "nothing answered at that socket, so nothing looked: {message}"
+    );
+    assert!(
+        message.contains("nothing answered")
+            && message.contains("am-elsewhere")
+            && message.contains("may still be running")
+            && message.contains("files are kept"),
+        "{message}"
+    );
+}
+
 /// Point a row's launch at ANOTHER tmux server, as `launch_child` does on the dashboard that
 /// started the child. A recovering dashboard must read this and not assume its own socket.
 fn set_launch_socket(b: &Broker, socket: &str) {

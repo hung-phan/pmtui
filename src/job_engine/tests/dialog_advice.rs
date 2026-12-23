@@ -77,6 +77,7 @@ fn assert_capability_escalation(fx: &Fx, tick: JobTick, status_fragment: &str) {
 fn a_marker_target_is_not_consumed_by_the_dialog_verdict_path() {
     let (mut fx, _, mut inflight) = prepared_dialog_inflight();
     inflight.target = AdviceTarget::Marker {
+        decision_fingerprint: 0,
         stop_ids: vec!["stop-1".into()],
         report_seq: 0,
     };

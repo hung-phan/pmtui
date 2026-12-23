@@ -1108,19 +1108,12 @@ pub(crate) fn remove(
     )
 }
 
-/// Everything a removal does once the terminal is settled: the parent's answer, the resume marker,
-/// the worktree, the state purge and the row itself. `answer` carries the socket to record when
-/// this process should answer the parent, and is `None` for a retirement, whose caller has already
-/// written the durable answer.
 /// Whether the row at `id` is still the one this cleanup was decided against.
 ///
-/// Re-read immediately before the destructive steps. The identity check in [`retire`] and the one
-/// inside the leased `retain` protect the registry ENTRY; they cannot protect the FILES, because the
-/// prune and the purge run between them and outside the lease — which cannot be held across them,
-/// since `Registry::try_update` takes the same lock. This narrows that window to the fs work itself
-/// instead of spanning the whole prune. The residual window is recorded in
-/// `docs/review-backlog.md`; a session re-created at the same id and root inside it would have to
-/// win a leased registry write between these two reads.
+/// Re-read immediately before the destructive steps, and UNDER [`drop_row`]'s held write lease, so
+/// no writer can re-create a session at this id between this read and the row's removal. The read
+/// itself takes no lock — every WRITE goes through the lease the caller holds, so this sees the
+/// registry nobody can be changing.
 fn still_the_same_launch(reg_path: &Path, id: &str, expected: Option<&str>) -> Result<(), Refusal> {
     // FAILS CLOSED. An unreadable list is not permission: this gate stands between a caller and
     // deleting a working checkout, and "I could not check" has to stop it rather than wave it
@@ -1143,6 +1136,10 @@ fn still_the_same_launch(reg_path: &Path, id: &str, expected: Option<&str>) -> R
     }
 }
 
+/// Everything a removal does once the terminal is settled: the parent's answer, the resume marker,
+/// the worktree, the state purge and the row itself. `answer` carries the socket to record when
+/// this process should answer the parent, and is `None` for a retirement, whose caller has already
+/// written the durable answer.
 fn drop_row(
     reg_path: &Path,
     reg: &Registry,
@@ -1158,6 +1155,14 @@ fn drop_row(
 ) -> Result<Removed, Refusal> {
     let mut out = Removed::default();
     let expected = row.launch.as_ref().map(|launch| launch.request_id.clone());
+
+    // ONE LEASED SCOPE OVER THE DELETIONS AND THE ROW. The identity check below protects the
+    // registry ENTRY; it cannot protect the FILES unless no other writer can run between it and the
+    // row's removal, because a session re-created at this id and root owns the same resume marker,
+    // the same worktree path and the same state subtree. Taken HERE rather than inside the final
+    // write, which is why `Registry::lease` exists.
+    // → `docs/decisions.md`, "the files a row names are deleted under its lease".
+    let lease = Registry::lease(reg_path).map_err(refuse)?;
 
     // FIRST OF ALL, BEFORE THE RECEIPT TOO. A receipt is a WRITE, and a final one at that: a stale
     // snapshot could publish `cancelled` for a session this process is no longer deciding about and
@@ -1218,23 +1223,25 @@ fn drop_row(
         tidy_empty_state_dirs(&row.root);
     }
 
-    // LAST, and locked: `retain` inside the closure, so the drop is decided against the registry
-    // as it is NOW rather than against the snapshot read above. The LAUNCH is checked there too,
-    // so a row re-created under the same id while this ran is not dropped by mistake.
+    // LAST, under the lease taken above: `retain` inside the closure, so the drop is decided
+    // against the registry as it is NOW rather than against the snapshot read above. The LAUNCH is
+    // checked there too — redundant while the lease holds, and the belt that makes the drop safe if
+    // the lock file itself could not be created.
     if out.state_kept && !asked_by_a_person {
         // KEPT, AND SAID SO. The caller reports what happened and keeps the row's drafts, because
         // the row is still there to type into.
         out.row_kept = true;
         return Ok(out);
     }
-    Registry::try_update(reg_path, |reg| {
-        reg.projects.retain(|p| {
-            p.id != id
-                || (expected.is_some()
-                    && p.launch.as_ref().map(|launch| launch.request_id.clone()) != expected)
+    lease
+        .update(|reg| {
+            reg.projects.retain(|p| {
+                p.id != id
+                    || (expected.is_some()
+                        && p.launch.as_ref().map(|launch| launch.request_id.clone()) != expected)
+            })
         })
-    })
-    .map_err(refuse)?;
+        .map_err(refuse)?;
     Ok(out)
 }
 

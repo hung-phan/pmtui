@@ -1183,7 +1183,7 @@ fn a_consult_session_that_dies_without_a_signal_escalates() {
         state
             .last_status
             .as_deref()
-            .is_some_and(|status| status.contains("died without recording an exit code")),
+            .is_some_and(|status| status.contains("recorded no usable exit code")),
         "{:?}",
         state.last_status
     );
@@ -1216,7 +1216,7 @@ fn a_consult_that_exceeds_the_harness_deadline_escalates() {
         state
             .last_status
             .as_deref()
-            .is_some_and(|status| status.contains("no answer within")),
+            .is_some_and(|status| status.contains("no answer collected within")),
         "{:?}",
         state.last_status
     );
@@ -1225,6 +1225,52 @@ fn a_consult_that_exceeds_the_harness_deadline_escalates() {
         "the timed-out consult is reaped"
     );
     assert!(state.pending_context.is_none());
+}
+
+/// A CONSULT'S REAP IS CLEANUP, NOT EVIDENCE — so an unconfirmed kill changes NOTHING the tick
+/// records. The backlog called these reaps a member of the "acts on `Err` alone" family, and they
+/// are not: the deadline passed whatever tmux says about the kill, so "no answer collected within
+/// Ns" is as true either way. This pins it, so a later patch that guards these sites has to read
+/// the reasoning first rather than widening the `Killed` guard by analogy.
+///
+/// It also pins that the failure is STILL COUNTED. `advice_failed` is the consult-delivery circuit
+/// breaker, and `pmtui-codex` showed an exemption would suppress real failures: a kill can fail
+/// after a genuine no-result or after a successful exit, and nothing here tells those apart.
+/// → `docs/decisions.md`, "a consult's reap is cleanup, not evidence".
+#[test]
+fn an_unconfirmed_reap_does_not_change_what_a_timed_out_consult_records() {
+    let (mut fx, _sess) = marker_fx(Tier::Autopilot, |_| {});
+    let seq = start_consult(&mut fx);
+    let sup = sup_session(&fx, seq);
+    // The kill answers Ok having killed nothing, and the pane stays ALIVE afterwards.
+    fx.driver.unconfirmed_terminate(&sup);
+    fx.clock.set(START + SUPERVISOR_TIMEOUT_S);
+
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+
+    assert!(matches!(out, JobTick::Escalated(_)), "got {out:?}");
+    let state = ledger(&fx);
+    assert!(
+        state
+            .last_status
+            .as_deref()
+            .is_some_and(|status| status.contains("no answer collected within")),
+        "the deadline is the evidence, and it still is: {:?}",
+        state.last_status
+    );
+    assert_eq!(
+        fx.sched.advise_health.no_result_streak, 1,
+        "the failure is still counted — an unconfirmed kill is not a reason to forget it"
+    );
+    assert!(
+        state.advice_inflight.is_none(),
+        "and nothing is left in flight"
+    );
+    // THE LEAK IS REAL, and this is the half worth knowing about: the pane outlives the consult.
+    assert!(
+        fx.driver.is_alive(&sup).unwrap_or(false),
+        "the unconfirmed kill left the pane alive, which is what the log line reports"
+    );
 }
 
 #[test]
@@ -1434,7 +1480,7 @@ fn a_human_attach_freezes_the_consult_instead_of_blaming_the_supervisor() {
     // m23 bug 3. `drive`'s human-present gate returns ~44 lines before `advise_step`, so
     // while a client is attached the consult is neither polled nor reaped. Unfrozen, the
     // deadline expires unattended and the DETACH tick reports "the supervisor produced no
-    // result: no answer within 90s" about a supervisor that answered in ~0s — and counts
+    // result: no answer collected within 90s" about a supervisor that answered in ~0s — and counts
     // it toward `SUPERVISOR_DEAD_AFTER`, so three routine attaches latch the feature off
     // with nothing said to the user.
     let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
@@ -1483,7 +1529,7 @@ fn a_human_attach_freezes_the_consult_instead_of_blaming_the_supervisor() {
         !l.last_status
             .as_deref()
             .unwrap_or_default()
-            .contains("no answer within"),
+            .contains("no answer collected within"),
         "and the supervisor must not be blamed in writing for the attach: {:?}",
         l.last_status
     );
@@ -1544,9 +1590,20 @@ fn an_attach_outlasting_the_freeze_allowance_escalates_honestly_without_latching
         l.open_stops[0].question
     );
     let status = l.last_status.unwrap_or_default();
-    assert!(status.contains("freeze allowance"), "{status}");
     assert!(
-        !status.contains("no answer within"),
+        status.contains("extended once for an attached human and still expired"),
+        "{status}"
+    );
+    // AND IT DOES NOT CLAIM THE HUMAN HELD THE PANE THAT WHOLE TIME. `frozen` records only that a
+    // freeze was GRANTED once: `pmtui-codex` attached at +10, detached at +11 and let the consult
+    // expire, and the old wording told that human they had been attached for longer than the whole
+    // allowance.
+    assert!(
+        !status.contains("was attached to the session for longer"),
+        "the reason must not overstate the attachment: {status}"
+    );
+    assert!(
+        !status.contains("no answer collected within"),
         "a supervisor that answered must not be blamed: {status}"
     );
     assert!(
@@ -1559,7 +1616,8 @@ fn an_attach_outlasting_the_freeze_allowance_escalates_honestly_without_latching
     assert_eq!(fx.sched.advise_health.no_result_streak, 0);
     assert!(matches!(
         &l.decider_runs[0].outcome,
-        job::DeciderOutcome::Interrupted { reason } if reason.contains("freeze allowance")
+        job::DeciderOutcome::Interrupted { reason }
+            if reason.contains("extended once for an attached human and still expired")
     ));
     assert_eq!(
         l.decider_runs[0].finished_at,

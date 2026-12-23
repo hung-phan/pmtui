@@ -16,9 +16,8 @@ use crate::probe::{TmuxSocket, tmux_available};
 
 /// Copy `from` to `to` and make it executable — the installer's `cp … && chmod +x` step.
 fn copy_exe(from: &Path, to: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::copy(from, to).expect("copy the pmd binary");
-    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).expect("make it runnable");
+    crate::test_support::make_executable(to);
 }
 
 /// Wait until `path` contains `needle`, or give up. Polled rather than slept: the daemon restarts on

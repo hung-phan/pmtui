@@ -39,6 +39,401 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-23 — the integration target shares the exec guard rather than copying it
+
+The 29-site ETXTBSY row is closed: 23 sites across 17 files under `tests/integration/` wrote an
+executable stub with `fs::write` plus a `chmod` child and then ran it — the exact `fork`/`exec` race
+that `docs/decisions.md`, "a stub nobody can exec yet is not a failure", measured in the library and
+binary targets.
+
+**Chosen: ONE helper, reached by path.** `tests/integration/main.rs` gains
+`#[path = "../../src/state/test_support.rs"] mod test_support;`. The helper is `#[cfg(test)]` inside
+the lib crate so this target cannot `use` it, and the row explicitly sanctioned a third copy — but a
+third copy of a race guard is a third thing to keep true. The binary crate's copy stays, because it
+predates this and removing it is its own change. No `Command::new("chmod")` or `set_permissions` on a
+fresh script remains anywhere under `tests/integration/`.
+
+**The row's count was 29; the real count is 20 call sites across 15 files.** 22 FILES are made
+executable, because two of the sites are `for f in [&claude, &tmuxw]` loops. And 29 has a
+provenance: it is the number of `make_executable` MENTIONS in `src/` — this file's own earlier entry
+miscopied into the row. (My first pass said 23, which counted diff lines rather than call sites.)
+
+**Two sites were not the shape the row described, and were converted anyway.** `stubs.rs:95` and
+`:168` ran a `chmod +x` CHILD rather than `set_permissions`, and `pmd_refresh.rs:20` is an
+`fs::copy` of the real `pmd` binary rather than an `fs::write` of a script. All three carry the
+identical race — the destination is opened for write, then exec'd. Two `PermissionsExt` uses in
+`decider_bench.rs` and `nudge_judge.rs` only READ `mode() & 0o111` and were left alone.
+
+**Rejected: un-gating `pub mod test_support`** so the target could `use agent_manager::…`. That
+compiles a test-only helper and its `cp` child into the SHIPPED library.
+
+**One consequence to know.** `make_executable` leaves a non-executable `<stem>.written` sibling, so
+acceptance fixtures' temp dirs now contain them. `doctor`'s `snapshot_tree` sees them in BOTH
+snapshots and `pmd_refresh`'s two calls collide on `pmd.written` harmlessly (same binary), so the
+77-test suite passes — but a future test that asserts on a DIRECTORY LISTING will see them.
+
+**Not verified by `cargo test`.** This whole target is `#[ignore]`d, so the unit suite cannot
+exercise one line of it; only the real-tmux run can. The conversion is mechanical and changes no
+assertion, which is why it is safe to take on that basis.
+
+**A SECOND stale row retired with it**, found by the same pass: "`remote::tests::fleet` goes red
+under load because its fake `ssh` hits ETXTBSY" (2026-12-19). `fleet.rs` calls the helper at eight
+sites today. That row's own analysis was RIGHT and incomplete — it refuted write-then-`rename` on
+the grounds that "`rename` does not change the inode, and the inherited fd refers to the inode" —
+and the landed helper goes further than the route it refuted: it renames the file aside AND has a
+`cp` CHILD create a brand-new inode under the original name, so the inode being exec'd was never
+open for writing in a process `cargo test` can fork. Two rows have now outlived this one fix.
+
+**Operational note for parallel worktrees.** Two acceptance runs on this box wrote
+`/tmp/integration.log` at once and interleaved; one run's log held another's `FAILED` line and a
+third's tmux socket names. Only the exit code was trustworthy. A per-run log path is not optional
+when worktrees run the acceptance binary concurrently.
+
+---
+
+## 2026-12-23 — a named socket nobody answered is not an empty one
+
+Closing "three more readers collapse silence": ONE guarded, TWO refuted. The row's line numbers were
+stale — `git show 3241165` resolves `:628` to `recover_row`'s `Attempted` arm and `:845` to
+`child_terminal_running`, and `src/tmux/activity.rs:348` never held the code the row describes
+(`activity.rs` is 318 lines and contains no `observe`).
+
+**GUARDED: `spawn_phases.rs`, `recover_row`'s `Attempted` arm.** It RECORDS the silence as a claim.
+A negative probe called `finish_attempted`, writing `OutcomeUnknown` and publishing a FINAL receipt
+reading "a dashboard stopped before it confirmed X's launch, and ITS TERMINAL IS GONE". `precheck`
+then returns that outcome and `Done` for ever, so the sentence is the permanent answer to the parent
+agent. `TmuxDriver::is_alive` runs `has-session` and answers `Ok(false)` for an unreachable socket
+exactly as for a session that really ended, and `.unwrap_or(false)` folded a probe that COULD NOT RUN
+into the same `false` — so a parent was told a child it can still attach to is over.
+
+`observe_server` replaces `is_alive` + `pane_dead` (a swap, not a second probe), through a
+three-valued `ChildPlace { Running, Gone, Unanswered }`. Only `Gone` — a server answered and did not
+hold a live pane — may say "its terminal is gone". Silence now NAMES THE SOCKET and says the child
+may still be running and its files are kept. An unreadable `pane_dead` keeps `Running`, which is that
+probe's documented default and the answer that records nothing.
+
+**Deliberately NOT re-parked on `Unasked`, and this is the judgement call.** `ServerAnswer::Unasked`
+means "no server at that address, OR this process cannot reach it", and the FIRST is the ordinary
+gone case for this arm: `Attempted` is the window before any session exists, a tmux server exits with
+its last session, and the dashboard that owned the socket is by definition gone. Re-parking would
+hang the recovery this arm exists for, and the arm has no deadline of its own to escalate from —
+which "silence is not an orphan" requires. Separating the two needs a FOURTH `ServerAnswer` variant
+shared by every reader of the type; that is its own row. So on `Unasked` the parent still gets a final
+`outcome_unknown` rather than a retry — only the SENTENCE is now true.
+
+**REFUTED: `child_terminal_running` is not a second site.** `grep -rn` returns exactly two lines, the
+definition and ONE caller — the arm above. It holds no claim and records nothing, so it is that arm's
+probe. Guarding it separately would have been the by-analogy move.
+
+**REFUTED: `tmux::observe` was already fixed the same day** by "silence is not an orphan". It returns
+`Observation::CannotObserveYet`, which `supervisor.rs` takes in the same arm as `Running`. No change.
+
+`docs/SPEC.md` gained the guarantee, because the retirement rule already said it for a row that names
+no server and the code kept it in one place and not the other.
+
+---
+
+## 2026-12-23 — a live but empty server is not a failed kill
+
+`terminate`'s final `bail!` caught a diagnostic that names no session, so `session_ops::remove`
+refused with "its terminal could not be stopped" for a row whose terminal demonstrably does not
+exist. The row could not be removed at all while that server stayed up.
+
+**MEASURED on tmux 3.6a, with a correction the row did not have.** A tmux server does NOT stay up
+with zero sessions by default — it exits with its last session, which gives the SILENCE case
+(`no server running on …`), not this one. The live-but-empty state needs `set-option -s
+exit-empty off`. With it:
+
+```
+$ tmux -L <sock> kill-session -t pm-absent
+exit: 1
+stderr: no current target
+$ tmux -L <sock> display-message -p 'ID:#{pid}:#{start_time}' \; list-sessions -F 'S:#{session_name}'
+exit: 0
+stdout: ID:912498:1798002588        # identity present, ZERO S: rows
+```
+
+Reproduced twice independently on this host. So the fix's premise — that the same empty server
+answers the listing — is tmux's own behaviour, not an inference.
+
+**Chosen.** At the `bail!` SITE ONLY, below all three existing arms, ask `observe_server`: a server
+that answered and does not list the target is `Killed::AlreadyGone`; nothing answering is
+`Unconfirmed`; the target present and the kill still failed is the only thing left for `bail!` to
+mean. `session_already_gone`'s four measured wordings and the silence-first ordering that protects
+them are byte-for-byte untouched.
+
+**Rejected, and this is why the row said so.** Adding `no current target` to the substring
+predicate: `pmtui-codex` refused that route on 2026-12-22 because a diagnostic that names no target
+cannot be read as an absence, and a bare match lets tmux's own wording decide whether files get
+deleted. The listing answers the same question structurally.
+
+**What this arm does NOT prove.** `AlreadyGone` here does not compare the identity it just received
+— deliberately, matching the existing `can't find session` arm — so substitution protection stays in
+broker policy (`attest`, `reach_for_removal`). That gap is pre-existing and has its own row; this
+change neither widens nor narrows it. `no sessions` is left as `Unconfirmed`: already `Ok`, already
+conservative, and widening it needs its own evidence.
+
+`docs/SPEC.md` is unchanged ON PURPOSE. It already requires keeping a job's files only "until a
+terminal server says the session is gone", and a live but empty server IS such a server — the code
+was out of line with the guarantee, not the other way round.
+
+---
+
+## 2026-12-23 — a well-formed ledger is not corrupt state
+
+pmd's poison path paused a row with "paused after 3 consecutive tick errors (corrupt state?)". The
+state was not corrupt. Measured on this machine, on this very session's row:
+
+> `pmd: agent-manager tick error: load agent-loop ledger for agent-manager: parse
+> …/state.json: unknown field \`human_held_for\`, expected one of \`created_at\`, … at line 29`
+
+A working copy wrote `human_held_for`; the installed pmd predates that field. The file was valid
+JSON with every required field present. The row still paused — correctly — but the human was told
+their state might be corrupt, and the obvious response to that message is to repair or delete it.
+Deleting a good ledger loses the conversation id, the report generation and every open stop.
+
+**`deny_unknown_fields` STAYS on `AgentLoopState`, and that is the point.** Tolerating an unknown
+field would let an older pmd read a newer one's ledger, silently drop the field, and write the loss
+back permanently. Refusing is the safe direction. The precedent is already in this file: `CreateSpec`
+is `deny_unknown_fields` so "an older far host refuses a field it cannot honour". The defect was
+never the refusal — it was the harness diagnosing a cause it could not see.
+
+**Chosen.** The escalation states the symptom and names the reachable cause without asserting it:
+"paused after N consecutive tick errors; if the error names an unknown field, this pmd is older than
+the state and needs updating rather than repair". The serde error is appended and already names both
+the unknown field and the fields this build expects, so a reader identifies version skew on sight.
+
+**Rejected: classifying the skew in code.** A `ledger_is_from_a_newer_build` probe was written — re-parse
+as a plain object, keep only known keys, see if it then parses — and dropped. It needs a hand-maintained
+list of every ledger field, which drifts the moment a field is added, and the error text already
+carries the whole answer. A wrong claim in one string did not justify a classifier.
+
+`a_ledger_from_a_newer_build_is_not_called_corrupt` builds exactly this shape — a valid ledger plus one
+unknown key — and asserts the row still pauses, the field reaches the human, and the word "corrupt"
+does not appear. Restoring the old wording fails it.
+
+---
+
+## 2026-12-23 — a backlog row outlived its own fix by twelve days
+
+`remote::tests::fleet` carried a row titled "a unit test that only fails inside the full parallel
+run", with four observations across three test names and no captured panic. A measurement closed it
+without a line of code.
+
+**The dates settle it.** The row and all four observations landed in `0156b4b` (2026-12-09) and the
+text was never edited after. `state::test_support::make_executable` landed in `3241165` (#206,
+2026-12-21) — TWELVE DAYS LATER — and all three named tests call it today
+(`fleet.rs:314`, `:1435`, `:1658`). `docs/decisions.md`, "a stub nobody can exec yet is not a
+failure", records the same failure re-run and diagnosed: ETXTBSY from a sibling `fork` holding a
+write descriptor across the exec window. The row's own guess was right and someone else fixed it.
+
+**110 post-fix runs, 0 failures**, across default threads and `--test-threads=1`, quiet and under a
+32-core fork-churn load, plus 30 full `--lib` runs under load. The counts alone do not close it — a
+clean sample is evidence only for the window sampled — but combined with the timeline they do.
+
+**Why four observations produced zero causes, which is the finding worth keeping.** All three tests
+sit on paths that DISCARD the spawn error: `remote/fleet.rs` takes `let Ok(mut child) = … else` and
+`serve_channel` maps an `ETXTBSY` spawn into a bare `true`. That is CORRECT — a local spawn failure
+says nothing about the far side — but it means the panic can only ever read
+`left: true, right: false` or "the channel never recorded its child". `Text file busy` never appears.
+If this shape is ever seen again, `strace -f -e trace=execve` is the only way to see the errno;
+`RUST_BACKTRACE` will not show it.
+
+**Fork exhaustion was tested and ruled out**, by squeezing `RLIMIT_NPROC` until `fork` failed: it
+panics LOUDLY at `test_support.rs:33` with a named cause, because `make_executable`'s `cp` is the
+first fork in the test. It could never present as the quiet assertion failure the row described.
+
+**Consequence.** Before measuring a flake row, check whether its suspected mechanism already has a
+decision entry. This one cost a measurement that a `git log -S` would have answered.
+
+---
+
+## 2026-12-23 — three right refusals are not a broken decider
+
+**Reported by the human: "when I am on autopilot, claude sends me something to input, but the
+autopilot decider doesn't work on it."** Diagnosed from this machine's own fleet, not from the code.
+
+`~/.config/pmd/pmd.log` holds the whole answer:
+
+> `pmd: session supervisor disabled for start-up: 3 consults in a row were unusable (last: the
+> supervisor declined to decide: This question explicitly revisits the human's 2026-10-11 decision
+> … it must be answered by the human, not auto-approved.) — low-stakes decisions now escalate
+> without a model verdict; this warning is not repeated`
+
+`start-up`'s `state.json` carries `decider_latched: true`, and the log then shows a stream of
+`[escalation:Urgent] start-up: 1 decision needs you`. The decider was switched off, so every
+decision reached the human unreviewed. That is the reported symptom exactly.
+
+**THE THREE REFUSALS WERE THREE DIFFERENT QUESTIONS.** A coverage-floor choice, a milestone pick, and
+an operator-role question the decider declined because a human owns it. `SUPERVISOR_MAX_REFUSALS`'s
+own doc comment says the cap "only matters when a human keeps answering 'keep going' into the same
+unanswerable decision" — but NOTHING CHECKED THAT IT WAS THE SAME DECISION. A decider correctly
+declining three human-owned questions in a row is the decider WORKING, and it switched itself off for
+doing its job.
+
+**Chosen, after `pmtui-codex` refuted the first cut twice.**
+
+- **Only a VALID decline is scoped.** `advice_refused` receives two different failures.
+  `Refusal::SupervisorRefused` is the decider doing its job, and a run of those means only "stop
+  paying to re-ask THIS decision". The other ten variants are a BROKEN REPLY PROTOCOL — no JSON, a
+  wrong nonce, an index out of range, control bytes — and a run of those means the output cannot be
+  used whatever was asked, so they count unconditionally, exactly as before. The first cut scoped
+  everything: `pmtui-codex` measured three consults that all exited 0 with NO JSON counting 1,1,1 and
+  never latching, where the old code latched on the third. That was a regression I introduced.
+  `three_unusable_replies_still_latch_even_on_three_different_decisions` pins it; forcing
+  `scoped = true` fails it.
+- **The key is the SEMANTIC identity, not the question text.** Also measured: ONE worker row with an
+  identical question and three different option sets latched the question-only key, and so did
+  changing `context_ref` alone. The right keys already existed — `StopDraft::decision_fingerprint`
+  (options, context, kind, risk, effect), captured at `spawn_advice` because the draft is gone by the
+  time a refusal lands, and `PaneDialog::identity_fingerprint` (nearby context, options, mode/class,
+  checked set) for a dialog — with a source tag (`m:` / `d:`) so the two can never collide. NOT
+  `stop_ids`: those change on every report, so a verbatim re-ask after a human says "keep going"
+  would read as a new decision and never accumulate, which is the one case the cap exists for.
+
+`three_refusals_of_different_decisions_do_not_latch_the_session` reproduces the measured shape;
+reverting to the unconditional increment fails it.
+
+**The real over-reach survives, and is recorded rather than built.** Even with a perfect key, a third
+proper decline of ONE decision still disables the decider for every unrelated decision afterwards.
+Suppressing that DECISION rather than the feature is the better shape and needs its own evidence.
+
+**And the latch was invisible.** `latch_off` prints ONE stderr line, once per run, and `pmd doctor`
+never mentioned it. It does now, with the reason as its detail.
+
+**What I got wrong, caught by an existing test.** I also tried making the latch per-run — not
+inheriting `decider_latched` on load — arguing that `AdviseHealth::warned` is in-memory, so the loud
+half of the latch is already per-run and persisting the silent half is incoherent.
+`a_nonzero_exit_escalates_and_the_latch_never_falls_back_to_blanket_approval` rebuilds the scheduler
+and asserts the latch SURVIVES, and it is right: a restarted daemon that forgot the latch would
+consult again and could auto-approve on a transport already proved unusable. Escalating is the safe
+side. Reverted.
+
+**Still open, and recorded rather than fixed.** Nothing clears the flag. `note_success` is the only
+reset, and a latched decider starts no consult (`supervisor.rs`), so there is no path back — a row
+latched once stays latched for its life. The doctor check therefore does NOT promise that a restart
+helps; it names `state.json`. A reset verb is a product decision.
+
+---
+
+## 2026-12-23 — three backlog rows were decisions, not defects
+
+Closing a backlog row by DECIDING it, not by patching it. Each of these had every mechanical route
+already refuted in its own text, so leaving them open invited a later agent to rebuild something
+that was measured wrong.
+
+**A mixed report still asks twice, and that is the chosen trade.** Human-owned stops park first;
+once answered, `stops.rs:170` schedules a decider review of the ordinary siblings without waking the
+worker, so a sibling the decider cannot settle escalates afterwards as its own park. Batching them
+into one interruption requires escalating those siblings ALONGSIDE the human-owned stops — which
+means never consulting the decider for any sibling of a human-owned stop. The human chose to KEEP
+THE DECIDER REVIEW (2026-12-23) and accept the second question: an auto-settled sibling is worth more
+than a saved interruption. Do not "fix" the second park; it is the price of the first.
+
+**A multi-stop escalation's later questions stay out of the decider's situation.** `project_situation`
+quotes `DecisionRecord.summary`, the FIRST question only. All three obvious routes are refuted and
+two were built: rendering the rest from `asked` bypasses the 2,000-character history detail cap
+(`asked` holds fingerprints); a bare sibling count was built and REVERTED after a review measured it
+pushing a real context line out of the 2,048-byte situation budget for no verdict benefit; and the
+per-stop decider runs cannot be joined back to a `DecisionRecord` — no stable `stop_id` join, `seq`
+is the consult sequence, and timestamps are not unique. What remains — a combined display excerpt
+built at WRITE time against one fixed per-record budget — is gated on a decider need NOBODY HAS
+DEMONSTRATED. It stays unbuilt until a verdict is shown to turn on it.
+
+**The UI gallery's 78-column floor is a harness limit, and the product is correct.** The harness
+drives real keys and asserts the text each surface shows; a narrow card sheds the `Restart` chip the
+test clicks while the keybar still offers `r` key-only, so the ACTION stays reachable and only the
+click target goes. Running below 78 columns would mean deciding, for about fourteen surfaces, what
+the correct narrow rendering is — that is UI design work, not test plumbing, and conditioning the
+first stage made a second fail at once. The human chose to KEEP THE DOCUMENTED FLOOR (2026-12-23).
+`pmtui-ui-testing` already states it with the exact measurements: 76 columns fails and 78 passes at
+either height. Do not reopen this as a mechanical fix.
+
+---
+
+## 2026-12-23 — a mid-word wrap closes the floor too
+
+`PaneDialog::authority_text` joins a wrapped question's continuation rows with a SPACE, which
+rebuilds a word-boundary wrap and never a mid-word one: ` Shall I pub` / ` lish the change now?`
+joins to `Shall I pub lish the change now?`, and `hard_floor_hit_in` finds no `publish`. An
+`AutoFlow` session would then answer a publish dialog from the decider instead of escalating it —
+the same end state the wrapped-question fix closed, reached by a narrower pane.
+
+**The backlog called this a choice between two wrong answers, and it is not a choice.** Each join is
+wrong alone: no space rebuilds the mid-word wrap and welds every word-boundary one
+(`…release to the` + `production registry?` gives `theproduction`). But the authority floor is a
+ONE-WAY SAFETY GATE that already over-reads on purpose — reading every row rather than the question
+alone is the previous entry in this same family — so it takes the UNION. A marker in EITHER
+reconstruction closes the gate.
+
+**Chosen.** A separate `PaneDialog::floor_text`, used by the four `hard_floor_hit_in` sites
+(`dialog_advice.rs` x2, `stops.rs`, `drive.rs`). `authority_text` is UNCHANGED, because
+`dialog_advice.rs:65` hands it to the decider as the consult's question and that has to stay a
+sentence someone can act on. `a_mid_word_wrap_still_reaches_the_floor` pins the new case and
+`the_union_keeps_a_word_boundary_wrap_readable_to_the_floor` pins the one a no-space swap would have
+broken. Collapsing `floor_text` to `authority_text` fails the first.
+
+**Cost, accepted.** The gate can now close on a word no pane ever displayed — `theproduction` is not
+a marker, but a weld could manufacture one. That is the safe direction for a floor whose failure mode
+is letting a release through, and it needs no pane width, which the row had assumed was the only way
+out.
+
+---
+
+## 2026-12-23 — a consult's reap is cleanup, not evidence
+
+`docs/review-backlog.md` carried "five decider reaps still act on `Err` alone" and prescribed
+guarding four `supervisor.rs` `terminate` calls against `Killed::Unconfirmed`. The reads were right;
+**the prescription was wrong**, and acting on it would have been a regression.
+
+**Why none of the four is guarded.** Each already holds its own evidence and terminates as cleanup
+AFTER it: a passed deadline, an `Orphaned` observation, an unreadable done-signal, or an exit code
+read from the signal. So `Unconfirmed` cannot make a recorded outcome false — unlike `remove`,
+`abort`, `fork_core.rs:523` and `daemon/reap.rs`, where the kill ITSELF was the claim. A genuine
+`Err` still gates all four, and a replacement NAMESAKE can still be killed by any of them: `Killed`
+rules out silence, never substitution.
+
+**Nor is `Unconfirmed` exempt from the streak, which is what I tried next.** I proposed carving it
+out of `advice_failed` the way the frozen branch carves out an attach, reasoning that an unreachable
+socket would latch the decider off in three consults. `pmtui-codex` refuted it on two counts.
+`advice_failed` is this session's consult-DELIVERY circuit breaker and a transport fault is exactly
+what it exists to count; and a kill can also fail after a genuine no-result or after a successful
+exit, which nothing at these sites can tell apart, so the exemption would suppress real failures.
+The premise was wrong too: `ensure_session` runs before `advise_step` and treats an unreachable
+worker as absent, so a continuously lost socket does not need three timeouts to latch — a failure to
+spawn latches immediately.
+
+**What the review found instead: three strings that were false.** Each was measured in a scratch copy
+of the scheduler, not read.
+
+- **"no answer within {N}s" is about COLLECTION, not production.** The deadline check runs BEFORE
+  `observe`. A valid nonce-bearing verdict with exit 0, written before the clock passed the
+  deadline, still recorded this and still counted streak 1. Now reads "no answer **collected**
+  within {N}s".
+- **The frozen branch overstated the attachment.** `frozen` records that a freeze was granted ONCE,
+  not that a human held the pane for the allowance. An attach at +10 and a detach at +11, left to
+  expire, told that human they had been attached for longer than 210s. Now reads "the deadline was
+  extended once for an attached human and still expired after {N}s", and the reason is independent
+  of whether the kill was confirmed.
+- **`Orphaned` does not mean the session died.** It also covers a present-but-unparseable
+  done-signal on a perfectly live session (`tmux/driver.rs`). "the consult session died without
+  recording an exit code" is a claim this arm cannot make; it now reads "the consult recorded no
+  usable exit code".
+
+**What landed.** `reap_consult` centralises the four calls, keeps `Unconfirmed` NONBLOCKING, and
+emits one terse `pmd.log` line naming the session and tmux's own detail — the only breadcrumb for a
+leaked `pmsup-*` pane, since the consult's shell `timeout` and the `OWNED_PREFIXES` sweep bound that
+leak on a REACHABLE socket and promise nothing about an unreachable one. The line deliberately does
+NOT describe what the tick recorded: logging precedes persistence, and a dialog input-lock retry can
+re-park and log the same session again. `an_unconfirmed_reap_does_not_change_what_a_timed_out_consult_records`
+pins the contract; mutating `reap_consult` to refuse on `Unconfirmed` — the backlog's prescribed fix
+— fails it.
+
+**Consequence.** Do not widen the `Killed` guard to these sites by analogy with the guarded ones. The
+test is there to make that patch fail rather than merely look wrong.
+
+---
+
 ## 2026-12-23 — a shortfall is a ratio, not a count
 
 `state::turn_signal_health` called a row `Partial` when `report_generation - turns >

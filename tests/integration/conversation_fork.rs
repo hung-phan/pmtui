@@ -404,6 +404,5 @@ fn install_stub(fx: &EnterFixture, engine: Engine, launches: &Path, source: Sour
         }
     };
     std::fs::write(&bin, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::make_executable(&bin);
 }

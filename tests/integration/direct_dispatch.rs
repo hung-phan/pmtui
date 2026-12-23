@@ -23,8 +23,6 @@ fn initial_message_and_preview_click_use_one_interactive_terminal() {
 }
 
 fn run_engine_case(engine: Engine) {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().expect("scratch directory");
     let root = std::fs::canonicalize({
         let root = dir.path().join("project");
@@ -59,8 +57,7 @@ done
 "#,
         )
         .expect("agent stub");
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
-            .expect("agent stub executable");
+        crate::test_support::make_executable(&stub);
     }
 
     let socket = TmuxSocket::new(match engine {

@@ -862,6 +862,61 @@ fn a_question_too_far_above_the_options_is_not_a_dialog() {
 
 // ---- a wrapped question, and the authority floor ---------------------------
 
+/// AND A MID-WORD WRAP CLOSES IT TOO. The space-join rebuilds a WORD-boundary wrap and nothing
+/// else, so a pane narrow enough to break `publish` across two rows left the floor reading
+/// `Shall I pub lish …` — no marker, and an `AutoFlow` session would answer a publish dialog from
+/// the decider. `floor_text` takes the UNION of both joins because the floor is a one-way gate that
+/// must over-read; `authority_text` is deliberately NOT changed, because the consult reads it and
+/// has to stay a sentence.
+/// → `docs/decisions.md`, "a mid-word wrap closes the floor too".
+#[test]
+fn a_mid_word_wrap_still_reaches_the_floor() {
+    let capture = concat!(
+        " Shall I pub\n",
+        " lish the change now?\n",
+        " \u{276f} 1. Yes\n",
+        "   2. No\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(capture).expect("dialog recognised");
+
+    // THE PREMISE: the space-join is what the floor used to read, and it hides the marker.
+    assert_eq!(
+        crate::advise::hard_floor_hit(&d.authority_text()),
+        None,
+        "premise: a space rebuilds only a word-boundary wrap: {:?}",
+        d.authority_text()
+    );
+    // RED ON REVERT: the union is what closes the gate.
+    assert_eq!(
+        crate::advise::hard_floor_hit(&d.floor_text()),
+        Some("publish"),
+        "the floor must over-read a mid-word wrap: {:?}",
+        d.floor_text()
+    );
+}
+
+/// AND THE WELD DOES NOT COST THE WORD-BOUNDARY CASE. The union still contains the space-join, so
+/// a question that wraps between words keeps its marker — this is the case a no-space join ALONE
+/// would have broken, which is why the fix is a union and not a swap.
+#[test]
+fn the_union_keeps_a_word_boundary_wrap_readable_to_the_floor() {
+    let capture = concat!(
+        " Shall I publish the change to the\n",
+        " upstream mirror now?\n",
+        " \u{276f} 1. Yes\n",
+        "   2. No\n",
+        " Enter to select \u{b7} Esc to cancel\n",
+    );
+    let d = classify_dialog(capture).expect("dialog recognised");
+    assert_eq!(
+        crate::advise::hard_floor_hit(&d.floor_text()),
+        Some("publish"),
+        "{:?}",
+        d.floor_text()
+    );
+}
+
 /// THE FLOOR READ ONE ROW OF A TWO-ROW QUESTION, so a dangerous word in the head row was invisible
 /// and pmd treated a release dialog as delegable.
 ///

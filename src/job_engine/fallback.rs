@@ -24,10 +24,27 @@ use super::{JobScheduler, JobTick};
 /// transport. A hard SPAWN error latches immediately (nothing transient about "could not
 /// start it"), exactly as the notifier treats a spawn error.
 pub(super) const SUPERVISOR_DEAD_AFTER: usize = 3;
-/// Consecutive REFUSALS after which the feature latches off (Rule 7's second half). A
-/// refusal already escalates, so the cap only matters when a human keeps answering "keep
-/// going" into the same unanswerable decision; past this the harness stops paying for an
-/// opinion it has learned it will not get.
+/// Consecutive refusals OF THE SAME DECISION after which the feature latches off (Rule 7's second
+/// half). A refusal already escalates, so the cap only matters when a human keeps answering "keep
+/// going" into the same unanswerable decision; past this the harness stops paying for an opinion it
+/// has learned it will not get.
+///
+/// THE "SAME DECISION" PART IS LOAD-BEARING AND WAS NOT CHECKED. Measured on this machine's own
+/// fleet: the `start-up` session latched with "3 consults in a row were unusable", and the three
+/// refusals were THREE DIFFERENT questions — a coverage-floor choice, a milestone pick, and an
+/// operator-role question the decider correctly declined as human-owned ("it must be answered by
+/// the human, not auto-approved"). A decider declining three human-owned questions is the decider
+/// WORKING. It switched itself off, persisted that in `state.json`, and every later decision
+/// escalated with no verdict — which is what the human reported as "autopilot decider doesn't work".
+///
+/// IT APPLIES ONLY TO A VALID DECLINE. A broken reply protocol counts unconditionally; see
+/// `advice_refused`.
+///
+/// AND EVEN A PERFECT KEY LEAVES THE REAL OVER-REACH: a third proper decline of ONE decision still
+/// disables the decider for every unrelated decision afterwards. Suppressing that DECISION rather
+/// than the feature is the better shape and is not built — it needs its own evidence, and the
+/// recovery gap (nothing clears `latched`) is tracked in `docs/review-backlog.md`.
+/// → `docs/decisions.md`, "three right refusals are not a broken decider".
 pub(super) const SUPERVISOR_MAX_REFUSALS: u32 = 3;
 
 /// Delivery health of this session's supervisor — the latch that stops retrying a broken
@@ -43,8 +60,16 @@ pub(super) struct AdviseHealth {
     pub(super) warned: bool,
     /// Consecutive no-result outcomes; any usable verdict resets it.
     pub(super) no_result_streak: usize,
-    /// Consecutive refusals; any usable verdict resets it.
+    /// Consecutive refusals. For a VALID decline (`SupervisorRefused`) this counts one decision,
+    /// keyed by [`Self::refused_decision`]; for a broken reply protocol it counts unconditionally,
+    /// because unusable output is unusable whatever was asked. See [`SUPERVISOR_MAX_REFUSALS`].
     pub(super) refusal_streak: u32,
+    /// Which decision the current `refusal_streak` is about, as `m:<decision_fingerprint>` or
+    /// `d:<identity_fingerprint>`, so a VALID decline of a different one restarts the count instead
+    /// of adding to it. `None` while the streak is counting protocol failures, which are not about
+    /// any one decision. In-memory only: the streak it guards is already in-memory, and only the
+    /// LATCH is persisted.
+    pub(super) refused_decision: Option<String>,
 }
 
 impl AdviseHealth {
@@ -68,6 +93,7 @@ impl AdviseHealth {
     pub(super) fn note_success(&mut self) {
         self.no_result_streak = 0;
         self.refusal_streak = 0;
+        self.refused_decision = None;
     }
 }
 
@@ -206,7 +232,44 @@ impl JobScheduler {
         inflight: &AdviseInFlight,
         refusal: &Refusal,
     ) -> Result<JobTick> {
-        self.advise_health.refusal_streak += 1;
+        // TWO DIFFERENT FAILURES ARRIVE HERE AND THEY GET DIFFERENT TREATMENT.
+        //
+        // `SupervisorRefused` is the decider DOING ITS JOB — declining a decision it judges not its
+        // to make. A run of those only means "stop paying to re-ask THIS decision", so it is scoped
+        // to one decision. Everything else in `Refusal` is a BROKEN REPLY PROTOCOL: no JSON, a wrong
+        // nonce, an out-of-range index, control bytes. A run of those means the decider's output
+        // cannot be used at all, whatever it was asked, so it counts unconditionally — exactly as it
+        // did before. `pmtui-codex` caught the first cut of this scoping making three consults that
+        // all exited 0 with NO JSON count 1,1,1 and never latch.
+        //
+        // The key is the SEMANTIC identity, not the question text. Also measured by `pmtui-codex`:
+        // one worker row, an identical question and three different option sets latched the old
+        // question-only key, and so did changing `context_ref` alone. `decision_fingerprint` covers
+        // options, context, kind, risk and effect; `identity_fingerprint` covers a dialog's nearby
+        // context, options, mode/class and checked set. The source tag keeps a marker key from ever
+        // colliding with a dialog key. A verbatim re-ask with unchanged context and options after a
+        // human says "keep going" is the case that must still accumulate, which is why this is not
+        // keyed on `stop_ids`.
+        // → `docs/decisions.md`, "three right refusals are not a broken decider".
+        let scoped = matches!(refusal, Refusal::SupervisorRefused { .. });
+        let decision = match &inflight.target {
+            AdviceTarget::Marker {
+                decision_fingerprint,
+                ..
+            } => format!("m:{decision_fingerprint}"),
+            AdviceTarget::Dialog { dialog, .. } => {
+                format!("d:{}", dialog.identity_fingerprint())
+            }
+        };
+        if !scoped || self.advise_health.refused_decision.as_deref() == Some(decision.as_str()) {
+            self.advise_health.refusal_streak += 1;
+            if !scoped {
+                self.advise_health.refused_decision = None;
+            }
+        } else {
+            self.advise_health.refused_decision = Some(decision);
+            self.advise_health.refusal_streak = 1;
+        }
         if self.advise_health.refusal_streak >= SUPERVISOR_MAX_REFUSALS {
             self.advise_health.latch_off(
                 &self.project_id,
@@ -283,6 +346,7 @@ impl JobScheduler {
         if let AdviceTarget::Marker {
             stop_ids,
             report_seq,
+            ..
         } = target
         {
             escalated

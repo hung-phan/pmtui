@@ -331,7 +331,8 @@ impl Registry {
     /// no mutation path may bypass this one.
     ///
     /// The lease is held across load → `f` → save and dropped here, so it is microseconds long
-    /// and cannot deadlock with the dashboard singleton. It serialises writers; the atomic
+    /// and cannot deadlock with the dashboard singleton. [`lease`](Self::lease) extends that hold
+    /// over a caller's own file work on purpose. It serialises writers; the atomic
     /// replace in [`save`](Self::save) stops a TORN file and does nothing about a LOST UPDATE:
     /// two writers load the same bytes and the second save discards the first's change with no
     /// error anywhere.
@@ -355,26 +356,53 @@ impl Registry {
         path: &Path,
         f: impl FnOnce(&mut Registry),
     ) -> std::result::Result<(), UpdateError> {
+        Self::lease(path)?.update(f)
+    }
+
+    /// The same lease, TAKEN AND HELD, for a caller whose file work must be atomic with its write:
+    /// a cleanup that deletes the files a row names must not have a session re-created at that id
+    /// underneath it. → `docs/decisions.md`, "the files a row names are deleted under its lease".
+    pub fn lease(path: &Path) -> std::result::Result<WriteLease<'_>, UpdateError> {
         let lock = crate::lease::write_lock_path(path);
-        let _lease =
-            match crate::lease::acquire_with_retry(&lock, WRITE_LOCK_TRIES, WRITE_LOCK_DELAY) {
-                Ok(Some(lease)) => Some(lease),
-                Ok(None) => {
-                    return Err(UpdateError::Contended {
-                        path: path.to_path_buf(),
-                        waited_ms: u128::from(WRITE_LOCK_TRIES) * WRITE_LOCK_DELAY.as_millis(),
-                    });
-                }
-                Err(_) => None,
-            };
-        let mut reg = Registry::load(path).map_err(UpdateError::Unreadable)?;
-        f(&mut reg);
-        reg.save(path).map_err(UpdateError::Unreadable)
+        let held = match crate::lease::acquire_with_retry(&lock, WRITE_LOCK_TRIES, WRITE_LOCK_DELAY)
+        {
+            Ok(Some(lease)) => Some(lease),
+            Ok(None) => {
+                return Err(UpdateError::Contended {
+                    path: path.to_path_buf(),
+                    waited_ms: u128::from(WRITE_LOCK_TRIES) * WRITE_LOCK_DELAY.as_millis(),
+                });
+            }
+            Err(_) => None,
+        };
+        Ok(WriteLease { path, _lease: held })
     }
 
     /// The enabled projects the daemon should drive.
     pub fn enabled(&self) -> impl Iterator<Item = &ProjectEntry> {
         self.projects.iter().filter(|p| p.enabled)
+    }
+}
+
+/// The registry write lease, held across work the closure form cannot contain.
+///
+/// ONE LOCK, AND THIS MODULE IS THE ONLY THING THAT TAKES IT, so a leased scope adds no lock to
+/// order against. A nested [`Registry::try_update`] inside one cannot hang either: `flock` is per
+/// open file description and the probe never blocks, so it reports `Contended` after its budget.
+#[derive(Debug)]
+pub struct WriteLease<'a> {
+    path: &'a Path,
+    /// `None` when the lock file could not even be created — see [`Registry::lease`].
+    _lease: Option<crate::lease::ProjectLease>,
+}
+
+impl WriteLease<'_> {
+    /// The read-MODIFY-write under the lease already held — the ONE load → `f` → save every
+    /// mutation goes through. Consumes the lease, so the hold ends with the save.
+    pub fn update(self, f: impl FnOnce(&mut Registry)) -> std::result::Result<(), UpdateError> {
+        let mut reg = Registry::load(self.path).map_err(UpdateError::Unreadable)?;
+        f(&mut reg);
+        reg.save(self.path).map_err(UpdateError::Unreadable)
     }
 }
 

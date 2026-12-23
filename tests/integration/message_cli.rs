@@ -67,9 +67,7 @@ fn start_stub_pane(socket: &str, id: &str, root: &Path, script: &Path) -> String
 fn write_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, body).unwrap();
-    let mut perms = std::fs::metadata(&path).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&path, perms).unwrap();
+    crate::test_support::make_executable(&path);
     path
 }
 
