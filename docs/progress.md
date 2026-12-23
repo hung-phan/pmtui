@@ -50,7 +50,7 @@ grown a warning telling callers to prefer the other form is better removed than 
 when two reads disagree, which is a race a single-threaded test cannot stage, so the suite, coverage
 and real-tmux passing unchanged is evidence nothing regressed and NOT evidence the race is closed.
 
-**Follow-ups** — five backlog rows remain, none of which demands a start on its own merits. #233 is
+**Follow-ups** — seven backlog rows remain, none of which demands a start on its own merits. #233 is
 awaiting its last CI job and a merge decision.
 
 ---
