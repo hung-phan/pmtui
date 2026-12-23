@@ -520,10 +520,28 @@ fn abandon(deps: &ForkDeps<'_>, fork: &StagedFork, launched: bool, reason: Strin
 /// A terminal that cannot be stopped keeps its row, because removing the row would hide a live
 /// process; the kept row stays disabled and refuses to start.
 fn discard(deps: &ForkDeps<'_>, fork: &StagedFork, launched: bool) -> Result<(), String> {
-    if launched && let Err(error) = deps.driver.terminate(&fork.session) {
-        return Err(format!(
-            "could not stop its terminal ({error}); disabled row kept - delete it with d"
-        ));
+    if launched {
+        // AN `Ok` IS NOT PROOF THE TERMINAL STOPPED. This function's own contract — a terminal that
+        // cannot be stopped keeps its row, because removing the row would hide a live process — is
+        // broken by `Killed::Unconfirmed`, where nothing answered at that address and the child may
+        // still be running. Acting on it deletes the row AND the reserved state directory, so the
+        // live process is hidden exactly as the contract forbids.
+        // → `docs/decisions.md`, "a discard that proved nothing keeps the row".
+        match deps.driver.terminate(&fork.session) {
+            Err(error) => {
+                return Err(format!(
+                    "could not stop its terminal ({error}); disabled row kept - delete it with d"
+                ));
+            }
+            Ok(outcome) if !outcome.kill_is_settled() => {
+                return Err(
+                    "nothing proved its terminal stopped; disabled row kept - delete it \
+                            with d"
+                        .to_string(),
+                );
+            }
+            Ok(_) => {}
+        }
     }
     discard_staged_row(deps.registry, &fork.child_id, &fork.root, |entry| {
         entry.conversation_id.is_none()

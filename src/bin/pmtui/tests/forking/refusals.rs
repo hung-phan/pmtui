@@ -220,3 +220,42 @@ fn fork_with_nothing_selected_names_the_key() {
     assert!(app.status.contains("no session selected"), "{}", app.status);
     assert!(app.pending_fork.is_none(), "nothing was queued");
 }
+
+/// AN `Ok` KILL THAT PROVED NOTHING KEEPS THE ROW TOO. `discard`'s contract is that a terminal it
+/// could not stop keeps its row, "because removing the row would hide a live process" — and
+/// `Killed::Unconfirmed` is exactly that case wearing an `Ok`. The sibling above covers an `Err`;
+/// this covers the kill that answered without killing, where the pane is deliberately LEFT ALIVE.
+/// → `docs/decisions.md`, "a discard that proved nothing keeps the row".
+#[test]
+fn a_fork_whose_kill_proved_nothing_keeps_its_disabled_row() {
+    let reused_id = SOURCE_ID.to_ascii_uppercase();
+    let mut fixture = fork_fixture_with_identity(Engine::Claude, &reused_id);
+    let child_session = session_name("bot-fork", &fixture.root);
+    let child_state = ProjectPaths::for_session(&fixture.root, "bot-fork").state_dir();
+    let unanswered = FakePane::with_codex_session(&child_session, &reused_id).unanswered();
+    install_driver(&mut fixture, unanswered);
+
+    fixture.app.fork_selected();
+
+    let registry = Registry::load(&fixture.registry).unwrap();
+    let child = registry
+        .projects
+        .iter()
+        .find(|entry| entry.id == "bot-fork")
+        .expect("a child whose kill proved nothing stays visible");
+    assert!(
+        !child.enabled && child.conversation_id.is_none(),
+        "kept disabled, so it refuses to start"
+    );
+    // THE RESERVED STATE SURVIVES. Deleting it is the other half of hiding a live process, and the
+    // `Err` sibling does not reach this assertion because it never gets past the kill either.
+    assert!(
+        child_state.exists(),
+        "the reserved state directory is kept with the row"
+    );
+    assert!(
+        fixture.app.status.contains("nothing proved its terminal"),
+        "and the status says which refusal this is: {}",
+        fixture.app.status
+    );
+}
