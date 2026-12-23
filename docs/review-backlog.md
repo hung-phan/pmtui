@@ -16,31 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (6)
-
-- [ ] **`.github/workflows/release.yml:212`** · `the pinned upload-artifact targets Node.js 20,
-  which is deprecated`
-  - **Claim** — every darwin build logs: "Node.js 20 is deprecated. The following actions target
-    Node.js 20 but are being forced to run on Node.js 24:
-    `actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02`". GitHub is currently FORCING
-    it onto Node 24, so it still works; when that forcing ends, the release's artifact upload breaks
-    and no release publishes. Read from the web UI annotations by the human on v0.4.11.
-  - **Why this is the controllable one** — the arm64 capacity row above is GitHub's to fix and we can
-    only tolerate it. This is a pin in our own file, and the failure it leads to is total: the upload
-    step is what every `build` leg hands to `release`.
-  - **The current tags, read rather than assumed (2026-12-23)** — `actions/upload-artifact` is at
-    **v7.0.2** (2026-10-07) against our **v4.6.2**, and `actions/download-artifact@d3f86a10` (`:226`)
-    is at **v8.0.2** against our **v4.3.0**. Both are several MAJOR versions behind, so this is not a
-    patch bump: read each release's notes for breaking changes before moving, because upload v4 was
-    itself a breaking redesign and nothing here says what v5 to v7 changed. By contrast
-    `actions/checkout` in this same file is already on v7.0.1, so the repo's pins are not uniformly
-    stale — these two were missed.
-  - **Fix** — bump both to a release targeting Node 24, SHA-pinned with the tag in a trailing comment
-    as the rest of this file does, and run a release end to end afterwards, because the upload and
-    download legs are what `build` hands to `release` and a mismatch between them would surface only
-    at publish time.
-  - **Do not bundle this with a release.** It changes the mechanism that publishes, so it wants its
-    own change and its own verification rather than riding along with a version bump.
+## observed, not yet diagnosed (5)
 
 - [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a
   release needs two or three manual reruns`
