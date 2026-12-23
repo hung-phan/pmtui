@@ -77,7 +77,7 @@ impl App {
         }
         if let Some(outcome) = launch.outcome {
             // THE REGISTRY IS ALREADY IN HAND, so this does not reload it, and a failed receipt read
-            // HOLDS rather than writing. Both halves matter: `row_endpoint` reloaded the session list
+            // HOLDS rather than writing. Both halves matter: the wrapper this replaced reloaded the list
             // and turned an unreadable one into `Unknown`, and `Unknown` serializes as an EMPTY
             // SOCKET that `write_receipt` would put over the only record of where a legacy child
             // runs. `pmtui-codex` traced it. The phase is retained, exactly as an unreadable registry
@@ -343,7 +343,9 @@ impl App {
             return SpawnPhase::Discovered;
         }
         self.spawn.dirty = true;
-        let child = SpawnChild::of(&row, self.row_endpoint(&row));
+        // The registry this function already loaded. The wrapper this replaced reloaded it, which
+        // is a second read that can disagree with the first — see the cancel path's triple lookup.
+        let child = SpawnChild::of(&row, self.launch_endpoint(&reg, &row));
         self.put_receipt(
             job,
             job.row_receipt(

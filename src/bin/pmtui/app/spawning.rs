@@ -1259,9 +1259,10 @@ pub(crate) fn try_endpoint_of(
 /// [`try_endpoint_of`] with an unreadable receipt read as `Unknown`.
 ///
 /// For a reader that CANNOT ACT on the difference. `pmtui-codex` checked that claim across the
-/// callers and found it false of one: `row_endpoint` also feeds spawn recovery, which WRITES a
-/// receipt, and `Unknown` serializes here as an empty socket — erasing the only record of where a
-/// legacy child runs. A caller that would write or delete on the answer uses [`try_endpoint_of`] (or
+/// callers and found it false of one: the reloading wrapper it then had also fed spawn recovery,
+/// which WRITES a receipt, and `Unknown` serializes here as an empty socket — erasing the only
+/// record of where a legacy child runs. That wrapper is now deleted; every caller passes the
+/// registry it already holds. A caller that would write or delete on the answer uses [`try_endpoint_of`] (or
 /// `try_launch_endpoint`) and holds on the error.
 /// → `docs/decisions.md`, "a failed lookup must not erase the endpoint it could not read".
 pub(crate) fn endpoint_of(row: &ProjectEntry, requests_dir: Option<PathBuf>) -> Endpoint {

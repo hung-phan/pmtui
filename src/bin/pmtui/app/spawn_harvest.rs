@@ -527,7 +527,10 @@ impl App {
         // own outcome stands: reporting `cancelled` here would throw away work that was delivered.
         if job_result_of(row).is_some() {
             self.clear_cancel_marker(row);
-            self.finish_job_row(row, &self.row_endpoint(row), attested);
+            // THE ENDPOINT THIS FUNCTION ALREADY RESOLVED, not a third reading of it. A kill does
+            // not move where the child RAN, so re-reading could only disagree with the value the
+            // cancel was decided on. → `pmtui-codex`, on the cancel path's triple lookup.
+            self.finish_job_row(row, &endpoint, attested);
             return;
         }
         // THE ANSWER BEFORE THE MARKER. Clearing the marker first and then failing to write the
@@ -1054,11 +1057,18 @@ impl App {
         let Ok(reg) = Registry::load(&self.registry_path) else {
             return false;
         };
+        // THE REGISTRY JUST LOADED, not a second one. This used to go through a wrapper that
+        // reloaded the session list, so it asked the same question twice from two reads that can
+        // disagree — and this one is
+        // writing a receipt that records WHERE the child ran. Redundant reads that can disagree are
+        // the defect class behind "a receipt nobody could read names no server" and "a failed lookup
+        // must not erase the endpoint it could not read"; raised here by `pmtui-codex`, which noted
+        // the cancel path resolves an endpoint once and then looks it up twice more.
         match crate::session_ops::write_cancel_receipt(
             &reg,
             row,
             reason,
-            self.row_endpoint(row).socket().unwrap_or_default(),
+            self.launch_endpoint(&reg, row).socket().unwrap_or_default(),
         ) {
             Ok(()) => true,
             Err(why) if why.is_empty() => true,
@@ -1113,16 +1123,6 @@ impl App {
         row: &ProjectEntry,
     ) -> anyhow::Result<Endpoint> {
         super::spawning::try_endpoint_of(row, crate::session_ops::parent_requests_dir(reg, row))
-    }
-
-    /// [`Self::launch_endpoint`] for a caller holding no registry. It loads one only on the legacy
-    /// path, where the row records no endpoint; a row this build launched never gets that far.
-    ///
-    /// PREFER [`Self::try_launch_endpoint`] WHERE A REGISTRY IS IN HAND. This one reloads it, so an
-    /// unreadable session list becomes `None` and then `Unknown` — a second, independent way to
-    /// answer "nowhere" for a row that is somewhere.
-    pub(super) fn row_endpoint(&self, row: &ProjectEntry) -> Endpoint {
-        super::spawning::endpoint_of(row, self.parent_requests_dir(row))
     }
 
     /// The `spawn-requests/` directory of `row`'s parent, or `None` when that parent is no longer in

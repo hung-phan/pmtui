@@ -93,6 +93,64 @@ the trait for the same guarantee, and `Driver::socket` returning `Option` is loa
 
 ---
 
+## 2026-12-23 — a timeout bound follows from what a timeout would mean
+
+**Decision.** `the_version_probe_reads_stdout_and_gives_up_on_failure_or_a_hang` names its two bounds
+`no_timeout` and `timeout_is_the_answer`, and the generous one is 120s.
+
+**Evidence.** The row blamed an uncaptured flake and said the fix was unknown until it recurred, but
+its own comment claimed "only the hang case uses the short bound" and that was wrong TWICE: two of
+the four assertions used it, and the absent-binary case never consumes a bound at all, because
+`probe_version`'s `spawn().ok()?` fails immediately with no child to wait for (`launch.rs:577`).
+
+**The principle the comment was missing.** `probe_version` answers `None` when the child outlives the
+bound, so a timeout is INDISTINGUISHABLE from a real result:
+
+- `ok` expects `Some`, so a slow exec under load is a FALSE FAILURE. It is the only assertion here
+  that can fail wrongly, which matches the reported conditions — a `cargo-llvm-cov` teardown running
+  on the same machine.
+- `fails` expects `None` for a non-zero exit, and a timeout answers `None` too, so it cannot fail
+  wrongly but CAN pass for the wrong reason.
+- `hangs` expects `None` BECAUSE of the bound, so a short one cannot change its verdict.
+- `absent` never waits at all.
+
+So the bound belongs to the first two groups for correctness and to the third for speed, and 120s
+costs nothing: a healthy `echo` exits in milliseconds, and the bound only binds when something is
+pathologically slow.
+
+**NOT CLAIMED: that this fixes the flake.** The panic was never captured, so which assertion failed
+is still unknown, and the row stays open for that. This makes the bound choice reviewable instead of
+arbitrary, and corrects a note that sent the row's own author at the wrong assertion.
+
+---
+
+## 2026-12-23 — the endpoint is read once per decision
+
+**Decision.** `row_endpoint` is DELETED. Every caller passes the registry it already holds, through
+`launch_endpoint` or `try_launch_endpoint`.
+
+**Evidence.** `pmtui-codex` noted the cancel path resolves an endpoint at `spawn_harvest.rs:378` and
+then looks it up twice more, at `:530` and `:1061`, to write receipts. Tracing the rest found the
+same shape in `stage` (`spawn_phases.rs:346`). All four callers already had a registry in scope, so
+every one of those reloads was a SECOND READ that could disagree with the first — and three of them
+were writing a receipt recording where the child ran.
+
+**Why this is not tidying.** Two reads of one fact that can disagree is the defect class behind "a
+receipt nobody could read names no server" and "a failed lookup must not erase the endpoint it could
+not read", both found in this same branch. `row_endpoint`'s own doc had grown a warning telling
+callers to prefer the registry-holding form; a wrapper nobody should use is better deleted than
+documented. With it gone the lenient reload is unreachable rather than merely discouraged.
+
+**NOT PROVEN BY TEST.** The behaviour differs only when the second read disagrees with the first —
+an unreadable session list between two loads — which is a race a single-threaded test cannot stage.
+The whole suite, coverage and the real-tmux suite pass unchanged, which is the available evidence
+that nothing regressed, not evidence that the race is closed.
+
+**Rejected.** Keeping `row_endpoint` for a future caller holding no registry. No such caller exists,
+and `try_launch_endpoint` is what a new one should use.
+
+---
+
 ## 2026-12-23 — a test that needs the decider installed is not pinned
 
 **Decision.** `set_decider_binary_available` PINS its answer, and the probe's fresh re-check honours
