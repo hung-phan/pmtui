@@ -25,6 +25,28 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-23 — v0.4.11, for the one fix the owner would feel
+
+**What changed** — `Cargo.toml` and `Cargo.lock` to 0.4.11. `install.sh` is the authority on
+versions and resolves the latest from GitHub, so nothing else moves.
+
+**Why now rather than accumulating** — the decider-latch fix is the only thing in #233 the owner
+would NOTICE: an Autopilot row that goes quiet and never recovers until pmd restarts. It reaches
+them through a release and a reinstall, because they run the installed binary rather than this
+checkout. Everything else in #233 guards against conditions their fleet does not currently have.
+
+**What is in it** — #233: four of the five breaking rows fixed, the fifth dropped on the owner's
+answer, nine defects three `pmtui-codex` review rounds found in those fixes, and two CI round trips
+caused by my own fixes rather than the original work. Backlog 26 -> 7.
+
+**The release rule that bit v0.3.11, and still applies** — nothing may merge to `main` while the
+tagged commit's CI is still running. `ci.yml` sets `cancel-in-progress` on a group keyed by
+`github.ref`, which is ONE group for the whole branch on a push to main, so the next merge cancels
+the tagged run and `release.yml` reads that cancellation as a non-success. → `docs/decisions.md`,
+"a release tag's CI gate is cancelled by the next push to main".
+
+---
+
 ## 2026-12-23 — the two smallest real items, and one of them deleted code
 
 **What changed** — the first two items after the owner's call that `--forget` is not worth building.
@@ -50,7 +72,7 @@ grown a warning telling callers to prefer the other form is better removed than 
 when two reads disagree, which is a race a single-threaded test cannot stage, so the suite, coverage
 and real-tmux passing unchanged is evidence nothing regressed and NOT evidence the race is closed.
 
-**Follow-ups** — five backlog rows remain, none of which demands a start on its own merits. #233 is
+**Follow-ups** — seven backlog rows remain, none of which demands a start on its own merits. #233 is
 awaiting its last CI job and a merge decision.
 
 ---
