@@ -383,7 +383,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
     Binding {
         key: "q",
         label: "Quit",
-        help: "Quit pmtui (Esc also quits from the dashboard)",
+        help: "Quit pmtui (Esc clears the status line first, then quits)",
         group: KeyGroup::Other,
         scope: Scope::Normal,
         applies: Applies::Always,

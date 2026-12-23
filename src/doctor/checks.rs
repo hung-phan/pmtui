@@ -299,7 +299,14 @@ fn inspect_project_files(
     }
 
     inspect_marker(index, label, paths, ledger.as_ref(), checks);
-    inspect_turn_signal(index, label, paths, ledger.as_ref(), checks);
+    inspect_turn_signal(
+        index,
+        label,
+        paths,
+        ledger.as_ref(),
+        expected_engine,
+        checks,
+    );
     inspect_checkpoint(index, label, paths, checks);
     inspect_answers(index, label, paths, checks);
 
@@ -448,14 +455,47 @@ fn inspect_marker(
 /// session holding until the report-debt ceiling. The worker cannot have reported more times than
 /// it finished turns, so many more reports than signal bytes means the hook is not invoked (seen
 /// live on codex: the file advanced once across ~7 accepted reports). A WARNING, never a failure.
+/// `engine` IS TAKEN, because pmd itself disregards this signal for codex.
+///
+/// `drive.rs:619-621` returns `None` from `blind_turn_signal_reason` for codex, and both drive
+/// gates that read the turn byte exempt that engine by name — codex's notify is documented as not
+/// dependable, with one resumed session growing `turn-complete` once across about seven reports and
+/// holding it 51 minutes. So warning a human that the hook is intermittent, and telling them to
+/// restart, describes a fault pmd has already decided not to act on and a remedy that cannot fix an
+/// engine-side notify. The caller held `expected_engine` and the ledger carries `engine`; this
+/// check simply never asked. → `docs/decisions.md`, "a shortfall is a ratio, not a count".
 fn inspect_turn_signal(
     index: usize,
     label: &str,
     paths: &ProjectPaths,
     ledger: Option<&AgentLoopState>,
+    engine: Engine,
     checks: &mut Vec<Check>,
 ) {
     let id = format!("project.{index}.turn_signal");
+    if engine == Engine::Codex {
+        // ADVISORY, NOT A WARNING: codex reports a turn end through its own `notify` hook and the
+        // engine is the authority, so pmd cannot repair a shortfall here.
+        // → `docs/DESIGN.md`, "Codex identity".
+        //
+        // BOTH COUNTS STILL PRINT, and an unreadable file is not reported as a zero. The first cut
+        // of this arm printed the byte count alone with `unwrap_or(0)`, which made 1-of-40 and
+        // 1-of-1 read alike and a permission error read as "never fired" — `pmtui-codex` caught
+        // that. The number is still worth having: the Monitoring view consumes the same byte
+        // (`view/agent_loop.rs`) and the same notify writes the resume identity
+        // (`worker/launch.rs`).
+        let reports = ledger.map(|l| l.report_generation).unwrap_or(0);
+        let turns = match std::fs::metadata(paths.turn_signal()) {
+            Ok(m) => format!("{} fired", m.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "none yet".into(),
+            Err(e) => format!("unreadable: {e}"),
+        };
+        checks.push(Check::pass(
+            id,
+            format!("{label} turn-end signal is advisory on codex ({turns}, {reports} reports)"),
+        ));
+        return;
+    }
     let reports = ledger.map(|l| l.report_generation).unwrap_or(0);
     // The SAME classifier the report-debt backstop acts on, so this check can never describe a
     // healthier hook than the one the scheduler is holding a session open for.

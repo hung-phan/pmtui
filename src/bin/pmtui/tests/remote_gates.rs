@@ -4,6 +4,8 @@
 //!
 //! The ssh is a stub script, so these run with no host and no network.
 
+use crossterm::event::{KeyCode, KeyModifiers};
+
 use agent_manager::registry::{Engine, Mode, ProjectEntry, Registry};
 use agent_manager::remote::fleet::parse_listing;
 use agent_manager::remote::view::remote_view;
@@ -422,6 +424,51 @@ fn the_local_prompts_refuse_a_remote_row_and_name_the_host() {
             app.mode
         );
     }
+}
+
+/// AND THE REFUSAL CAN BE DISMISSED. It opens no overlay, so `Esc` used to quit pmtui outright on
+/// the very next press — the laptop hit this on the real fleet and read the line as a question
+/// ("press Enter to open it there"), which makes `Esc` the natural "no". Now `Esc` clears a status
+/// first and quits only with nothing left to dismiss. The rule is on the STATUS, not on these two
+/// keys, because every "belongs to <host>" line has this shape.
+#[test]
+fn esc_dismisses_a_host_refusal_before_it_quits_the_dashboard() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = agent_manager::registry::Mode::AgentLoop;
+    app.begin_model_pick(PickTarget::Decider);
+    assert!(
+        app.status.contains("belongs to devbox"),
+        "the refusal is the precondition: {:?}",
+        app.status
+    );
+
+    crate::keys::handle_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(
+        !app.should_quit,
+        "the first Esc must dismiss the refusal, not quit"
+    );
+    assert_eq!(app.status, "", "the first Esc clears the refusal");
+
+    crate::keys::handle_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(
+        app.should_quit,
+        "with nothing to dismiss, Esc still quits in one press"
+    );
+}
+
+/// `q` IS UNCONDITIONAL. The dismiss rule buys a second press for `Esc` only; a reader who wants
+/// out while a refusal stands still gets out in one key, which is why a dismissable overlay was
+/// the wrong shape here.
+#[test]
+fn q_quits_in_one_press_even_while_a_refusal_stands() {
+    let (mut app, _d) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = agent_manager::registry::Mode::AgentLoop;
+    app.begin_model_pick(PickTarget::Decider);
+    assert!(!app.status.is_empty(), "the refusal is the precondition");
+    crate::keys::handle_key(&mut app, KeyCode::Char('q'), KeyModifiers::NONE);
+    assert!(app.should_quit, "q quits with a status standing");
 }
 
 /// THE TWO SITES THAT ARE NOT A SELECTION. The create form prefills from the selected session, and

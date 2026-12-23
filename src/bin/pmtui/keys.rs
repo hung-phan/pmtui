@@ -694,7 +694,21 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         return;
     }
     match code {
-        KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
+        KeyCode::Char('q') => app.should_quit = true,
+        // ESC DISMISSES A STATUS BEFORE IT QUITS. A refusal naming the owning host ("… belongs to
+        // devbox — press Enter to open it there") opens NO overlay, so Esc used to quit the
+        // dashboard outright: the reader takes the line for a question and answers "no" with the
+        // key that drops them out of the TUI. One rule covers every such line, and `q` still exits
+        // in one press, so nobody loses a fast quit. Same shape as `q` closing the help overlay.
+        // → `docs/decisions.md`, "Esc dismisses a refusal before it quits".
+        //
+        // shortcut: a status the frame never DREW leaves the first Esc doing nothing visible —
+        // reproduced at 80x7, where the pane carries only the too-small notice, and again by the
+        // keybar dropping a status with too few columns to read (`keybar.rs:477`). `q` is
+        // unaffected either way. Upgrade by scoping the dismissal to what the last frame displayed;
+        // width alone does not answer that, because the drop depends on what the chips took.
+        KeyCode::Esc if !app.status.is_empty() => app.status.clear(),
+        KeyCode::Esc => app.should_quit = true,
         // The movement keys move the SESSION SELECTION — there is no focused pane. The panes
         // (detail transcript, status log, autopilot feed) scroll by MOUSE WHEEL over whichever one
         // the pointer is on (user: *"we can just use mouse to scroll at that point"*).
