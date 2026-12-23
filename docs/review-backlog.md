@@ -16,7 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (5)
+## observed, not yet diagnosed (4)
 
 - [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a
   release needs two or three manual reruns`
@@ -55,9 +55,14 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     I read the first four as a time-of-day window and wrote "retry between 06:00Z and 07:00Z; at
     peak the odds are zero" into this row. THE NEXT ATTEMPT REFUTED IT: 21:19Z is peak and it
     allocated immediately. Four failures and one off-peak success looked like a schedule and were
-    not one. What the data does support: the allocator's budget is a flat FIFTEEN MINUTES, allocation
-    is INTERMITTENT, and a retry does eventually win — v0.4.11 took SEVEN run attempts. There is no
-    established hour; do not build one from a handful of points, as this row did.
+    not one.
+    AND THE REPLACEMENT CLAIM WAS ALSO TOO STRONG, on `pmtui-codex`'s reading: five samples do not
+    establish fifteen minutes as a documented allocator guarantee, and "a retry eventually wins" is
+    a promise this row cannot make — v0.4.11 took seven attempts and that is a count, not a bound.
+    What the samples show is that allocation is INTERMITTENT and unavailability is EXTERNAL. Treat
+    this as a release availability RISK, not as a procedure with known odds.
+    #235's artifact pins do not touch this: they change steps that run AFTER allocation
+    (`release.yml:155,219,227`), and a leg that never receives a runner never reaches them.
   - **The asymmetry is the lead** — `macos-15-intel` allocated and built in under five minutes on the
     same run where `macos-15` arm64 got nothing, twice. So this is arm64 capacity for that image
     generation, not the workflow's own configuration. The pairing is deliberate and documented: both
@@ -81,8 +86,13 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     and three of them share the SHORT 300 ms bound, including the absent-binary case at `:122` —
     which the comment at `:112-113` says uses the generous bound ("only the hang case uses the short
     bound"), so the comment and the code already disagree.
-  - **What is missing** — WHICH assertion failed. The run was filtered to `^test result` lines, so
-    the panic message was lost. Do not guess at the mechanism from the bound alone.
+  - **HALF OF THIS ROW IS STALE (2026-12-23)** — the comment/code disagreement it describes is
+    FIXED. The bounds are now named for what a timeout would MEAN at each assertion: `ok` and
+    `fails` use 120s, `hangs` uses 300ms, and `absent` returns at `spawn` without consuming a bound
+    at all (`turn_end_hooks.rs:130-149`). → `docs/progress.md`, "the two smallest real items".
+  - **What is missing, and is ALL that is left** — WHICH assertion failed. The run was filtered to
+    `^test result` lines, so the panic message was lost. Do not guess at the mechanism from the
+    bound alone. This is the ONLY row here whose panic was never captured.
   - **Fix** — unknown until it is seen again. Next occurrence, capture the panic; a flake that fails
     CI costs a whole run, and `release.yml` gates on CI's `verify` for the tagged commit.
 
@@ -97,47 +107,31 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     `d` still clears it, with full authority, because a human asked. The alternative is the measured
     data loss. `pmtui-codex` showed a second read of the same unreachable socket cannot separate
     "that server ended" from "that socket moved", so the second route is not a second probe.
-  - **Fix** — find evidence of an ended server that is not a reread of its socket, or let the orphan
-    sweep reach a row whose receipt is already final. → `docs/decisions.md`, "publishing an outcome
-    and pruning its files are two authorities".
+  - **RECLASSIFIED (2026-12-23) as a diagnosed retention limitation, not an undiagnosed defect**, by
+    `pmtui-codex` reading the current tree. Three corrections to this row's own text:
+    - `Liveness::Gone` IS OBSOLETE. The prune gates on `Attested::may_prune`, which is only
+      `ThisLaunchIsGone` (`app/spawning.rs:217`), reached through `verdict.may_prune()`
+      (`app/spawn_harvest.rs:186,189`). Read those, not a type that no longer exists.
+    - THIS ROW'S SECOND SUGGESTED FIX IS REFUTED. The orphan sweep takes `Ready` receipts ONLY and
+      excludes rows still listed (`app/spawn_harvest.rs:219-230`), so it cannot reach a listed row,
+      and a FINAL receipt supplies no death evidence in any case — that is the two-authorities rule,
+      not an accident of the sweep.
+    - `d` DOES NOT CLEAR IT EITHER, which this row implied it did: a silent identity-bearing launch
+      is refused (`session_ops.rs:1023-1042`), and `--launched-on` supplies only a missing ADDRESS,
+      never a missing server ANSWER (`:974`).
+  - **Fix** — independent evidence that a server ENDED, which is not a reread of its socket; or an
+    explicitly CHOSEN retention policy for a row nothing can place. Keep the two authorities.
+    → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
 
-- [ ] **`src/tmux/real.rs:205`** · `the done-signal is written by the process whose death it attests`
-  - **Claim** — `job.done` has been promoted from "the exit code, read after a server attested the
-    death" to "the proof of death", and it lives in the row's state dir under `row.root`, which the
-    job's own agent can write: its prompt names that root for landing. A job that writes `0` there
-    while still running, on a frame where its endpoint does not answer, reproduces the data loss the
-    streamed-result fix closed. Raised by a review subagent (F4).
-  - **Why it survives** — it needs the agent to write a file nothing asks it to write, and the
-    prune now waits for an attested `Gone` regardless, so the worst case is a premature ANSWER
-    rather than a deleted checkout. `spawn_step` bounds the file to a launch, not to the wrapper —
-    the code comment should not say "launch-bound proof" as if those were the same.
-  - **The concrete consequence, from a second read** — `DoneSignal::Corrupt` counts as finished, and
-    the real `wrapper_script` cannot produce a non-numeric value, so a `Corrupt` signal can only have
-    been written by something that is not the wrapper. In `observe` that direction is conservative; in
-    the harvest it is the destructive one. The `attested` split bounds it: `Corrupt` plus `Unasked`
-    gives `attested = false`, so such a row gets a WRONG published answer and keeps every file.
-  - **Fix** — if this matters, the wrapper must write somewhere the job cannot, or sign what it
-    writes.
-  - **THE BOUND IS TRACED AND THE ROW STAYS RECORDED (2026-12-23), decided against fixing it by a
-    layout migration.** `Attested::may_prune` is `matches!(self, Attested::ThisLaunchIsGone)`
-    (`app/spawning.rs:217`), and the harvest passes it straight into the destructive step as
-    `self.finish_job_row(&row, &endpoint, verdict.may_prune())` (`app/spawn_harvest.rs:189`). That
-    verdict comes from the server-identity attestation, NOT from the done-signal, so a forged signal
-    publishes a WRONG ANSWER and cannot delete a checkout; uncommitted work is out of reach of this
-    defect. The proper fix moves per-step artifacts into a dashboard-owned runtime dir
-    (`remote::host::control_dir` is the precedent), touching `ProjectPaths`, `spawn_step`, the
-    harvest and every layout test — a large change whose payoff that bound limits.
-    → `docs/decisions.md`, "a forged done-signal can lie, and still cannot delete".
-  - **The `{done}.code` note is ANSWERED and carries nothing** (checked 2026-12-22, read not run).
-    `spawn_step` does clear only `{done}` (`real.rs:527`), but the wrapper's own
-    `echo $? >{done}.code` TRUNCATES, and it always runs: it is `;`-separated after `{cmd}`, so even
-    a command the shell cannot find reaches it with 127. So a stale `.code` is overwritten before
-    `code=$(cat {done}.code)` reads it one line later, and `rm -f` clears it after. The same holds
-    for `{done}.tmp`, which `printf >` truncates before `mv -f`. The only way to skip the write is
-    the shell dying mid-group, and then the read does not happen either. Nothing to fix; the rest of
-    this row — that the signal lives where the job's own agent can write it — still stands.
-
-- [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
+- [ ] **tests/integration/job_scheduler.rs** · `flake observed under the full serial suite, WITH its
+  failing assertion captured`
+  - **THIS ROW DOES HAVE ITS EVIDENCE (noted 2026-12-23)**, unlike the `turn_end_hooks` row above,
+    and I repeatedly described both as uncaptured. The failed `last_status` is recorded below. Two
+    further corrections from `pmtui-codex`: this row BUNDLES a second, different `autopilot_dial`
+    failure that deserves separating, and its load/macOS/late-pane explanation is a HYPOTHESIS
+    stated as fact — the stub clears at `job_scheduler.rs:936`, and the CI evidence never
+    established that nudge text displaced the label (`docs/decisions.md:1288-1293`; the current dial
+    capture is `autopilot_dial.rs:555,630`). Keep the symptom and the evidence; drop the diagnosis.
   - **A MECHANISM FOR "a later sweep wrote the escalation over the selection audit" WAS FOUND AND
     CLOSED on 2026-12-23, and this row is NOT ticked on it.** The stub left its drawn dialog frame on
     screen for the five seconds it slept after writing the selection, and `sweep_until` ticks BEFORE
@@ -237,49 +231,6 @@ nobody has fixed.
   checkout. Do NOT close this row by carrying the two fields without that apply: the row would then
   name a branch the human still cannot use.
 
-## confirmed by review, unfixed (2026-12-18, two dashboards on one registry)
-
-Handed over by the laptop session while it fixed the orphan-receipt sweep, and verified here before
-filing rather than taken on its word. Its own sweep is safe in this case; these two are not.
-
-- [ ] **A job outlives the dashboard that staged it, and the NEXT broker probes the wrong socket.**
-  `lease::spawn_broker_lock_path` keys the broker lease on the REGISTRY PATH ALONE
-  (`src/lease.rs:133-137`) with no socket in it, and each dashboard probes its own `agent_tmux`. A
-  probe on the wrong socket does not fail: `tmux has-session` there exits non-zero and
-  `TmuxDriver::is_alive` is `Ok(status.success())`, so a RUNNING job reads as `Ok(false)` — "not
-  alive" — and there is no error for `unwrap_or` to catch. Measured with two real tmux servers.
-  THE MECHANISM IS A HANDOVER, NOT ALTERNATION, and an earlier version of this row had it wrong.
-  The lease is a `NonBlockingLockExclusive` FLOCK (`lease.rs:158-170`) held for the dashboard's
-  life, and `retire_finished_jobs` runs only inside `is_spawn_broker()`
-  (`src/bin/pmtui/app/refresh.rs:120`), so two LIVE dashboards never both broker and never take
-  turns. The dashboard singleton is per `(registry, socket)` on purpose, so both dashboards do run
-  (`lease.rs:128-131`). The real sequence: A brokers, launches child C on socket S_A, A EXITS, its
-  flock releases, B acquires the lease, and B then asks S_B about C — which is still running,
-  because nothing kills a project terminal when its dashboard exits.
-  TWO CALL SITES, AND THEY ARE NOT EQUALLY BAD. Retirement
-  (`src/bin/pmtui/app/spawn_harvest.rs`, `is_alive(...).unwrap_or(true)`) retires a live job's row
-  and answers its receipt from whatever it had reported — bad, but the receipt is at least written
-  from the job's own report. `stop_cancelled_job` (same file, `is_alive(...).unwrap_or(false)`) is
-  WORSE: on a cancel it reads the absent session as "already gone", skips the signal and the kill,
-  and writes the `cancelled` receipt for a job that is still running on the other socket. Since a
-  job is ANSWERED ONCE and the recorded answer beats anything a later pass reconstructs, the real
-  result that job goes on to write is then discarded.
-  THE SOCKET HALF IS DONE (2026-12-21): `ReceiptSession` now carries a `socket`, and the harvest
-  probes that server when it is not this dashboard's — so a child that survives its dashboard is
-  judged by the server that can actually see it. → `docs/decisions.md`, "a receipt records the
-  socket its child runs on". WHAT REMAINS is the lease, still keyed on the registry alone, so the
-  role still hands over; the handover is now safe rather than prevented. (`state::SessionInfo.socket`
-  is still dead code.)
-  RULED OUT, MEASURED (2026-12-21, PR #200, closed unmerged): guarding on the `claimed_by` pid, the
-  way `answer_orphan_receipts` does. It CANNOT FIRE here, because the role moves only when the
-  holder DIES, so at handover that pid is already dead and the guard returns false. It also costs a
-  fork+exec per job row per 500 ms frame on the UI thread, and it BREAKS two things — a row skipped
-  before `cancel_asked` never reaches `clear_cancel_marker`, so a cancel the parent asked for
-  silently never happens; and `kill -0` reads a zombie as LIVE and `pid:0` as live always, each of
-  which strands a row for ever. The pid guard is right for `answer_orphan_receipts`, which iterates
-  receipts under a SHARED project root where another registry's live dashboard really is a
-  concurrent writer; it is wrong for this sweep, which iterates one registry's own rows.
-
 ## confirmed by measurement, unfixed (2026-12-19, the fleet suite's own fixtures)
 
 - [ ] **`a_real_codex_turn_writes_its_conversation_id` bounds the title turn, it does not observe
@@ -297,6 +248,48 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   gate worth having, so the wrapper must add to the real hook and never replace it.
   Not a product defect. It is a gate that grades more leniently than its own comment once claimed,
   and the deterministic cover meanwhile is the unit test firing codex's captured title bytes.
+
+## accepted bounds (1) — recorded, not open defects
+
+A finding whose blast radius was traced and journaled, kept so nobody re-derives it as a bug. It is
+NOT in the open list because there is nothing to decide: the bound is the answer.
+
+- **`src/tmux/real.rs`** · `the done-signal is written by the process whose death it attests`
+  - **Claim** — `job.done` has been promoted from "the exit code, read after a server attested the
+    death" to "the proof of death", and it lives in the row's state dir under `row.root`, which the
+    job's own agent can write: its prompt names that root for landing. A job that writes `0` there
+    while still running, on a frame where its endpoint does not answer, reproduces the data loss the
+    streamed-result fix closed. Raised by a review subagent (F4).
+  - **Why it survives** — it needs the agent to write a file nothing asks it to write, and the
+    prune now waits for an attested `Gone` regardless, so the worst case is a premature ANSWER
+    rather than a deleted checkout. `spawn_step` bounds the file to a launch, not to the wrapper —
+    the code comment should not say "launch-bound proof" as if those were the same.
+  - **The concrete consequence, from a second read** — `DoneSignal::Corrupt` counts as finished, and
+    the real `wrapper_script` cannot produce a non-numeric value, so a `Corrupt` signal can only have
+    been written by something that is not the wrapper. In `observe` that direction is conservative; in
+    the harvest it is the destructive one. The `attested` split bounds it: `Corrupt` plus `Unasked`
+    gives `attested = false`, so such a row gets a WRONG published answer and keeps every file.
+  - **Fix** — if this matters, the wrapper must write somewhere the job cannot, or sign what it
+    writes.
+  - **THE BOUND IS TRACED AND THE ROW STAYS RECORDED (2026-12-23), decided against fixing it by a
+    layout migration.** `Attested::may_prune` is `matches!(self, Attested::ThisLaunchIsGone)`
+    (`app/spawning.rs:217`), and the harvest passes it straight into the destructive step as
+    `self.finish_job_row(&row, &endpoint, verdict.may_prune())` (`app/spawn_harvest.rs:189`). That
+    verdict comes from the server-identity attestation, NOT from the done-signal, so a forged signal
+    publishes a WRONG ANSWER and cannot delete a checkout; uncommitted work is out of reach of this
+    defect. The proper fix moves per-step artifacts into a dashboard-owned runtime dir
+    (`remote::host::control_dir` is the precedent), touching `ProjectPaths`, `spawn_step`, the
+    harvest and every layout test — a large change whose payoff that bound limits.
+    → `docs/decisions.md`, "a forged done-signal can lie, and still cannot delete".
+  - **The `{done}.code` note is ANSWERED and carries nothing** (checked 2026-12-22, read not run).
+    `spawn_step` does clear only `{done}` (`real.rs:527`), but the wrapper's own
+    `echo $? >{done}.code` TRUNCATES, and it always runs: it is `;`-separated after `{cmd}`, so even
+    a command the shell cannot find reaches it with 127. So a stale `.code` is overwritten before
+    `code=$(cat {done}.code)` reads it one line later, and `rm -f` clears it after. The same holds
+    for `{done}.tmp`, which `printf >` truncates before `mv -f`. The only way to skip the write is
+    the shell dying mid-group, and then the read does not happen either. Nothing to fix; the rest of
+    this row — that the signal lives where the job's own agent can write it — still stands.
+
 
 ## dropped by the owner (1) — do not re-derive
 
