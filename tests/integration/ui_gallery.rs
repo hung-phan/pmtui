@@ -333,21 +333,29 @@ impl Gallery<'_> {
     /// Poll (bounded) until the pane satisfies `ready`. A failed capture never counts, so a
     /// dead dashboard cannot satisfy an absence check.
     fn await_pane(&self, state: &str, ready: impl Fn(&str) -> bool) {
+        // KEEP WHAT THE POLL ALREADY SAW. The loop captured the pane every 100ms and threw every
+        // one away, then took ONE fresh capture after the wait failed — so a failure could not tell
+        // "never rendered" from "rendered, then scrolled away". One CI failure was chased through
+        // three hypotheses against that single late capture and refuted all three.
+        let mut seen: Vec<String> = Vec::new();
         let rendered = wait_until(Duration::from_secs(5), || {
-            self.fx
-                .host
-                .capture_tail(&self.fx.host_session, 200)
-                .is_ok_and(|pane| ready(&pane))
+            match self.fx.host.capture_tail(&self.fx.host_session, 200) {
+                Ok(pane) => {
+                    if seen.last().map(String::as_str) != Some(pane.as_str()) {
+                        seen.push(pane.clone());
+                    }
+                    ready(&pane)
+                }
+                Err(_) => false,
+            }
         });
         assert!(
             rendered,
-            "{state} never rendered at {}x{}; pane was:\n{}",
+            "{state} never rendered at {}x{}; {} distinct pane(s) seen while waiting:\n{}",
             self.width,
             self.height,
-            self.fx
-                .host
-                .capture_tail(&self.fx.host_session, 200)
-                .unwrap_or_default()
+            seen.len(),
+            seen.join("\n--- next distinct pane ---\n")
         );
     }
 

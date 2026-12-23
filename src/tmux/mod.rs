@@ -23,7 +23,7 @@ mod session_names;
 pub mod fake;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use activity::{
     PaneActivity, classify_pane, has_composer, has_composer_in_tail, progress_fingerprint,
@@ -50,7 +50,7 @@ pub use real::{LAUNCH_COMMAND_MAX_BYTES, SUBMIT_UNPROVEN, TmuxDriver, launch_com
 pub(crate) use real::shq;
 pub use send_gate::{
     classify_pane_styled, claude_draft_in_box, codex_draft_in_box, feedback_survey,
-    pane_is_executing, styled_activity, unstyled,
+    pane_is_executing, unstyled,
 };
 pub use send_text::sanitize_send_text;
 pub use session_names::{job_session_name, session_name, supervisor_session_name};

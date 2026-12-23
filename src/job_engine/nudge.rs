@@ -147,11 +147,19 @@ impl JobScheduler {
         // reach. Fingerprinting `unstyled()` of the styled capture is worse: `pane_progress_recheck`
         // compares that against later PLAIN captures, and a spurious difference reads as progress
         // and resets the stall clock that escalates a wedged session.
+        //
+        // The styled capture is now KEPT rather than thrown away, so the hold
+        // can say WHICH non-idle state this is. Order is unchanged and the plain capture is still
+        // the only thing fingerprinted, which is what the two warnings above require.
         match driver.capture_tail(&session, 40) {
-            Ok(_)
-                if crate::tmux::styled_activity(driver, &session, 40)
-                    == crate::tmux::PaneActivity::Idle => {}
-            Ok(capture) => return self.busy_pane_recheck(now, base, &capture),
+            Ok(capture) => {
+                // THE SAME HELPER ALL THREE HOLD SITES USE, so the feed cannot say one thing here
+                // and another on the drive or answer-delivery path.
+                let (activity, reason) = super::drive::styled_hold(driver, &session);
+                if activity != crate::tmux::PaneActivity::Idle {
+                    return self.busy_pane_recheck(now, base, &capture, reason);
+                }
+            }
             Err(_) => return self.busy_recheck(now, base, HoldReason::Transient),
         }
         // The single seam that turns ledger + scheduler state into the nudge bytes: the goal on

@@ -23,6 +23,9 @@ struct Inner {
     /// done-signal and returns false — simulating a step that finished
     /// exactly during the liveness check (exercises the race re-read).
     write_on_is_alive: Option<(PathBuf, i32)>,
+    /// Which incarnation `observe_server` answers as. `None` means [`FAKE_SERVER`], so identities
+    /// match a `spawn_step` handle by default and a test about a REPLACEMENT sets a different one.
+    server_identity: Option<String>,
     /// Whether a human is attached to a session (drives `has_clients`).
     clients: HashMap<String, bool>,
     /// Simulated `#{session_created}` epoch per session (drives `session_created`).
@@ -145,6 +148,11 @@ impl FakeDriver {
             .fail_is_alive
             .insert(s.to_string());
     }
+    /// Answer as a DIFFERENT server than the one `spawn_step` recorded: a replacement at the same
+    /// socket address. Its answers are truthful about ITSELF and say nothing about this launch.
+    pub fn answer_as_server(&self, identity: &str) {
+        self.inner.lock().unwrap().server_identity = Some(identity.to_string());
+    }
     pub fn fail_terminate(&self, s: &str) {
         self.inner
             .lock()
@@ -248,8 +256,17 @@ pub const FAKE_SERVER: &str = "fake:1";
 
 impl Driver for FakeDriver {
     fn observe_server(&self, session: &str) -> Result<crate::tmux::ServerAnswer> {
+        let identity = self
+            .inner
+            .lock()
+            .unwrap()
+            .server_identity
+            .clone()
+            .unwrap_or_else(|| FAKE_SERVER.to_string());
         Ok(crate::tmux::ServerAnswer::Answered {
-            identity: Some(FAKE_SERVER.to_string()),
+            identity: Some(identity),
+            // `is_alive` SECOND, so `write_on_is_alive` still fires during this probe — that is how
+            // a test lands a wrapper exit in the middle of the observation.
             present: self.is_alive(session)?,
         })
     }

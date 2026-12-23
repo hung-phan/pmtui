@@ -22,12 +22,17 @@ mod send_text;
 mod session_names;
 mod submit_proof;
 
+/// A handle as a LAUNCH produces one, identity included: `FakeDriver::spawn_step` records
+/// `FAKE_SERVER`, and `observe` now trusts a server only when the identity matches what the launch
+/// reported. A `None` here would make every observation unverifiable, which
+/// `an_unverifiable_identity_is_not_an_orphan` covers on purpose.
+/// → `docs/decisions.md`, "silence is not an orphan".
 fn handle(dir: &Path, session: &str) -> StepHandle {
     StepHandle {
         session: session.to_string(),
         done_signal: dir.join(format!("{session}.done")),
         log: dir.join(format!("{session}.log")),
-        server: None,
+        server: Some(crate::tmux::fake::FAKE_SERVER.to_string()),
     }
 }
 
@@ -441,7 +446,11 @@ const FIXTURE_CLAUDE_STYLED_AFTER_TURN: &str = concat!(
 );
 
 /// The same pane with a person's unsent draft in the box: plain, not dim.
-const FIXTURE_CLAUDE_STYLED_DRAFT: &str = concat!(
+///
+/// `pub(crate)` so the `job_engine` nudge tests can assert what the FEED says about this pane
+/// without a second copy that drifts from this one. → `docs/decisions.md`, "an unsent draft is not
+/// an agent working".
+pub(crate) const FIXTURE_CLAUDE_STYLED_DRAFT: &str = concat!(
     "\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mReply with just: ok\x1b[39m\n",
     "\x1b[38;5;231m\x1b[49m⏺\x1b[39m ok\n",
     "\x1b[38;5;246m✻\x1b[39m \x1b[38;5;246mSautéed for 2s · done 11:09 PM\x1b[39m\n",

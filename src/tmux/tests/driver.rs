@@ -230,3 +230,77 @@ fn every_optional_probe_defaults_fail_safe() {
         "a driver that cannot name the server it reached must claim nothing"
     );
 }
+
+/// A REPLACEMENT SERVER LISTING THE SESSION ABSENT IS DEFINITIVE ONLY ABOUT ITSELF.
+///
+/// `pmtui-codex`, 2026-12-23. `is_alive` ran `tmux has-session` and answered `Ok(false)` for an
+/// unreachable socket exactly as for a finished session, so `observe` called both `Orphaned`. For a
+/// decider consult that abandoned a still-valid run before its deadline and counted toward the three
+/// failures that latch the decider off. → `docs/decisions.md`, "silence is not an orphan".
+#[test]
+fn a_replacement_server_saying_absent_is_not_an_orphan() {
+    let dir = tempdir().unwrap();
+    let h = handle(dir.path(), "s-replaced");
+    let d = FakeDriver::new();
+    d.answer_as_server("stranger:2");
+    d.set_alive("s-replaced", false);
+
+    assert_eq!(
+        observe(&d, &h).unwrap(),
+        Observation::CannotObserveYet,
+        "a server that is not this launch's cannot report its session gone"
+    );
+
+    // AND ITS OWN SERVER STILL CAN. The guard must not make every absence unobservable, which would
+    // strand the consults it exists to protect.
+    let own = FakeDriver::new();
+    own.set_alive("s-replaced", false);
+    assert_eq!(observe(&own, &h).unwrap(), Observation::Orphaned);
+}
+
+/// AN UNVERIFIABLE IDENTITY IS NOT AN ORPHAN EITHER — neither a launch that recorded none, nor a
+/// server that will not say which it is. Both retry; `None`/`None` never compares equal.
+#[test]
+fn an_unverifiable_identity_is_not_an_orphan() {
+    let dir = tempdir().unwrap();
+    let d = FakeDriver::new();
+    d.set_alive("s-unknown", false);
+
+    let mut no_launch_identity = handle(dir.path(), "s-unknown");
+    no_launch_identity.server = None;
+    assert_eq!(
+        observe(&d, &no_launch_identity).unwrap(),
+        Observation::CannotObserveYet,
+        "a launch that recorded no identity has nothing to compare"
+    );
+
+    // A LIVE session is equally unverifiable, so it must not read as Running either: an identity
+    // nothing can check cannot speak for this launch in EITHER direction.
+    d.set_alive("s-unknown", true);
+    assert_eq!(
+        observe(&d, &no_launch_identity).unwrap(),
+        Observation::CannotObserveYet,
+        "and presence from an unverified server is not this launch's presence"
+    );
+}
+
+/// AN EXIT THAT LANDS DURING THE OBSERVATION WINS IMMEDIATELY, even from a replacement server that
+/// would otherwise force a retry: the wrapper's own signal is the launch's proof and outranks
+/// anything a server says about it. `pmtui-codex` asked for this case by name.
+#[test]
+fn an_exit_written_during_a_replacement_observation_still_completes() {
+    let dir = tempdir().unwrap();
+    let h = handle(dir.path(), "s-race");
+    let d = FakeDriver::new();
+    d.answer_as_server("stranger:2");
+    d.set_alive("s-race", false);
+    // Fires inside the probe, which is the race this pins: the signal was not there on the first
+    // read and is there on the second.
+    d.arm_write_on_is_alive(&h.done_signal, 7);
+
+    assert_eq!(
+        observe(&d, &h).unwrap(),
+        Observation::Completed { exit_code: 7 },
+        "the wrapper's own exit outranks a stranger's silence"
+    );
+}

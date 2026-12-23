@@ -3058,3 +3058,82 @@ fn every_value_flag_is_known() {
         );
     }
 }
+
+/// A far listing where the one session has a NAME as well as an id — which is what a real
+/// `message --list --json` prints, and what `FAR_LISTING` omits.
+const FAR_LISTING_NAMED: &str = r#"{
+  "registry": "/home/them/.config/pmd/registry.json",
+  "sessions": [
+    {"id":"agent-manager","name":"pmtui-claude","root":"/w/am","engine":"claude","job":false,
+     "enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,
+     "next_action":"you drive it","working_confirmed":false,"attached":false,"live":true,
+     "self":false}
+  ]
+}"#;
+
+/// A NAME ACROSS HOSTS IS REFUSED WITH THE ID, AND COSTS NO HOP — both halves measured from a
+/// second machine against `36b7112`.
+///
+/// `--to pmtui-claude@<host>` exited 1 with "pmtui-claude is gone from the list", so the sender was
+/// told a LIVE peer was dead, while `--to agent-manager@<host>` delivered at once. The same probe
+/// showed the refusal ADVANCING the sender's hop count, which the local arm avoids on purpose:
+/// a job is "refused HERE — before the hop ledger, so it costs no budget".
+/// → `docs/decisions.md`, "a name across hosts is refused with the id, like a name at home".
+#[test]
+fn a_cross_host_name_is_refused_with_the_id_and_spends_no_hop() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let state = fx.dir.path().join("sender-state");
+    let stub = fx.dir.path().join("ssh-stub");
+    stub_ssh(&stub, FAR_LISTING_NAMED, 0);
+    with_host(&fx.registry, "devbox", &stub);
+
+    let env = |k: &str| match k {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        "PMTUI_STATE_DIR" => Some(state.display().to_string()),
+        _ => None,
+    };
+    let out = run_message(
+        &cross_host_cli(&fx.registry, "pmtui-claude@devbox", "how is the suite?"),
+        &MessageDeps {
+            env: &env,
+            clock: &At(NOW),
+            driver: &|_| None,
+            default_registry: &|| PathBuf::from("/nonexistent/registry.json"),
+        },
+    );
+
+    assert_eq!(
+        out.status,
+        Status::Failed,
+        "a name is not an address: {}",
+        out.detail
+    );
+    assert!(
+        out.detail.contains("agent-manager@devbox"),
+        "and the refusal NAMES THE ID TO USE, qualified by host: {}",
+        out.detail
+    );
+    assert!(
+        !out.detail.contains("gone from the list"),
+        "never the answer that says a live peer is dead: {}",
+        out.detail
+    );
+    // NO HOP SPENT, and no invitation left behind — both are writes the refusal now sits above.
+    //
+    // THE REAL PATH, SEEDED AND COMPARED BY BYTES. The first version of this asserted a directory
+    // named `hops`; `hop_path` writes `message-hops/<peer>.json`, so it passed vacuously — moving
+    // the refusal BELOW the hop write still satisfied it. `pmtui-codex` caught that by making
+    // exactly that move. It asserts ABSENCE at the real path — an earlier version of this comment
+    // claimed it seeds the file and compares bytes, which it does not; `pmtui-codex` caught the
+    // mismatch between the comment and the assertion.
+    assert!(
+        !state.join("reply-invites").exists(),
+        "a refused address records no invitation"
+    );
+    let hops = state.join("message-hops").join("pmtui-claude_devbox.json");
+    assert!(
+        !hops.exists(),
+        "a refused address writes no hop ledger at all: {}",
+        hops.display()
+    );
+}

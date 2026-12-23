@@ -656,7 +656,20 @@ impl JobScheduler {
                 .map(AdviseStep::Yields);
         }
         let exit = match tmux::observe(driver, &inflight.handle) {
-            Ok(tmux::Observation::Running) => {
+            // `CannotObserveYet` TAKES THE SAME ARM, and that is the whole fix. Nothing this
+            // launch's server said could be trusted — an unreachable socket, a replacement
+            // answering, a missing identity, or a probe that could not run — so the consult is
+            // re-parked exactly as if it were still thinking: no escalation, no
+            // `no_result_streak`, no deadline moved, no verdict consumed. The deadline check
+            // above runs BEFORE this and independently, so this arm cannot wedge a consult for
+            // ever. NARROWER THAN "an expiry still escalates", which is what this comment used to
+            // say: `pmtui-codex` points out :615 restores `inflight` and returns `Err` when
+            // `terminate` itself errors, so persistent GENUINE termination errors can still prevent
+            // the normal timeout escalation — an `Ok(Unconfirmed)` cannot. A replacement NAMESAKE
+            // can also be targeted at expiry by that same unverified `terminate`. Both predate this
+            // change; it only stops an unreachable socket being read as an exit.
+            // → `docs/decisions.md`, "silence is not an orphan".
+            Ok(tmux::Observation::Running | tmux::Observation::CannotObserveYet) => {
                 // Still thinking. Come back soon and consume NOTHING (no nudge, no wake,
                 // no `pending_context`, no answer) — byte-for-byte the Busy re-park's
                 // shape. Deliberately does NOT touch `busy_since`: a session waiting on

@@ -223,7 +223,12 @@ pub(crate) fn confirmed_dashboard_takeover(
 pub(crate) fn claim(registry: &Path, socket: &str) -> Result<Option<DashboardOwnership>> {
     let lock = lease::pmtui_lock_path(registry, socket);
     let request = lease::pmtui_takeover_path(registry, socket);
-    let lease = lease::try_acquire(&lock).context("check the pmtui single-instance lock")?;
+    // RETRIED FOR THE REASON `wait_for_lock` STATES AT :193 — a contended attempt is not proof of a
+    // live owner. An inherited `flock` descriptor from a forked child makes a free lock read as
+    // held for microseconds, which showed up as `claim` returning `None` against its own tempdir
+    // path under a parallel run. `wait_for_lock` already uses the retrying form on this same path.
+    let lease = lease::acquire_with_retry(&lock, 3, HANDOFF_POLL)
+        .context("check the pmtui single-instance lock")?;
     lease
         .map(|lease| finish_acquire(lease, &lock, &request))
         .transpose()

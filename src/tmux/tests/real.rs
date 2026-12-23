@@ -363,12 +363,14 @@ fn wrapper_run_with_unwritable_code_file_publishes_empty_signal_not_zero() {
     );
     assert_ne!(signal, "0", "must never fabricate a clean exit 0");
 
-    // The empty signal + a dead session routes to Orphaned, not Completed.
+    // The empty signal + a dead session routes to Orphaned, not Completed. The identity MATCHES the
+    // fake's, because this test is about the signal and not about attestation: without it `observe`
+    // answers `CannotObserveYet`, which is correct and would hide what this asserts.
     let h = StepHandle {
         session: "gone".to_string(),
         done_signal: done.clone(),
         log,
-        server: None,
+        server: Some(crate::tmux::fake::FAKE_SERVER.to_string()),
     };
     let d = FakeDriver::new();
     d.set_alive("gone", false);

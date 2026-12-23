@@ -471,6 +471,27 @@ pub(crate) fn socket_from_tmux_env(tmux_var: &str) -> Option<String> {
 /// The id comes from the registry, but it still becomes a FILENAME here, so anything that is
 /// not plainly a name is replaced rather than trusted — a `..` segment would otherwise escape
 /// the session's own directory.
+/// The id to use, when an address turned out to be a NAME.
+///
+/// Shared by the local arm and `send_across_hosts` so the two surfaces cannot drift — they already
+/// had: locally a name was refused WITH the id, and across hosts it answered "is gone from the
+/// list", so the sender believed a live peer was dead. Measured from a second machine on
+/// 2026-12-19 and again on `36b7112`. Ids are pre-qualified by the caller, so the cross-host arm
+/// can pass `agent-manager@laptop` and this never has to know about hosts.
+/// → `docs/decisions.md`, "a name across hosts is refused with the id, like a name at home".
+fn name_hint(by_name: &[String], to: &str) -> String {
+    match by_name {
+        [] => "no session with that id — see --list".to_string(),
+        [only] => format!("no session with that id; {only} is the one named {to} — use that"),
+        several => format!(
+            "no session with that id, and {} sessions are named {to} ({}) — a name is not an \
+             address, so pick one id",
+            several.len(),
+            several.join(", ")
+        ),
+    }
+}
+
 fn hop_path(state_dir: &Path, peer: &str) -> PathBuf {
     let stem: String = peer
         .chars()
@@ -959,23 +980,13 @@ pub(crate) fn run_message(cli: &MessageCli, deps: &MessageDeps<'_>) -> MessageOu
         // A NAME IS NOT AN ADDRESS, and a human's own word for a session usually is its name:
         // `start-up` is called `gpubox`. Names are not unique (`normalize_display_name` enforces
         // nothing), so this NEVER delivers on one — it only turns a dead end into the id to use.
-        let by_name: Vec<&str> = registry
+        let by_name: Vec<String> = registry
             .projects
             .iter()
             .filter(|entry| entry.display_name.as_deref() == Some(to.as_str()))
-            .map(|entry| entry.id.as_str())
+            .map(|entry| entry.id.clone())
             .collect();
-        let hint = match by_name.as_slice() {
-            [] => "no session with that id — see --list".to_string(),
-            [only] => format!("no session with that id; {only} is the one named {to} — use that"),
-            several => format!(
-                "no session with that id, and {} sessions are named {to} ({}) — a name is not an \
-                 address, so pick one id",
-                several.len(),
-                several.join(", ")
-            ),
-        };
-        return failed(&to, &from, 0, hint);
+        return failed(&to, &from, 0, name_hint(&by_name, &to));
     };
     // A JOB IS NOT A PEER. Refused HERE — before the hop ledger, so it costs no budget — and in the
     // 1 family, not 3: a job reports and exits, so it never becomes messageable and "ask again" is a
@@ -1249,7 +1260,7 @@ fn send_across_hosts(
     // THE FAR REGISTRY, asked for rather than assumed: a host on a non-default registry would
     // otherwise have the message applied to the wrong fleet. `fetch_document` is the poll's own
     // reader, so the listing is parsed in exactly one place. One round trip over the ssh master.
-    let far_registry = match agent_manager::remote::fleet::fetch_document(&host) {
+    let far_answer = match agent_manager::remote::fleet::fetch_document(&host) {
         Err(why) => return failed(&to, from, 0, format!("{label}: {why}")),
         // ALWAYS `Some` HERE, so there is no arm for the absence. `parse_document` takes
         // `registry` as a REQUIRED String precisely because the two keys together identify a
@@ -1258,8 +1269,37 @@ fn send_across_hosts(
         // an unreachable arm is a region no test can ever cover.
         // `unwrap_or_default` rather than a `None` arm: an arm nothing can reach is a region no
         // test can cover, which is how this one got noticed.
-        Ok(answer) => answer.registry.unwrap_or_default(),
+        Ok(answer) => answer,
     };
+    // A NAME ACROSS HOSTS IS REFUSED WITH THE ID, EXACTLY AS A NAME AT HOME IS.
+    //
+    // The far listing is already in hand — `fetch_document` returned it one line above — and
+    // `SessionSummary` carries the normalized `name` beside the `id`, so this costs no second ssh
+    // round trip. Without it the far `session` arm looked the name up as an id, missed, and answered
+    // "<name> is gone from the list": the sender was told a LIVE peer was dead. Measured from a
+    // second machine, by name and by id back to back, on `36b7112`.
+    //
+    // ABOVE THE HOP LEDGER, which is the other half of the same measurement: the refusal below
+    // advanced the sender's hop count, so a mistyped address spent one of six per ten minutes. The
+    // local arm states the rule — a job is "refused HERE — before the hop ledger, so it costs no
+    // budget" — and this arm had drifted from it.
+    //
+    // GATED ON A NAME MATCHING, not on the id being absent. Refusing every absent id would also
+    // change the answer for a genuinely missing session and for a far CHILD JOB, which the listing
+    // omits by design, and nobody measured either of those.
+    // → `docs/decisions.md`, "a name across hosts is refused with the id, like a name at home".
+    if !far_answer.sessions.iter().any(|s| s.id == addr.id) {
+        let by_name: Vec<String> = far_answer
+            .sessions
+            .iter()
+            .filter(|s| s.name.as_deref() == Some(addr.id.as_str()))
+            .map(|s| format!("{}@{label}", s.id))
+            .collect();
+        if !by_name.is_empty() {
+            return failed(&to, from, 0, name_hint(&by_name, &addr.id));
+        }
+    }
+    let far_registry = far_answer.registry.unwrap_or_default();
     // The ledger is consulted and advanced BEFORE the far host is touched, exactly as the local
     // path does, so a refused send still counts against a runaway loop.
     let now = deps.clock.now();

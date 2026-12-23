@@ -929,6 +929,11 @@ while :; do
           "$([ "$c2" = 1 ] && printf 2)" \
           "$([ "$c3" = 1 ] && printf 3)" \
           "$([ "$c4" = 1 ] && printf 4)" > '{}'
+        # STOP BEING A LIVE DIALOG THE MOMENT THE SELECTION LANDS, which is what a real agent does.
+        # The old `sleep 5` left the drawn dialog frame on screen, so a tick that ran before
+        # `done()` first saw the file re-read a pane still showing one and could escalate over
+        # `last_status`. Keeps the pane alive; removes the re-classification window.
+        printf '\033[2J\033[Hsubmitted\n'
         sleep 5
         ;;
     esac

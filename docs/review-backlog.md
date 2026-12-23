@@ -18,6 +18,69 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 ## observed, not yet diagnosed (29)
 
+- [ ] **a remote-row refusal leaves no overlay, so Esc QUITS the dashboard** · `measured from a second
+  machine`
+  - **Claim, MEASURED 2026-12-23** — on a remote row, `e` (decider engine + model) and `w` (worker
+    model) correctly REFUSE and name the host: "the decider engine + model belongs to devbox — press
+    Enter to open am-scratch-renamed there…". But the refusal is only a status line; no overlay
+    opens. So `Esc`, pressed to dismiss the message, falls through to the dashboard's quit binding.
+    The laptop `pmtui` lost its dashboard exactly that way while running the remote-write tests.
+  - **Why it matters more than it looks** — the refusal INVITES a keypress ("press Enter to open …"),
+    so a human is already reaching for the keyboard, and `Esc` is the natural "no thanks". The two
+    keys are not in that row's keybar, which makes the refusal a surprise in the first place.
+  - **Fix** — unknown, and it is a design question rather than a patch: either the refusal opens a
+    dismissable surface, or `Esc` stops quitting while a refusal is the current status. Do not
+    special-case `Esc` for these two keys alone — every "belongs to <host>" refusal has this shape.
+
+
+- [ ] **`src/state/turn_signal.rs:20` · `TURN_SIGNAL_LAG_MAX`** · `an absolute lifetime lag calls a
+  healthy session broken, and then blames the harness`
+  - **Claim** — `turn_signal_health` compares a LIFETIME turn-byte count against a lifetime
+    `report_generation` with an absolute slack of 5. Both counters are monotonic and normally advance
+    1:1, so the gap never shrinks in steady state: six missed turn-end events over a session's whole
+    life classify it `Partial` for ever. This repo's own fixture comment records a live shape of
+    "661 signals against 668 reports" (`src/doctor/tests/checks.rs:1334-1338`) — a 1% shortfall that
+    classifies `Partial`.
+  - **The consequence is a MISATTRIBUTION, not just a bad label.** At the report-debt ceiling,
+    `drive.rs:591-594, 628-632` replaces the generic wording with a `StopKind::Capability` stop
+    reading "has fired only {turns} times across {reports} reports, so pmd misses most turn ends …
+    restart the session". At 661/668 that sentence is false on its face, and the session reached the
+    ceiling because the AGENT went quiet — so the human is told the harness is broken and to restart,
+    which fixes nothing and loses the session. It recurs at every ceiling for that session's life.
+  - **Why it survives** — it is a diagnostic wording-and-threshold defect, not a scheduling bug:
+    nothing loses work or interrupts an agent. The existing test
+    `a_ceiling_reached_with_an_intermittent_turn_hook_names_the_shortfall`
+    (`awaiting_report_exit.rs:343-359`) uses 1 against 20, where the wording is honest, so the shape
+    its sibling comment cites is untested.
+  - **Fix** — a proportional or windowed comparison. The absolute slack was sized for a notification
+    landing after its own turn, not for lifetime drift, so widening the constant is the wrong move.
+    Found by a read-only investigation on 2026-12-23, handed over by the laptop `pmtui`.
+
+- [ ] **`src/doctor/checks.rs:302, 451-457`** · `pmd doctor warns about a hook the scheduler ignores
+  for that engine`
+  - **Claim** — `inspect_turn_signal` takes no engine, though the caller holds `expected_engine`
+    (`checks.rs:195`) and the ledger carries `engine` (`job.rs:120`). So `pmd doctor` warns "turn-end
+    hook is firing for only some turns … restart the session" on CODEX rows, where `drive.rs:619-621`
+    makes pmd disregard that signal by design and codex's notify is documented as not dependable.
+    Every doctor test for this check seeds `Engine::Claude` (`checks.rs:1345, 1355`), so the codex
+    case is untested.
+  - **Fix** — pass the engine through and skip or reword the check for codex. The engine is already
+    at the call site, so it is close to a one-liner plus a test.
+
+- [ ] **`src/worker/launch.rs:722` · the codex notify hook** · `a missed notify loses the conversation
+  id, and the next launch starts a NEW conversation`
+  - **Claim** — codex reports its conversation id only through `notify`, and pmd adopts it on every
+    tick (`mod.rs:520-530`). If the one real turn's notify is missed, nothing is ever written, so
+    `resolve_conversation_id` falls through to `mint_or_fresh` → `Resume::Fresh`
+    (`session.rs:172-232`): the relaunch starts a FRESH codex conversation instead of resuming.
+    `docs/decisions.md:1645` calls the id "the costly half".
+  - **Why it survives** — PR #186 fixed the FOREIGN-id direction (a title thread overwriting the
+    session identity) and deliberately did not touch the absent-id one. Read, not reproduced.
+  - **Fix** — unknown, and it needs a measurement first: how often a real codex session misses its
+    first notify. The laptop `pmtui` has offered an interactive codex in a trusted scratch repo,
+    which is the instrument for exactly this.
+
+
 - [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a job held after it was queued is
   reported only in a log line`
   - **Claim** — a job held on an unreadable receipt keeps its queue slot for ever, and
@@ -82,8 +145,16 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Why it survives** — seen once, and the three flakes found today all came from the same shape
     rather than from the code under test; but it is a UNIT test, so CI's `tests` job can hit it and a
     red `tests` job blocks a release gate the way v0.3.11's did.
-  - **Fix** — capture the child's stderr into the failure message first, so the next occurrence says
-    WHY the probe failed instead of only that it did.
+  - **ITS PRESCRIBED FIX WAS ALREADY IN THE TREE** (checked 2026-12-23). `codex.rs:30` already
+    formatted both stdout AND stderr, and `.output()` captures stderr by default, so stderr was
+    never the gap. The row was written without reading the assertion. What the one observed failure
+    could not say is HOW the child died: a non-zero exit with EMPTY stdout, where libtest writes its
+    own failure summary to stdout, so an ordinary child assertion would have left something there.
+  - **Fix — DONE: the assertion now prints `output.status`**, which renders `signal: 9` or
+    `exit status: 101` and separates a signal or abort from an assertion. The deeper "why did
+    `codex` fail" is NOT reachable: `codex::discover` is documented best-effort and collapses every
+    error and the stub's stderr into an empty `Vec`, so surfacing it would change that signature,
+    its `claude` sibling, and the autopilot cache.
 
 - [ ] **`src/bin/pmtui/tests/pmd.rs:744`** · `a FIXED socket name under a parallel test run`
   - **Claim** — `start_pmd_beside_starts_the_sibling_and_names_each_failure` failed once in a full
@@ -107,10 +178,13 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     `try_acquire` on one path blocks even WITHIN this process; the four calls here are sequential and
     each guard is dropped, so that needs a concurrent holder of a path inside this test's tempdir,
     which nothing else should be able to name.
-  - **Fix** — unknown, and do not apply the rename: it would look like a fix and change nothing. What
-    would settle it is making the failure name the lock path it tested, in the TEST rather than in the
-    user-facing message, which must not grow an internal path. Same shape as the `codex.rs:30` row:
-    capture why before hunting.
+  - **FIXED 2026-12-23, and my own correction above stopped one step short.** I wrote that a
+    concurrent holder "should not be able to name" that tempdir path. It does not need to: it
+    INHERITS the descriptor from a fork. `daemonctl.rs` now uses `acquire_with_retry`, which also
+    closes a PRODUCTION hazard the row never suspected — `App::ensure_daemon` passes the real
+    `socket_owner_lock_path` through that same bare `try_acquire`, so a transient made it answer
+    "belongs to another registry" and start NO daemon. `pmd` already retried on that exact path.
+    → `docs/decisions.md`, "a contended lock is not a live owner, on pmtui's side too".
 
 - [ ] **`src/tmux/real.rs` · `terminate`, `request_stop`** · `a destructive step opens its own connection`
   - **Claim** — a probe and the kill that follows it are SEPARATE tmux invocations, so the kill can
@@ -372,47 +446,18 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Why it survives** — the lock path is scoped by a unique tempdir, so a second owner is not
     obvious. Untested suspects: a lease leaked by the preceding failing `claim`, or a lock fd
     briefly inherited by a child another test forks.
-  - **Fix** — Unknown. On a failure, log which process holds the lock (`lsof` on the lock path).
-- [ ] **claude · Esc returns the prompt as a draft** · `a held session after an attached Esc`
-  - **Claim** — after an Esc mid-turn, claude 2.1.351 puts the interrupted prompt back in its input
-    box. pmd reads that unsent text as a draft and holds every tick (measured: 9 holds), so a
-    session a human interrupted and then left waits until someone clears the box (Ctrl-U); after
-    that pmd nudged 12s later. With `Interrupt` counted as a turn end, the draft is the only hold.
-  - **Why it survives** — clearing text pmd did not type would destroy a human's draft; the
-    conservative hold is the rule (DESIGN §2).
-  - **Fix** — Unknown. Candidates: name the held draft in the row's status so the human sees why,
-    or recognise a draft that is byte-for-byte pmd's own last nudge. Measure first.
-- [ ] **tests/integration/job_scheduler.rs:1030** · `multi-choice select flakes on main too`
-  - **Claim** — `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` fails with
-    "selection audit missing: … waiting on an interactive prompt in its own session: Which test
-    layers should I run?": the checkboxes were set (`selected_live`), but the ledger escalated
-    instead of recording the selection.
-  - **Measured 2026-12-18** — `main` at 1676cf2 passed 7/9 runs alone; the codex-hooks-dialog branch
-    passed 4/10, under load from a parallel cargo build. That branch's diff does not change how
-    this screen is classified (no Braille on it; its footer already ended the block through
-    "esc to cancel"), so the gap is read as noise on a pre-existing race.
-  - **Fix** — Unknown. Suspect: the fake keeps drawing the dialog for 5 s after Submit, so a tick
-    that re-reads the same screen may escalate it before the selection is audited. Capture the
-    ledger's transitions on a failing run before changing anything.
-- [ ] **tests/integration/ui_gallery.rs:341** · `one failure, three hypotheses, three negatives`
-  - **Claim** — `scripts/pmtui-dogfood.sh --sizes 100x28` once failed "the Session view after
-    switching never rendered at 100x28", with the captured pane showing the session list scrolled
-    PAST its `THIS MACHINE (n)` header, first visible line a state line.
-  - **NOT REPRODUCED, and the row's original framing was wrong.** It said the size passes inside the
-    three-size matrix and fails alone. It does not fail alone. Measured, all at `--sizes 100x28`:
-    unmodified `main` at b8cc460 passes in 12.13s; the current tree passes in 12.10s **at load
-    average 20.52**, which is the same load as the failing run, so LOAD ALONE IS RULED OUT; and the
-    current tree with the half-reverted full-file render restored — the other confound present when
-    it failed — passes in 12.26s, so that is ruled out too.
-  - **Why it survives** — one unreproduced observation. Do not re-test the three conditions above;
-    they are answered. What is left unexamined: the failing run was the FIRST gallery invocation
-    after a long full-suite run, so a leftover tmux server, a stale `target/` artifact or a
-    scrollback state carried from an earlier test are untested. The assertion itself reads the pane
-    for specific text, so a capture taken mid-scroll would also produce it.
-  - **Fix** — Unknown, and not worth hunting on one observation. If it recurs, capture the pane on
-    EVERY poll of the wait rather than only at timeout, so the question becomes "did it render and
-    scroll" rather than "did it render". The test is `#[ignore]` and part of the mandatory suite, so
-    a real failure shows in CI's `real-tmux` job.
+  - **FIXED 2026-12-23, and BOTH prescribed fixes were wrong.** The mechanism is the inherited
+    descriptor already recorded under "a stub nobody can exec yet is not a failure": `flock` is held
+    per OPEN FILE DESCRIPTION, and a child forked between an open and its drop keeps the lock until
+    it execs. The test opens the same path twice in sequence, because the first `claim` fails inside
+    `finish_acquire` on the directory it planted, and that drop-then-reopen is the window. Nothing
+    has to NAME the path. `takeover::claim` now uses `acquire_with_retry`, as `wait_for_lock`
+    already did on the same path. → `docs/decisions.md`, "a contended lock is not a live owner, on
+    pmtui's side too".
+  - **The `lsof` fix could not have worked**, and a duplicate row prescribing "its socket name is
+    fixed" was wrong too — `pmtui_lock_path` hashes `registry\0socket` into the registry's own
+    tempdir. The holder releases at `exec` microseconds later, so an `lsof` after the panic returns
+    empty EVERY time and reads as a refutation. That duplicate row is merged into this one.
 
 - [ ] **src/remote/tests/fleet.rs** · `a unit test that only fails inside the full parallel run`
   - **Claim, observed not diagnosed** — `remote::tests::fleet::a_far_side_that_refuses_latches_off_but_an_unreachable_one_does_not`
@@ -465,30 +510,18 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     and a second (`goal-multiline`) failed at once; that is how the scope was established. Do not
     start this as a mechanical fix.
 
-- [ ] **src/bin/pmtui/tests/takeover.rs:268** · `a lock claim that returned None once under load`
-  - **Observed** — `takeover_files_report_path_and_cleanup_errors_without_weakening_the_lock`
-    panicked at its `.expect("dashboard owns the cleanup-test lock")` in one full `cargo test`
-    (1601 passed, 1 failed), then passed 3/3 run alone. Not diagnosed.
-  - **Fix** — unknown. Check whether `takeover::claim` reads a lock that another test in the same
-    process can hold, since its socket name is fixed.
-  - **Ruled out (2026-12-18)** — sharing: the lock path is keyed by the REGISTRY path as well as the
-    socket (`registry_socket_lock_path`), and the test's registry is a fresh tempdir, so no other
-    test names the same file. A leaked lease: `finish_acquire` takes the lease by value, so the
-    first, failing `claim` drops it on return. Seen again three times on macOS today, only inside the
-    full `cargo test`, never alone (6/6), green on every CI run.
-  - **Open hypothesis, unproven** — a TRANSIENT holder of the same open file: a child forked by
-    another test between `fork` and `exec` keeps a copy of the just-opened descriptor, so the lock
-    reads held after this test drops its own. The `pre_exec` spawn that forces fork+exec
-    (`tmux/real.rs` `arm_parent_death`) is Linux-only, and macOS may spawn via `posix_spawn`, which
-    has no such window, so this does not yet explain a macOS-only flake. Production is not exposed:
-    nothing but a second dashboard's forced takeover probes this lock.
-  - **A neighbour, probably unrelated (2026-12-20)** —
-    `production_force_takeover_terminates_the_revalidated_owner` failed its owner poll at `:190`
-    once, then passed alone. Those 100 polls wait on a SPAWNED HELPER to claim, and that run shared
-    the box with a live tmux dashboard of mine, so the load was self-inflicted and this reads as a
-    timing budget rather than the same mystery. Noted, not diagnosed.
-
 - [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
+  - **A MECHANISM FOR "a later sweep wrote the escalation over the selection audit" WAS FOUND AND
+    CLOSED on 2026-12-23, and this row is NOT ticked on it.** The stub left its drawn dialog frame on
+    screen for the five seconds it slept after writing the selection, and `sweep_until` ticks BEFORE
+    it checks `done()` — so a tick landing in that window re-read a pane still showing a live dialog
+    and could escalate over `last_status`, which is this row's exact symptom. The stub now clears and
+    prints `submitted` when the selection lands. → `docs/decisions.md`, "a stub that keeps drawing a
+    dialog is not a stub".
+  - **Why it stays open anyway.** 6 of 6 passes is evidence on an UNLOADED machine, and this row's
+    own measurement is that the failure needs load ~20 with a competing agent. So the window being
+    closed is not proof the flake is gone; it is one mechanism removed. Tick this only after a full
+    ignored run fails to reproduce it UNDER LOAD, which is the condition the row already names.
   - **Claim** — `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` failed once in a
     full `cargo test --test integration -- --ignored --test-threads=1` run (72 passed, 1 failed,
     870s). The final assertion got `last_status` = "waiting on an interactive prompt in its own
