@@ -16,7 +16,7 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (17)
+## observed, not yet diagnosed (4)
 
 - [ ] **`src/worker/tests/turn_end_hooks.rs:104` · `the_version_probe_reads_stdout_and_gives_up_on_failure_or_a_hang`** ·
   `flaked once under full-suite load, and the failing assertion was not captured`
@@ -31,70 +31,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     the panic message was lost. Do not guess at the mechanism from the bound alone.
   - **Fix** — unknown until it is seen again. Next occurrence, capture the panic; a flake that fails
     CI costs a whole run, and `release.yml` gates on CI's `verify` for the tagged commit.
-
-- [ ] **`src/tmux/real.rs` · `terminate`, `request_stop`** · `a destructive step opens its own connection`
-  - **Claim** — a probe and the kill that follows it are SEPARATE tmux invocations, so the kill can
-    reach a different server than the one the probe cleared: a socket path is an address, and the
-    server behind it can change between the two calls. The pane PID lookup a `TERM` does is the same
-    shape. Raised by `pmtui-codex` on 2026-12-22 beside the incarnation design, as a hazard in
-    today's code rather than in the fix.
-  - **Why it survives** — it needs the server behind a path to change between two calls microseconds
-    apart, which in normal operation means a human relocating a live socket. One connection fixes
-    the observation race only; binding the MUTATION to the answering server is a separate property.
-  - **Fix** — carry the answering server's identity from the probe into the destructive call and
-    refuse when it cannot be bound, rather than reconnecting by path. → `docs/decisions.md`,
-    "publishing an outcome and pruning its files are two authorities".
-  - **THE BOUND KILL IS EXPRESSIBLE, and `pmtui-codex` MEASURED IT on 3.6a** (2026-12-22), which
-    answers the open question of whether `StillRunning` can be killed on the server that was
-    identified. ONE connection: `if-shell -F` testing BOTH `pid` and `start_time`, a true branch of
-    `kill-session -t =<child> ; display-message -p KILLED`, a false branch of
-    `display-message -p MISMATCH`. The three measured outcomes: a wrong start time gives rc 0,
-    `MISMATCH`, and the target still ALIVE; the correct pair with an absent target gives rc 1 and no
-    marker; the correct pair on a server whose only session is the target gives rc 0, `KILLED`, and
-    the next invocation reports no server. **REQUIRE rc 0 AND THE POSITIVE MARKER** — rc 0 alone also
-    occurs on mismatch, so the exit code is not the answer. A client invocation that prints identity
-    and then kills unconditionally is NOT a guard. Encode exact targets in tmux syntax and validate
-    the numeric fields. This binds to the server INCARNATION only; it does not distinguish a recreated
-    same-name session on that same server. If a target vanishes before the bound kill, re-observe for
-    a MATCHING absence before any cleanup, and never accept a raw `AlreadyGone` from an unverified
-    responder. → `docs/decisions.md`, "a kill nobody answered is not a kill".
-  - **REPRODUCED INDEPENDENTLY on this devbox** (tmux 3.6a, server pid 617032), all three cases
-    identical, with a `keeper` session holding the server up: wrong `start_time` printed `MISMATCH`
-    at **rc 0** with the child ALIVE; the correct pair against `=nosuch` printed
-    `can't find session: nosuch` at rc 1 with no marker; the correct pair against `=child` printed
-    `KILLED` at rc 0 and the child was gone. So the rc-0-on-mismatch hazard is measured twice on two
-    machines, and it is the reason the marker — not the exit code — is the guard.
-  - **A ROW THAT CANNOT BE VERIFIED STAYS UNREMOVABLE, AND THAT IS THE SHIPPED ANSWER.** Asked
-    directly whether refusing `Unverifiable` leaves a legacy row permanently unremovable through
-    ordinary `remove`, `pmtui-codex` answered yes, say it explicitly, and ship the refusal anyway:
-    retain the row, the checkout, the branch, the runtime state and the parent receipt, and NAME what
-    was kept and its paths in the refusal. Two alternatives were offered and BOTH REJECTED — an
-    address-only fallback for rows with no recorded identity, and a human "remove anyway" confirmation
-    — on the same ground: neither supplies the missing identity, and while an operator may consent for
-    their own row, the NAME may identify someone else's live terminal. The refusal must not advise a
-    relaunch and must not guess or backfill identity from whoever occupies the address now. This does
-    NOT require building the refused forget verb.
-  - **AND THE ROLLOUT MUST BE SCOPED, or it strands NEW chat children.** `pmtui-codex`, same answer:
-    broker-launched chat children deliberately carry no recorded incarnation, so an unconditional
-    "a launched row with no identity is unverifiable, therefore refuse" rule hits every NEW chat row,
-    not only legacy jobs. Recording identity at `launch_interactive` is the other way out and it was
-    already designed, reviewed and REFUSED — → `docs/decisions.md`, "a chat child records no server
-    incarnation, and that is correct", whose backlog row #223 removed — so the guard must be scoped to
-    rows that carry an incarnation by design. Keep non-broker rows and never-attempted
-    reservations a distinct policy. A matching launch-bound RECEIPT that already recorded the
-    incarnation for that same attempt is historic evidence that may be validated and used; the current
-    occupant of the address is not, and must never be backfilled from.
-  - **THE SCOPE BOUNDARY ALREADY EXISTS IN THE DATA, so this needs no new concept** (read 2026-12-22,
-    not run). `spawn_step` records the launch's own reported identity (`real.rs:570`,
-    `parse_server_identity`), and `launch_interactive` deliberately reports `None`
-    (`spawn_phases.rs:606`). So `launch.server: Option<String>` IS the scope: `Some` means the row
-    carries an incarnation by design and may take the verified path; `None` means a chat child, and a
-    row with no launch record at all means a plain `n` session or a never-attempted reservation. Both
-    of the latter keep today's path, which for `remove` is now the `Killed` guard. The job half is
-    also where the cost is: the automatic harvest deletes a checkout with nobody asking, and it
-    handles jobs only. `a_launch_records_the_server_its_own_new_session_reported`
-    (`tests/spawn_broker.rs:1006`) already pins the one write the whole rule rests on.
-
 
 - [ ] **`spawn_harvest.rs`** · `nothing attests that a server ENDED, so a lone job keeps its row`
   - **Claim** — the prune now waits for a `Liveness::Gone`, and a job that was the only session on
@@ -128,6 +64,16 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     gives `attested = false`, so such a row gets a WRONG published answer and keeps every file.
   - **Fix** — if this matters, the wrapper must write somewhere the job cannot, or sign what it
     writes.
+  - **THE BOUND IS TRACED AND THE ROW STAYS RECORDED (2026-12-23), decided against fixing it by a
+    layout migration.** `Attested::may_prune` is `matches!(self, Attested::ThisLaunchIsGone)`
+    (`app/spawning.rs:217`), and the harvest passes it straight into the destructive step as
+    `self.finish_job_row(&row, &endpoint, verdict.may_prune())` (`app/spawn_harvest.rs:189`). That
+    verdict comes from the server-identity attestation, NOT from the done-signal, so a forged signal
+    publishes a WRONG ANSWER and cannot delete a checkout; uncommitted work is out of reach of this
+    defect. The proper fix moves per-step artifacts into a dashboard-owned runtime dir
+    (`remote::host::control_dir` is the precedent), touching `ProjectPaths`, `spawn_step`, the
+    harvest and every layout test — a large change whose payoff that bound limits.
+    → `docs/decisions.md`, "a forged done-signal can lie, and still cannot delete".
   - **The `{done}.code` note is ANSWERED and carries nothing** (checked 2026-12-22, read not run).
     `spawn_step` does clear only `{done}` (`real.rs:527`), but the wrapper's own
     `echo $? >{done}.code` TRUNCATES, and it always runs: it is `;`-separated after `{cmd}`, so even
@@ -136,39 +82,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     for `{done}.tmp`, which `printf >` truncates before `mv -f`. The only way to skip the write is
     the shell dying mid-group, and then the read does not happen either. Nothing to fix; the rest of
     this row — that the signal lives where the job's own agent can write it — still stands.
-
-- [ ] **session_ops.rs** · `a launched row nothing can place cannot be removed at all`
-  - **Claim** — `remove` refuses a row whose launch got past `pending` when no record names its
-    server, so a row written by a build before `LaunchRecord.socket` existed can be cleared by no
-    means at all: the harvest will not retire it either, for the same reason. The refusal is
-    deliberate. The version that dropped the row anyway published `cancelled` naming the removing
-    server, pruned a RUNNING child's clean worktree and purged its output, which `pmtui-codex`
-    measured over real tmux on 2026-12-21.
-  - **Why it survives** — "forget this row" is a verb this product does not have. Doing it safely
-    means keeping the checkout, the branch and the runtime state, leaving the endpoint unknown, and
-    telling the parent something true — and the receipt contract has no state for "abandoned,
-    whereabouts unknown" as distinct from "stopped". Inventing one changes what every reader of a
-    receipt must handle.
-  - **Shipping anyway, deliberately** — reviewed and called on 2026-12-21: the refusal preserves the
-    checkout, the output, the branch and both panes, while the alternative deleted a live checkout.
-    A new launch persists its endpoint before launching, so this is a recovery exception rather than
-    an ongoing state. What it costs is stated at the point of use now, not only here: the receipt
-    says the child may still be running and its files are kept, and it offers no attach command.
-  - **Fix** — a `--forget` verb plus an abandonment receipt state, or a recoverable tombstone. A
-    forget is an explicit END TO TRACKING and is not a cancellation: it must preserve artifacts and
-    be unambiguous to poll, status and replay.
-    → `docs/decisions.md`, "retirement proves an exit, removal ends one".
-  - **THAT VERB IS DESIGNED AND NOT BUILDABLE AS WRITTEN** (2026-12-22). Read
-    [`2026-12-22-forget-a-row-without-deleting-its-work.md`](superpowers/specs/2026-12-22-forget-a-row-without-deleting-its-work.md)
-    BEFORE starting: three revisions, three independent reviews, three refuted central claims, and
-    five open gates listed at the top of it. The mechanism is settled as MARK the row rather than
-    delete it, and the budget question that decided that is answered; what is not settled includes
-    where the mark is stored, which breaks against `record_outcome`, `is_staged_spawn` and pmd's
-    `enabled` sweep in three different ways.
-  - **What this row's refusal now SAYS was fixed separately** (2026-12-22): the message named one
-    loss, overstated it, and omitted two, and it was truncated by the status line before any of them.
-    → `docs/decisions.md`, "a refusal names every loss it prevents, and leads with the id". The dead
-    end itself is unchanged — that is what this row is still open for.
 
 - [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
   - **A MECHANISM FOR "a later sweep wrote the escalation over the selection audit" WAS FOUND AND
@@ -269,42 +182,6 @@ nobody has fixed.
   FAR host, since the commit is in that host's repository and `a` cherry-picks onto the human's own
   checkout. Do NOT close this row by carrying the two fields without that apply: the row would then
   name a branch the human still cannot use.
-- [ ] **A host with pmd but no dashboard dispatches a child into a void.** Only a pmtui dashboard
-  takes the spawn-broker lease (`App::take_broker_role`, `src/bin/pmtui/app/spawning.rs`); pmd never
-  claims a request. So an Autopilot conductor on a host whose dashboard is closed stages its requests
-  and nothing ever launches them — measured: two requests sat unclaimed until a dashboard was
-  started. Confirmed independently by the laptop session, which traced the same path.
-  THE HONESTY HALF IS DONE (2026-12-20): `spawn --status` now lists a receipt-less request as
-  `unclaimed` rather than answering `children: []`, so the gap is VISIBLE instead of silent. What
-  remains is the launching half.
-  Fix shape: pmd runs the broker when no dashboard holds the lease. NOT SMALL — the broker is a
-  non-blocking state machine on the dashboard's event-loop thread (`spawning.rs` module note), so
-  this means extracting that machine rather than copying it, and a copy will drift. RULED OUT: a
-  remote dashboard driving the far broker over ssh. A remote row's writes belong to its host, and
-  that would make a second writer of a registry the laptop does not own.
-  - **A SPEC EXISTS (2026-12-21)**: the shape of the host port, the four groups it reduces to, the
-    launch-endpoint work that has to come first, and the order —
-    `docs/superpowers/specs/2026-12-21-broker-host-port.md`. The human folded the cross-socket
-    handover fix into this work, because the first three steps make the launch endpoint explicit
-    everywhere, which is the coupling the extraction has to break anyway.
-  - **Sized, not started (2026-12-20)** — EASIER THAN THE ROW IMPLIES IN ONE WAY: `SpawnBroker` is
-    already a struct holding every piece of the machine's own state (`jobs`, `recovered`, `now_ms`,
-    `dirty`, `noted`, `settled`, `lease`, `asked_to_stop`, `harvesting`, the last sweep), and the
-    arbitration already exists — `take_broker_role` takes `lease::spawn_broker_lock_path`, keyed on
-    the REGISTRY, so "pmd brokers when no dashboard holds the lease" is a mechanism to reuse rather
-    than invent.
-    HARDER IN TWO: the machine is ~1,900 lines across `spawning.rs` and `spawn_phases.rs` and
-    reaches its host through about 45 `App`-method call sites — registry writes that each
-    revalidate their row (`update_child`, `wait_for_registry`), tmux (`agent_tmux`, `managed_env`),
-    the child's seed (`create::fresh_launch_bytes`), `refresh`, and the status/log surface. And
-    `refresh` IS RE-ENTRANT: the `harvesting` flag exists because retiring a row calls `refresh`,
-    which calls the harvest again. pmd has no `refresh`, so that re-entrancy has to become explicit
-    rather than be copied across.
-    FIRST STEP, when someone takes it: define what the machine needs from its host as ONE explicit
-    port. That step decides whether the remaining 1,900 lines are mechanical.
-    ORDER THIS AFTER the row below. The broker lease is keyed on the registry path ALONE, which is
-    exactly the filed bug for two dashboards on one registry with different sockets; pmd taking that
-    same lease inherits the same bug class.
 
 ## confirmed by review, unfixed (2026-12-18, two dashboards on one registry)
 
@@ -367,7 +244,18 @@ filing rather than taken on its word. Its own sweep is safe in this case; these 
   Not a product defect. It is a gate that grades more leniently than its own comment once claimed,
   and the deterministic cover meanwhile is the unit test firing codex's captured title bytes.
 
-## confirmed by peer review, unfixed (2026-12-20, sequential escalation past the batch)
+## dropped by the owner (1) — do not re-derive
+
+- **A host with pmd but no dashboard dispatches a child into a void.** Dropped 2026-12-23 on the
+  owner's answer: "I do not need spawn work to run with no dashboard open." The row was CONFIRMED,
+  not refuted — two requests did sit unclaimed until a dashboard started, and `spawn --status` still
+  reports them `unclaimed` rather than silently, which is the honesty half and stays. What was never
+  settled is the product question the spec itself raises first: whether pmd stays incumbent, yields
+  to a returning dashboard, or brokers only on opt-in. The owner answered it by removing the need.
+  Do not reopen this from the code: the broker's ~1,900 lines and its 45 `App` call sites are an
+  accurate sizing of a port nobody wants. Reopen it only if the owner asks for unattended dispatch.
+  → `docs/decisions.md`, "the broker port is work nobody needed";
+  `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
 
 ## rejected by the skeptic (5) — do not re-derive
 
