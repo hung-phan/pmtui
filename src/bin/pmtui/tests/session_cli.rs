@@ -532,6 +532,37 @@ fn remove_closes_the_session_for_good() {
     assert!(Registry::load(&reg).unwrap().projects.is_empty());
 }
 
+/// `--launched-on` IS A MODIFIER ON `--remove`, like `--start-pmd` is on its three verbs: it
+/// places a row whose records name no server, which only a removal reads, so on any other verb it
+/// is a usage error rather than a flag that travels and does nothing. An EMPTY name is refused for
+/// `--goal`'s reason — over ssh it is a shell that expanded to nothing, and an empty socket reads
+/// as "nothing answered", so it would travel as a vouch and mean none.
+#[test]
+fn launched_on_qualifies_remove_and_nothing_else() {
+    assert_eq!(
+        parsed(&[
+            "--id",
+            "alpha",
+            "--remove",
+            "--yes",
+            "--launched-on",
+            "am-agent",
+        ])
+        .launched_on
+        .as_deref(),
+        Some("am-agent")
+    );
+    assert_eq!(parsed(&["--id", "alpha", "--pause"]).launched_on, None);
+    for bad in [
+        vec!["--id", "alpha", "--pause", "--launched-on", "am-agent"],
+        vec!["--id", "alpha", "--remove", "--yes", "--launched-on", "  "],
+    ] {
+        let doc = rejected(&bad);
+        assert_eq!(exit_code(&doc), 2);
+        assert!(doc.detail.contains("--launched-on"), "{}", doc.detail);
+    }
+}
+
 /// REMOVE IS DESTRUCTIVE, so over ssh it is confirmed in the arguments or it does not run.
 #[test]
 fn remove_without_yes_is_a_usage_error() {

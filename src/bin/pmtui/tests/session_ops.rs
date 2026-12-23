@@ -251,8 +251,21 @@ fn the_cadence_is_clamped_once_and_is_idempotent() {
 
 // ---- the Driver-taking verbs, through the bin's own fake pane --------------------------
 
-use super::{Removed, remove, send_message};
+use super::{Removed, send_message};
 use crate::tests::FakePane;
+
+/// `remove` WITH NO OPERATOR VOUCH, which is every call below but the ones that test one — and the
+/// shape the dashboard's `d` always calls, because a keypress asserts nothing about where a child
+/// is. The tests that pass `--launched-on` call `super::remove` directly, so a vouch is visible in
+/// the test that depends on it rather than threaded through seventeen that do not.
+fn remove(
+    reg: &std::path::Path,
+    id: &str,
+    session: &str,
+    driver: &dyn agent_manager::tmux::Driver,
+) -> Result<Removed, super::Refusal> {
+    super::remove(reg, id, session, driver, None)
+}
 
 /// REMOVE ends the terminal, drops the row, and leaves a sibling alone.
 #[test]
@@ -411,6 +424,151 @@ fn remove_refuses_a_launched_row_that_records_no_server() {
         "and the row stays, because clearing it would purge this session's log and state, answer \
          its parent as cancelled on the wrong server, and delete a clean checkout still in use"
     );
+}
+
+// ---- the row nothing could place, and the person who places it -----------------------------
+
+/// A launched row whose records name NO server: `socket` and `server` both absent, which only a
+/// build from before `LaunchRecord.socket` wrote. It is the one row the refusal above leaves with
+/// no way out at all, because the harvest will not retire it for the same reason.
+fn unplaceable(
+    socket: Option<&str>,
+) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (dir, reg, root) = fixture();
+    let socket = socket.map(str::to_string);
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                server: None,
+                request_id: "r1".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Job,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                socket: socket.clone(),
+            });
+        }
+    })
+    .unwrap();
+    (dir, reg, root)
+}
+
+/// THE DEAD END HAS AN EXIT, and it is a person's own answer. The records name no server, so the
+/// product may not guess one — but a person can read their own tmux servers, and `--launched-on`
+/// is them saying which. The removal that follows is the ORDINARY one: it runs against the server
+/// they named, which is the server the kill goes to and the server the receipt records.
+/// → `docs/decisions.md`, "a person may name the server a record never did".
+#[test]
+fn a_person_who_names_the_server_can_clear_a_row_nothing_could_place() {
+    let (_d, reg, root) = unplaceable(None);
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    // The fake drives `pm-test`, which is the server being named.
+    let pane = FakePane::live(&session, "> whatever is left of it");
+
+    super::remove(&reg, "alpha", &session, &pane, Some("pm-test")).expect("cleared");
+
+    assert_eq!(
+        pane.terminated(),
+        vec![session],
+        "the terminal on the named server was ended"
+    );
+    assert!(
+        !Registry::load(&reg)
+            .unwrap()
+            .projects
+            .iter()
+            .any(|p| p.id == "alpha"),
+        "and the row is gone, which nothing could achieve before"
+    );
+}
+
+/// A VOUCH IS NOT A LICENCE TO KILL HERE. Naming a server this pmtui is not on takes the SAME
+/// refusal a recorded endpoint elsewhere takes — so a person who answers from the wrong dashboard
+/// is told which pmtui to run it from, rather than having the namesake on this one killed and this
+/// session's files deleted. That namesake is the loss the refusal exists for.
+#[test]
+fn a_vouch_for_another_server_refuses_here_and_kills_nothing() {
+    let (_d, reg, root) = unplaceable(None);
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    // A LIVE NAMESAKE on this server, which is the thing that must not be killed.
+    let pane = FakePane::live(&session, "> something else entirely").on_socket("pm-here");
+
+    let why = super::remove(&reg, "alpha", &session, &pane, Some("am-elsewhere"))
+        .expect_err("refused: not this server");
+
+    assert!(!why.is_retryable(), "{}", why.message());
+    assert!(
+        why.message().contains("am-elsewhere") && why.message().contains("pm-here"),
+        "the refusal names both servers: {}",
+        why.message()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "the namesake on this server is untouched: {:?}",
+        pane.terminated()
+    );
+    assert!(
+        Registry::load(&reg)
+            .unwrap()
+            .projects
+            .iter()
+            .any(|p| p.id == "alpha"),
+        "and the row stays"
+    );
+}
+
+/// IT ANSWERS A SILENCE, NEVER A RECORD. A row that records where it ran is placed by that record,
+/// and a person's claim does not move it: `endpoint_of`'s rule is that the row's own record wins
+/// from `Attempted` onward, and a flag that could overrule it would hand the dashboard back the
+/// power to kill a namesake on the wrong server — this time with a person's name on it.
+#[test]
+fn a_vouch_never_overrules_the_server_a_row_records() {
+    let (_d, reg, root) = unplaceable(Some("am-elsewhere"));
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> something else entirely").on_socket("pm-here");
+
+    let why = super::remove(&reg, "alpha", &session, &pane, Some("pm-here"))
+        .expect_err("the record decides, so this is still elsewhere");
+
+    assert!(
+        why.message().contains("runs on tmux server am-elsewhere"),
+        "the recorded server is the one named: {}",
+        why.message()
+    );
+    assert!(pane.terminated().is_empty(), "and nothing was killed");
+}
+
+/// AND THE NAMED SOCKET IS STILL IDENTITY-CHECKED. Placing a row by a person's word does not skip
+/// `attest`: a row that recorded WHICH SERVER PROCESS it launched on, and whose socket is absent,
+/// gets the named socket probed and the answer compared, so a replacement server at that address
+/// is refused exactly as a recorded one would be.
+/// → `docs/decisions.md`, "a kill on a stranger is not a kill".
+#[test]
+fn a_vouched_socket_answered_by_a_stranger_is_still_refused() {
+    let (_d, reg, root) = unplaceable(None);
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            if let Some(launch) = entry.launch.as_mut() {
+                launch.server = Some("fake:1".into());
+            }
+        }
+    })
+    .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still working").on_server("stranger:2");
+
+    let why = super::remove(&reg, "alpha", &session, &pane, Some("pm-test"))
+        .expect_err("a stranger answered the named socket");
+
+    assert!(
+        why.message().contains("stranger:2"),
+        "and names who answered: {}",
+        why.message()
+    );
+    assert!(pane.terminated().is_empty(), "and nothing was killed");
 }
 
 /// A ROW WITH NO LAUNCH AT ALL IS A PERSON'S OWN SESSION, which lives on the server its dashboard

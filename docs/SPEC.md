@@ -259,8 +259,12 @@ nothing. State of another session in the same folder MUST stay.
   that the session is no longer the one it was deciding about.
 - Each session runs on one named terminal server. The product MUST read where a session runs from
   its own record, and it MUST ask that server only. The product MUST NOT answer, stop, or retire a
-  session that no record can place. It reports that it cannot place the session. The person then
-  removes the row.
+  session that no record can place. It reports that it cannot place the session, and it MUST name
+  every loss a removal would cause and the command that clears the row.
+- A person MAY name the terminal server of a session that no record places, and the removal then
+  runs against the server they named, as any removal does. The product MUST NOT read that name for
+  a session a record DOES place, and it MUST NOT supply one itself. No automatic step may name a
+  server: only a person may, and only for one removal at a time.
 - A removal that names a server this product is not on MUST refuse, and MUST change nothing. The
   name of a terminal comes from the session alone, so the same name can exist on every server.
 

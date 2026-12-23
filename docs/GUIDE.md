@@ -643,6 +643,24 @@ Run `pmd doctor`. It examines the registry, the session state, the skills, the n
 notifications and the tmux socket. It does not change anything. Each result is `PASS`, `WARN`,
 `FAIL` or `SKIP`. Add `--json` for a JSON report. `pmd --help` gives the exit codes.
 
+### A row `d` will not remove
+
+A row says it was not changed, because nothing records which tmux server it ran on. Only a session
+started by a build from before December 2026 can be in this state. `d` refuses it on purpose: the
+terminal it would end, the files it would delete and the answer it would send to the parent all
+belong to a child that may be running on a server nobody here can name.
+
+Find that server yourself, then name it:
+
+```bash
+tmux -L <socket> ls                    # which server holds pm-<id>-<hash>
+pmtui session --id <id> --remove --yes --socket <socket> --launched-on <socket>
+```
+
+The removal then runs against the server you named, like any other removal: it ends that terminal,
+deletes this session's state, prunes its worktree if nothing is uncommitted, and answers its parent.
+Name the right server. Nothing checks your answer for you.
+
 ### A second dashboard
 
 Only one `pmtui` can change one registry and socket. If you start a second one in a terminal, it

@@ -877,15 +877,17 @@ pub(crate) struct Removed {
 /// wrong server with no human asking for anything.
 ///
 /// ABSENT EVIDENCE REFUSES, for a row whose launch got past `pending`: something was started for it
-/// and nothing records where, so a kill here is aimed at a NAME rather than at that child. A row
-/// with no launch at all is a human's own session, which lives on the server its dashboard runs on,
-/// and a driver that reports no socket cannot disagree with anything.
+/// and nothing records where, so a kill here is aimed at a NAME rather than at that child — UNLESS a
+/// person names the server themselves (`launched_on`), which is the one thing that turns that
+/// silence into an answer. A row with no launch at all is a human's own session, which lives on the
+/// server its dashboard runs on, and a driver that reports no socket cannot disagree with anything.
 /// What this process may do about `row`'s terminal.
 enum Reach {
     /// This row's terminal is on this server, or the row never had one: end it.
     EndIt,
     /// Nothing here may touch it. Either another server owns it, or nothing records which server
-    /// does — and a removal is not a row-only operation, so "leave the terminal and drop the row"
+    /// does and no person has said — and a removal is not a row-only operation, so "leave the
+    /// terminal and drop the row"
     /// is not a safe middle. `drop_row` publishes a final answer, prunes a clean worktree and
     /// purges the session's output: against a child still RUNNING somewhere, that destroys the
     /// working checkout under it and tells its parent it was cancelled here. Measured by
@@ -901,6 +903,7 @@ fn reach_for_removal(
     row: &agent_manager::registry::ProjectEntry,
     reg: &Registry,
     driver: &dyn agent_manager::tmux::Driver,
+    launched_on: Option<&str>,
 ) -> Reach {
     use crate::app::spawning::{Attested, Endpoint};
     use agent_manager::registry::LaunchState;
@@ -914,7 +917,19 @@ fn reach_for_removal(
             LaunchState::Pending | LaunchState::FailedBeforeStart
         )
     });
-    match crate::app::spawning::endpoint_of(row, parent_requests_dir(reg, row)) {
+    // A PERSON ANSWERS A SILENCE, and only a silence. `--launched-on` fills in the endpoint for a
+    // launched row whose records name NONE — the one case nothing could clear — and is ignored
+    // everywhere else, so it can neither overrule a record nor stand in for the asking process's
+    // own socket, which `endpoint_of` forbids. The named socket then goes through the SAME mismatch
+    // and server-identity checks a recorded one does, so a person on the wrong pmtui is still
+    // refused by name. → `docs/decisions.md`, "a person may name the server a record never did".
+    let placed = match crate::app::spawning::endpoint_of(row, parent_requests_dir(reg, row)) {
+        Endpoint::Unknown if launched_something => {
+            launched_on.map_or(Endpoint::Unknown, Endpoint::from_recorded)
+        }
+        found => found,
+    };
+    match placed {
         Endpoint::At(named) if named != ours => Reach::Refuse(Refusal::Terminal(format!(
             "{} runs on tmux server {named}, not {ours}, so it must be removed from a pmtui on \
              that server. Nothing here was changed.",
@@ -970,13 +985,14 @@ fn reach_for_removal(
         // A row with no launch at all is a person's own session, which lives on the server its
         // dashboard runs on. Only a row something was LAUNCHED for can have gone elsewhere.
         //
-        // AN UNPLACEABLE LAUNCHED ROW IS REFUSED, and that leaves a row a person cannot clear —
-        // which is a dead end, and the reason an earlier version of this dropped the row anyway.
-        // That version destroyed a running child's worktree and published `cancelled` naming this
-        // server. A row nobody can remove is recoverable; a deleted checkout is not. Forgetting a
-        // row safely needs a verb of its own that keeps the checkout, the branch and the state, and
-        // a receipt state that says "abandoned, whereabouts unknown" rather than "stopped" — and
-        // the receipt contract has no such state. → `docs/review-backlog.md`.
+        // AN UNPLACEABLE LAUNCHED ROW IS REFUSED UNTIL A PERSON PLACES IT. Refusing alone left a
+        // row nothing could clear, which is the dead end that made an earlier version drop the row
+        // anyway — and that version destroyed a running child's worktree and published `cancelled`
+        // naming this server. The product does not guess, and a person CAN look: `--launched-on`
+        // takes the socket they name and runs the ordinary removal against it, so the refusal is
+        // answerable rather than terminal. Forgetting a row while its child keeps running is still
+        // a verb this product does not have, and still needs a receipt state that says "abandoned,
+        // whereabouts unknown" rather than "stopped". → `docs/review-backlog.md`.
         // NAMES ALL THREE LOSSES, AND LEADS WITH THE ID. An independent audit of the previous
         // wording found it overclaimed one loss and omitted two: `prune` REFUSES a dirty worktree
         // (`worktree.rs`) and then `state_kept` skips the purge, so "would delete a checkout" is
@@ -989,10 +1005,11 @@ fn reach_for_removal(
         // and never reached a single consequence. It also lets `lead_with_name` swap in the
         // display name, which it could not do while the id sat mid-sentence.
         Endpoint::Unknown if launched_something => Reach::Refuse(Refusal::Terminal(format!(
-            "{} was not changed: nothing records which tmux server it ran on, so removing it here \
-             could end an unrelated terminal, delete its log, state and any clean checkout, and \
-             answer its parent as cancelled here.",
-            row.id
+            "{id} was not changed: nothing records which tmux server it ran on, so removing it \
+             here could end an unrelated terminal, delete its log, state and any clean checkout, \
+             and answer its parent as cancelled here. Once you have found that server, name it: \
+             pmtui session --id {id} --remove --yes --socket NAME --launched-on NAME.",
+            id = row.id
         ))),
         Endpoint::Unknown => Reach::EndIt,
     }
@@ -1032,6 +1049,9 @@ pub(crate) fn remove(
     id: &str,
     session: &str,
     driver: &dyn agent_manager::tmux::Driver,
+    // `--launched-on`: the tmux server a PERSON says this row ran on, for the one row whose own
+    // records name none. Read only in that case, by [`reach_for_removal`].
+    launched_on: Option<&str>,
 ) -> Result<Removed, Refusal> {
     // WHOSE SERVER IS THIS? ASKED BEFORE ANYTHING IS KILLED. A tmux session is named from the
     // row's id and root alone, so the SAME NAME exists on every server, and terminating it here
@@ -1050,7 +1070,7 @@ pub(crate) fn remove(
         // A row that is GONE leaves nothing to compare against, the caller's own server is all
         // there is, and reaping that pane is the only thing `d` would ever do for it.
         None => Reach::EndIt,
-        Some(row) => reach_for_removal(row, &reg, driver),
+        Some(row) => reach_for_removal(row, &reg, driver, launched_on),
     };
     if let Reach::Refuse(refusal) = reach {
         return Err(refusal);
