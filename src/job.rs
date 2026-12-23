@@ -280,6 +280,19 @@ pub struct AgentLoopState {
     pub decider_latched: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decider_latch_reason: Option<String>,
+    /// WHEN the latch went on, so it can be retried once after a cooldown instead of never.
+    ///
+    /// The latch had no reset at all: `note_success` is the only thing that clears the streaks, and
+    /// `spawn_advice` starts no consult while latched — so a row latched once stayed latched for its
+    /// life, across every restart. Measured on a real fleet: a session carried `decider_latched`
+    /// with every later decision escalating unreviewed and no way to undo it.
+    ///
+    /// PERSISTED, because the cooldown must not restart with the process. Without it a pmd that
+    /// restarts often probes on every start, which is the "forget the latch on restart" behaviour
+    /// that `a_nonzero_exit_escalates_and_the_latch_never_falls_back_to_blanket_approval` refuses.
+    /// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decider_latched_at: Option<Epoch>,
     /// Bounded, structured audit history for read-only decider consults. Operational behavior never
     /// depends on it: pmd writes it alongside the existing lifecycle state and pmtui only reads it.
     #[serde(
@@ -571,6 +584,7 @@ impl AgentLoopState {
             turn_count_at_nudge: None,
             advice_inflight: None,
             decider_latched: false,
+            decider_latched_at: None,
             decider_latch_reason: None,
             decider_runs: Vec::new(),
             turn_seq: 0,

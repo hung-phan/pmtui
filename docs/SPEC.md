@@ -361,6 +361,13 @@ child is a real agent process in its own terminal, so that number is what a pers
 The bound counts the children that are live and the children already on their way, and not the rows:
 a row that belongs to a child which has ended must give its place back.
 
+A request on its way that the product cannot read MUST also give its place back. A receipt that
+cannot be interpreted holds the request where it stands. The product keeps its place for a short
+time, because a hold that ends inside that time continues from the same point. After that time the
+request leaves the queue, with its row, its request and its receipt unchanged, and the product
+reports it with the other held requests. It takes a place again only through the same bound as any
+other request.
+
 Over the bound the product MUST NOT refuse the request. It leaves the request where it is, reports
 it as queued, and starts it when a child ends. The procedure already tells a worker to ask again
 under the same request id. The product MUST also say on screen that requests are waiting, because a

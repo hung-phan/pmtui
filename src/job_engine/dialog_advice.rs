@@ -32,8 +32,17 @@ impl JobScheduler {
         decider_engine: crate::registry::Engine,
         decider_model: Option<&str>,
     ) -> Result<Option<JobTick>> {
+        // A LATCHED ROW MAY PROBE HERE TOO. Giving the probe to the marker path alone stranded a
+        // dialog-only row: `pmtui-codex` measured a due, eligible pane dialog escalating with zero
+        // new spawns, so such a session could never recover. The DIALOG SAFETY CHECKS BELOW STAY
+        // AHEAD OF THE RESERVATION — class, a selected index and the authority floor are all
+        // evaluated before `spawn_consult` spends anything.
+        // → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+        self.advise_health.adopt_legacy_latch(now);
+        let latched_and_not_due =
+            self.advise_health.latched && !self.advise_health.probe_is_due(now);
         if !self.advise_enabled
-            || self.advise_health.latched
+            || latched_and_not_due
             || dialog.class != tmux::PaneDialogClass::DelegableChoice
             || dialog.selected_index.is_none()
             || advise::hard_floor_hit_in(&dialog.floor_text(), &dialog.options).is_some()

@@ -248,6 +248,84 @@ decision entry. This one cost a measurement that a `git log -S` would have answe
 
 ---
 
+## 2026-12-23 — a held seat goes back to the admission gate
+
+A job held on an unreadable receipt kept its queue slot for ever, and `live_child_budget` subtracts
+`self.spawn.jobs.len()`. So `MAX_LIVE_CHILDREN` (16) held jobs stopped spawning for EVERY project on
+the host, permanently, with no deadline and nothing in `step_spawns` to drop the seat. Reachable
+without malice by downgrading pmtui with jobs in flight.
+
+**Chosen.** Past `HELD_SEAT_GRACE_MS` (60s) the held job's phase becomes `Done`, so the existing
+`retain` drops it from the IN-MEMORY queue, and it re-enters through `discover_spawn_requests` —
+which weighs it against `MAX_LIVE_CHILDREN` like any other request. One `note_once` line says so.
+
+**This is NOT the forbidden fix, and the distinction is the whole point.** The row forbids EXCLUDING a
+held job from the budget, correctly: an excluded job stays queued, so when its hold ends it advances
+and launches with nothing left to check, breaching the ceiling by N. A DROPPED job has to be admitted
+again. `a_released_seat_is_re_admitted_under_the_ceiling_not_around_it` pins exactly that — the freed
+seat admits the request that was waiting, and the released one then waits for a slot.
+
+**A SHORT hold still keeps its seat.** 60s is far above a frame (the sibling test drives 150ms frames)
+and far below "for ever", so the pre-launch reservation argument the row makes is preserved and
+`a_receipt_that_becomes_unreadable_between_two_frames_stops_the_launch` passes unchanged.
+
+**The row's blocking claim was WRONG.** It said releasing the seat means deciding what a held job IS:
+"not live, not finished, not re-queueable". The third is false, and it is what kept the row open. A
+queue entry is MEMORY; the durable state is the row and the receipt. The broker already resumes a
+request it does not hold in memory — that is the documented crash/restart path (`precheck` →
+`recover_row`) — and the harvest iterates the REGISTRY rather than `spawn.jobs`, already holding on
+the same unreadable receipt and keeping everything. So dropping one job is a restart of that one job,
+which is why this is a 37-line change rather than a design project.
+
+**The reporting half closes with it.** The row proposed "a second counter in `step_spawns`, racing
+discovery for the one status line there is". Past the grace the case converges on the DISCOVERY hold,
+which already has a count and a status line. No second counter.
+
+**Known cost.** 60s is a judgement with no measurement behind it: too short and a transient hold loses
+its exact-phase resume and re-runs `precheck` for that one job (harmless); too long and the host stays
+stuck for that minute. And a released job whose request FILE was deleted by hand while its receipt is
+unreadable is re-adopted only at the next dashboard start — today it sits in the queue doing nothing
+instead, so that is not a regression.
+
+---
+
+## 2026-12-23 — a latched decider earns one probe, not a reprieve
+
+The decider latch had NO RESET. `note_success` is the only thing that clears the streaks, and
+`spawn_advice` starts no consult while latched — so a latched row could never earn the verdict that
+would turn it back on. The flag is persisted, so a restart did not help either. Measured on this
+machine's own fleet: `start-up` carried `decider_latched: true` while every later decision escalated
+unreviewed, and the only way out was editing `state.json` by hand. The human hit this and reported
+it as "the autopilot decider doesn't work on it".
+
+**Rejected first, and the test was right to refuse it.** Dropping the persistence — not inheriting
+`decider_latched` on load — argued from `AdviseHealth::warned` being in-memory, so the LOUD half of
+the latch is already per-run and persisting the silent half is incoherent.
+`a_nonzero_exit_escalates_and_the_latch_never_falls_back_to_blanket_approval` rebuilds the scheduler
+and asserts the latch SURVIVES: a restarted daemon that forgot it could consult again and auto-approve
+on a transport already proved unusable. Escalating is the safe side.
+
+**Chosen: a time-gated probe, which is not the same thing.** `decider_latched_at` records when the
+latch went on, persisted beside the flag so the cooldown does NOT restart with the process — without
+that, a pmd that restarts often probes on every start, which is exactly the refused behaviour.
+After `SUPERVISOR_LATCH_COOLDOWN_S` (3600) a latched row may spend ONE probe consult. The probe is an
+ORDINARY consult through the existing grant, floor and nonce checks; nothing is assumed. A failure
+re-latches with a fresh clock, so a permanently broken transport costs one consult an hour rather
+than one per decision. Only a usable verdict turns the decider back on, through `note_success`, which
+now clears `latched`, `latched_at`, `reason` and `warned` together.
+
+`a_latched_decider_earns_one_probe_after_the_cooldown_and_recovers_on_a_verdict` pins all three
+parts: no consult one second BEFORE the cooldown, exactly one consult after it, and a usable verdict
+clearing the latch in memory AND in the ledger. Forcing `probing = false` fails it.
+
+**What this does not fix.** A row latched by a build before this one has no `decider_latched_at`, so
+`probe_is_due` is false and it stays latched until a human clears `decider_latched` in `state.json` —
+which is what `pmd doctor` now tells them. Backfilling a missing timestamp to "now" on load was
+rejected: it would hand every pre-existing latch a probe at the moment of upgrade, which is the
+forget-on-restart behaviour under another name.
+
+---
+
 ## 2026-12-23 — the files a row names are deleted under its lease
 
 `retire` revalidated the launch and the leased `retain` checked it again, but the worktree prune and

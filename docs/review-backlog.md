@@ -18,25 +18,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 ## observed, not yet diagnosed (17)
 
-- [ ] **`src/job_engine/fallback.rs` · `AdviseHealth::latched`** · `a latched decider has no path
-  back, for the life of the row`
-  - **Claim, MEASURED on this machine 2026-12-23** — `start-up` carried `decider_latched: true` in
-    `state.json`. `note_success` is the only reset, and `supervisor.rs` gates consult START on the
-    latch, so a latched decider never consults, never succeeds, and never resets. The flag is
-    persisted and reloaded, so it outlives every restart. A row latched once escalates every
-    decision unreviewed for ever.
-  - **DO NOT "FIX" IT BY DROPPING THE PERSISTENCE.** Tried 2026-12-23 and refused by
-    `a_nonzero_exit_escalates_and_the_latch_never_falls_back_to_blanket_approval`: a restarted
-    daemon that forgot the latch would consult again and could auto-approve on a transport already
-    proved unusable. Escalating is the safe side, and that test is the reason.
-  - **What IS fixed** — the false latch that made this urgent (three refusals of three DIFFERENT
-    questions) is gone, and `pmd doctor` now reports a latched row with its reason and names
-    `state.json` as the only thing that clears it.
-    → `docs/decisions.md`, "three right refusals are not a broken decider".
-  - **Fix** — a deliberate human reset. Candidates: a tier change into Autopilot clearing it, a
-    `pmd` verb, or one probe consult allowed after a cooldown. It must stay a HUMAN act, because an
-    automatic clear is the refused route above.
-
 - [ ] **`src/worker/tests/turn_end_hooks.rs:104` · `the_version_probe_reads_stdout_and_gives_up_on_failure_or_a_hang`** ·
   `flaked once under full-suite load, and the failing assertion was not captured`
   - **Claim** — this test failed once in `cargo test` on 2026-12-23 while a `cargo-llvm-cov` run was
@@ -50,61 +31,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     the panic message was lost. Do not guess at the mechanism from the bound alone.
   - **Fix** — unknown until it is seen again. Next occurrence, capture the panic; a flake that fails
     CI costs a whole run, and `release.yml` gates on CI's `verify` for the tagged commit.
-
-- [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a job held after it was queued is
-  reported only in a log line`
-  - **Claim** — a job held on an unreadable receipt keeps its queue slot for ever, and
-    `live_child_budget` subtracts `self.spawn.jobs.len()`. So `MAX_LIVE_CHILDREN` held jobs stop
-    spawning for EVERY project on the host, with one `note_once` line to explain it. The on-screen
-    `deferred` count does not include held jobs, so the dashboard does not say why nothing starts.
-    Found by an independent reviewer of the receipt-disposition change.
-  - **DO NOT "FIX" IT BY EXCLUDING HELD JOBS FROM THE BUDGET — that breaks the ceiling.** For a job
-    held at a PRE-LAUNCH phase (`Discovered`, `Claimed`, `Staged` with `launch_state: pending`) the
-    seat is a genuine reservation: the frame hold leaves the phase untouched, so when the receipt
-    becomes readable `advance` resumes that exact phase and the job launches. Exclude those and
-    discovery admits N more, they launch, the N held ones release and launch, and
-    `MAX_LIVE_CHILDREN` is exceeded by N.
-  - **That is NOT a universal, and the first version of this row wrongly stated it as one.** The
-    frame hold runs for every job whatever its phase, so a job held at `Readiness` or a post-launch
-    `Staged` ALREADY has a live child — counted once in `live` and again in `jobs.len()` at
-    `spawning.rs`. For those the seat is a double-count, not a reservation. Over-conservative is the
-    safe side and the budget site cannot cheaply tell pre- from post-launch, so the behaviour stands;
-    the JUSTIFICATION had to be narrowed, because advice an agent can disprove in one reading is
-    advice that gets the whole row ignored. Corrected after an independent review refuted it.
-  - **THE OPEN DEFECT IS THAT A HELD SEAT IS NEVER RECLAIMED.** No deadline, no expiry, and nothing
-    in `step_spawns` drops it. With `MAX_LIVE_CHILDREN` (16) such jobs, spawning stops for EVERY
-    project on the host, permanently. Reachable without malice by downgrading pmtui with jobs in
-    flight. "Should the budget exclude held jobs?" is answered no; "does a held seat need a release?"
-    is NOT answered, and the first version of this row deleted the second question along with the
-    first. They are not the same question.
-  - **Why it survives** — releasing the seat means deciding what a held job IS: not live, not
-    finished, not re-queueable. That is a design question with its own evidence to gather, and the
-    spec rules out quarantine-by-rename, so there is no "clear it and move on". Separately, the
-    REPORTING gap remains for a job held in the FRAME loop:
-    a job held at DISCOVERY now has its own count and status line, but one held after it was already
-    queued has only a `note_once` line. Counting those needs a second counter in `step_spawns`, in a
-    different function, racing discovery for the one status line there is — more machinery than the
-    rarer case warrants.
-  - **Fix** — none for the budget; see above, and do not "fix" it. For the reporting: a second
-    counter in `step_spawns` whose status loses to discovery's, or a shared counter on
-    `self.spawn` that both sites add to and one line reports. Worth doing only if a frame-held job
-    is ever actually seen in use. The discovery half landed —
-    `docs/progress.md`, "a held request now appears on screen".
-
-- [x] **`src/bin/pmtui/spawn_cli.rs` · `run_cancel`** · `a false "never asked for" on an unreadable
-  requests directory` — FIXED; `docs/progress.md`, "a command that could not look does not get to
-  say what you did". Delete this row once its decision entry exists.
-  - **Claim** — with the requests directory unopenable, `read_receipt_disposition` answers `Missing`
-    (by the deliberate "a read that could not even look is not a receipt" rule) and
-    `request_file_present` is also false, so `--cancel` returns `invalid_argument`, "this session
-    never asked for request X, so there is nothing to cancel" — a positive false claim, without ever
-    attempting the write that would have produced the honest `request_unwritable`. PRE-EXISTING; the
-    new comment in `read_receipt_disposition` asserts the caller's own next write covers this, which
-    holds for discovery, `settle_without_row` and the dispatch form but NOT for this one.
-  - **Why it survives** — the honest answer needs `run_cancel` to distinguish "no request" from
-    "could not look", which is a third state its refusal does not have today.
-  - **Fix** — have `run_cancel` stat the directory before claiming the session never asked, and
-    report `request_unwritable` when it cannot be read. Correct the comment either way.
 
 - [ ] **`src/tmux/real.rs` · `terminate`, `request_stop`** · `a destructive step opens its own connection`
   - **Claim** — a probe and the kill that follows it are SEPARATE tmux invocations, so the kill can

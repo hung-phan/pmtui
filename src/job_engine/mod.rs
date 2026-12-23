@@ -212,7 +212,7 @@ pub struct JobScheduler {
     /// the shell exits 127, which reaches the harness as an ordinary "no result" — so on a
     /// codex-only box every session paid three `Capability` escalations before the latch
     /// noticed. Probing first turns that into one quiet latch and an immediate escalation.
-    advise_binary: Option<bool>,
+    pub(super) advise_binary: Option<bool>,
     /// The supervisor's latch + streaks (see [`AdviseHealth`]).
     advise_health: AdviseHealth,
     /// `(pane fingerprint, advice text)` of the last verdict actually delivered — the
@@ -447,6 +447,10 @@ impl JobScheduler {
             // `docs/review-backlog.md`.
             // → `docs/decisions.md`, "three right refusals are not a broken decider".
             self.advise_health.latched = l.decider_latched;
+            // A LEGACY LATCH ARRIVES WITH `None` and is backfilled on the first tick that knows the
+            // time — see `AdviseHealth::adopt_legacy_latch`. It cannot be done here: this runs with
+            // no clock, and inventing one would be the fake-time mixing that bit the marker tests.
+            self.advise_health.latched_at = l.decider_latched_at;
             self.advise_health.reason = l.decider_latch_reason.clone();
             self.advise_seq = self
                 .advise_seq
@@ -630,6 +634,7 @@ impl JobScheduler {
     ) -> Result<()> {
         next.advice_inflight = self.parked_advice();
         next.decider_latched = self.advise_health.latched;
+        next.decider_latched_at = self.advise_health.latched_at;
         next.decider_latch_reason = self.advise_health.reason.clone();
         // PRESERVE A HUMAN-PINNED CADENCE across this write. pmtui's `c` edit sets `cadence_s`
         // and `cadence_pinned` on disk out of band, while `next` was cloned from the `base`

@@ -568,9 +568,10 @@ fn inspect_decider_latch(
                 .unwrap_or_else(|| "no reason was recorded".to_string()),
         )
         .with_remediation(
-            "nothing clears this flag — a latched decider starts no consult, so it can never \
-             record the success that would reset it. Stop pmd and set `decider_latched` to false \
-             in this session's state.json to undo it",
+            "a latched row retries itself: one probe consult an hour, and a usable verdict turns \
+             the decider back on. A latch inherited from a build before this one starts its hour at \
+             the next pmd tick. To undo it immediately, stop pmd and set `decider_latched` to false \
+             in this session's state.json",
         ),
     );
 }

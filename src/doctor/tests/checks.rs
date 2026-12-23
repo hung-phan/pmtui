@@ -1644,16 +1644,26 @@ fn a_latched_decider_is_a_warning_with_its_reason_and_no_false_remedy() {
         "the reason is the evidence: {:?}",
         check.detail
     );
-    // AND THE REMEDY MUST NOT PROMISE A RESTART. The flag is persisted on purpose
-    // (`the_latch_never_falls_back_to_blanket_approval`), so "restart pmd" would be false.
+    // THE REMEDY MUST NOT PROMISE A RESTART — the flag is persisted on purpose
+    // (`the_latch_never_falls_back_to_blanket_approval`) — and it must no longer claim nothing
+    // clears the flag, because a probe now does. `pmtui-codex` caught that wording surviving the
+    // change that made it false.
     let remedy = check.remediation.clone().unwrap_or_default();
     assert!(
         !remedy.contains("restart pmd"),
         "a restart does NOT clear it: {remedy}"
     );
     assert!(
+        !remedy.contains("nothing clears this flag"),
+        "a probe clears it now: {remedy}"
+    );
+    assert!(
+        remedy.contains("probe consult an hour"),
+        "the remedy must say the row retries itself: {remedy}"
+    );
+    assert!(
         remedy.contains("state.json"),
-        "so the remedy must name what actually clears it: {remedy}"
+        "and still name the immediate undo: {remedy}"
     );
 }
 
