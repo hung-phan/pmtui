@@ -41,6 +41,20 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     - `release`: "Internal server error. Correlation ID: 9324e8de-ac56-457d-9803-f3cf6501c44a" — so
       on at least one attempt `release` did not merely skip, it failed on GitHub's side. That is a
       SECOND failure mode in the same run and must not be conflated with the skip.
+  - **THE WINDOW, MEASURED (2026-12-23) — this is the actionable part** — the same label allocates
+    off-peak and does not allocate at US peak:
+
+    | attempt | queued | outcome |
+    |---|---|---|
+    | v0.4.10 arm64 | 06:53:49Z | **success**, runner in <5s, built in 90s |
+    | v0.4.11 arm64 | 18:41:15Z | cancelled at 15:00, `steps=0` |
+    | v0.4.11 arm64 | 19:13:31Z | cancelled at 15:00, `steps=0` |
+    | v0.4.11 arm64 | 20:35:29Z | cancelled at 15:01, `steps=0` |
+
+    Peak 0 of 4 (three above plus the original), off-peak 1 of 1 and instant. The allocator's budget
+    is a flat FIFTEEN MINUTES, so a retry is not a lottery with good odds — at peak it is a lottery
+    with none, and the remedy is a clock rather than another attempt. Retry between 06:00Z and
+    07:00Z. Do NOT read a cancellation at the 15:00 mark as new information; it is this row.
   - **The asymmetry is the lead** — `macos-15-intel` allocated and built in under five minutes on the
     same run where `macos-15` arm64 got nothing, twice. So this is arm64 capacity for that image
     generation, not the workflow's own configuration. The pairing is deliberate and documented: both
