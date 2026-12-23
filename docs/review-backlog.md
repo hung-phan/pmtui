@@ -246,8 +246,25 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     what made `remove`, the harvest cancel and `abort` worth guarding. `interrupt_advice` then writes
     `DeciderOutcome::Interrupted`, which is the closest of the five to a recorded end and is the one
     to look at first.
-  - **Fix** — one site at a time, each with its own evidence of what the wrong answer costs there. Do
-    not widen the guard across all five on the strength of `abort`'s reasoning.
+  - **INVESTIGATED 2026-12-23, AND `interrupt_advice` IS NOT WORTH GUARDING** (read, not run). It was
+    the obvious next one — it is the only site of the five that writes an outcome — and the cost does
+    not hold up. On an `Unconfirmed` kill it writes `DeciderOutcome::Interrupted { reason }` and drops
+    the in-memory `advise` tracking. Both halves are defensible. The ledger claim is approximately
+    TRUE from the engine's side, because the run really was abandoned; and nothing consumes a verdict
+    the leaked consult might still produce, since the tracking that would read its done-signal is
+    gone, so no wrong decision is acted on. The leaked PANE is bounded and self-healing:
+    `OWNED_PREFIXES = ["pmsup-"]`, so `reap_owned_sessions` kills it when pmd exits. Guarding it would
+    also make `abort` refuse more often, because `abort` calls it with `?` — a real cost against a
+    weak benefit. Contrast `abort`, whose own doc says it stops the agent EDITING and which then
+    records an end: that claim is simply false on an unconfirmed kill.
+  - **The orphan sweep is a THIRD shape, and the original row missed it.** `daemon/reap.rs:47, :62`
+    both read `.filter(|s| driver.terminate(s).is_ok())`, so an `Unconfirmed` kill is counted as
+    reaped. Neither is worth fixing: the count feeds one log line, nothing is deleted, and the
+    sessions came from `list_sessions()` on the SAME driver moments earlier, so silence there means
+    the server went away between the two calls. Recorded so the next reader does not file it again.
+  - **Fix** — the four `supervisor.rs` reaps, one at a time, each with its own evidence of what the
+    wrong answer costs there. Do not widen the guard on the strength of `abort`'s reasoning, and do
+    not start from `interrupt_advice`: it was already looked at and rejected above.
 
 - [ ] **spawn_phases.rs:628, :845, src/tmux/activity.rs:348** · `three more readers collapse silence`
   - **Claim** — the attempted-spawn recovery finishes an `Attempted` launch as `outcome_unknown`
