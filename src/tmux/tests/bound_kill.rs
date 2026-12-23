@@ -94,7 +94,13 @@ fn only_a_plain_session_name_may_be_embedded_in_a_branch() {
 #[test]
 fn a_kill_needs_rc_zero_and_the_positive_marker() {
     assert_eq!(
-        classify_bound_kill(true, "pmbound\npmkilled\n", "", "2647570:1798013812"),
+        classify_bound_kill(
+            true,
+            "pmbound\npmkilled\n",
+            "",
+            "2647570:1798013812",
+            "pm-live"
+        ),
         Killed::Confirmed
     );
 }
@@ -105,7 +111,7 @@ fn a_kill_needs_rc_zero_and_the_positive_marker() {
 /// touched, on a server that was never this launch's.
 #[test]
 fn rc_zero_without_the_marker_is_not_a_kill() {
-    let got = classify_bound_kill(true, "pmmismatch\n", "", "2647570:1798013812");
+    let got = classify_bound_kill(true, "pmmismatch\n", "", "2647570:1798013812", "pm-live");
     let Killed::Unconfirmed { detail } = got else {
         panic!("a mismatch proves no kill, got {got:?}");
     };
@@ -126,7 +132,8 @@ fn the_expected_servers_own_absence_is_already_gone() {
             false,
             "pmbound\n",
             "can't find session: nosuch",
-            "2647570:1798013812"
+            "2647570:1798013812",
+            "nosuch"
         ),
         Killed::AlreadyGone
     );
@@ -138,12 +145,75 @@ fn the_expected_servers_own_absence_is_already_gone() {
 fn silence_binds_to_nothing_and_proves_nothing() {
     let stderr = "error connecting to /tmp/tmux-14017018/am-bindkill-ship-dead (No such file or \
                   directory)";
-    let got = classify_bound_kill(false, "", stderr, "2647570:1798013812");
+    let got = classify_bound_kill(false, "", stderr, "2647570:1798013812", "pm-live");
     let Killed::Unconfirmed { detail } = got else {
         panic!("nothing answered, so nothing was killed, got {got:?}");
     };
     assert!(
         detail.contains("error connecting to"),
         "and it keeps what tmux said: {detail}"
+    );
+}
+
+/// THE GAP `pmtui-codex` FOUND IN THE FIRST VERSION, and the reason absence must name its target
+/// here too: the expected server answered — `BOUND` proves that much — but the sequence stopped for
+/// a reason that is NOT this session's absence. Reading that as `AlreadyGone` would satisfy
+/// `kill_is_settled` and let `drop_row` delete a row's files on an ambiguous reply. Binding the kill
+/// adds evidence; it must not license a weaker reading than the unbound path, which has required
+/// `can't find session` AND the name since `real.rs:1049`.
+#[test]
+fn a_bound_reply_that_names_no_absence_is_unconfirmed() {
+    let got = classify_bound_kill(
+        false,
+        "pmbound\n",
+        "some other tmux failure",
+        "2647570:1798013812",
+        "pm-live",
+    );
+    let Killed::Unconfirmed { detail } = got else {
+        panic!("who answered is not whether it was gone, got {got:?}");
+    };
+    assert!(
+        detail.contains("neither a kill nor an absence") && detail.contains("pm-live"),
+        "and it names the target it could not settle: {detail}"
+    );
+}
+
+/// AND AN ABSENCE THAT NAMES A DIFFERENT SESSION IS NOT THIS ONE'S. tmux puts the socket PATHNAME in
+/// its diagnostics, so a bare substring would let an unrelated path or a neighbour's name settle this
+/// kill. The unbound path learned this from a measurement; the bound path inherits the rule.
+#[test]
+fn an_absence_naming_another_session_does_not_settle_this_kill() {
+    let got = classify_bound_kill(
+        false,
+        "pmbound\n",
+        "can't find session: somebody-else",
+        "2647570:1798013812",
+        "pm-live",
+    );
+    assert!(
+        matches!(got, Killed::Unconfirmed { .. }),
+        "another session's absence is not this one's, got {got:?}"
+    );
+}
+
+/// THE LIVE-BUT-EMPTY EXPECTED SERVER, pinned in the unit suite as well as the real-tmux one. A
+/// server holding no sessions answers the kill `no current target`, naming nothing — and on the
+/// BOUND path the marker has already attributed that reply to the expected server, so it is this
+/// launch's absence. The unbound path cannot accept the same wording without a listing, because
+/// nothing there says whose server said it. `a_live_but_empty_server_is_not_a_failed_kill` in
+/// `tests/integration/driver.rs` is the measurement; this is the regression guard, and it caught
+/// a first version of the absence rule that was too strict to allow it.
+#[test]
+fn an_empty_expected_server_is_this_launchs_absence() {
+    assert_eq!(
+        classify_bound_kill(
+            false,
+            "pmbound\n",
+            "no current target",
+            "2647570:1798013812",
+            "pm-live"
+        ),
+        Killed::AlreadyGone
     );
 }

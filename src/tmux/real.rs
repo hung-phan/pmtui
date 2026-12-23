@@ -340,14 +340,41 @@ fn term_group(session: &str, raw: &str) -> Result<()> {
 /// reporting that the kill found nothing — `can't find session: <name>` at rc 1 — which is this
 /// launch's own absence, proven in the same connection rather than by a second listing. It binds the
 /// SERVER INCARNATION only: it does not distinguish a same-named session recreated on that server.
-/// → `docs/decisions.md`, "a kill reaches the server the probe cleared".
-pub(super) fn classify_bound_kill(ok: bool, stdout: &str, stderr: &str, expected: &str) -> Killed {
+///
+/// AND ABSENCE MUST STILL NAME THE TARGET, exactly as the unbound [`Driver::terminate`] requires.
+/// `pmtui-codex` reviewed the first version of this function and found it read EVERY non-`KILLED`
+/// outcome after `BOUND` as absence: a command sequence that stopped for any other reason proves
+/// only WHO ANSWERED, never that the session was gone, and `AlreadyGone` satisfies
+/// [`Killed::kill_is_settled`], so `drop_row` would then delete files on the strength of an
+/// ambiguous reply. Binding the kill was supposed to ADD evidence, not license a weaker reading of
+/// it than the path it replaces. → `docs/decisions.md`, "a bound kill still has to name its absence".
+pub(super) fn classify_bound_kill(
+    ok: bool,
+    stdout: &str,
+    stderr: &str,
+    expected: &str,
+    session: &str,
+) -> Killed {
     let said = |marker: &str| stdout.lines().any(|line| line.trim() == marker);
     if said(BOUND) {
         if ok && said(KILLED) {
             return Killed::Confirmed;
         }
-        return Killed::AlreadyGone;
+        // TWO WORDINGS, AND ONLY TWO, BOTH MEANING "NOT ON THE SERVER THAT ANSWERED". `BOUND`
+        // already proves WHICH server answered, which is why this may accept `no current target` —
+        // a wording naming no session, measured on 3.6a from a live server holding none — where
+        // the UNBOUND path must send that same wording to a listing to find out whose it was.
+        // Attribution is what the bound path adds; it does not widen what counts as absence.
+        let named_absence = stderr.contains("can't find session") && stderr.contains(session);
+        if named_absence || stderr.contains("no current target") {
+            return Killed::AlreadyGone;
+        }
+        return Killed::Unconfirmed {
+            detail: format!(
+                "{expected} answered for {session} but proved neither a kill nor an absence ({})",
+                stderr.trim()
+            ),
+        };
     }
     Killed::Unconfirmed {
         detail: if said(MISMATCH) {
@@ -1113,6 +1140,7 @@ impl Driver for TmuxDriver {
             &String::from_utf8_lossy(&out.stdout),
             &String::from_utf8_lossy(&out.stderr),
             expected,
+            session,
         ))
     }
 

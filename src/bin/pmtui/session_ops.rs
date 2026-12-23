@@ -890,6 +890,15 @@ enum Reach {
     /// row with no launch is a person's own session), which keeps those rows' behaviour exactly as it
     /// was. → `docs/decisions.md`, "a kill reaches the server the probe cleared".
     EndIt { bound: Option<String> },
+    /// The launch's OWN server already said the pane is gone, so there is nothing to kill.
+    ///
+    /// A kill here could only hit a session that took this name on that same incarnation between the
+    /// attestation and the kill — `pmtui-codex` raised exactly that as a residual. Issuing it proved
+    /// nothing either way, because the absence was already proved on the server that owns this
+    /// launch, one command earlier and by the identity-aware listing rather than by a diagnostic. So
+    /// the speculative kill is not a safety net; it is the only way this path can destroy something.
+    /// → `docs/decisions.md`, "a proved absence is not killed again".
+    AlreadyEnded,
     /// Nothing here may touch it. Either another server owns it, or nothing records which server
     /// does and no person has said — and a removal is not a row-only operation, so "leave the
     /// terminal and drop the row"
@@ -912,10 +921,17 @@ fn reach_for_removal(
 ) -> Reach {
     use crate::app::spawning::{Attested, Endpoint};
     use agent_manager::registry::LaunchState;
-    // A driver that reports no socket cannot disagree with anything.
-    let Some(ours) = driver.socket() else {
-        return Reach::EndIt { bound: None };
-    };
+    // A driver that reports no socket cannot disagree about WHICH SOCKET — so the mismatch check
+    // below is skipped for one, and nothing else is.
+    //
+    // IT USED TO RETURN HERE, which skipped the identity attestation as well and handed back an
+    // UNBOUND kill for a row that records an identity perfectly well. `pmtui-codex` found it and
+    // called it a driver-contract hole rather than a live bug, because `session_cli.rs` always
+    // builds the driver `with_socket`. That is true today and is exactly the kind of claim that
+    // rots: the guard would vanish silently the first time a destructive path met a driver without
+    // one. Comparing sockets and proving an incarnation are different questions, and only the first
+    // needs `ours`. → `docs/decisions.md`, "a driver with no socket still has an identity to prove".
+    let ours = driver.socket();
     let launched_something = row.launch.as_ref().is_some_and(|launch| {
         !matches!(
             launch.state,
@@ -928,18 +944,41 @@ fn reach_for_removal(
     // own socket, which `endpoint_of` forbids. The named socket then goes through the SAME mismatch
     // and server-identity checks a recorded one does, so a person on the wrong pmtui is still
     // refused by name. → `docs/decisions.md`, "a person may name the server a record never did".
-    let placed = match crate::app::spawning::endpoint_of(row, parent_requests_dir(reg, row)) {
+    //
+    // AND A LOOKUP THAT FAILED IS NOT A LOOKUP THAT FOUND NOTHING. `pmtui-codex` found that
+    // `endpoint_of` erases a receipt READ ERROR with `.ok().flatten()`, so an unreadable receipt is
+    // indistinguishable from an absent one — and this vouch is what made that difference
+    // load-bearing: `Unknown` used to mean only "refuse", and now it also means "a person may name
+    // the server". If the receipt would have named a DIFFERENT server, admitting the vouch removes
+    // against the person's own while the real child keeps running, which is the exact loss the
+    // gating exists to prevent. So a failed read refuses, and says so rather than inviting a vouch
+    // it would not honour. → `docs/decisions.md`, "a receipt nobody could read names no server".
+    let requests = parent_requests_dir(reg, row);
+    if launched_something && crate::app::spawning::receipt_lookup_failed(row, requests.clone()) {
+        return Reach::Refuse(Refusal::Terminal(format!(
+            "{} was not changed: its launch receipt could not be read, so nothing here can tell \
+             whether a record already names its tmux server. Naming one with --launched-on would \
+             not be honoured while that read fails. Kept: its row, its log and state under {}.",
+            row.id,
+            row.root.display(),
+        )));
+    }
+    let placed = match crate::app::spawning::endpoint_of(row, requests) {
         Endpoint::Unknown if launched_something => {
             launched_on.map_or(Endpoint::Unknown, Endpoint::from_recorded)
         }
         found => found,
     };
     match placed {
-        Endpoint::At(named) if named != ours => Reach::Refuse(Refusal::Terminal(format!(
-            "{} runs on tmux server {named}, not {ours}, so it must be removed from a pmtui on \
-             that server. Nothing here was changed.",
-            row.id
-        ))),
+        // The socket comparison, and the ONLY thing a driver without a socket skips.
+        Endpoint::At(ref named) if ours.is_some_and(|ours| named != ours) => {
+            Reach::Refuse(Refusal::Terminal(format!(
+                "{} runs on tmux server {named}, not {}, so it must be removed from a pmtui on \
+                 that server. Nothing here was changed.",
+                row.id,
+                ours.unwrap_or_default(),
+            )))
+        }
         // THE NAME MATCHES; THE SERVER BEHIND IT MIGHT NOT. A socket name is an ADDRESS, and the
         // server answering it can be a replacement: `pmtui-codex` reproduced a removal taking a live
         // job's checkout against a stable replacement with no same-named pane, where the kill
@@ -961,12 +1000,14 @@ fn reach_for_removal(
                     .observe_server(&agent_manager::tmux::session_name(&row.id, &row.root))
                     .unwrap_or(agent_manager::tmux::ServerAnswer::Unasked);
                 match crate::app::spawning::attest(Some(recorded), &answer) {
-                    // The launch's OWN server answered. Either it still holds the pane, or it says
-                    // the pane is gone; both are this launch's business, and the identity travels
-                    // with the verdict so the kill below lands on the server THIS answer came from.
-                    Attested::StillRunning | Attested::ThisLaunchIsGone => Reach::EndIt {
+                    // The launch's OWN server still holds the pane, and the identity travels with
+                    // the verdict so the kill below lands on the server THIS answer came from.
+                    Attested::StillRunning => Reach::EndIt {
                         bound: Some(recorded.to_string()),
                     },
+                    // AND IT SAYS THE PANE IS GONE, so nothing is killed. This used to share the arm
+                    // above and issue the kill anyway.
+                    Attested::ThisLaunchIsGone => Reach::AlreadyEnded,
                     verdict => Reach::Refuse(Refusal::Terminal(format!(
                         "{} was not changed: {}, so nothing here can prove the terminal it would \
                          kill is its own. Kept: its row, its log and state under {}{}, and its \
@@ -1080,9 +1121,11 @@ pub(crate) fn remove(
         None => Reach::EndIt { bound: None },
         Some(row) => reach_for_removal(row, &reg, driver, launched_on),
     };
-    let bound = match reach {
+    let kill = match reach {
         Reach::Refuse(refusal) => return Err(refusal),
-        Reach::EndIt { bound } => bound,
+        Reach::EndIt { bound } => Some(bound),
+        // The launch's own server already proved the pane gone; see `Reach::AlreadyEnded`.
+        Reach::AlreadyEnded => None,
     };
 
     // THE TERMINAL DIES FIRST — before the row is dropped. A row that has already left the
@@ -1091,8 +1134,28 @@ pub(crate) fn remove(
     // that terminal running, which a test caught.
     //
     // The caller's name is used rather than one derived from the row, because when the row is
-    // gone there is nothing to derive from. For a row that exists the two agree: both are
-    // `session_name(id, root)`.
+    // gone there is nothing to derive from.
+    //
+    // AND WHEN THE ROW EXISTS, THE TWO MUST AGREE — CHECKED, NOT ASSUMED. This comment used to
+    // claim they always do, "both are `session_name(id, root)`". `pmtui-codex` disproved it: the
+    // caller's name came from a registry snapshot the CLI read earlier, while `reach_for_removal`
+    // attested the name derived from the row RELOADED above. If the id is reused with a DIFFERENT
+    // ROOT between those two reads, the attestation clears one session and the kill lands on
+    // another — on the same server, so no identity check catches it. SPEC already refuses this: "If
+    // a new session takes that id and folder first, the removal MUST change nothing, and it MUST
+    // report that the session is no longer the one it was deciding about." The lease recheck below
+    // cannot stand in for this, because it revalidates the NEW launch.
+    // → `docs/decisions.md`, "the row we cleared is the row we kill".
+    if let Some(row) = row.as_ref() {
+        let derived = agent_manager::tmux::session_name(&row.id, &row.root);
+        if derived != session {
+            return Err(Refusal::Terminal(format!(
+                "{id} was not changed: it now names terminal {derived}, not the {session} this \
+                 removal was deciding about, so it is no longer the session it was asked about. \
+                 Nothing was killed and nothing was deleted."
+            )));
+        }
+    }
     // AND A KILL THAT WAS NOT PROVED STOPS THE REMOVAL. Two arms, and the SECOND is the one that
     // was measured. `let _ =` used to discard `Err`, so `permission denied` or an unrunnable tmux
     // left the agent running while `drop_row` published a final `cancelled`, purged the state subtree
@@ -1110,7 +1173,14 @@ pub(crate) fn remove(
     // answered. `terminate_bound` tests the identity and kills in ONE connection; a row with nothing
     // recorded passes `None` and keeps the unbound path.
     // → `docs/decisions.md`, "a kill reaches the server the probe cleared".
-    match driver.terminate_bound(session, bound.as_deref()) {
+    //
+    // AND A PROVED ABSENCE IS NOT KILLED AGAIN. `kill` is `None` only when the launch's OWN server
+    // answered the identity-aware listing saying the pane is gone, which is strictly better evidence
+    // than a kill's own diagnostic — so issuing one could only hit a session that took this name on
+    // that incarnation in between. → `docs/decisions.md`, "a proved absence is not killed again".
+    match kill.map_or(Ok(agent_manager::tmux::Killed::AlreadyGone), |bound| {
+        driver.terminate_bound(session, bound.as_deref())
+    }) {
         Err(error) => {
             return Err(Refusal::Terminal(format!(
                 "{id} was not changed: its terminal could not be stopped ({}), so nothing was \

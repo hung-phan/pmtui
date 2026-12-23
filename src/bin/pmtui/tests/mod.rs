@@ -226,6 +226,7 @@ pub(crate) struct PaneInner {
     /// Answer a server observation WITHOUT an identity, as an older tmux does when the format
     /// renders empty. Distinct from `unanswered`: a server DID reply.
     server_unnamed: bool,
+    socket_unknown: bool,
     /// A DIFFERENT SERVER ANSWERS BY THE TIME A MUTATION LANDS. `observe_server` still answers as
     /// `server`, so a probe clears the row and the bound kill then finds a stranger — the one state
     /// a second connection to the same address cannot rule out, and the reason the kill carries the
@@ -515,6 +516,14 @@ impl FakePane {
         self.with(|inner| inner.socket = Some(socket.to_string()))
     }
 
+    /// This fake reporting NO socket of its own, which `Driver::socket` allows. A destructive path
+    /// must still prove a recorded incarnation for such a driver: only the socket COMPARISON is
+    /// unavailable, not the identity. → `docs/decisions.md`, "a driver with no socket still has an
+    /// identity to prove".
+    pub(crate) fn socket_unknown(self) -> Self {
+        self.with(|inner| inner.socket_unknown = true)
+    }
+
     pub(crate) fn with(mut self, f: impl FnOnce(&mut PaneInner)) -> Self {
         let inner = std::sync::Arc::get_mut(&mut self.0).expect("uniquely owned");
         f(inner);
@@ -551,6 +560,9 @@ impl Driver for FakePane {
     /// knows its server. Answering `None` hid a removal refusal that only fires once the caller can
     /// name where it is.
     fn socket(&self) -> Option<&str> {
+        if self.0.socket_unknown {
+            return None;
+        }
         Some(self.0.socket.as_deref().unwrap_or("pm-test"))
     }
 

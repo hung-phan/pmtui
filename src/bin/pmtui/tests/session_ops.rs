@@ -1030,13 +1030,129 @@ fn requests_dir(root: &std::path::Path) -> std::path::PathBuf {
     spawn::requests_dir(&ProjectPaths::for_session(root, "mum").state_dir())
 }
 
+/// FINDING 3 FROM `pmtui-codex`: a lookup that FAILED is not a lookup that found nothing.
+/// `endpoint_of` erases a receipt read error with `.ok().flatten()`, which was harmless while
+/// `Unknown` meant only "refuse" — and stopped being harmless once `--launched-on` made `Unknown`
+/// also mean "a person may name the server". If the unreadable receipt would have named a DIFFERENT
+/// server, honouring the vouch removes against the person's own while the real child keeps running.
+/// So the read failure refuses, and the message does NOT invite a vouch it would not honour.
+#[test]
+fn an_unreadable_receipt_refuses_rather_than_accepting_a_vouch() {
+    let (_d, reg, root) = with_child(LaunchKind::Job);
+    // The row must name no server of its own, or the receipt is never consulted.
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|e| e.id == "kid") {
+            if let Some(launch) = entry.launch.as_mut() {
+                launch.socket = None;
+            }
+        }
+    })
+    .unwrap();
+    let dir = requests_dir(&root);
+    std::fs::write(
+        agent_manager::spawn::receipt_path(&dir, REQ_ID),
+        "{not json",
+    )
+    .unwrap();
+
+    let session = pane_name(&reg, "kid");
+    let pane = FakePane::live(&session, "> a live child").on_socket("pm-here");
+    let why = super::remove(&reg, "kid", &session, &pane, Some("pm-here"))
+        .expect_err("an unreadable record is not an absent one");
+
+    assert!(!why.is_retryable());
+    assert!(
+        why.message().contains("launch receipt could not be read"),
+        "it names the real reason: {}",
+        why.message()
+    );
+    assert!(
+        !why.message().contains("Once you have found that server"),
+        "and it must NOT invite a vouch it would not honour: {}",
+        why.message()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "nothing killed: {:?}",
+        pane.terminated()
+    );
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        2,
+        "both rows stay"
+    );
+}
+
+/// THE RACE `pmtui-codex` FOUND BY TRACING, not by reproducing it live: the caller's terminal name
+/// comes from a registry snapshot the CLI read earlier, while `remove` reloads the row and attests
+/// the name derived from THAT. If the id is reused with a different root in between, the attestation
+/// clears one session and the kill lands on another — on the same server, so no identity check
+/// catches it. SPEC already refuses this ("it MUST report that the session is no longer the one it
+/// was deciding about"), and the lease recheck cannot stand in because it revalidates the NEW launch.
+///
+/// Here the row's root is moved under the registry after the caller computed its name, which is the
+/// same disagreement an id reuse produces, and the removal must change NOTHING.
+#[test]
+fn a_row_that_now_names_another_terminal_is_refused_and_nothing_is_killed() {
+    let (_d, reg, root) = fixture();
+    let stale = agent_manager::tmux::session_name("alpha", &root);
+    Registry::update(&reg, |r| {
+        for p in &mut r.projects {
+            if p.id == "alpha" {
+                p.root = root.join("moved");
+            }
+        }
+    })
+    .unwrap();
+    let fresh = pane_name(&reg, "alpha");
+    assert_ne!(stale, fresh, "the fixture must actually disagree");
+
+    let pane = FakePane::live(&stale, "> a live agent").on_socket("pm-here");
+    let why = remove(&reg, "alpha", &stale, &pane).expect_err("refused");
+
+    assert!(!why.is_retryable());
+    assert!(
+        why.message().starts_with("alpha was not changed:"),
+        "the id leads: {}",
+        why.message()
+    );
+    assert!(
+        why.message().contains(&fresh) && why.message().contains(&stale),
+        "and it names BOTH terminals so a person can see the swap: {}",
+        why.message()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "nothing may be killed: {:?}",
+        pane.terminated()
+    );
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "and the row stays"
+    );
+}
+
+/// The terminal name the CLI would pass for `id`, read from the registry exactly as the CLI reads
+/// it. A hand-written literal here used to disagree with the row's own `session_name(id, root)`,
+/// which hid the snapshot check `remove` now makes — so fixtures ask the registry instead.
+fn pane_name(reg: &std::path::Path, id: &str) -> String {
+    let row = Registry::load(reg)
+        .unwrap()
+        .projects
+        .into_iter()
+        .find(|p| p.id == id)
+        .expect("row is in the registry");
+    agent_manager::tmux::session_name(&row.id, &row.root)
+}
+
 /// THE PARENT IS ANSWERED. Removing a spawned child writes its `cancelled` receipt, so an agent
 /// polling for a child that no longer exists reads an outcome instead of `ready` forever.
 #[test]
 fn removing_a_spawned_child_answers_its_parent() {
     let (_d, reg, root) = with_child(LaunchKind::Chat);
     let pane = FakePane::default();
-    let done = remove(&reg, "kid", "pm-kid-1", &pane).expect("removed");
+    let done = remove(&reg, "kid", &pane_name(&reg, "kid"), &pane).expect("removed");
     assert!(done.warnings.is_empty(), "{:?}", done.warnings);
 
     let receipt = spawn::read_receipt(&requests_dir(&root), REQ_ID)
@@ -1077,7 +1193,7 @@ fn a_jobs_terminal_receipt_survives_the_removal() {
     };
     spawn::write_receipt(&dir, &settled).unwrap();
 
-    remove(&reg, "kid", "pm-kid-1", &FakePane::default()).expect("removed");
+    remove(&reg, "kid", &pane_name(&reg, "kid"), &FakePane::default()).expect("removed");
     let after = spawn::read_receipt(&dir, REQ_ID).unwrap().unwrap();
     assert_eq!(after.state, ReceiptState::Done, "the answer was kept");
 }
@@ -1086,7 +1202,13 @@ fn a_jobs_terminal_receipt_survives_the_removal() {
 #[test]
 fn removing_an_ordinary_row_writes_no_receipt() {
     let (_d, reg, root) = fixture();
-    let done = remove(&reg, "alpha", "pm-alpha-1", &FakePane::default()).expect("removed");
+    let done = remove(
+        &reg,
+        "alpha",
+        &pane_name(&reg, "alpha"),
+        &FakePane::default(),
+    )
+    .expect("removed");
     assert!(done.warnings.is_empty(), "{:?}", done.warnings);
     assert!(!requests_dir(&root).exists(), "nothing was written");
 }
@@ -1097,7 +1219,7 @@ fn removing_an_ordinary_row_writes_no_receipt() {
 fn a_child_whose_parent_is_gone_is_still_removed() {
     let (_d, reg, _root) = with_child(LaunchKind::Job);
     Registry::update(&reg, |r| r.projects.retain(|p| p.id != "mum")).unwrap();
-    remove(&reg, "kid", "pm-kid-1", &FakePane::default()).expect("removed");
+    remove(&reg, "kid", &pane_name(&reg, "kid"), &FakePane::default()).expect("removed");
     assert!(Registry::load(&reg).unwrap().projects.is_empty());
 }
 
@@ -2085,6 +2207,63 @@ fn remove_proceeds_when_the_launchs_own_server_answers() {
         pane.terminated(),
         vec![session],
         "and the terminal was ended"
+    );
+}
+
+/// A PROVED ABSENCE IS NOT KILLED AGAIN. The launch's own server answered the identity-aware
+/// listing and said the pane is gone — better evidence than any kill's own diagnostic, and obtained
+/// one command earlier. Issuing a kill anyway could only reach a session that took this name on that
+/// same incarnation in between, which is the residual `pmtui-codex` raised. The row is still
+/// removed; it is the speculative kill that goes.
+/// → `docs/decisions.md`, "a proved absence is not killed again".
+#[test]
+fn a_launch_its_own_server_calls_gone_is_removed_without_a_second_kill() {
+    let (_d, reg, root) = launched_on(crate::tests::FAKE_SERVER);
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    // Not alive, so `observe_server` answers with this launch's identity and `present: false`.
+    let pane = FakePane::default();
+
+    remove(&reg, "alpha", &session, &pane)
+        .expect("its own server proved it gone, so it is removed");
+
+    assert!(
+        pane.terminated().is_empty(),
+        "nothing may be killed once the launch's own server proved absence: {:?}",
+        pane.terminated()
+    );
+    assert!(
+        Registry::load(&reg).unwrap().projects.is_empty(),
+        "and the row is gone"
+    );
+}
+
+/// A DRIVER WITH NO SOCKET STILL HAS AN IDENTITY TO PROVE. `reach_for_removal` used to return early
+/// for one, handing back an UNBOUND kill for a row that records an incarnation perfectly well.
+/// `pmtui-codex` called it a driver-contract hole because today's CLI always passes a socket — which
+/// is exactly the kind of claim that rots. Comparing sockets needs `ours`; proving an incarnation
+/// does not, so only the comparison is skipped.
+/// → `docs/decisions.md`, "a driver with no socket still has an identity to prove".
+#[test]
+fn a_driver_without_a_socket_still_binds_the_kill_to_the_recorded_identity() {
+    let (_d, reg, root) = launched_on(crate::tests::FAKE_SERVER);
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    // Live, so the attestation answers `StillRunning` and the kill is the one under test.
+    let pane = FakePane::live(&session, "> still working")
+        .socket_unknown()
+        .replaced_after_probe("stranger:2");
+
+    let why = remove(&reg, "alpha", &session, &pane)
+        .expect_err("a replacement must still be caught without a socket to compare");
+
+    assert!(
+        why.message()
+            .contains("nothing proved its terminal was killed"),
+        "the kill was bound and refused the stranger: {}",
+        why.message()
+    );
+    assert!(
+        agent_manager::tmux::Driver::is_alive(&pane, &session).unwrap(),
+        "and the pane on the server this launch did not run on was NOT killed"
     );
 }
 

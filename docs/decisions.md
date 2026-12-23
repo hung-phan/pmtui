@@ -39,6 +39,132 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-23 — a proved absence is not killed again
+
+**Decision.** When `attest` answers `ThisLaunchIsGone`, the removal issues NO kill. `Reach` gains
+`AlreadyEnded` for that, and the row is still removed.
+
+**Evidence.** `pmtui-codex` raised it as a residual: `ThisLaunchIsGone` and `StillRunning` shared an
+arm, so a removal killed even when the launch's own server had just said the pane was gone. A kill
+then could only reach a session that took this name on that same incarnation between the attestation
+and the kill — because the binding proves the SERVER INCARNATION, not the session instance, which
+`classify_bound_kill`'s own doc states.
+
+**Why the speculative kill was not a safety net.** The absence it was hedging against had already
+been proved, on the server that owns the launch, by the identity-aware listing — strictly better
+evidence than a kill's own diagnostic, and obtained one command earlier. So the hedge added no
+information and was the only way this path could destroy something.
+
+**Rejected.** Carrying a session-instance stamp (`session_created`) into the bound condition
+alongside the server's. That is the larger fix the row named, and it needs a stamp the row does not
+record; not issuing a kill nobody needs is smaller AND removes the window entirely rather than
+narrowing it. Recording the row instead of fixing it was also rejected, on the human's challenge:
+the small fix was available and the row named only the large one.
+
+---
+
+## 2026-12-23 — a driver with no socket still has an identity to prove
+
+**Decision.** `reach_for_removal` no longer returns early when `driver.socket()` is `None`. Only the
+socket COMPARISON is skipped; the identity attestation and the bound kill still run.
+
+**Evidence.** The early return handed back `Reach::EndIt { bound: None }` — an UNBOUND kill — for a
+row that records an incarnation perfectly well, on the reasoning that "a driver that reports no
+socket cannot disagree with anything". It cannot disagree about WHICH SOCKET. It can still be handed
+a replacement server, which is the substitution the binding exists to catch. Found by `pmtui-codex`.
+
+**Why fix something unreachable.** `session_cli.rs` always builds the driver `with_socket`, so no
+caller in the tree hits this today, and the finding was filed as a driver-contract hole rather than a
+live bug. "Unreachable today" is exactly the kind of claim that rots: the guard would vanish
+silently the first time a destructive path met a driver without a socket, and nothing would fail.
+Comparing sockets and proving an incarnation are different questions, and only the first needs
+`ours`, so separating them costs one `Option` and a guard clause.
+
+**Rejected.** Making a socket-less driver unrepresentable for destructive paths. A larger change to
+the trait for the same guarantee, and `Driver::socket` returning `Option` is load-bearing elsewhere.
+
+---
+
+## 2026-12-23 — a bound kill still has to name its absence
+
+**Decision.** `classify_bound_kill` returns `AlreadyGone` only for the two stderr wordings that mean
+"not on the server that answered" — `can't find session` naming the session, or `no current target`
+from a server holding none. Every other reply after the `BOUND` marker is `Unconfirmed`.
+
+**Evidence.** `pmtui-codex` reviewed the first version and found it read EVERY non-`KILLED` outcome
+after `BOUND` as absence. `BOUND` proves WHO ANSWERED; it does not prove the session was gone. A
+sequence that stopped for any other reason would therefore have become `AlreadyGone`, which
+satisfies `kill_is_settled`, which lets `drop_row` publish `cancelled` and delete files — on the
+strength of an ambiguous reply.
+
+**Why this is the same rule the unbound path already had.** `Driver::terminate` has required
+`stderr.contains("can't find session") && stderr.contains(session)` since the measurement recorded
+under "a live but empty server is not a failed kill" (`real.rs:1049`), for a reason the comment
+there states: tmux puts the socket PATHNAME into its diagnostics, so a bare substring lets a
+pathname decide whether files get deleted. Binding the kill was supposed to ADD evidence. It must
+not license a weaker reading of that evidence than the path it replaces.
+
+**And attribution is what the bound path ADDS, not a wider notion of absence.** The first version of
+this rule required `can't find session` and the name, full stop, and a real-tmux test caught it:
+`a_live_but_empty_server_is_not_a_failed_kill` asserts the bound path keeps the same arm, and a live
+server holding no sessions answers `no current target`, which names nothing. The bound path may
+accept that wording precisely because `BOUND` already proved WHOSE server said it, where the unbound
+path has to ask a listing to find out. The unit suite now pins that case too
+(`an_empty_expected_server_is_this_launchs_absence`), so it does not depend on having tmux.
+
+**Rejected.** Treating rc 1 after `BOUND` as absence because that is what the measured absence cases
+produce. It is also what every other failure produces, and the classifier cannot tell them apart
+without a wording that says the target is not there.
+
+---
+
+## 2026-12-23 — the row we cleared is the row we kill
+
+**Decision.** `remove` refuses when the reloaded row's `session_name(id, root)` disagrees with the
+terminal name its caller supplied.
+
+**Evidence.** `pmtui-codex` traced it: the caller's name comes from a registry snapshot the CLI read
+earlier (`session_cli.rs:623`), while `reach_for_removal` attests the name derived from the row
+RELOADED inside `remove` (`session_ops.rs:1075`). The attestation observes the row-derived session
+and the kill targets the caller's. If an id is reused with a DIFFERENT ROOT between those reads, the
+removal clears one session and kills another — on the SAME server, so no identity check catches it,
+and the later lease recheck cannot stand in because it revalidates the NEW launch.
+
+**It was already a written guarantee.** SPEC: "If a new session takes that id and folder first, the
+removal MUST change nothing, and it MUST report that the session is no longer the one it was
+deciding about." The code's own comment asserted the opposite — "For a row that exists the two
+agree: both are `session_name(id, root)`" — and four test fixtures hand-wrote names that disagreed
+with their rows, which is how the assumption survived. Those fixtures now ask the registry for the
+name, exactly as the CLI does.
+
+**Rejected.** Deriving the kill target from the row instead of the caller. A row that has LEFT the
+registry has nothing to derive from, and reaping its pane is the only thing `d` would ever do for
+it; that path is why the caller supplies the name at all.
+
+---
+
+## 2026-12-23 — a receipt nobody could read names no server
+
+**Decision.** A launched row whose receipt read FAILS refuses, and says so, instead of being treated
+as a row that records nothing.
+
+**Evidence.** `endpoint_of` erases the read error with `.ok().flatten()` (`app/spawning.rs:1235`),
+so an unreadable receipt and an absent one both answer `Unknown`. That was harmless while `Unknown`
+meant only "refuse". `--launched-on` made it load-bearing in a second way: `Unknown` now also means
+"a person may name the server". If the unreadable receipt would have named a DIFFERENT server,
+honouring the vouch removes against the person's own while the real child keeps running — the exact
+loss the vouch gating was written to prevent. Found by `pmtui-codex`.
+
+**Shape.** A sibling predicate, `receipt_lookup_failed`, asked by the destructive caller only.
+`endpoint_of` keeps its signature and its conservative reading, so the harvest's two call sites are
+untouched. The refusal deliberately does NOT print the "name it with --launched-on" clause, because
+a vouch would not be honoured while the read fails, and inviting one would loop the person.
+
+**Rejected.** Changing `endpoint_of` to return a three-way answer. Three callers, two of them in the
+harvest, for a distinction only the destructive one needs.
+
+---
+
 ## 2026-12-23 — the broker port is work nobody needed
 
 **Decision.** The headless-dispatch row is DROPPED, not deferred. The owner answered the product

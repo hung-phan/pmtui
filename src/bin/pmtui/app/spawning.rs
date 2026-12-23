@@ -1224,6 +1224,24 @@ impl Endpoint {
 /// about THIS child. Anything else is `Unknown`, which is NOT proof of anything and must never be
 /// replaced by the asking process's own socket.
 /// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+/// Did this row's receipt lookup FAIL, as opposed to finding nothing?
+///
+/// [`endpoint_of`] erases the difference with `.ok().flatten()`, which was harmless while `Unknown`
+/// meant only "refuse". It stopped being harmless when `--launched-on` made `Unknown` also mean "a
+/// person may name the server": an unreadable receipt would then admit a vouch that could overrule a
+/// record the product simply could not read. Callers that act on `Unknown` DESTRUCTIVELY ask this
+/// first. `endpoint_of` itself is unchanged, so the harvest keeps its conservative reading.
+/// → `docs/decisions.md`, "a receipt nobody could read names no server".
+pub(crate) fn receipt_lookup_failed(row: &ProjectEntry, requests_dir: Option<PathBuf>) -> bool {
+    let Some(launch) = row.launch.as_ref() else {
+        return false;
+    };
+    if matches!(Endpoint::of_row(row), Endpoint::At(_)) {
+        return false;
+    }
+    requests_dir.is_some_and(|dir| spawn::read_receipt(&dir, &launch.request_id).is_err())
+}
+
 pub(crate) fn endpoint_of(row: &ProjectEntry, requests_dir: Option<PathBuf>) -> Endpoint {
     let Some(launch) = row.launch.as_ref() else {
         return Endpoint::Unknown;
