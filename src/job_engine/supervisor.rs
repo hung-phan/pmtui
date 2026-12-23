@@ -645,6 +645,12 @@ impl JobScheduler {
     /// whole recovery. A fresh check costs one `PATH` walk, once an hour at most.
     /// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
     pub(super) fn supervisor_binary_present(&mut self, bin: &str, fresh: bool) -> bool {
+        // A PINNED answer wins over both paths. See `advise_binary_pinned`: a probe bypasses the
+        // cache on purpose, so without this a probe test depends on the developer's own PATH.
+        if let Some(pinned) = self.advise_binary_pinned {
+            self.advise_binary = Some(pinned);
+            return pinned;
+        }
         if fresh {
             let present = binary_on_path(bin);
             self.advise_binary = Some(present);

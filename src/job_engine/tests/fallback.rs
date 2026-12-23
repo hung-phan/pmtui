@@ -304,6 +304,10 @@ fn a_latched_decider_earns_one_probe_after_the_cooldown_and_recovers_on_a_verdic
 #[test]
 fn a_probe_rechecks_the_decider_binary_instead_of_trusting_a_cached_no() {
     let (mut fx, _sess) = marker_fx(Tier::Autopilot, |_| {});
+    // THE ONE TEST THAT WANTS A REAL PATH WALK, so it opts out of the fixture's pin. Every other
+    // fixture is pinned precisely so a probe does not depend on the developer having the decider
+    // installed — three probe tests passed locally and failed in CI for exactly that reason.
+    fx.sched.advise_binary_pinned = None;
     // The state a failed launch leaves behind: "not on PATH", remembered.
     fx.sched.advise_binary = Some(false);
 

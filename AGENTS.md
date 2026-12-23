@@ -105,6 +105,17 @@ bash tests/repo_contract_test.sh
 cargo test --test integration -- --ignored --test-threads=1
 ```
 
+A GREEN SUITE HERE CAN STILL FAIL CI BECAUSE YOUR MACHINE HAS THE DECIDER. Measured: three probe
+tests passed on the devbox and failed in CI, because a probe re-checks the decider binary and
+bypasses the fixture's cached answer, and `binary_on_path` walks the real `PATH`. Run the suite with
+it hidden before you push anything touching the decider:
+
+```bash
+PATH=/usr/bin:/bin:$HOME/.cargo/bin cargo test
+```
+
+→ `docs/decisions.md`, "a test that needs the decider installed is not pinned".
+
 `tests/coverage_test.sh` runs the all-target suite serially, aggregates the real `enter_routing`
 and confirmed-dashboard-takeover tmux profiles, and requires every production source file to reach
 95% for regions, functions, and lines.
