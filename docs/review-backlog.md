@@ -41,8 +41,8 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     - `release`: "Internal server error. Correlation ID: 9324e8de-ac56-457d-9803-f3cf6501c44a" — so
       on at least one attempt `release` did not merely skip, it failed on GitHub's side. That is a
       SECOND failure mode in the same run and must not be conflated with the skip.
-  - **THE WINDOW, MEASURED (2026-12-23) — this is the actionable part** — the same label allocates
-    off-peak and does not allocate at US peak:
+  - **THE TIMINGS, AND THE THEORY THEY REFUTED** — five attempts on the same label, and the fifth
+    published:
 
     | attempt | queued | outcome |
     |---|---|---|
@@ -50,11 +50,14 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     | v0.4.11 arm64 | 18:41:15Z | cancelled at 15:00, `steps=0` |
     | v0.4.11 arm64 | 19:13:31Z | cancelled at 15:00, `steps=0` |
     | v0.4.11 arm64 | 20:35:29Z | cancelled at 15:01, `steps=0` |
+    | v0.4.11 arm64 | 21:19:19Z | **success**, built in 94s, AT PEAK |
 
-    Peak 0 of 4 (three above plus the original), off-peak 1 of 1 and instant. The allocator's budget
-    is a flat FIFTEEN MINUTES, so a retry is not a lottery with good odds — at peak it is a lottery
-    with none, and the remedy is a clock rather than another attempt. Retry between 06:00Z and
-    07:00Z. Do NOT read a cancellation at the 15:00 mark as new information; it is this row.
+    I read the first four as a time-of-day window and wrote "retry between 06:00Z and 07:00Z; at
+    peak the odds are zero" into this row. THE NEXT ATTEMPT REFUTED IT: 21:19Z is peak and it
+    allocated immediately. Four failures and one off-peak success looked like a schedule and were
+    not one. What the data does support: the allocator's budget is a flat FIFTEEN MINUTES, allocation
+    is INTERMITTENT, and a retry does eventually win — v0.4.11 took SEVEN run attempts. There is no
+    established hour; do not build one from a handful of points, as this row did.
   - **The asymmetry is the lead** — `macos-15-intel` allocated and built in under five minutes on the
     same run where `macos-15` arm64 got nothing, twice. So this is arm64 capacity for that image
     generation, not the workflow's own configuration. The pairing is deliberate and documented: both
