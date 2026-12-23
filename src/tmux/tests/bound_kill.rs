@@ -217,3 +217,60 @@ fn an_empty_expected_server_is_this_launchs_absence() {
         Killed::AlreadyGone
     );
 }
+
+/// A PREFIX IS NOT A NAME. `pmtui-codex` re-reviewed the substring version and pointed out that the
+/// wrong-name control above uses names that do not overlap, so it could not catch this: with
+/// `contains`, a kill of `pm-live` accepted an absence reported for `pm-live-old`. tmux prints the
+/// name it could not find, so the whole line is the only honest comparison.
+#[test]
+fn an_absence_for_a_longer_name_is_not_this_sessions_absence() {
+    let got = classify_bound_kill(
+        false,
+        "pmbound\n",
+        "can't find session: pm-live-old",
+        "2647570:1798013812",
+        "pm-live",
+    );
+    assert!(
+        matches!(got, Killed::Unconfirmed { .. }),
+        "pm-live-old's absence says nothing about pm-live, got {got:?}"
+    );
+}
+
+/// AND A SUCCESS THAT DID NOT KILL IS NOT AN ABSENCE EITHER. Both accepted wordings are FAILURE
+/// diagnostics, so `ok` must be false for either to mean the session was not there. The substring
+/// version accepted `no current target` even in a successful response that never printed `KILLED`,
+/// which is a reply proving nothing at all. Raised by `pmtui-codex` on the re-review.
+#[test]
+fn a_successful_reply_without_the_marker_is_never_an_absence() {
+    let got = classify_bound_kill(
+        true,
+        "pmbound\n",
+        "no current target",
+        "2647570:1798013812",
+        "pm-live",
+    );
+    assert!(
+        matches!(got, Killed::Unconfirmed { .. }),
+        "rc 0 with no KILLED proves nothing, got {got:?}"
+    );
+}
+
+/// AND THE DIAGNOSTIC MUST BE THE WHOLE LINE. A longer message that merely MENTIONS the wording is
+/// not tmux reporting an empty server; accepting it would let any text carrying that phrase settle a
+/// kill. `pmtui-codex` traced the accepted wording to upstream 3.6a `cmd-find.c` and measured the
+/// exact standalone form, which is what this requires.
+#[test]
+fn a_diagnostic_that_merely_mentions_the_wording_is_not_an_absence() {
+    let got = classify_bound_kill(
+        false,
+        "pmbound\n",
+        "server error: no current target was configured for this client",
+        "2647570:1798013812",
+        "pm-live",
+    );
+    assert!(
+        matches!(got, Killed::Unconfirmed { .. }),
+        "a mention is not the diagnostic, got {got:?}"
+    );
+}

@@ -953,21 +953,28 @@ fn reach_for_removal(
     // against the person's own while the real child keeps running, which is the exact loss the
     // gating exists to prevent. So a failed read refuses, and says so rather than inviting a vouch
     // it would not honour. → `docs/decisions.md`, "a receipt nobody could read names no server".
-    let requests = parent_requests_dir(reg, row);
-    if launched_something && crate::app::spawning::receipt_lookup_failed(row, requests.clone()) {
-        return Reach::Refuse(Refusal::Terminal(format!(
-            "{} was not changed: its launch receipt could not be read, so nothing here can tell \
-             whether a record already names its tmux server. Naming one with --launched-on would \
-             not be honoured while that read fails. Kept: its row, its log and state under {}.",
-            row.id,
-            row.root.display(),
-        )));
-    }
-    let placed = match crate::app::spawning::endpoint_of(row, requests) {
-        Endpoint::Unknown if launched_something => {
+    //
+    // ONE READ, because two disagreed. The first version asked `receipt_lookup_failed` and then let
+    // `endpoint_of` read the receipt AGAIN: `pmtui-codex` found that a valid FOREIGN receipt on read
+    // one and an I/O error on read two answer "the read was fine" then "nothing names a server",
+    // which is the exact pair that admits a local vouch over a record naming somewhere else. A
+    // fallible resolver answers both questions from one read, so they cannot disagree.
+    let placed = match crate::app::spawning::try_endpoint_of(row, parent_requests_dir(reg, row)) {
+        Err(error) => {
+            return Reach::Refuse(Refusal::Terminal(format!(
+                "{} was not changed: its launch receipt could not be read ({}), so nothing here \
+                 can tell whether a record already names its tmux server. Naming one with \
+                 --launched-on would not be honoured while that read fails. Kept: its row, its \
+                 log and state under {}.",
+                row.id,
+                crate::display::truncate(&error.to_string(), 80),
+                row.root.display(),
+            )));
+        }
+        Ok(Endpoint::Unknown) if launched_something => {
             launched_on.map_or(Endpoint::Unknown, Endpoint::from_recorded)
         }
-        found => found,
+        Ok(found) => found,
     };
     match placed {
         // The socket comparison, and the ONLY thing a driver without a socket skips.
@@ -993,7 +1000,25 @@ fn reach_for_removal(
         // place decides what an identity match means.
         // → `docs/decisions.md`, "a kill on a stranger is not a kill".
         Endpoint::At(_) => match row.launch.as_ref().and_then(|l| l.server.as_deref()) {
-            // NOTHING TO BIND TO, so the kill stays unbound and this row keeps its old path.
+            // NOTHING TO BIND TO, so the kill stays unbound and this row keeps its old path — but
+            // ONLY WHERE THE ADDRESS WAS STILL COMPARED. `pmtui-codex` found the gap this leaves
+            // once a socket-less driver no longer returns early: with neither `driver.socket()` nor
+            // `launch.server`, a NAMED endpoint got an unbound kill having passed no check at all —
+            // not the address comparison above, which needs `ours`, and not an identity proof, which
+            // needs a record. One of the two must have happened. A chat child records no identity by
+            // design, which is why this is not an unconditional rule; its removal still compares
+            // addresses, because the real CLI always knows its own socket.
+            None if ours.is_none() => Reach::Refuse(Refusal::Terminal(format!(
+                "{} was not changed: it names tmux server {}, and nothing here can either compare \
+                 that against this process's own server or prove the terminal's identity, so a \
+                 kill could land anywhere. Kept: its row, its log and state under {}.",
+                row.id,
+                match &placed {
+                    Endpoint::At(named) => named.as_str(),
+                    _ => "(unknown)",
+                },
+                row.root.display(),
+            ))),
             None => Reach::EndIt { bound: None },
             Some(recorded) => {
                 let answer = driver

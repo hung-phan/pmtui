@@ -1030,6 +1030,105 @@ fn requests_dir(root: &std::path::Path) -> std::path::PathBuf {
     spawn::requests_dir(&ProjectPaths::for_session(root, "mum").state_dir())
 }
 
+/// NEITHER CHECK RAN, SO THE REMOVAL REFUSES. The gap `pmtui-codex` found once a socket-less driver
+/// stopped returning early: a row that NAMES a server but records no identity got an unbound kill
+/// having passed nothing — not the address comparison, which needs this process's own socket, and
+/// not an identity proof, which needs a record. One of the two must happen before anything is
+/// killed. A chat child records no identity by design, which is why this is not unconditional: its
+/// removal still compares addresses, because the real CLI always knows its own socket.
+/// → `docs/decisions.md`, "a driver with no socket still has an identity to prove".
+#[test]
+fn a_named_endpoint_with_no_comparison_and_no_identity_is_refused() {
+    let (_d, reg, root) = unplaceable(Some("pm-test"));
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> a live agent").socket_unknown();
+
+    let why = super::remove(&reg, "alpha", &session, &pane, None)
+        .expect_err("nothing could compare the address or prove the identity");
+
+    assert!(!why.is_retryable());
+    assert!(
+        why.message().contains("pm-test") && why.message().contains("could land anywhere"),
+        "it names the server it could not verify: {}",
+        why.message()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "and nothing was killed: {:?}",
+        pane.terminated()
+    );
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "the row stays"
+    );
+}
+
+/// THE OTHER HALF OF THE RECEIPT RULE, and the half the two-read version could have broken: a
+/// receipt that READS FINE and names ANOTHER server must beat a vouch. `pmtui-codex` traced the
+/// hole — a valid foreign receipt on read one, an I/O error on read two, and the local vouch was
+/// admitted over a record naming somewhere else. One read cannot produce that pair, and this pins
+/// the outcome it was producing wrongly.
+/// → `docs/decisions.md`, "a receipt nobody could read names no server".
+#[test]
+fn a_readable_receipt_naming_another_server_beats_a_vouch() {
+    let (_d, reg, root) = with_child(LaunchKind::Job);
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|e| e.id == "kid") {
+            if let Some(launch) = entry.launch.as_mut() {
+                launch.socket = None;
+            }
+        }
+    })
+    .unwrap();
+    let dir = requests_dir(&root);
+    let receipt = spawn::SpawnReceipt {
+        schema_version: spawn::RECEIPT_SCHEMA_VERSION,
+        request_id: REQ_ID.into(),
+        state: ReceiptState::Ready,
+        claimed_by: None,
+        session: Some(spawn::ReceiptSession {
+            server: crate::tests::FAKE_SERVER.into(),
+            id: "kid".into(),
+            title: None,
+            display_name: None,
+            root: root.clone(),
+            agent: Engine::Claude,
+            model: None,
+            spawned_by: "mum".into(),
+            tmux_session: agent_manager::tmux::session_name("kid", &root),
+            state_dir: ProjectPaths::for_session(&root, "kid").state_dir(),
+            // THE SERVER THE RECEIPT NAMES, and it is not the one the vouch below names.
+            socket: "am-far-away".into(),
+        }),
+        launch_state: Some(LaunchState::Started),
+        error: None,
+        next_action: None,
+        kind: LaunchKind::Job,
+        args_hash: Some("h".into()),
+        result: None,
+        work: None,
+        updated_at: 1,
+    };
+    spawn::write_receipt(&dir, &receipt).unwrap();
+
+    let session = pane_name(&reg, "kid");
+    let pane = FakePane::live(&session, "> a live child").on_socket("pm-here");
+    let why = super::remove(&reg, "kid", &session, &pane, Some("pm-here"))
+        .expect_err("a readable record names the server, so no vouch applies");
+
+    assert!(
+        why.message().contains("am-far-away"),
+        "the refusal names the server the RECEIPT recorded, not the vouched one: {}",
+        why.message()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "nothing killed: {:?}",
+        pane.terminated()
+    );
+}
+
 /// FINDING 3 FROM `pmtui-codex`: a lookup that FAILED is not a lookup that found nothing.
 /// `endpoint_of` erases a receipt read error with `.ok().flatten()`, which was harmless while
 /// `Unknown` meant only "refuse" — and stopped being harmless once `--launched-on` made `Unknown`

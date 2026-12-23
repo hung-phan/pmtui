@@ -80,6 +80,14 @@ silently the first time a destructive path met a driver without a socket, and no
 Comparing sockets and proving an incarnation are different questions, and only the first needs
 `ours`, so separating them costs one `Option` and a guard clause.
 
+**AND THE FIRST VERSION LEFT HALF THE HOLE.** `pmtui-codex` re-reviewed it: the attestation does now
+run for a socket-less driver whose row records an identity, but with NEITHER a socket NOR a
+`launch.server`, a row that NAMES an endpoint still got an unbound kill having passed no check at
+all — not the address comparison, which needs `ours`, and not an identity proof, which needs a
+record. That case now refuses. A chat child records no identity by design, which is why the rule is
+not unconditional: its removal still compares addresses, because the real CLI always knows its own
+socket.
+
 **Rejected.** Making a socket-less driver unrepresentable for destructive paths. A larger change to
 the trait for the same guarantee, and `Driver::socket` returning `Option` is load-bearing elsewhere.
 
@@ -103,6 +111,15 @@ under "a live but empty server is not a failed kill" (`real.rs:1049`), for a rea
 there states: tmux puts the socket PATHNAME into its diagnostics, so a bare substring lets a
 pathname decide whether files get deleted. Binding the kill was supposed to ADD evidence. It must
 not license a weaker reading of that evidence than the path it replaces.
+
+**MATCHED AS WHOLE LINES, AND ONLY ON FAILURE.** `pmtui-codex` re-reviewed the substring version
+against upstream 3.6a `cmd-find.c` (977-984, 889-915, 819-835) and measured both wordings on a
+private server. Two holes: a target named `pm-live` accepted an absence reported for `pm-live-old`,
+because the name was matched as a SUBSTRING and one name is a prefix of the other; and any text
+merely mentioning `no current target` counted, including in a SUCCESS response that never printed
+`KILLED`. Both accepted strings are FAILURE diagnostics, so the status must be unsuccessful and the
+diagnostic must be the whole line. The earlier wrong-name control could not catch the first, because
+its two names did not overlap.
 
 **And attribution is what the bound path ADDS, not a wider notion of absence.** The first version of
 this rule required `can't find session` and the name, full stop, and a real-tmux test caught it:
@@ -155,10 +172,19 @@ meant only "refuse". `--launched-on` made it load-bearing in a second way: `Unkn
 honouring the vouch removes against the person's own while the real child keeps running — the exact
 loss the vouch gating was written to prevent. Found by `pmtui-codex`.
 
-**Shape.** A sibling predicate, `receipt_lookup_failed`, asked by the destructive caller only.
-`endpoint_of` keeps its signature and its conservative reading, so the harvest's two call sites are
-untouched. The refusal deliberately does NOT print the "name it with --launched-on" clause, because
-a vouch would not be honoured while the read fails, and inviting one would loop the person.
+**Shape: ONE READ, because two disagreed.** The first version added a sibling predicate,
+`receipt_lookup_failed`, and left `endpoint_of` to read the receipt AGAIN. `pmtui-codex` found the
+hole on re-review: a valid FOREIGN receipt on read one answers "the read was fine", an I/O error on
+read two answers "nothing names a server", and together they admit a local vouch over a record
+naming somewhere else — the very outcome the fix was for. Worse, the test could not see it, because
+it kept the receipt bad throughout and so only ever exercised read one. That is the failure mode of
+a test written from the same assumption as its fix.
+
+`try_endpoint_of` now returns `Result<Endpoint>` from ONE read, and `endpoint_of` is
+`try_endpoint_of(..).unwrap_or(Endpoint::Unknown)` for the harvest's two non-destructive callers.
+The destructive caller propagates the error. One read answers one question, so the pair cannot
+disagree. The refusal deliberately does NOT print the "name it with --launched-on" clause, because a
+vouch would not be honoured while the read fails, and inviting one would loop the person.
 
 **Rejected.** Changing `endpoint_of` to return a three-way answer. Three callers, two of them in the
 harvest, for a distinction only the destructive one needs.

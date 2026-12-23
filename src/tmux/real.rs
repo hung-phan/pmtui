@@ -360,13 +360,22 @@ pub(super) fn classify_bound_kill(
         if ok && said(KILLED) {
             return Killed::Confirmed;
         }
-        // TWO WORDINGS, AND ONLY TWO, BOTH MEANING "NOT ON THE SERVER THAT ANSWERED". `BOUND`
-        // already proves WHICH server answered, which is why this may accept `no current target` —
-        // a wording naming no session, measured on 3.6a from a live server holding none — where
-        // the UNBOUND path must send that same wording to a listing to find out whose it was.
-        // Attribution is what the bound path adds; it does not widen what counts as absence.
-        let named_absence = stderr.contains("can't find session") && stderr.contains(session);
-        if named_absence || stderr.contains("no current target") {
+        // TWO WHOLE DIAGNOSTICS, AND ONLY TWO, BOTH MEANING "NOT ON THE SERVER THAT ANSWERED".
+        // `BOUND` already proves WHICH server answered, which is why this may accept
+        // `no current target` at all — a wording naming no session, which the UNBOUND path must
+        // send to a listing to find out whose it was. Attribution is what binding adds; it does not
+        // widen what counts as absence, and it does not loosen how the wording is read.
+        //
+        // MATCHED AS WHOLE LINES, NOT SUBSTRINGS. `pmtui-codex` re-reviewed the substring version
+        // against upstream 3.6a `cmd-find.c` and measured both wordings on a private server: a
+        // target named `pm-live` would have accepted an absence reported for `pm-live-old`, because
+        // the name is a PREFIX, and any diagnostic merely mentioning `no current target` would have
+        // counted — including in a SUCCESS response that never printed `KILLED`. Hence the `!ok`
+        // requirement: these are failure diagnostics, so a success that did not kill is not one.
+        // → `docs/decisions.md`, "a bound kill still has to name its absence".
+        let whole_line = |want: &str| stderr.lines().any(|line| line.trim() == want);
+        let names_this_session = whole_line(&format!("can't find session: {session}"));
+        if !ok && (names_this_session || whole_line("no current target")) {
             return Killed::AlreadyGone;
         }
         return Killed::Unconfirmed {

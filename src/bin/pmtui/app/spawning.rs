@@ -1224,41 +1224,45 @@ impl Endpoint {
 /// about THIS child. Anything else is `Unknown`, which is NOT proof of anything and must never be
 /// replaced by the asking process's own socket.
 /// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
-/// Did this row's receipt lookup FAIL, as opposed to finding nothing?
+/// The endpoint from ONE read, with that read's own FAILURE preserved rather than erased.
 ///
-/// [`endpoint_of`] erases the difference with `.ok().flatten()`, which was harmless while `Unknown`
-/// meant only "refuse". It stopped being harmless when `--launched-on` made `Unknown` also mean "a
-/// person may name the server": an unreadable receipt would then admit a vouch that could overrule a
-/// record the product simply could not read. Callers that act on `Unknown` DESTRUCTIVELY ask this
-/// first. `endpoint_of` itself is unchanged, so the harvest keeps its conservative reading.
+/// `pmtui-codex` found the two-read version of this: a destructive caller asked "did the read fail?"
+/// and then `endpoint_of` read the receipt AGAIN. A valid foreign receipt on read 1 and an I/O error
+/// on read 2 answered "the read was fine" and then "nothing names a server" — which is exactly the
+/// pair that admits a local vouch over a record naming somewhere else. One read answers one
+/// question, so the pair cannot disagree.
 /// → `docs/decisions.md`, "a receipt nobody could read names no server".
-pub(crate) fn receipt_lookup_failed(row: &ProjectEntry, requests_dir: Option<PathBuf>) -> bool {
+pub(crate) fn try_endpoint_of(
+    row: &ProjectEntry,
+    requests_dir: Option<PathBuf>,
+) -> anyhow::Result<Endpoint> {
     let Some(launch) = row.launch.as_ref() else {
-        return false;
-    };
-    if matches!(Endpoint::of_row(row), Endpoint::At(_)) {
-        return false;
-    }
-    requests_dir.is_some_and(|dir| spawn::read_receipt(&dir, &launch.request_id).is_err())
-}
-
-pub(crate) fn endpoint_of(row: &ProjectEntry, requests_dir: Option<PathBuf>) -> Endpoint {
-    let Some(launch) = row.launch.as_ref() else {
-        return Endpoint::Unknown;
+        return Ok(Endpoint::Unknown);
     };
     if let at @ Endpoint::At(_) = Endpoint::of_row(row) {
-        return at;
+        return Ok(at);
     }
-    let found = requests_dir
-        .and_then(|dir| spawn::read_receipt(&dir, &launch.request_id).ok().flatten())
+    let Some(dir) = requests_dir else {
+        return Ok(Endpoint::Unknown);
+    };
+    let found = spawn::read_receipt(&dir, &launch.request_id)?
         .filter(|receipt| receipt_is_about(receipt, row, launch))
         .filter(receipt_attests_a_launch)
         .and_then(|receipt| receipt.session.map(|session| session.socket))
         .filter(|socket| !socket.is_empty());
-    match found {
+    Ok(match found {
         Some(socket) => Endpoint::At(socket),
         None => Endpoint::Unknown,
-    }
+    })
+}
+
+/// [`try_endpoint_of`] with an unreadable receipt read as `Unknown`.
+///
+/// For the NON-DESTRUCTIVE readers only — the harvest's two call sites — where `Unknown` already
+/// means "do not act". A caller that would DELETE on `Unknown` must use [`try_endpoint_of`] and
+/// refuse the error instead.
+pub(crate) fn endpoint_of(row: &ProjectEntry, requests_dir: Option<PathBuf>) -> Endpoint {
+    try_endpoint_of(row, requests_dir).unwrap_or(Endpoint::Unknown)
 }
 
 /// Whether this receipt is ABOUT this row's child, and not merely filed under the same request id.
