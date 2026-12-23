@@ -123,6 +123,15 @@ for the right reason. These three passed because of a binary on the developer's 
 FOURTH test this session that looked like coverage it did not have, and the only one caught by CI
 rather than by review or by me.
 
+**AND THE PIN REPLACES THE PATH WALK, NOT THE CACHING.** The first cut short-circuited ahead of both
+branches, which made the cache path DEAD whenever a fixture pinned — and every fixture pins. The
+coverage gate caught it as `supervisor.rs functions=94.44%` (regions 95.02%, lines 96.35%), which
+localised to the `get_or_insert_with` closure. It was a design error before it was a coverage one:
+the pin stands in for the ENVIRONMENT, while whether an answer is cached or re-read is this method's
+own logic, and a test suite must still cover it. Found by re-reporting from the 34 surviving
+`.profraw` files after the script deleted its report, and deduping instantiations across the two
+crate hashes — 34 of 36 functions.
+
 **Rejected.** Making `binary_on_path` injectable through a trait, as `doctor` does. Right in the
 long run and much larger: the doctor's `Host` trait exists because that module probes a dozen
 environment facts, while the scheduler probes one bool.

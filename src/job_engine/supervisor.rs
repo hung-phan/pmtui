@@ -645,20 +645,20 @@ impl JobScheduler {
     /// whole recovery. A fresh check costs one `PATH` walk, once an hour at most.
     /// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
     pub(super) fn supervisor_binary_present(&mut self, bin: &str, fresh: bool) -> bool {
-        // A PINNED answer wins over both paths. See `advise_binary_pinned`: a probe bypasses the
-        // cache on purpose, so without this a probe test depends on the developer's own PATH.
-        if let Some(pinned) = self.advise_binary_pinned {
-            self.advise_binary = Some(pinned);
-            return pinned;
-        }
+        // THE PIN REPLACES THE PATH WALK, NOT THE CACHING. See `advise_binary_pinned`. Placing it
+        // ahead of both branches instead made the cache path dead whenever a fixture pinned, which
+        // is every fixture — the gate caught that as a coverage drop on this file, and it was a
+        // design error before it was a coverage one: the pin stands in for the ENVIRONMENT, and
+        // whether an answer is cached or re-read is this method's own logic, which tests must still
+        // cover.
+        let pinned = self.advise_binary_pinned;
+        let probe = move |bin: &str| pinned.unwrap_or_else(|| binary_on_path(bin));
         if fresh {
-            let present = binary_on_path(bin);
+            let present = probe(bin);
             self.advise_binary = Some(present);
             return present;
         }
-        *self
-            .advise_binary
-            .get_or_insert_with(|| binary_on_path(bin))
+        *self.advise_binary.get_or_insert_with(|| probe(bin))
     }
 
     /// Resolve an in-flight consult, if there is one. Runs on every driven tick, between the
