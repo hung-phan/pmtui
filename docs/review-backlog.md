@@ -28,10 +28,19 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Why this is the controllable one** — the arm64 capacity row above is GitHub's to fix and we can
     only tolerate it. This is a pin in our own file, and the failure it leads to is total: the upload
     step is what every `build` leg hands to `release`.
-  - **Fix** — bump the pin to a release targeting Node 24, SHA-pinned with the tag in a trailing
-    comment as the rest of this file does, and check `download-artifact@d3f86a10` (v4.3.0, `:226`)
-    for the same deprecation at the same time. Do NOT assume which tag is current: read the action's
-    releases first, because this pin was correct when it was written.
+  - **The current tags, read rather than assumed (2026-12-23)** — `actions/upload-artifact` is at
+    **v7.0.2** (2026-10-07) against our **v4.6.2**, and `actions/download-artifact@d3f86a10` (`:226`)
+    is at **v8.0.2** against our **v4.3.0**. Both are several MAJOR versions behind, so this is not a
+    patch bump: read each release's notes for breaking changes before moving, because upload v4 was
+    itself a breaking redesign and nothing here says what v5 to v7 changed. By contrast
+    `actions/checkout` in this same file is already on v7.0.1, so the repo's pins are not uniformly
+    stale — these two were missed.
+  - **Fix** — bump both to a release targeting Node 24, SHA-pinned with the tag in a trailing comment
+    as the rest of this file does, and run a release end to end afterwards, because the upload and
+    download legs are what `build` hands to `release` and a mismatch between them would surface only
+    at publish time.
+  - **Do not bundle this with a release.** It changes the mechanism that publishes, so it wants its
+    own change and its own verification rather than riding along with a version bump.
 
 - [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a
   release needs two or three manual reruns`
