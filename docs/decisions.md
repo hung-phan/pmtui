@@ -39,6 +39,138 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-23 — a shortfall is a ratio, not a count
+
+`state::turn_signal_health` called a row `Partial` when `report_generation - turns >
+TURN_SIGNAL_LAG_MAX` (5). That slack is ABSOLUTE, so it is a lifetime allowance, not a rate: a
+session that misses five turn ends in its first week is still `Partial` a year later, however many
+turns it has signalled since.
+
+**Evidence.** The repository's own fixture is 661 turns against 668 reports — seven missing, 98.95%
+present — and the absolute rule called it `Partial`. `src/job_engine/drive.rs:591-594, 628-632`
+then tells the human "pmd misses most turn ends … restart the session", which is false by two
+orders of magnitude and asks for a restart that fixes nothing.
+
+**Chosen.** `Partial` now needs BOTH conditions: more than `TURN_SIGNAL_LAG_MAX` missing AND the
+shortfall at or above `TURN_SIGNAL_SHORTFALL_NUM / TURN_SIGNAL_SHORTFALL_DEN` (1/5) of the reports.
+A short session keeps the absolute floor, so a 1-of-20 row is still `Partial`; a long one is judged
+on its rate. `a_long_session_missing_one_percent_of_its_turns_is_healthy` pins 661/668 `Healthy`,
+1/20 `Partial`, and the 80/81-of-100 boundary. Both mutations are killed: dropping the ratio fails
+the new test, dropping the absolute floor fails three older ones.
+
+**Rejected.** Widening `TURN_SIGNAL_LAG_MAX` — it moves the lifetime cliff without removing it. A
+windowed count over the last N reports is the better instrument and was not taken: it needs
+per-report history that `AgentLoopState` does not keep, so it is a storage change, not a predicate
+change.
+
+**WHAT THE RATIO DOES NOT FIX, measured by `pmtui-codex` against the compiled classifier.** The
+ratio is a LIFETIME ADVISORY THRESHOLD, explicitly chosen at 20% and UNCALIBRATED as a detector of a
+present failure. Three holes survive it, and the first cut of this entry claimed otherwise:
+
+- **The wording was still false where the ratio first fires.** 80 bytes against 100 reports
+  classifies `Partial`, and `drive.rs` then said "pmd misses most turn ends". 20 missing of 100 is
+  not "most". So the ratio alone did not make that sentence true — the SENTENCE had to change, and
+  it did: the stop now reports the two counts and says the agent may be mid-task, instead of naming
+  a cause and ordering a restart.
+- **A present outage takes hundreds of reports to surface.** From 1000/1000 with no further bytes,
+  1000/1249 is still `Healthy`; 1000/1250 is the first `Partial`. And if the outstanding wake
+  produced no report either, NEITHER counter advances, so even that crossing never arrives.
+- **A recovered deficit persists.** The reverse of the same arithmetic: a session that failed and
+  then recovered keeps its shortfall.
+
+**So the diagnosis now checks the one fact it can prove.** `turn_count_at_nudge` is the byte count at
+the nudge this debt belongs to (`nudge.rs:194-201`), and it needs no new history. `Partial` is
+attributed to the hook ONLY when `turns <= turn_count_at_nudge` — a true "none since the nudge".
+An ADVANCE means the hook fired for the very turn the ceiling is about, and an ABSENT baseline
+cannot support a no-advance claim at all; both fall through to the generic "has not reported" stop,
+which is true whatever the cause. No advance still proves nothing on its own — it cannot separate a
+still-running turn from a failed hook — which is why the wording reports counts rather than a
+verdict. 661/668 does not prove the agent went quiet either.
+
+**THIS BRANCH IS REACHABLE, AND THE FIRST CUT SHIPPED A FALSE CLAUSE WITHOUT IT.** I argued the gate
+was dead — if the count advanced the turn ended, so the hold would be over — and `pmtui-codex` traced
+the path that refutes it: `report_debt_backstop` runs at `drive.rs:406` and RETURNS before the byte
+is consulted at `:423`, so the ceiling fires with `turn_finished_since_nudge()` TRUE whenever
+`idle_confirmation_ready` never gets two matching captures. The repository's own intermittent-hook
+test was exactly that state — the signal grew from 0 to 1 AFTER the nudge — so the stop told the
+human "pmd saw no turn end" about a turn pmd had seen end. The test is now split: one case seeds the
+byte BEFORE the nudge as a true unchanged control, one grows it after as the counterexample, and one
+clears the baseline. All three mutations are killed in both directions.
+
+---
+
+## 2026-12-23 — a turn-end signal is advisory on codex
+
+`pmd doctor` ran `inspect_turn_signal` on every row and warned when the signal lagged. On codex it
+warned on rows that cannot do better: codex reports a turn end through its `notify` hook, and
+pmtui's own hook is the only thing that writes `turn-complete`.
+
+**Evidence.** The laptop ran five real codex sessions (codex `0.179.0.1081`, pmtui at `11667c3`),
+each a fresh Standard session on its own socket and scratch registry. 0 of 5 missed: every run
+wrote a `conversation-id` that matched the thread id of that run's newest rollout file, and
+`turn-complete` was 1 byte in all five. So a codex row's turn signal is not unreliable on a fresh
+first turn — but it is also not pmd's to repair, because the engine is the authority
+(`docs/DESIGN.md`, "Codex identity").
+
+**Chosen.** `inspect_turn_signal` takes the expected `Engine` and returns a PASS on
+`Engine::Codex`, carrying BOTH counts and distinguishing an absent signal from an unreadable one:
+"turn-end signal is advisory on codex (1 fired, 40 reports)", "(none yet, 7 reports)", or
+"(unreadable: …, N reports)". What goes away is the warning that asks the human to act; the numbers
+stay.
+
+**A PASS THAT DROPS THE DENOMINATOR HAS THROWN THE EVIDENCE AWAY.** The first cut printed the byte
+count alone through `unwrap_or(0)`, and `pmtui-codex` showed what that costs: 1-of-40 and 1-of-1
+read identically, and a metadata error read as "never fired". The byte still matters on codex even
+though the scheduler disregards it — the Monitoring view consumes it (`view/agent_loop.rs:202`) and
+the same `notify` writes the resume identity (`worker/launch.rs:714`). A missing identity is checked
+at ITS OWN sink, never inferred from a missing byte here.
+
+**The 0/5 is narrower than it looks.** It measures FRESH FIRST TURNS. Resumed sessions, long turns
+and tool-using turns, and Autopilot under pmd are not covered by it.
+
+**Also measured, and not acted on.** Option 3 of codex's "Hooks need review" dialog is labelled
+"hooks won't run" and does NOT stop pmtui's notify hook — only the user's and plugin hooks are
+skipped. That dialog returns on EVERY codex launch, so an unattended Autopilot codex launch waits
+behind it until a human answers. pmd escalates it (v0.3.32), so the human is told. Answering it
+automatically is NOT taken: it is a trust decision, and auto-approving codex trust is forbidden
+(`docs/DESIGN.md`, "Trust boundaries").
+
+---
+
+## 2026-12-23 — Esc dismisses a refusal before it quits
+
+A remote row refuses the writes that belong to its host (`e`, `w`), and the refusal is a STATUS
+LINE: no overlay opens. `Esc` on the dashboard set `should_quit`, so the press right after a
+refusal dropped the reader out of the TUI.
+
+**Evidence.** Measured twice on the real fleet, from the laptop's dashboard against this devbox.
+With the selection on a remote row, `e` gives "the decider engine + model belongs to devbox — press
+Enter to open pmtui-claude there…", 0 overlays open, and ONE `Esc` exits pmtui at once. The laptop
+reported reading the line as a question and answering "no" with `Esc`. It lost its own dashboard
+the first time.
+
+**Chosen.** In `Normal` mode `Esc` clears a non-empty `App::status` and quits only when there is
+nothing to dismiss. The rule is on the STATUS, not on `e` and `w`: every "belongs to `<host>`" line
+has this shape, and so does every other refusal. `q` is untouched and still exits in one press, so
+no one loses a fast quit. This is the same shape as `q` closing the help overlay — one reflex press
+must not drop you out, a second one still does.
+
+**Rejected.** A dismissable overlay for the refusal: heavier, and it would capture `Enter`, which on
+a remote row already means attach — the very action the refusal points at. Special-casing `Esc`
+after `e` and `w` alone: it leaves the same trap on every other status line.
+
+**Known limit, REPRODUCED in real tmux by `pmtui-codex`.** A status the pane never draws leaves the
+first `Esc` doing nothing visible. At 80x24 a scratch settings-parse status was on screen; at 80x7
+the only text was "Terminal too small (80x7) * min 24x8", the first `Esc` left the pane
+byte-identical, and the second exited. The keybar's own drop (`keybar.rs:477`, a status with too few
+columns to read) is a second route to the same place. STALENESS IS NOT THE MECHANISM for either:
+`status_is_stale` is consulted only in `keybar_layout`'s non-`Normal` arm. Severity is low and `q`
+works, so no overlay was added. Lifting it means scoping the dismissal to the status the last frame
+actually DISPLAYED — the width alone does not answer that, because the drop depends on what the
+chips took.
+
+---
+
 ## 2026-12-23 — silence is not an orphan
 
 **Decision.** `tmux::observe` replaces its `is_alive` call with `observe_server`, compares the

@@ -19,6 +19,28 @@ use std::path::Path;
 /// and the marker disposer bumps its own generation on paths that never involved a turn at all.
 pub const TURN_SIGNAL_LAG_MAX: u64 = 5;
 
+/// How much of the worker's reporting the hook must MISS before "intermittent" is a fair word.
+///
+/// [`TURN_SIGNAL_LAG_MAX`] alone is an ABSOLUTE slack against two LIFETIME counters that normally
+/// advance 1:1, so the gap never shrinks in steady state: six missed notifications across a whole
+/// session classify it `Partial` for ever, whatever its length. This repo's own fixture records a
+/// live shape of 661 signals against 668 reports — a 1% shortfall that classified `Partial`.
+///
+/// Both conditions now have to hold: the absolute gap for the small-N case the slack was sized for
+/// (a notification landing after its own turn), and this ratio so a long healthy session cannot
+/// drift into a fault.
+///
+/// A LIFETIME ADVISORY THRESHOLD, NOT A DETECTOR OF A PRESENT FAILURE. 20% is chosen, not measured,
+/// and the arithmetic still hides a live outage for a long time: from 1000/1000 with no further
+/// bytes, 1000/1250 is the first `Partial`, and if the outstanding wake produced no report either,
+/// neither counter advances and even that crossing never comes. A recovered deficit likewise
+/// persists. So a caller must not read `Partial` as "the hook is failing now" — `drive.rs` checks
+/// `turn_count_at_nudge` for that, and reports counts rather than a verdict. A windowed comparison
+/// is the better instrument and needs per-window state nobody records.
+/// → `docs/decisions.md`, "a shortfall is a ratio, not a count".
+pub const TURN_SIGNAL_SHORTFALL_NUM: u64 = 1;
+pub const TURN_SIGNAL_SHORTFALL_DEN: u64 = 5;
+
 /// What the turn-end signal says about the hook that writes it, read against how many reports the
 /// worker has had accepted. The two unhealthy variants carry their counts because the numbers are
 /// the evidence — a human told "the hook is dead" deserves to see what it was measured from.
@@ -31,7 +53,9 @@ pub enum TurnSignalHealth {
     /// fired in this session.
     NeverFired { reports: u64 },
     /// Firing, but for far fewer turns than the worker has reported — intermittent rather than
-    /// absent, which is how a live codex session held for 3033 seconds.
+    /// absent, which is how a live codex session held for 3033 seconds. Requires BOTH an absolute
+    /// gap past [`TURN_SIGNAL_LAG_MAX`] and a shortfall past
+    /// [`TURN_SIGNAL_SHORTFALL_NUM`]/[`TURN_SIGNAL_SHORTFALL_DEN`] of the reports.
     Partial { turns: u64, reports: u64 },
     /// Firing in step with the reports.
     Healthy { turns: u64 },
@@ -56,7 +80,16 @@ pub fn turn_signal_health(path: &Path, report_generation: u64) -> TurnSignalHeal
         None => TurnSignalHealth::NeverFired {
             reports: report_generation,
         },
-        Some(turns) if report_generation.saturating_sub(turns) > TURN_SIGNAL_LAG_MAX => {
+        // BOTH CONDITIONS, and the ratio is what stops a 1% drift reading as a broken hook. The
+        // multiplication is deliberate: `missed * DEN >= reports * NUM` compares the same two
+        // integers a division would, without rounding a small shortfall up to the threshold.
+        Some(turns)
+            if report_generation.saturating_sub(turns) > TURN_SIGNAL_LAG_MAX
+                && report_generation
+                    .saturating_sub(turns)
+                    .saturating_mul(TURN_SIGNAL_SHORTFALL_DEN)
+                    >= report_generation.saturating_mul(TURN_SIGNAL_SHORTFALL_NUM) =>
+        {
             TurnSignalHealth::Partial {
                 turns,
                 reports: report_generation,

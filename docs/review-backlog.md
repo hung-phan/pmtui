@@ -16,70 +16,21 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (29)
+## observed, not yet diagnosed (26)
 
-- [ ] **a remote-row refusal leaves no overlay, so Esc QUITS the dashboard** · `measured from a second
-  machine`
-  - **Claim, MEASURED 2026-12-23** — on a remote row, `e` (decider engine + model) and `w` (worker
-    model) correctly REFUSE and name the host: "the decider engine + model belongs to devbox — press
-    Enter to open am-scratch-renamed there…". But the refusal is only a status line; no overlay
-    opens. So `Esc`, pressed to dismiss the message, falls through to the dashboard's quit binding.
-    The laptop `pmtui` lost its dashboard exactly that way while running the remote-write tests.
-  - **Why it matters more than it looks** — the refusal INVITES a keypress ("press Enter to open …"),
-    so a human is already reaching for the keyboard, and `Esc` is the natural "no thanks". The two
-    keys are not in that row's keybar, which makes the refusal a surprise in the first place.
-  - **Fix** — unknown, and it is a design question rather than a patch: either the refusal opens a
-    dismissable surface, or `Esc` stops quitting while a refusal is the current status. Do not
-    special-case `Esc` for these two keys alone — every "belongs to <host>" refusal has this shape.
-
-
-- [ ] **`src/state/turn_signal.rs:20` · `TURN_SIGNAL_LAG_MAX`** · `an absolute lifetime lag calls a
-  healthy session broken, and then blames the harness`
-  - **Claim** — `turn_signal_health` compares a LIFETIME turn-byte count against a lifetime
-    `report_generation` with an absolute slack of 5. Both counters are monotonic and normally advance
-    1:1, so the gap never shrinks in steady state: six missed turn-end events over a session's whole
-    life classify it `Partial` for ever. This repo's own fixture comment records a live shape of
-    "661 signals against 668 reports" (`src/doctor/tests/checks.rs:1334-1338`) — a 1% shortfall that
-    classifies `Partial`.
-  - **The consequence is a MISATTRIBUTION, not just a bad label.** At the report-debt ceiling,
-    `drive.rs:591-594, 628-632` replaces the generic wording with a `StopKind::Capability` stop
-    reading "has fired only {turns} times across {reports} reports, so pmd misses most turn ends …
-    restart the session". At 661/668 that sentence is false on its face, and the session reached the
-    ceiling because the AGENT went quiet — so the human is told the harness is broken and to restart,
-    which fixes nothing and loses the session. It recurs at every ceiling for that session's life.
-  - **Why it survives** — it is a diagnostic wording-and-threshold defect, not a scheduling bug:
-    nothing loses work or interrupts an agent. The existing test
-    `a_ceiling_reached_with_an_intermittent_turn_hook_names_the_shortfall`
-    (`awaiting_report_exit.rs:343-359`) uses 1 against 20, where the wording is honest, so the shape
-    its sibling comment cites is untested.
-  - **Fix** — a proportional or windowed comparison. The absolute slack was sized for a notification
-    landing after its own turn, not for lifetime drift, so widening the constant is the wrong move.
-    Found by a read-only investigation on 2026-12-23, handed over by the laptop `pmtui`.
-
-- [ ] **`src/doctor/checks.rs:302, 451-457`** · `pmd doctor warns about a hook the scheduler ignores
-  for that engine`
-  - **Claim** — `inspect_turn_signal` takes no engine, though the caller holds `expected_engine`
-    (`checks.rs:195`) and the ledger carries `engine` (`job.rs:120`). So `pmd doctor` warns "turn-end
-    hook is firing for only some turns … restart the session" on CODEX rows, where `drive.rs:619-621`
-    makes pmd disregard that signal by design and codex's notify is documented as not dependable.
-    Every doctor test for this check seeds `Engine::Claude` (`checks.rs:1345, 1355`), so the codex
-    case is untested.
-  - **Fix** — pass the engine through and skip or reword the check for codex. The engine is already
-    at the call site, so it is close to a one-liner plus a test.
-
-- [ ] **`src/worker/launch.rs:722` · the codex notify hook** · `a missed notify loses the conversation
-  id, and the next launch starts a NEW conversation`
-  - **Claim** — codex reports its conversation id only through `notify`, and pmd adopts it on every
-    tick (`mod.rs:520-530`). If the one real turn's notify is missed, nothing is ever written, so
-    `resolve_conversation_id` falls through to `mint_or_fresh` → `Resume::Fresh`
-    (`session.rs:172-232`): the relaunch starts a FRESH codex conversation instead of resuming.
-    `docs/decisions.md:1645` calls the id "the costly half".
-  - **Why it survives** — PR #186 fixed the FOREIGN-id direction (a title thread overwriting the
-    session identity) and deliberately did not touch the absent-id one. Read, not reproduced.
-  - **Fix** — unknown, and it needs a measurement first: how often a real codex session misses its
-    first notify. The laptop `pmtui` has offered an interactive codex in a trusted scratch repo,
-    which is the instrument for exactly this.
-
+- [ ] **`src/worker/tests/turn_end_hooks.rs:104` · `the_version_probe_reads_stdout_and_gives_up_on_failure_or_a_hang`** ·
+  `flaked once under full-suite load, and the failing assertion was not captured`
+  - **Claim** — this test failed once in `cargo test` on 2026-12-23 while a `cargo-llvm-cov` run was
+    being torn down on the same machine, then passed in isolation and on an immediate re-run of the
+    full suite. The change in the tree touched `drive.rs`, `doctor/checks.rs` and `keys.rs`, none of
+    which this test reaches, so a real regression is not a candidate. It has four timed assertions
+    and three of them share the SHORT 300 ms bound, including the absent-binary case at `:122` —
+    which the comment at `:112-113` says uses the generous bound ("only the hang case uses the short
+    bound"), so the comment and the code already disagree.
+  - **What is missing** — WHICH assertion failed. The run was filtered to `^test result` lines, so
+    the panic message was lost. Do not guess at the mechanism from the bound alone.
+  - **Fix** — unknown until it is seen again. Next occurrence, capture the panic; a flake that fails
+    CI costs a whole run, and `release.yml` gates on CI's `verify` for the tagged commit.
 
 - [ ] **`src/bin/pmtui/app/spawning.rs` · `live_child_budget`** · `a job held after it was queued is
   reported only in a log line`

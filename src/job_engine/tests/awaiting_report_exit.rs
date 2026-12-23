@@ -21,16 +21,33 @@ use super::super::drive::{MARKER_LESS_RECHECK_MAX, REPORT_DEBT_CEILING_S};
 
 /// One confirmed nudge on an idle pane, leaving a report debt and NO turn signal — the exact shape
 /// of the live wedge. The clock sits at the nudging instant.
-fn nudged_with_no_turn_hook(fx: &mut Fx, sess: &str) {
+fn nudged_awaiting_report(fx: &mut Fx, sess: &str) {
     fx.sched.tick(&fx.driver, &fx.clock).unwrap(); // launch → Monitoring{grace}
     fx.clock.set(START + LAUNCH_GRACE_S);
     fx.driver.set_tail(sess, IDLE_PANE);
     tick_confirmed(fx);
     assert_eq!(fx.driver.sent_keys().len(), 1, "the baseline nudge landed");
     assert!(ledger(fx).awaiting_report(), "and left a report debt");
+}
+
+fn nudged_with_no_turn_hook(fx: &mut Fx, sess: &str) {
+    nudged_awaiting_report(fx, sess);
     assert!(
         !fx.paths.turn_signal().exists(),
         "no turn-end hook is wired, which is the whole point"
+    );
+}
+
+/// NUDGED WITH THE SIGNAL ALREADY AT `bytes`, so `turn_count_at_nudge` records that baseline and a
+/// count still equal to it is a TRUE "none since the nudge". Its sibling grows the byte AFTER the
+/// nudge, which is the opposite case and must not be diagnosed as a blind hook.
+fn nudged_with_turn_signal_at(fx: &mut Fx, sess: &str, bytes: usize) {
+    grow_turn_signal(fx, bytes);
+    nudged_awaiting_report(fx, sess);
+    assert_eq!(
+        ledger(fx).turn_count_at_nudge,
+        Some(bytes as u64),
+        "the nudge recorded the signal it could already see"
     );
 }
 
@@ -343,9 +360,9 @@ fn a_ceiling_reached_with_a_dead_turn_hook_blames_the_hook_not_the_agent() {
 fn a_ceiling_reached_with_an_intermittent_turn_hook_names_the_shortfall() {
     let mut fx = setup(Tier::Autopilot, Engine::Claude, Some(300));
     let sess = loop_session(&fx);
-    nudged_with_no_turn_hook(&mut fx, &sess);
-    // One turn signal against twenty reports — firing, but for almost nothing.
-    grow_turn_signal(&fx, 1);
+    // One turn signal against twenty reports — firing, but for almost nothing — and NONE OF IT
+    // since the nudge this debt belongs to, which is what lets the stop say so.
+    nudged_with_turn_signal_at(&mut fx, &sess, 1);
     with_reports(&fx, 20);
 
     let stop = stop_at_ceiling(&mut fx, &sess, 300);
@@ -353,8 +370,82 @@ fn a_ceiling_reached_with_an_intermittent_turn_hook_names_the_shortfall() {
     assert_eq!(stop.kind, StopKind::Capability);
     let text = question(&stop);
     assert!(
-        text.contains("fired only 1 times across 20 reports"),
+        text.contains("fired 1 times across 20 reports"),
         "the shortfall is the evidence: {text}"
+    );
+    assert!(
+        text.contains("none since pmd last nudged it"),
+        "and the claim it rests on is stated: {text}"
+    );
+    // AND THE COUNTS ARE ALL IT CLAIMS. A lifetime shortfall cannot tell a hook failing NOW from
+    // one that failed long ago and recovered, so the stop must not say pmd "misses most turn
+    // ends" — false wherever the ratio first fires — nor order a restart as the remedy.
+    // `pmtui-codex` measured the surviving wording at 80 bytes / 100 reports.
+    assert!(
+        !text.contains("misses most"),
+        "the stop must not infer a present fault from a lifetime count: {text}"
+    );
+    assert!(
+        text.contains("may be mid-task"),
+        "the agent is not blamed either: {text}"
+    );
+}
+
+/// AND A HOOK THAT FIRED FOR *THIS* TURN IS NOT BLAMED FOR THE HOLD. The byte grows AFTER the
+/// nudge, so `turn_finished_since_nudge()` is true and the hook did its job; the hold survives
+/// because `stop_at_ceiling` varies the pane at every idle prompt, so `idle_confirmation_ready`
+/// never gets two matching captures. `report_debt_backstop` runs at `drive.rs:406` and returns
+/// before the byte is consulted at `:423`, so the ceiling IS reached in this state — which is how
+/// the old wording came to say "pmd saw no turn end" about a session whose signal had just grown
+/// from 0 to 1. Traced by `pmtui-codex` against a draft of this very test.
+#[test]
+fn a_hook_that_fired_since_the_nudge_is_not_diagnosed_as_a_blind_hook() {
+    let mut fx = setup(Tier::Autopilot, Engine::Claude, Some(300));
+    let sess = loop_session(&fx);
+    nudged_with_no_turn_hook(&mut fx, &sess);
+    assert_eq!(ledger(&fx).turn_count_at_nudge, Some(0), "baseline is zero");
+    grow_turn_signal(&fx, 1);
+    with_reports(&fx, 20);
+
+    let stop = stop_at_ceiling(&mut fx, &sess, 300);
+
+    assert_eq!(
+        stop.kind,
+        StopKind::Stuck,
+        "an advance since the nudge leaves nothing to attribute: {:?}",
+        stop.kind
+    );
+    let text = question(&stop);
+    assert!(
+        text.contains("has not reported in"),
+        "it falls through to the generic silence, which is true whatever the cause: {text}"
+    );
+    assert!(
+        !text.contains("turn-end hook"),
+        "and never claims a turn end pmd actually saw: {text}"
+    );
+}
+
+/// AN ABSENT BASELINE CANNOT SUPPORT A NO-ADVANCE CLAIM EITHER. `turn_count_at_nudge` is `None` on
+/// a ledger written before the field existed, and "none since the nudge" is then unprovable rather
+/// than true, so the generic stop is the honest one.
+#[test]
+fn a_shortfall_with_no_nudge_baseline_is_not_attributed_to_the_hook() {
+    let mut fx = setup(Tier::Autopilot, Engine::Claude, Some(300));
+    let sess = loop_session(&fx);
+    nudged_with_turn_signal_at(&mut fx, &sess, 1);
+    with_reports(&fx, 20);
+    let mut led = ledger(&fx);
+    led.turn_count_at_nudge = None;
+    job::save(&fx.paths, &led).unwrap();
+
+    let stop = stop_at_ceiling(&mut fx, &sess, 300);
+
+    assert_eq!(stop.kind, StopKind::Stuck);
+    assert!(
+        !question(&stop).contains("turn-end hook"),
+        "an unprovable claim is not made: {}",
+        question(&stop)
     );
 }
 

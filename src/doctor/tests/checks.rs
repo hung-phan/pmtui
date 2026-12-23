@@ -1548,3 +1548,138 @@ fn the_bus_reading_handles_unparseable_output_a_refusal_and_a_missing_program() 
         None
     );
 }
+
+/// A CODEX ROW IS NOT WARNED ABOUT A HOOK pmd ITSELF DISREGARDS FOR CODEX.
+///
+/// `drive.rs` returns `None` from `blind_turn_signal_reason` for codex and both gates that read the
+/// turn byte exempt that engine by name, because codex's notify is documented as not dependable. So
+/// "the turn-end hook is firing for only some turns … restart the session" named a fault the
+/// scheduler had already decided not to act on, with a remedy that cannot fix an engine-side
+/// notify. Every other test for this check seeds claude, which is why the codex case went unnoticed.
+/// → `docs/decisions.md`, "a shortfall is a ratio, not a count".
+#[test]
+fn a_codex_rows_turn_signal_is_advisory_rather_than_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("coder");
+    fs::create_dir(&root).unwrap();
+    seed_project(&root, "coder", Engine::Codex);
+    let paths = ProjectPaths::for_session(&root, "coder");
+    // THE INTERMITTENT SHAPE: 1 turn against 40 reports, which on a claude row is a warning.
+    let mut ledger: AgentLoopState =
+        serde_json::from_slice(&fs::read(paths.pmstate()).unwrap()).unwrap();
+    ledger.report_generation = 40;
+    fs::write(paths.pmstate(), serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+    fs::create_dir_all(paths.daemon_dir()).unwrap();
+    fs::write(paths.turn_signal(), vec![b'.'; 1]).unwrap();
+    write_registry(
+        &options(&dir).registry,
+        vec![project("coder", &root, true, "codex")],
+    );
+
+    let report = inspect_with(&options(&dir), &FakeProbe::healthy(Vec::new()));
+    let check = report
+        .checks
+        .iter()
+        .find(|c| c.id == "project.0.turn_signal")
+        .expect("the turn-signal check ran");
+
+    assert_eq!(
+        check.status,
+        CheckStatus::Pass,
+        "a codex row is not warned about it: {check:?}"
+    );
+    assert!(
+        check.remediation.is_none(),
+        "and is offered no restart it cannot be helped by: {check:?}"
+    );
+    assert!(
+        check.summary.contains("advisory"),
+        "the wording says why it is not a finding: {}",
+        check.summary
+    );
+    // AND IT KEEPS BOTH NUMBERS. The first cut printed the byte count alone, so 1-of-40 and 1-of-1
+    // read identically — `pmtui-codex` caught that a pass which drops the denominator has thrown
+    // away the only thing a human could act on.
+    assert!(
+        check.summary.contains("1 fired") && check.summary.contains("40 reports"),
+        "a pass still carries the counts: {}",
+        check.summary
+    );
+}
+
+/// AND IT DOES NOT REPORT AN ABSENT SIGNAL AS A ZERO. `unwrap_or(0)` made "the hook has not fired
+/// yet" indistinguishable from "the file could not be read", which is the shape that would hide a
+/// permissions fault behind a pass. A fresh codex row has no file at all.
+#[test]
+fn an_absent_codex_turn_signal_reads_as_none_yet_rather_than_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("coder");
+    fs::create_dir(&root).unwrap();
+    seed_project(&root, "coder", Engine::Codex);
+    let paths = ProjectPaths::for_session(&root, "coder");
+    let mut ledger: AgentLoopState =
+        serde_json::from_slice(&fs::read(paths.pmstate()).unwrap()).unwrap();
+    ledger.report_generation = 7;
+    fs::write(paths.pmstate(), serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+    assert!(!paths.turn_signal().exists(), "no signal file was written");
+    write_registry(
+        &options(&dir).registry,
+        vec![project("coder", &root, true, "codex")],
+    );
+
+    let report = inspect_with(&options(&dir), &FakeProbe::healthy(Vec::new()));
+    let check = report
+        .checks
+        .iter()
+        .find(|c| c.id == "project.0.turn_signal")
+        .expect("the turn-signal check ran");
+
+    assert_eq!(check.status, CheckStatus::Pass);
+    assert!(
+        check.summary.contains("none yet") && check.summary.contains("7 reports"),
+        "an absent file says so, and the denominator survives: {}",
+        check.summary
+    );
+    assert!(
+        !check.summary.contains("0 fired"),
+        "absent is not zero: {}",
+        check.summary
+    );
+}
+
+/// AND AN UNREADABLE ONE SAYS SO. A REGULAR FILE where `.daemon/` belongs makes `metadata` fail
+/// with `NotADirectory` — the error is produced by the filesystem rather than by a permission bit,
+/// so this runs the same as root and as a user. Under `unwrap_or(0)` this printed "0", which is a
+/// pass that hides a broken state directory.
+#[test]
+fn an_unreadable_codex_turn_signal_is_not_reported_as_a_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("coder");
+    fs::create_dir(&root).unwrap();
+    seed_project(&root, "coder", Engine::Codex);
+    let paths = ProjectPaths::for_session(&root, "coder");
+    assert!(!paths.daemon_dir().exists(), "nothing created it yet");
+    fs::write(paths.daemon_dir(), b"not a directory").unwrap();
+    write_registry(
+        &options(&dir).registry,
+        vec![project("coder", &root, true, "codex")],
+    );
+
+    let report = inspect_with(&options(&dir), &FakeProbe::healthy(Vec::new()));
+    let check = report
+        .checks
+        .iter()
+        .find(|c| c.id == "project.0.turn_signal")
+        .expect("the turn-signal check ran");
+
+    assert!(
+        check.summary.contains("unreadable"),
+        "the pass admits it could not read the signal: {}",
+        check.summary
+    );
+    assert!(
+        !check.summary.contains("0 fired") && !check.summary.contains("none yet"),
+        "unreadable is neither zero nor absent: {}",
+        check.summary
+    );
+}

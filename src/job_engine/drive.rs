@@ -625,11 +625,35 @@ impl JobScheduler {
                  cannot tell when a turn ends and every check-in now waits the full \
                  {REPORT_DEBT_CEILING_S}s — restart the session to relaunch it with the hook"
             )),
-            TurnSignalHealth::Partial { turns, reports } => Some(format!(
-                "this session's turn-end hook has fired only {turns} times across {reports} \
-                 reports, so pmd misses most turn ends and waits the full {REPORT_DEBT_CEILING_S}s \
-                 instead — restart the session to relaunch it with the hook"
-            )),
+            // COUNTS, NOT A CAUSE. This arm fires on a LIFETIME shortfall, which cannot tell a hook
+            // that is failing NOW from one that failed a thousand reports ago and recovered — so it
+            // states what is known and leaves the verdict to the reader. The old wording said "pmd
+            // misses most turn ends … restart the session", which is false wherever the ratio first
+            // fires (20 missing of 100 is not "most") and prescribes a restart that fixes nothing
+            // when the deficit is stale. → `docs/decisions.md`, "a shortfall is a ratio, not a
+            // count".
+            //
+            // AND A SIGNAL SINCE THE NUDGE REFUTES THE CLAIM OUTRIGHT. `turn_count_at_nudge` is the
+            // byte count at the nudge this debt belongs to, so `turns` above it means the hook
+            // fired for the very turn the ceiling is about: the hold survived for another reason
+            // (`idle_confirmation_ready` never got two matching captures), and blaming the hook
+            // would be a misattribution. An ABSENT baseline cannot support a no-advance claim
+            // either. Both fall through to the generic "has not reported" stop, which is true
+            // whatever the cause. Traced by `pmtui-codex`, which also showed the ceiling is reached
+            // with `turn_finished_since_nudge()` TRUE, because `report_debt_backstop` runs at
+            // `:406` and returns before the byte is consulted at `:423` — so this is reachable, not
+            // a belt.
+            TurnSignalHealth::Partial { turns, reports }
+                if base.turn_count_at_nudge.is_some_and(|at| turns <= at) =>
+            {
+                Some(format!(
+                    "this session's turn-end hook has fired {turns} times across {reports} \
+                     reports, and none since pmd last nudged it, so pmd could not tell that a turn \
+                     ended and waited the full {REPORT_DEBT_CEILING_S}s — the agent may be \
+                     mid-task; a restart relaunches the hook if the hook is the fault"
+                ))
+            }
+            TurnSignalHealth::Partial { .. } => None,
             TurnSignalHealth::Fresh | TurnSignalHealth::Healthy { .. } => None,
         }
     }
