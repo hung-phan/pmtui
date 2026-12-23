@@ -47,6 +47,24 @@ pub(super) const SUPERVISOR_DEAD_AFTER: usize = 3;
 /// → `docs/decisions.md`, "three right refusals are not a broken decider".
 pub(super) const SUPERVISOR_MAX_REFUSALS: u32 = 3;
 
+/// How long a latched decider waits before it earns ONE probe consult.
+///
+/// The latch had NO RESET. `note_success` is the only thing that clears the streaks, and
+/// `spawn_advice` starts no consult while latched, so a row latched once stayed latched for its
+/// life — across every restart, because the flag is persisted. Measured on a real fleet: a session
+/// carried `decider_latched` while every later decision escalated unreviewed, and the only way out
+/// was editing `state.json` by hand.
+///
+/// ONE PROBE, NOT A REPRIEVE. The probe is an ordinary consult through the existing grant, floor and
+/// nonce checks; a failure re-latches with a fresh clock, so the cost of a permanently broken
+/// transport is one consult per hour rather than one per decision. Dropping the latch on restart was
+/// tried first and refused by
+/// `a_nonzero_exit_escalates_and_the_latch_never_falls_back_to_blanket_approval`, correctly: a
+/// restarted daemon that forgot the latch could auto-approve on a transport already proved unusable.
+/// A time-gated probe is not that — it re-earns the verdict rather than assuming it.
+/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+pub(super) const SUPERVISOR_LATCH_COOLDOWN_S: i64 = 3600;
+
 /// Delivery health of this session's supervisor — the latch that stops retrying a broken
 /// transport. Policy-eligible decisions then escalate rather than being auto-approved.
 /// Mirrors `escalation::DeliveryHealth`, minus the atomics (a `JobScheduler` is owned by
@@ -60,6 +78,9 @@ pub(super) struct AdviseHealth {
     pub(super) warned: bool,
     /// Consecutive no-result outcomes; any usable verdict resets it.
     pub(super) no_result_streak: usize,
+    /// WHEN the latch went on, for [`SUPERVISOR_LATCH_COOLDOWN_S`]. Mirrors the ledger's
+    /// `decider_latched_at` so the cooldown survives a restart.
+    pub(super) latched_at: Option<Epoch>,
     /// Consecutive refusals. For a VALID decline (`SupervisorRefused`) this counts one decision,
     /// keyed by [`Self::refused_decision`]; for a broken reply protocol it counts unconditionally,
     /// because unusable output is unusable whatever was asked. See [`SUPERVISOR_MAX_REFUSALS`].
@@ -76,8 +97,9 @@ impl AdviseHealth {
     /// Print the "the supervisor is switched off" line at most once. A daemon sweeping
     /// every 500ms would otherwise repeat it forever, so the single line has to say
     /// everything a reader needs.
-    pub(super) fn latch_off(&mut self, project_id: &str, why: &str) {
+    pub(super) fn latch_off(&mut self, project_id: &str, why: &str, now: Epoch) {
         self.latched = true;
+        self.latched_at = Some(now);
         self.reason = Some(why.to_string());
         if !self.warned {
             self.warned = true;
@@ -94,6 +116,34 @@ impl AdviseHealth {
         self.no_result_streak = 0;
         self.refusal_streak = 0;
         self.refused_decision = None;
+        // A USABLE VERDICT CLEARS THE LATCH ITSELF, which is what makes the cooldown probe a
+        // recovery rather than a gesture: the probe runs as an ordinary consult, and if it answers,
+        // this is the path that turns the decider back on.
+        self.latched = false;
+        self.latched_at = None;
+        self.reason = None;
+        self.warned = false;
+    }
+
+    /// Give a latch inherited from an older build a cooldown clock, ONCE.
+    ///
+    /// A row latched before `decider_latched_at` existed arrives with `None`, so `probe_is_due` is
+    /// false and it would stay latched for ever — the dead end this change removes, left in place
+    /// for exactly the rows that already hit it. Stamping `now` grants ZERO consults at upgrade
+    /// (`now - now == 0`) and the first probe falls due one cooldown later; `pmtui-codex` measured
+    /// that. The latch itself stays ON, and an already open human stop stays human-owned. I rejected
+    /// this at first, wrongly, believing it handed every pre-existing latch an immediate probe.
+    /// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+    pub(super) fn adopt_legacy_latch(&mut self, now: Epoch) {
+        if self.latched && self.latched_at.is_none() {
+            self.latched_at = Some(now);
+        }
+    }
+
+    /// Whether a latched decider may spend ONE probe consult now.
+    pub(super) fn probe_is_due(&self, now: Epoch) -> bool {
+        self.latched_at
+            .is_some_and(|at| now.saturating_sub(at) >= SUPERVISOR_LATCH_COOLDOWN_S)
     }
 }
 
@@ -205,6 +255,7 @@ impl JobScheduler {
                     "{SUPERVISOR_DEAD_AFTER} consults in a row produced no result \
                      (last: {detail})"
                 ),
+                now,
             );
         }
         let refusal = Refusal::NoResult { detail };
@@ -277,6 +328,7 @@ impl JobScheduler {
                     "{SUPERVISOR_MAX_REFUSALS} consults in a row were unusable \
                      (last: {refusal})"
                 ),
+                now,
             );
         }
         let mut audited = base.clone();

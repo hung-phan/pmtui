@@ -109,17 +109,42 @@ fn the_version_probe_reads_stdout_and_gives_up_on_failure_or_a_hang() {
         Command::new("chmod").arg("+x").arg(&path).status().unwrap();
         path.to_string_lossy().into_owned()
     };
-    // A fresh script's first exec can be slow (macOS scans new executables), so only the hang
-    // case uses the short bound.
-    let (enough, short) = (Duration::from_secs(10), Duration::from_millis(300));
+    // WHICH BOUND A CASE GETS FOLLOWS FROM WHAT A TIMEOUT WOULD MEAN THERE, and the two groups are
+    // not symmetric:
+    //
+    // - `no_timeout` is for the cases where a timeout would be a WRONG ANSWER. `probe_version`
+    //   returns `None` when the child outlives the bound, so a slow exec under load is
+    //   indistinguishable from the real result — and for `ok`, which expects `Some`, that is a
+    //   FALSE FAILURE. It is deliberately far longer than any healthy `echo` needs, because a
+    //   generous bound costs nothing when the machine is healthy and is the only thing standing
+    //   between this assertion and a loaded CI box. `fails` cannot fail that way (a timeout and a
+    //   non-zero exit both answer `None`) but would PASS FOR THE WRONG REASON, so it is grouped
+    //   here too.
+    // - `timeout_is_the_answer` is for the cases that expect `None` BECAUSE of the bound. A short
+    //   one cannot change their verdict, only how fast the test runs.
+    //
+    // The comment this replaces claimed "only the hang case uses the short bound", which was wrong
+    // twice: TWO cases used it, and the absent-binary case never consumes a bound at all, because
+    // `spawn().ok()?` fails immediately with no child to wait for. A wrong note about which bound
+    // applies is what sent this test's own backlog row looking at the wrong assertion.
+    // → `docs/decisions.md`, "a timeout bound follows from what a timeout would mean".
+    let (no_timeout, timeout_is_the_answer) =
+        (Duration::from_secs(120), Duration::from_millis(300));
     assert_eq!(
-        probe_version(&stub("ok", "echo \"2.1.351 (Claude Code)\""), enough).as_deref(),
+        probe_version(&stub("ok", "echo \"2.1.351 (Claude Code)\""), no_timeout).as_deref(),
         Some("2.1.351 (Claude Code)\n")
     );
-    assert_eq!(probe_version(&stub("fails", "exit 1"), enough), None);
-    assert_eq!(probe_version(&stub("hangs", "exec sleep 30"), short), None);
+    assert_eq!(probe_version(&stub("fails", "exit 1"), no_timeout), None);
     assert_eq!(
-        probe_version(&dir.path().join("absent").to_string_lossy(), short),
+        probe_version(&stub("hangs", "exec sleep 30"), timeout_is_the_answer),
+        None
+    );
+    assert_eq!(
+        // Never waits: `spawn` fails, so this bound is unused and any value would do.
+        probe_version(
+            &dir.path().join("absent").to_string_lossy(),
+            timeout_is_the_answer
+        ),
         None
     );
 }

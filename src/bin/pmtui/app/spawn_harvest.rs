@@ -434,9 +434,9 @@ impl App {
         // call sat here and could overturn the verdict in either direction: a matching
         // `StillRunning`, then the socket changing, then a stranger's `Gone` read as `AlreadyGone`
         // and the prune licensed — or a matching `Gone` followed by a stranger's `Running` sending a
-        // TERM to that stranger. `pmtui-codex` separated this from the filed probe-then-kill race:
-        // dropping the redundant probe closes the finalize-and-prune edge without binding the
-        // mutation to the connection, which is still its own change.
+        // TERM to that stranger. `pmtui-codex` separated this from the probe-then-kill race, which
+        // dropping the redundant probe did not close: that one is closed by the BOUND mutations
+        // below, which carry this verdict's identity into the kill and the signal themselves.
         //
         // `Err` AND SILENCE MEAN THE SAME THING, as the harvest's `unwrap_or(Unasked)` does: a tmux
         // that cannot be run told us nothing, exactly like a server that was not there. A wrapper
@@ -454,7 +454,13 @@ impl App {
                     // be the reproduced defect on the cancel path instead of the removal path.
                     // Treated as a failure, which keeps the marker and retries on a later frame.
                     // → `docs/decisions.md`, "a kill nobody answered is not a kill".
-                    Some(_) => match probe.terminate(session) {
+                    // BOUND TO THE SERVER THIS VERDICT CAME FROM. `StillRunning` is only reachable
+                    // with a recorded identity — `attest(None, _)` is `Unverifiable` — so the kill
+                    // and the signal both bind, and a server replaced since the observation answers
+                    // the mismatch marker instead of being killed. The `None` arms keep the unbound
+                    // calls so a driver with nothing to compare still behaves as it did.
+                    // → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+                    Some(_) => match probe.terminate_bound(session, recorded.as_deref()) {
                         // MATCHED ON THE VARIANT, not on the predicate, so a NEW `Killed` variant
                         // is a compile error here rather than silently defaulting to publishing
                         // `cancelled` and pruning. An independent attack on this classification
@@ -470,7 +476,7 @@ impl App {
                         }
                         Err(error) => CancelStep::Failed("kill", format!("{error:#}")),
                     },
-                    None => match probe.request_stop(session) {
+                    None => match probe.request_stop_bound(session, recorded.as_deref()) {
                         Ok(()) => CancelStep::Signalled,
                         Err(error) => CancelStep::Failed("signal", format!("{error:#}")),
                     },
@@ -521,7 +527,10 @@ impl App {
         // own outcome stands: reporting `cancelled` here would throw away work that was delivered.
         if job_result_of(row).is_some() {
             self.clear_cancel_marker(row);
-            self.finish_job_row(row, &self.row_endpoint(row), attested);
+            // THE ENDPOINT THIS FUNCTION ALREADY RESOLVED, not a third reading of it. A kill does
+            // not move where the child RAN, so re-reading could only disagree with the value the
+            // cancel was decided on. → `pmtui-codex`, on the cancel path's triple lookup.
+            self.finish_job_row(row, &endpoint, attested);
             return;
         }
         // THE ANSWER BEFORE THE MARKER. Clearing the marker first and then failing to write the
@@ -1048,11 +1057,18 @@ impl App {
         let Ok(reg) = Registry::load(&self.registry_path) else {
             return false;
         };
+        // THE REGISTRY JUST LOADED, not a second one. This used to go through a wrapper that
+        // reloaded the session list, so it asked the same question twice from two reads that can
+        // disagree — and this one is
+        // writing a receipt that records WHERE the child ran. Redundant reads that can disagree are
+        // the defect class behind "a receipt nobody could read names no server" and "a failed lookup
+        // must not erase the endpoint it could not read"; raised here by `pmtui-codex`, which noted
+        // the cancel path resolves an endpoint once and then looks it up twice more.
         match crate::session_ops::write_cancel_receipt(
             &reg,
             row,
             reason,
-            self.row_endpoint(row).socket().unwrap_or_default(),
+            self.launch_endpoint(&reg, row).socket().unwrap_or_default(),
         ) {
             Ok(()) => true,
             Err(why) if why.is_empty() => true,
@@ -1093,10 +1109,20 @@ impl App {
         super::spawning::endpoint_of(row, crate::session_ops::parent_requests_dir(reg, row))
     }
 
-    /// [`Self::launch_endpoint`] for a caller holding no registry. It loads one only on the legacy
-    /// path, where the row records no endpoint; a row this build launched never gets that far.
-    pub(super) fn row_endpoint(&self, row: &ProjectEntry) -> Endpoint {
-        super::spawning::endpoint_of(row, self.parent_requests_dir(row))
+    /// [`Self::launch_endpoint`] with the receipt read's own FAILURE preserved, for a caller that
+    /// would WRITE on the answer.
+    ///
+    /// `Unknown` serializes as an EMPTY SOCKET (`receipt_session`), and `write_receipt` replaces the
+    /// file — so a caller that writes a receipt on a failed lookup erases the only record of where a
+    /// legacy child runs. `pmtui-codex` traced exactly that through spawn recovery. A writer holds
+    /// instead. → `docs/decisions.md`, "a failed lookup must not erase the endpoint it could not
+    /// read".
+    pub(crate) fn try_launch_endpoint(
+        &self,
+        reg: &Registry,
+        row: &ProjectEntry,
+    ) -> anyhow::Result<Endpoint> {
+        super::spawning::try_endpoint_of(row, crate::session_ops::parent_requests_dir(reg, row))
     }
 
     /// The `spawn-requests/` directory of `row`'s parent, or `None` when that parent is no longer in

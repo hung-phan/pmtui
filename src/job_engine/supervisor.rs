@@ -317,7 +317,15 @@ impl JobScheduler {
         decider_engine: crate::registry::Engine,
         decider_model: Option<&str>,
     ) -> Result<AdviceSpawn> {
-        if !self.advise_enabled || self.advise_health.latched {
+        // A LATCHED DECIDER EARNS ONE PROBE once `SUPERVISOR_LATCH_COOLDOWN_S` has passed, so a row
+        // latched by a transient fault is not latched for its life. The probe is an ORDINARY consult
+        // — same grant, floor and nonce checks — and a failure re-latches with a fresh clock, so a
+        // permanently broken transport costs one consult an hour rather than one per decision. Only
+        // a usable verdict turns the decider back on, through `note_success`.
+        // → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+        self.advise_health.adopt_legacy_latch(now);
+        let probing = self.advise_health.latched && self.advise_health.probe_is_due(now);
+        if !self.advise_enabled || (self.advise_health.latched && !probing) {
             return Ok(AdviceSpawn::Unavailable);
         }
         let Some((first_id, first)) = auto.first() else {
@@ -359,10 +367,11 @@ impl JobScheduler {
             effective_risk: crate::policy::effective_risk_kind(first.kind, first.risk_class),
         };
         let decider_bin = decider_engine.bin();
-        if !self.supervisor_binary_present(decider_bin) {
+        if !self.supervisor_binary_present(decider_bin, self.advise_health.latched) {
             self.advise_health.latch_off(
                 &self.project_id,
                 &format!("`{decider_bin}` is not on PATH, so no consult can run"),
+                now,
             );
             return Ok(AdviceSpawn::Unavailable);
         }
@@ -409,15 +418,29 @@ impl JobScheduler {
         // A missing binary does not fail `spawn_step`: its shell exits 127 later.
         // Probe first so a missing binary reaches the human without paying for a doomed consult.
         let decider_bin = decider_engine.bin();
-        if !self.supervisor_binary_present(decider_bin) {
+        // A PROBE RE-CHECKS THE BINARY, because the cache holds negatives for the life of the
+        // process and the repair it is probing for may be exactly that.
+        let probing = self.advise_health.latched;
+        if !self.supervisor_binary_present(decider_bin, probing) {
             self.advise_health.latch_off(
                 &self.project_id,
                 &format!("`{decider_bin}` is not on PATH, so no consult can run"),
+                now,
             );
             return Ok(None);
         }
         if !consult.is_consultable() {
             return Ok(None);
+        }
+        // SPEND THE PROBE HERE, and nowhere earlier. Both sources — the marker path and the pane
+        // dialog path — converge on this function, so one reservation covers both; an earlier stamp
+        // in `spawn_advice` stranded a dialog-only row, which `pmtui-codex` measured. It is also
+        // AFTER consultability and the binary check, because stamping before them spent the hour on
+        // a consult that never launched: an oversized marker advanced the durable stamp with ZERO
+        // spawns, so a valid sibling lost its probe. Also measured.
+        // → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+        if probing {
+            self.advise_health.latched_at = Some(now);
         }
         let seq = self.next_decider_seq();
         let session = tmux::supervisor_session_name(&self.project_id, &self.work_dir, seq);
@@ -567,6 +590,7 @@ impl JobScheduler {
                 self.advise_health.latch_off(
                     &self.project_id,
                     &format!("a consult could not be spawned ({e})"),
+                    now,
                 );
                 let refusal = Refusal::NoResult {
                     detail: format!("the consult could not be started ({e})"),
@@ -611,10 +635,30 @@ impl JobScheduler {
     /// Fails SAFE toward "present": an unreadable `PATH` leaves the behaviour exactly as it
     /// was before this probe existed (spawn, and let the exit code speak), because refusing
     /// to consult on the strength of a failed probe would disable a working supervisor.
-    fn supervisor_binary_present(&mut self, bin: &str) -> bool {
-        *self
-            .advise_binary
-            .get_or_insert_with(|| binary_on_path(bin))
+    /// Whether the decider binary is on PATH. Cached, EXCEPT when a latched row is spending its
+    /// probe.
+    ///
+    /// `get_or_insert_with` caches a NEGATIVE answer for the life of the process, so a repaired
+    /// installation was never seen: `pmtui-codex` installed the missing executable and measured a
+    /// fresh PATH check answering `true` while the same scheduler still answered `false`. A probe
+    /// that cannot see the repair just re-latches every hour without trying it, which defeats the
+    /// whole recovery. A fresh check costs one `PATH` walk, once an hour at most.
+    /// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+    pub(super) fn supervisor_binary_present(&mut self, bin: &str, fresh: bool) -> bool {
+        // THE PIN REPLACES THE PATH WALK, NOT THE CACHING. See `advise_binary_pinned`. Placing it
+        // ahead of both branches instead made the cache path dead whenever a fixture pinned, which
+        // is every fixture — the gate caught that as a coverage drop on this file, and it was a
+        // design error before it was a coverage one: the pin stands in for the ENVIRONMENT, and
+        // whether an answer is cached or re-read is this method's own logic, which tests must still
+        // cover.
+        let pinned = self.advise_binary_pinned;
+        let probe = move |bin: &str| pinned.unwrap_or_else(|| binary_on_path(bin));
+        if fresh {
+            let present = probe(bin);
+            self.advise_binary = Some(present);
+            return present;
+        }
+        *self.advise_binary.get_or_insert_with(|| probe(bin))
     }
 
     /// Resolve an in-flight consult, if there is one. Runs on every driven tick, between the

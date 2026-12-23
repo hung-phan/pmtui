@@ -521,8 +521,16 @@ impl App {
             crate::app::Delegation::Local => {}
         }
         let name = self.shown_name(None, id);
-        match crate::session_ops::remove(&self.registry_path, id, session, self.agent_tmux.as_ref())
-        {
+        // NO VOUCH FROM A KEYPRESS. `--launched-on` asserts which tmux server a row with no record
+        // of one ran on, and `d` is a confirmation that the human wants the row gone, not a claim
+        // about where its child is. That row's refusal names the command that can say so.
+        match crate::session_ops::remove(
+            &self.registry_path,
+            id,
+            session,
+            self.agent_tmux.as_ref(),
+            None,
+        ) {
             Ok(done) => {
                 for warning in &done.warnings {
                     self.log_line(&format!("spawn: {warning}"));

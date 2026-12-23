@@ -39,6 +39,468 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-23 — a proved absence is not killed again
+
+**Decision.** When `attest` answers `ThisLaunchIsGone`, the removal issues NO kill. `Reach` gains
+`AlreadyEnded` for that, and the row is still removed.
+
+**Evidence.** `pmtui-codex` raised it as a residual: `ThisLaunchIsGone` and `StillRunning` shared an
+arm, so a removal killed even when the launch's own server had just said the pane was gone. A kill
+then could only reach a session that took this name on that same incarnation between the attestation
+and the kill — because the binding proves the SERVER INCARNATION, not the session instance, which
+`classify_bound_kill`'s own doc states.
+
+**Why the speculative kill was not a safety net.** The absence it was hedging against had already
+been proved, on the server that owns the launch, by the identity-aware listing — strictly better
+evidence than a kill's own diagnostic, and obtained one command earlier. So the hedge added no
+information and was the only way this path could destroy something.
+
+**Rejected.** Carrying a session-instance stamp (`session_created`) into the bound condition
+alongside the server's. That is the larger fix the row named, and it needs a stamp the row does not
+record; not issuing a kill nobody needs is smaller AND removes the window entirely rather than
+narrowing it. Recording the row instead of fixing it was also rejected, on the human's challenge:
+the small fix was available and the row named only the large one.
+
+---
+
+## 2026-12-23 — a driver with no socket still has an identity to prove
+
+**Decision.** `reach_for_removal` no longer returns early when `driver.socket()` is `None`. Only the
+socket COMPARISON is skipped; the identity attestation and the bound kill still run.
+
+**Evidence.** The early return handed back `Reach::EndIt { bound: None }` — an UNBOUND kill — for a
+row that records an incarnation perfectly well, on the reasoning that "a driver that reports no
+socket cannot disagree with anything". It cannot disagree about WHICH SOCKET. It can still be handed
+a replacement server, which is the substitution the binding exists to catch. Found by `pmtui-codex`.
+
+**Why fix something unreachable.** `session_cli.rs` always builds the driver `with_socket`, so no
+caller in the tree hits this today, and the finding was filed as a driver-contract hole rather than a
+live bug. "Unreachable today" is exactly the kind of claim that rots: the guard would vanish
+silently the first time a destructive path met a driver without a socket, and nothing would fail.
+Comparing sockets and proving an incarnation are different questions, and only the first needs
+`ours`, so separating them costs one `Option` and a guard clause.
+
+**AND THE FIRST VERSION LEFT HALF THE HOLE.** `pmtui-codex` re-reviewed it: the attestation does now
+run for a socket-less driver whose row records an identity, but with NEITHER a socket NOR a
+`launch.server`, a row that NAMES an endpoint still got an unbound kill having passed no check at
+all — not the address comparison, which needs `ours`, and not an identity proof, which needs a
+record. That case now refuses. A chat child records no identity by design, which is why the rule is
+not unconditional: its removal still compares addresses, because the real CLI always knows its own
+socket.
+
+**Rejected.** Making a socket-less driver unrepresentable for destructive paths. A larger change to
+the trait for the same guarantee, and `Driver::socket` returning `Option` is load-bearing elsewhere.
+
+---
+
+## 2026-12-23 — a timeout bound follows from what a timeout would mean
+
+**Decision.** `the_version_probe_reads_stdout_and_gives_up_on_failure_or_a_hang` names its two bounds
+`no_timeout` and `timeout_is_the_answer`, and the generous one is 120s.
+
+**Evidence.** The row blamed an uncaptured flake and said the fix was unknown until it recurred, but
+its own comment claimed "only the hang case uses the short bound" and that was wrong TWICE: two of
+the four assertions used it, and the absent-binary case never consumes a bound at all, because
+`probe_version`'s `spawn().ok()?` fails immediately with no child to wait for (`launch.rs:577`).
+
+**The principle the comment was missing.** `probe_version` answers `None` when the child outlives the
+bound, so a timeout is INDISTINGUISHABLE from a real result:
+
+- `ok` expects `Some`, so a slow exec under load is a FALSE FAILURE. It is the only assertion here
+  that can fail wrongly, which matches the reported conditions — a `cargo-llvm-cov` teardown running
+  on the same machine.
+- `fails` expects `None` for a non-zero exit, and a timeout answers `None` too, so it cannot fail
+  wrongly but CAN pass for the wrong reason.
+- `hangs` expects `None` BECAUSE of the bound, so a short one cannot change its verdict.
+- `absent` never waits at all.
+
+So the bound belongs to the first two groups for correctness and to the third for speed, and 120s
+costs nothing: a healthy `echo` exits in milliseconds, and the bound only binds when something is
+pathologically slow.
+
+**NOT CLAIMED: that this fixes the flake.** The panic was never captured, so which assertion failed
+is still unknown, and the row stays open for that. This makes the bound choice reviewable instead of
+arbitrary, and corrects a note that sent the row's own author at the wrong assertion.
+
+---
+
+## 2026-12-23 — the endpoint is read once per decision
+
+**Decision.** `row_endpoint` is DELETED. Every caller passes the registry it already holds, through
+`launch_endpoint` or `try_launch_endpoint`.
+
+**Evidence.** `pmtui-codex` noted the cancel path resolves an endpoint at `spawn_harvest.rs:378` and
+then looks it up twice more, at `:530` and `:1061`, to write receipts. Tracing the rest found the
+same shape in `stage` (`spawn_phases.rs:346`). All four callers already had a registry in scope, so
+every one of those reloads was a SECOND READ that could disagree with the first — and three of them
+were writing a receipt recording where the child ran.
+
+**Why this is not tidying.** Two reads of one fact that can disagree is the defect class behind "a
+receipt nobody could read names no server" and "a failed lookup must not erase the endpoint it could
+not read", both found in this same branch. `row_endpoint`'s own doc had grown a warning telling
+callers to prefer the registry-holding form; a wrapper nobody should use is better deleted than
+documented. With it gone the lenient reload is unreachable rather than merely discouraged.
+
+**NOT PROVEN BY TEST.** The behaviour differs only when the second read disagrees with the first —
+an unreadable session list between two loads — which is a race a single-threaded test cannot stage.
+The whole suite, coverage and the real-tmux suite pass unchanged, which is the available evidence
+that nothing regressed, not evidence that the race is closed.
+
+**Rejected.** Keeping `row_endpoint` for a future caller holding no registry. No such caller exists,
+and `try_launch_endpoint` is what a new one should use.
+
+---
+
+## 2026-12-23 — a test that needs the decider installed is not pinned
+
+**Decision.** `set_decider_binary_available` PINS its answer, and the probe's fresh re-check honours
+the pin. The one test that wants a real `PATH` walk clears it explicitly.
+
+**Evidence.** CI failed three probe tests that passed on this machine:
+`a_latched_decider_earns_one_probe_after_the_cooldown_and_recovers_on_a_verdict`,
+`a_probe_refused_about_a_different_decision_still_spends_its_cooldown` and
+`an_unconsultable_decision_does_not_spend_the_probe`. The cause is the probe fix itself: a probe
+re-checks the binary and BYPASSES the cache, so the fixture seeding `advise_binary = Some(true)`
+(`setup_with`) no longer covered that path, and `binary_on_path` walks the real `PATH` for `claude`.
+This devbox has `claude` at `~/.toolbox/bin`; CI has none, so the probe was refused, `latch_off`
+stamped a fresh `latched_at`, and all three assertions moved at once.
+
+**Reproduced and fixed, both measured.** `PATH=/usr/bin:/bin cargo test --lib
+job_engine::tests::fallback` hides `claude` and reproduces EXACTLY those three failures and no
+others; with the pin they pass, and the whole suite passes under the same restricted `PATH`.
+
+**Why a pin rather than `PATH` interposition.** `env::set_var` is process-global and this suite runs
+in parallel, which is why `PATH` interposition was already refused for
+`a_probe_rechecks_the_decider_binary_instead_of_trusting_a_cached_no`. That test is the one place
+that genuinely wants a real walk, so it clears the pin in one line and keeps asserting real
+behaviour; every other fixture becomes hermetic.
+
+**What this says about the earlier claim.** The probe fix was reported as mutation-verified, and it
+was — but mutation testing asks whether a test fails when the code is wrong, not whether it passes
+for the right reason. These three passed because of a binary on the developer's machine. That is the
+FOURTH test this session that looked like coverage it did not have, and the only one caught by CI
+rather than by review or by me.
+
+**AND THE PIN REPLACES THE PATH WALK, NOT THE CACHING.** The first cut short-circuited ahead of both
+branches, which made the cache path DEAD whenever a fixture pinned — and every fixture pins. The
+coverage gate caught it as `supervisor.rs functions=94.44%` (regions 95.02%, lines 96.35%), which
+localised to the `get_or_insert_with` closure. It was a design error before it was a coverage one:
+the pin stands in for the ENVIRONMENT, while whether an answer is cached or re-read is this method's
+own logic, and a test suite must still cover it. Found by re-reporting from the 34 surviving
+`.profraw` files after the script deleted its report, and deduping instantiations across the two
+crate hashes — 34 of 36 functions.
+
+**Rejected.** Making `binary_on_path` injectable through a trait, as `doctor` does. Right in the
+long run and much larger: the doctor's `Host` trait exists because that module probes a dozen
+environment facts, while the scheduler probes one bool.
+
+---
+
+## 2026-12-23 — a failed lookup must not erase the endpoint it could not read
+
+**Decision.** `precheck` resolves a row's endpoint through `try_launch_endpoint`, using the registry
+it ALREADY HOLDS, and HOLDS the phase when the receipt read fails instead of writing a receipt.
+
+**Evidence.** `pmtui-codex`, on the third pass, checked my claim that both `endpoint_of` wrappers are
+safe on a read error and found it false of one. `row_endpoint` also feeds spawn recovery
+(`spawn_phases.rs:90` into `recover_row`), an `Attempted` row writes a `Launching` receipt before
+probing, `receipt_session` serializes `Unknown` as an EMPTY SOCKET (`spawning.rs:1137`), and
+`write_receipt` REPLACES the file. So for a legacy row whose receipt is its only placement evidence,
+a failed lookup let recovery put an empty socket over the one record of where the child runs. It
+also contradicted the comment at `spawning.rs:1262` saying `Unknown` already means "do not act", and
+`parent_requests_dir`'s own doc, which says only a caller that CANNOT ACT on the difference may use
+it.
+
+**Why this shape.** `precheck` loads the registry at its top, so `row_endpoint` reloading it was a
+second, independent way to answer "nowhere" for a row that is somewhere; passing the registry
+already in hand removes that failure mode rather than handling it. The remaining half — the receipt
+read itself failing — holds the phase through the existing `wait_for_registry`, exactly as an
+unreadable registry already holds it one branch above.
+
+**WHAT IS NOT PROVEN, stated because the test looks like it proves it.** The regression
+(`a_failed_endpoint_lookup_leaves_a_legacy_receipt_byte_identical`) pins the OUTCOME and NOT this
+hold: mutation-testing shows reverting the hold leaves it green, because the frame-level disposition
+check holds an unreadable receipt BEFORE `precheck` looks anything up. Both failure modes the hold
+closes are RACES a single-threaded test cannot stage — the registry becoming unreadable between
+`precheck`'s load and a second one, or the receipt becoming unreadable between the frame check and
+the lookup. The hold is kept as correct by construction, and the test is kept because it guards the
+outcome against a future change to the frame check. This is the third test this session that looked
+like coverage it did not have; the first two were found by review rather than by me.
+
+**Rejected.** Refusing to write an empty socket inside `write_receipt`. It is the lowest choke point
+and would protect every writer, but it turns a pure write into a read-modify-merge for every caller
+and test, to fix a caller that should not be asking a question it cannot act on. Also rejected:
+leaving it recorded as a backlog row, on the human's standing preference for a fix over a row — the
+fix was 20 lines and removed a redundant registry load.
+
+---
+
+## 2026-12-23 — a bound kill still has to name its absence
+
+**Decision.** `classify_bound_kill` returns `AlreadyGone` only for the two stderr wordings that mean
+"not on the server that answered" — `can't find session` naming the session, or `no current target`
+from a server holding none. Every other reply after the `BOUND` marker is `Unconfirmed`.
+
+**Evidence.** `pmtui-codex` reviewed the first version and found it read EVERY non-`KILLED` outcome
+after `BOUND` as absence. `BOUND` proves WHO ANSWERED; it does not prove the session was gone. A
+sequence that stopped for any other reason would therefore have become `AlreadyGone`, which
+satisfies `kill_is_settled`, which lets `drop_row` publish `cancelled` and delete files — on the
+strength of an ambiguous reply.
+
+**Why this is the same rule the unbound path already had.** `Driver::terminate` has required
+`stderr.contains("can't find session") && stderr.contains(session)` since the measurement recorded
+under "a live but empty server is not a failed kill" (`real.rs:1049`), for a reason the comment
+there states: tmux puts the socket PATHNAME into its diagnostics, so a bare substring lets a
+pathname decide whether files get deleted. Binding the kill was supposed to ADD evidence. It must
+not license a weaker reading of that evidence than the path it replaces.
+
+**MATCHED AS WHOLE LINES, AND ONLY ON FAILURE.** `pmtui-codex` re-reviewed the substring version
+against upstream 3.6a `cmd-find.c` (977-984, 889-915, 819-835) and measured both wordings on a
+private server. Two holes: a target named `pm-live` accepted an absence reported for `pm-live-old`,
+because the name was matched as a SUBSTRING and one name is a prefix of the other; and any text
+merely mentioning `no current target` counted, including in a SUCCESS response that never printed
+`KILLED`. Both accepted strings are FAILURE diagnostics, so the status must be unsuccessful and the
+diagnostic must be the whole line. The earlier wrong-name control could not catch the first, because
+its two names did not overlap.
+
+**And attribution is what the bound path ADDS, not a wider notion of absence.** The first version of
+this rule required `can't find session` and the name, full stop, and a real-tmux test caught it:
+`a_live_but_empty_server_is_not_a_failed_kill` asserts the bound path keeps the same arm, and a live
+server holding no sessions answers `no current target`, which names nothing. The bound path may
+accept that wording precisely because `BOUND` already proved WHOSE server said it, where the unbound
+path has to ask a listing to find out. The unit suite now pins that case too
+(`an_empty_expected_server_is_this_launchs_absence`), so it does not depend on having tmux.
+
+**Rejected.** Treating rc 1 after `BOUND` as absence because that is what the measured absence cases
+produce. It is also what every other failure produces, and the classifier cannot tell them apart
+without a wording that says the target is not there.
+
+---
+
+## 2026-12-23 — the row we cleared is the row we kill
+
+**Decision.** `remove` refuses when the reloaded row's `session_name(id, root)` disagrees with the
+terminal name its caller supplied.
+
+**Evidence.** `pmtui-codex` traced it: the caller's name comes from a registry snapshot the CLI read
+earlier (`session_cli.rs:623`), while `reach_for_removal` attests the name derived from the row
+RELOADED inside `remove` (`session_ops.rs:1075`). The attestation observes the row-derived session
+and the kill targets the caller's. If an id is reused with a DIFFERENT ROOT between those reads, the
+removal clears one session and kills another — on the SAME server, so no identity check catches it,
+and the later lease recheck cannot stand in because it revalidates the NEW launch.
+
+**It was already a written guarantee.** SPEC: "If a new session takes that id and folder first, the
+removal MUST change nothing, and it MUST report that the session is no longer the one it was
+deciding about." The code's own comment asserted the opposite — "For a row that exists the two
+agree: both are `session_name(id, root)`" — and four test fixtures hand-wrote names that disagreed
+with their rows, which is how the assumption survived. Those fixtures now ask the registry for the
+name, exactly as the CLI does.
+
+**Rejected.** Deriving the kill target from the row instead of the caller. A row that has LEFT the
+registry has nothing to derive from, and reaping its pane is the only thing `d` would ever do for
+it; that path is why the caller supplies the name at all.
+
+---
+
+## 2026-12-23 — a receipt nobody could read names no server
+
+**Decision.** A launched row whose receipt read FAILS refuses, and says so, instead of being treated
+as a row that records nothing.
+
+**Evidence.** `endpoint_of` erases the read error with `.ok().flatten()` (`app/spawning.rs:1235`),
+so an unreadable receipt and an absent one both answer `Unknown`. That was harmless while `Unknown`
+meant only "refuse". `--launched-on` made it load-bearing in a second way: `Unknown` now also means
+"a person may name the server". If the unreadable receipt would have named a DIFFERENT server,
+honouring the vouch removes against the person's own while the real child keeps running — the exact
+loss the vouch gating was written to prevent. Found by `pmtui-codex`.
+
+**Shape: ONE READ, because two disagreed.** The first version added a sibling predicate,
+`receipt_lookup_failed`, and left `endpoint_of` to read the receipt AGAIN. `pmtui-codex` found the
+hole on re-review: a valid FOREIGN receipt on read one answers "the read was fine", an I/O error on
+read two answers "nothing names a server", and together they admit a local vouch over a record
+naming somewhere else — the very outcome the fix was for. Worse, the test could not see it, because
+it kept the receipt bad throughout and so only ever exercised read one. That is the failure mode of
+a test written from the same assumption as its fix.
+
+`try_endpoint_of` now returns `Result<Endpoint>` from ONE read, and `endpoint_of` is
+`try_endpoint_of(..).unwrap_or(Endpoint::Unknown)` for the harvest's two non-destructive callers.
+The destructive caller propagates the error. One read answers one question, so the pair cannot
+disagree. The refusal deliberately does NOT print the "name it with --launched-on" clause, because a
+vouch would not be honoured while the read fails, and inviting one would loop the person.
+
+**Rejected.** Changing `endpoint_of` to return a three-way answer. Three callers, two of them in the
+harvest, for a distinction only the destructive one needs.
+
+---
+
+## 2026-12-23 — the broker port is work nobody needed
+
+**Decision.** The headless-dispatch row is DROPPED, not deferred. The owner answered the product
+question directly: "I do not need spawn work to run with no dashboard open."
+
+**Evidence.** The row was confirmed, and stays confirmed — two staged requests sat unclaimed until a
+dashboard started. What was never settled is the question
+`docs/superpowers/specs/2026-12-21-broker-host-port.md` raises before any code: whether pmd stays
+incumbent once it takes the broker, yields to a returning dashboard, or brokers only on opt-in, and
+what authority it has to run staged work with nobody watching. An agent sized the port and refused
+to start it on that ground: the broker is ~1,900 lines reaching its host through about 45 `App`
+call sites, `take_broker_role` holds its flock for the process's life (`spawning.rs:729-769`), so a
+headless pmd taking it leaves a dashboard the human reopens unable to reclaim it, and
+`lease::spawn_broker_lock_path` is keyed on the registry path alone (`src/lease.rs:128-137`), so pmd
+taking that lease inherits the two-dashboards-one-registry bug class as well.
+
+**Why dropping beats building.** None of that is a reason the work is hard to do correctly; it is a
+reason the work is large. The decisive fact is that it serves a need the owner does not have. The
+honesty half already shipped (2026-12-20): `spawn --status` reports a receipt-less request as
+`unclaimed` rather than answering `children: []`, so the gap is VISIBLE rather than silent, and a
+person who stages work with no dashboard open can see that nothing claimed it. That is the part
+worth keeping, and it is already kept.
+
+**Rejected.** Picking a broker model myself. Three defensible models existed and the spec says to
+settle the choice first; choosing one to avoid asking would have committed the product to unattended
+behaviour on my own authority. Also rejected: a remote dashboard driving the far broker over ssh,
+which would make a second writer of a registry the laptop does not own.
+
+**Do not re-derive.** The row now sits under "dropped by the owner" in `docs/review-backlog.md`.
+Reopen it only if the owner asks for unattended dispatch.
+
+---
+
+## 2026-12-23 — a forged done-signal can lie, and still cannot delete
+
+**Decision.** The forgeable done-signal row stays RECORDED with its bound traced, rather than being
+fixed by a layout migration.
+
+**Evidence, checked in the code rather than reasoned from it.** `Attested::may_prune` is
+`matches!(self, Attested::ThisLaunchIsGone)` (`app/spawning.rs:217`) — ONE verdict, and that verdict
+comes from the server-identity attestation, not from the done-signal. The harvest passes it straight
+into the destructive step: `self.finish_job_row(&row, &endpoint, verdict.may_prune())`
+(`app/spawn_harvest.rs:189`), with `note_server_doubt` recording the kept row when it is false. So
+the blast radius of a forged signal is a WRONG PUBLISHED ANSWER, which is bad, and NOT a deleted
+checkout, which would be unrecoverable. Uncommitted work is not reachable from this defect.
+
+**Why not fix it properly now.** The proper fix is a layout migration: move per-step artifacts out
+of the row's own state dir into a dashboard-owned runtime dir (`remote::host::control_dir` is the
+precedent), touching `ProjectPaths`, `spawn_step`, the harvest and every layout test. That is a
+large change whose payoff is bounded by the paragraph above. Recording the bound is the honest
+alternative, because the next reader's first question is "can this destroy my work?" and the answer
+is now written down with the two line numbers that prove it.
+
+**Rejected.** Fixing it by widening `may_prune`, or by trusting the signal's own directory. Both
+move the authority to the thing being forged.
+
+---
+
+## 2026-12-23 — a kill reaches the server the probe cleared
+
+**Decision.** `Driver` gains `terminate_bound` and `request_stop_bound`, which carry the attested
+`<pid>:<start_time>` into the mutation instead of reconnecting by path. ONE `tmux if-shell -F`
+connection tests both fields and holds the mutation in its TRUE branch. `session_ops::remove` (via
+`Reach::EndIt { bound }`) and the harvest's cancel are the two callers that bind; `expected: None`
+keeps today's unbound call, so a chat child — which records no incarnation by design — is untouched.
+
+**Evidence.** Measured on 3.6a, and `pmtui-codex` measured the same three outcomes independently:
+a wrong `start_time` prints the mismatch marker at **rc 0** with the target still ALIVE; the correct
+pair against an absent target exits 1 with the bound marker and `can't find session: <name>`; the
+correct pair against a present target exits 0 with both markers and the session is gone, last session
+on the server or not. So REQUIRING rc 0 AND A POSITIVE MARKER is the guard, and the exit code alone is
+not. A fourth case: a socket nothing listens on prints no marker either way (`error connecting to`),
+so silence can never be read as an absence.
+
+**BOTH BRANCHES PRINT A MARKER, so nothing is classified by a marker's ABSENCE.** The false branch
+prints `pmmismatch` and the true branch prints `pmbound` BEFORE the mutation, which makes the identity
+claim positive in both directions. That also removes every stderr wording from the decision — measured
+here with `exit-empty off`, a live-but-EMPTY server with a MATCHING identity answers the bound kill
+with `pmbound` and `no current target`, a wording that names no session and matches no absence
+predicate. Reading the markers keeps "a live but empty server is not a failed kill" on the bound path
+and adds the identity check that arm did not have.
+
+**What it does NOT do.** It binds the server INCARNATION only. A same-named session RECREATED on that
+same server is not distinguished, and nothing here proves the expected server died. `terminate` itself
+is unchanged, so `session_already_gone`'s four measured wordings and the idempotence contract — a
+restart on a host whose tmux is not up must not fail — stand exactly as they were.
+
+**The identity and the session name are VALIDATED, not quoted.** Both are interpolated into a string
+TMUX parses: an unvalidated identity carrying `#{` would rewrite the test it is bound by, and a name
+carrying `;` would re-split the branch and aim the kill elsewhere. `only_on_server` parses two `u64`s
+(the same rule as `parse_server_identity`, and the `ID:1234:` reading is why) and `plain_name` accepts
+only what `session_name` produces. A refusal costs a kept row; a mis-parse kills the wrong target.
+
+**The signal binds too, and that is a reading rather than the signal.** `request_stop`'s pane-pid
+lookup has the same shape — a replaced server hands out a STRANGER'S process group — so the bound form
+only prints `#{pane_pid}` on the expected server. Nothing can bind a kernel signal to a tmux server;
+what is bound is the read that CHOOSES the target. An empty reading still means "no pane", which is
+the outcome a stop request wanted.
+
+**Callers left alone, each for a reason.** `pause`, `restart` and `resume` kill the project terminal
+to start it again and delete nothing on the strength of it. `fork_core::discard` and the `job_engine`
+reaps have no probe to carry an identity from — `job_engine` would need `StepHandle.server` threaded
+through `JobRun`, and "a consult's reap is cleanup, not evidence" already set that policy.
+`daemon::reap` sweeps by NAME and has no per-row identity at all.
+
+**Mutation run.** Unbinding the two callers fails
+`remove_refuses_when_the_server_changed_between_the_probe_and_the_kill` and
+`a_cancel_signals_and_kills_only_the_server_its_probe_cleared`. Trusting rc 0 fails
+`rc_zero_without_the_marker_is_not_a_kill` and the real-tmux
+`terminate_bound_kills_only_the_server_it_identified`. Dropping the `start_time` half fails both the
+condition test and the real-tmux one, whose stranger identity differs in that field alone. Dropping
+the two validations fails `an_identity_that_is_not_two_numbers_builds_no_condition` and
+`only_a_plain_session_name_may_be_embedded_in_a_branch`.
+
+## 2026-12-23 — a person may name the server a record never did
+
+`remove` refused a launched row whose records name no tmux server, and the harvest would not retire
+it for the same reason, so such a row could be cleared by NO MEANS AT ALL
+(`docs/review-backlog.md`, "a launched row nothing can place cannot be removed at all"). The
+refusal itself is right and stays: the version that dropped the row anyway published `cancelled`
+naming the REMOVING server, pruned a running child's clean worktree and purged its output, measured
+by `pmtui-codex` over real tmux on 2026-12-21.
+
+**Chosen: `pmtui session --remove --yes --launched-on <socket>`.** What is actually missing is one
+fact — which server — and a person can read their own tmux servers while the product cannot guess.
+So the flag supplies the endpoint the record lacks, and everything after it is the ORDINARY removal:
+the mismatch check, `attest`, the kill, the prune, the purge and the receipt all run against the
+named server. `reach_for_removal` substitutes it in ONE place and only for `Endpoint::Unknown` on a
+launched row, so it can neither overrule a record nor become the asking process's own socket, which
+`endpoint_of` forbids (→ "an endpoint nothing names is not an endpoint known to be empty"). The
+refusal is now ANSWERABLE rather than terminal, and names the command.
+
+This ANSWERS → "An unplaceable launched row is REFUSED, and that leaves a dead end on purpose"
+(2026-12-21): the refusal stands, the dead end does not. Its sentence gains one trailing clause
+naming the command, so the text quoted verbatim in → "a refusal names every loss it prevents, and
+leads with the id" (2026-12-22) is now that sentence plus that clause; the three losses and the
+id-first shape are unchanged, and that entry's test still pins them.
+
+**What it does not promise.** It is NOT a forget. It kills and deletes what any removal does, and it
+asserts nothing about whether the child is still running. The automatic harvest is unchanged and
+still will not retire a row it cannot place — a machine naming a server is the mistake the refusal
+exists for. `--forget` and the abandonment receipt state remain unbuilt.
+
+**Alternatives rejected.**
+
+- **Build `--forget`** (`docs/superpowers/specs/2026-12-22-forget-a-row-without-deleting-its-work.md`):
+  NOT BUILDABLE AS WRITTEN — three revisions, three refuted central claims, five open gates — against
+  an affected population that is currently ZERO rows. Disproportionate.
+- **Drop the row while killing and deleting nothing.** It loses twice over: with no receipt the
+  parent polls for ever, and `live_child_budget` counts row views, so releasing the seat gives a real
+  concurrency of `MAX + N`. That spec's budget bullet is the full argument, and it is why the verb
+  marks rather than deletes. Fixing either needs the gates above.
+- **Reach `retire`.** It kills no terminal, but `drop_row` still prunes the worktree and purges the
+  state of a child that may be RUNNING — the `#209` loss, and the thing `is_job_terminal: false`
+  reintroduced in that spec's v1. → "retirement proves an exit, removal ends one".
+- **Probe this server and adopt the socket when a pane of the row's name answers.** This is
+  "repaired by adopting whoever now holds the socket … wearing a migration costume"
+  (`LaunchRecord::server`), and it would also re-block the common case: an old row's terminal is
+  usually long dead, so requiring presence refuses the row again.
+- **Improve the message only.** The wording was already fixed on 2026-12-22 (→ "a refusal names
+  every loss it prevents, and leads with the id") and the dead end survived it, which is what the
+  row stayed open for.
+
+**Consequence.** `session_ops::remove` takes `launched_on: Option<&str>` and every caller decides:
+the CLI passes the flag, `App::remove_project` passes `None`, because a keypress is consent to lose
+the row and not a claim about where the child is. A person who answers from the wrong dashboard is
+refused by name rather than having the namesake on theirs killed.
+
 ## 2026-12-23 — the integration target shares the exec guard rather than copying it
 
 The 29-site ETXTBSY row is closed: 23 sites across 17 files under `tests/integration/` wrote an
@@ -245,6 +707,128 @@ first fork in the test. It could never present as the quiet assertion failure th
 
 **Consequence.** Before measuring a flake row, check whether its suspected mechanism already has a
 decision entry. This one cost a measurement that a `git log -S` would have answered.
+
+---
+
+## 2026-12-23 — a held seat goes back to the admission gate
+
+A job held on an unreadable receipt kept its queue slot for ever, and `live_child_budget` subtracts
+`self.spawn.jobs.len()`. So `MAX_LIVE_CHILDREN` (16) held jobs stopped spawning for EVERY project on
+the host, permanently, with no deadline and nothing in `step_spawns` to drop the seat. Reachable
+without malice by downgrading pmtui with jobs in flight.
+
+**Chosen.** Past `HELD_SEAT_GRACE_MS` (60s) the held job's phase becomes `Done`, so the existing
+`retain` drops it from the IN-MEMORY queue, and it re-enters through `discover_spawn_requests` —
+which weighs it against `MAX_LIVE_CHILDREN` like any other request. One `note_once` line says so.
+
+**This is NOT the forbidden fix, and the distinction is the whole point.** The row forbids EXCLUDING a
+held job from the budget, correctly: an excluded job stays queued, so when its hold ends it advances
+and launches with nothing left to check, breaching the ceiling by N. A DROPPED job has to be admitted
+again. `a_released_seat_is_re_admitted_under_the_ceiling_not_around_it` pins exactly that — the freed
+seat admits the request that was waiting, and the released one then waits for a slot.
+
+**A SHORT hold still keeps its seat.** 60s is far above a frame (the sibling test drives 150ms frames)
+and far below "for ever", so the pre-launch reservation argument the row makes is preserved and
+`a_receipt_that_becomes_unreadable_between_two_frames_stops_the_launch` passes unchanged.
+
+**The row's blocking claim was WRONG.** It said releasing the seat means deciding what a held job IS:
+"not live, not finished, not re-queueable". The third is false, and it is what kept the row open. A
+queue entry is MEMORY; the durable state is the row and the receipt. The broker already resumes a
+request it does not hold in memory — that is the documented crash/restart path (`precheck` →
+`recover_row`) — and the harvest iterates the REGISTRY rather than `spawn.jobs`, already holding on
+the same unreadable receipt and keeping everything. So dropping one job is a restart of that one job,
+which is why this is a 37-line change rather than a design project.
+
+**The reporting half closes with it.** The row proposed "a second counter in `step_spawns`, racing
+discovery for the one status line there is". Past the grace the case converges on the DISCOVERY hold,
+which already has a count and a status line. No second counter.
+
+**Known cost.** 60s is a judgement with no measurement behind it: too short and a transient hold loses
+its exact-phase resume and re-runs `precheck` for that one job (harmless); too long and the host stays
+stuck for that minute. And a released job whose request FILE was deleted by hand while its receipt is
+unreadable is re-adopted only at the next dashboard start — today it sits in the queue doing nothing
+instead, so that is not a regression.
+
+---
+
+## 2026-12-23 — a latched decider earns one probe, not a reprieve
+
+The decider latch had NO RESET. `note_success` is the only thing that clears the streaks, and
+`spawn_advice` starts no consult while latched — so a latched row could never earn the verdict that
+would turn it back on. The flag is persisted, so a restart did not help either. Measured on this
+machine's own fleet: `start-up` carried `decider_latched: true` while every later decision escalated
+unreviewed, and the only way out was editing `state.json` by hand. The human hit this and reported
+it as "the autopilot decider doesn't work on it".
+
+**Rejected first, and the test was right to refuse it.** Dropping the persistence — not inheriting
+`decider_latched` on load — argued from `AdviseHealth::warned` being in-memory, so the LOUD half of
+the latch is already per-run and persisting the silent half is incoherent.
+`a_nonzero_exit_escalates_and_the_latch_never_falls_back_to_blanket_approval` rebuilds the scheduler
+and asserts the latch SURVIVES: a restarted daemon that forgot it could consult again and auto-approve
+on a transport already proved unusable. Escalating is the safe side.
+
+**Chosen: a time-gated probe, which is not the same thing.** `decider_latched_at` records when the
+latch went on, persisted beside the flag so the cooldown does NOT restart with the process — without
+that, a pmd that restarts often probes on every start, which is exactly the refused behaviour.
+After `SUPERVISOR_LATCH_COOLDOWN_S` (3600) a latched row may spend ONE probe consult. The probe is an
+ORDINARY consult through the existing grant, floor and nonce checks; nothing is assumed. A failure
+re-latches with a fresh clock, so a permanently broken transport costs one consult an hour rather
+than one per decision. Only a usable verdict turns the decider back on, through `note_success`, which
+now clears `latched`, `latched_at`, `reason` and `warned` together.
+
+`a_latched_decider_earns_one_probe_after_the_cooldown_and_recovers_on_a_verdict` pins all three
+parts: no consult one second BEFORE the cooldown, exactly one consult after it, and a usable verdict
+clearing the latch in memory AND in the ledger. Forcing `probing = false` fails it.
+
+**What this does not fix.** A row latched by a build before this one has no `decider_latched_at`, so
+`probe_is_due` is false and it stays latched until a human clears `decider_latched` in `state.json` —
+which is what `pmd doctor` now tells them. Backfilling a missing timestamp to "now" on load was
+rejected: it would hand every pre-existing latch a probe at the moment of upgrade, which is the
+forget-on-restart behaviour under another name.
+
+---
+
+## 2026-12-23 — the files a row names are deleted under its lease
+
+`retire` revalidated the launch and the leased `retain` checked it again, but the worktree prune and
+the state purge ran BETWEEN those two reads and outside the lease. Every deletion is addressed by
+`(root, id)` alone, so all of them belonged to whichever launch held that id at the moment they ran:
+a session re-created at the same id and root inside that window had its files cleared.
+
+**Induced, not traced.** The row had only ever been a code trace.
+`a_cleanup_cannot_clear_a_session_re_created_while_it_ran` makes the LEASE ITSELF the rendezvous: the
+re-creation takes the registry write lease first, the retirement runs on a thread, and the
+re-creation writes the new `request_id` and releases in one `WriteLease::update`. With the fix the
+retirement is parked on the lease for that whole window and cannot act at all — no timing assumption
+anywhere. Without it, the recheck and the entire purge need no lease and run inside the window.
+Removing the fix fails it with "the re-created session's state is left alone": the purge had run on
+the re-created session's subtree, and the retirement still returned `Ok`.
+
+**Chosen.** `Registry::lease(path) -> WriteLease` hands back the HELD lease and `WriteLease::update`
+performs the one `load → f → save` under it. `Registry::try_update` is now `lease(path)?.update(f)`,
+so there is still exactly ONE read-modify-write in the codebase and no hand-rolled
+load → mutate → save. `drop_row` takes the lease BEFORE `still_the_same_launch` and writes `retain`
+through it.
+
+**The claimed blocker was not one.** The row said the lock "cannot be held across" the fs work because
+`Registry::update` takes the same lock. It could — nobody had split acquisition from the
+read-modify-write. A second `flock` on a second fd would indeed have answered `WOULDBLOCK`.
+
+**Lock ordering: unchanged, because no lock was added.** One lock, acquired in one place
+(`src/registry.rs`). A nested `try_update` inside a leased scope cannot hang either: `flock` is per
+open file description and the probe never blocks, so it reports `Contended` after its budget.
+
+**The dirty-worktree guarantee is untouched**: the prune still decides `state_kept`, and
+`state_kept && !asked_by_a_person` still returns early KEEPING the row. Only the extent of the hold
+changed.
+
+**A second loss closed with it.** A contended registry used to purge the state, prune the worktree and
+publish a `cancelled` receipt and THEN answer `Retryable`, inviting the caller to repeat it. It now
+refuses before touching anything.
+
+**Known cost.** A removal holds the registry write lease across `git worktree remove`, so a
+concurrent registry write can wait up to the 100 x 20ms budget and then get the retryable
+`Contended`. Not measured on a large repository.
 
 ---
 

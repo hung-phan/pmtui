@@ -69,9 +69,10 @@ pub enum Observation {
 ///
 /// THIS IS NOT THE IDENTITY QUESTION. `kill-session`'s stderr carries no `#{pid}`, so none of these
 /// says WHICH server answered; a kill that lands on a replacement at the same address is
-/// [`Killed::Confirmed`] and still wrong. Binding a kill to the expected server is a separate fix
-/// and a separate `docs/review-backlog.md` row, on `pmtui-codex`'s explicit instruction: a strict
-/// unconfirmed outcome fixes SILENCE, binding fixes SUBSTITUTION.
+/// [`Killed::Confirmed`] and still wrong. A strict unconfirmed outcome fixes SILENCE and binding
+/// fixes SUBSTITUTION — two fixes, on `pmtui-codex`'s explicit instruction. The second one landed as
+/// [`Driver::terminate_bound`], which returns THIS type: an unbindable or mismatched kill reads
+/// `Unconfirmed`, so a caller's existing guard catches it with no new vocabulary.
 /// → `docs/decisions.md`, "a server that did not answer has not said no".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Killed {
@@ -100,6 +101,10 @@ impl Killed {
     /// already-stopped case is served without a kill at all: when an incarnation-aware
     /// `observe_server` shows the launch's OWN recorded server and the target absent, a row can be
     /// retired. A mismatched identity, a missing one, or an unreachable address cannot supply that.
+    ///
+    /// SO READ WHERE THE VALUE CAME FROM. From [`Driver::terminate_bound`] with an expectation, both
+    /// halves are already in it — the kill could not have landed anywhere else. From
+    /// [`Driver::terminate`], this is still the address-level half alone.
     /// → `docs/decisions.md`, "a kill nobody answered is not a kill".
     pub fn kill_is_settled(&self) -> bool {
         !matches!(self, Killed::Unconfirmed { .. })
@@ -205,15 +210,37 @@ pub trait Driver: Send + Sync {
     /// [`Killed`]. A caller that only wants the session gone can ignore the value.
     ///
     /// A caller about to delete or finalize SHOULD check [`Killed::kill_is_settled`], and not every
-    /// one does yet: `remove` and the harvest's cancel do; `fork_core`'s discard and three
-    /// `job_engine` paths still act on `Err` alone. Those are recorded in
+    /// one does: `remove`, the harvest's cancel, `fork_core`'s discard and `job_engine`'s
+    /// `settled_kill` do; the decider-consult reaps only LOG an unconfirmed kill (deliberately —
+    /// they leak a short-lived pane rather than destroying work), and the stray-worker and
+    /// ledger-rollback kills in `job_engine` discard it. Those are recorded in
     /// `docs/review-backlog.md` rather than described here as if they were already fixed.
     ///
-    /// NOR IS THE CONTRACT BELOW COMPLETE. Measured on 3.6a: a LIVE BUT EMPTY server answers
-    /// `kill-session` with `no current target`, which no arm recognises, so it is an `Err` — which
-    /// a restart then reports as a failure. That predates this type and is its own backlog row; the
-    /// fix is the identity-aware listing, not another stderr substring.
+    /// NOR DOES IT SAY WHICH SERVER ANSWERED, which a destructive caller needs as well:
+    /// [`Driver::terminate_bound`] is that, and this one stays the unbound call every ordinary
+    /// caller uses.
     fn terminate(&self, session: &str) -> Result<Killed>;
+
+    /// [`Driver::terminate`], BOUND TO THE SERVER AN OBSERVATION ALREADY NAMED — one connection, so
+    /// nothing can answer the address between the test and the kill.
+    ///
+    /// `expected` is the `<pid>:<start_time>` the caller attested (a row's `launch.server`). `None`
+    /// means the caller HAS no identity to bind to — a chat child records none by design — and keeps
+    /// today's unbound behaviour, because refusing it would strand every such row.
+    ///
+    /// The default REFUSES an expectation instead of delegating: a driver that cannot bind a kill
+    /// has not proved one, and `Unconfirmed` is what a destructive caller must see then.
+    /// → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+    fn terminate_bound(&self, session: &str, expected: Option<&str>) -> Result<Killed> {
+        match expected {
+            None => self.terminate(session),
+            Some(expected) => Ok(Killed::Unconfirmed {
+                detail: format!(
+                    "this driver cannot bind a kill of {session} to tmux server {expected}"
+                ),
+            }),
+        }
+    }
 
     /// Ask the session's process group to stop (SIGTERM), without killing the terminal.
     ///
@@ -229,6 +256,20 @@ pub trait Driver: Send + Sync {
         // THE OUTCOME IS DROPPED ON PURPOSE: a stop request is best-effort by contract and the kill
         // is its fallback, so "nothing answered" here is not a decision anybody acts on.
         self.terminate(session).map(|_| ())
+    }
+
+    /// [`Driver::request_stop`], BOUND THE SAME WAY [`Driver::terminate_bound`] is. The pane pid a
+    /// `TERM` is aimed at comes from a second invocation otherwise, so a replaced server hands out a
+    /// STRANGER'S process group — the same defect as the kill, with a signal instead of a kill.
+    /// `None` keeps today's unbound lookup. `Err` is the refusal, which the cancel path already
+    /// records as a signal that did not go.
+    fn request_stop_bound(&self, session: &str, expected: Option<&str>) -> Result<()> {
+        match expected {
+            None => self.request_stop(session),
+            Some(expected) => {
+                bail!("this driver cannot bind a stop of {session} to tmux server {expected}")
+            }
+        }
     }
 
     /// Type `text` into a live interactive session and submit it (a nudge into the persistent agent).

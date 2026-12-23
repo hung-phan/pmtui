@@ -6,6 +6,7 @@
 //! resumes it from the row's launch state instead of launching again.
 
 use super::*;
+use crate::app::spawning::HELD_SEAT_GRACE_MS;
 use agent_manager::registry::{LaunchRecord, LaunchState, SpawnOutcome};
 use agent_manager::spawn::{
     self, ErrorCode, NextActionKind, ReceiptState, SpawnArgs, SpawnReceipt, SpawnRequest,
@@ -876,6 +877,50 @@ fn set_launch_state(b: &Broker, state: LaunchState) {
             launch.socket = Some("pm-test".into());
         }
     });
+}
+
+/// A FAILED LOOKUP MUST NOT ERASE THE ENDPOINT IT COULD NOT READ. `pmtui-codex` traced this through
+/// recovery: `Unknown` serializes as an EMPTY SOCKET (`receipt_session`) and `write_receipt`
+/// REPLACES the file, so for a legacy row whose receipt is its only placement evidence, a lookup
+/// failure let recovery put an empty socket over the one record of where the child runs. The row
+/// here records no socket of its own, which is what makes the receipt the only evidence.
+///
+/// The guarantee is BYTE-IDENTICAL: not "a reasonable receipt", but the same file, because anything
+/// written on a failed lookup is written without knowing where the child is.
+///
+/// READ WHAT THIS DOES AND DOES NOT PIN. It pins the OUTCOME, and mutation-testing shows it does NOT
+/// pin the `try_launch_endpoint` hold that was written for it: reverting that hold leaves this
+/// green, because the frame-level disposition check holds an unreadable receipt BEFORE `precheck`
+/// ever looks an endpoint up. Both of the failure modes the hold closes are races a single-threaded
+/// test cannot stage — the registry becoming unreadable between `precheck`'s own load and a second
+/// one, or the receipt becoming unreadable between the frame check and the lookup. The hold is
+/// correct by construction rather than by this test, and is kept for that reason; this test guards
+/// the outcome, including against a future change to the frame check that would stop holding first.
+/// → `docs/decisions.md`, "a failed lookup must not erase the endpoint it could not read".
+#[test]
+fn a_failed_endpoint_lookup_leaves_a_legacy_receipt_byte_identical() {
+    let mut b = staged_then_crashed();
+    // LEGACY: the launch moved on without recording its endpoint, so only the receipt names one.
+    b.update_row("service-2", |row| {
+        let launch = row.launch.as_mut().unwrap();
+        launch.state = LaunchState::Attempted;
+        launch.socket = None;
+    });
+    let path = agent_manager::spawn::receipt_path(&b.requests(), REQ);
+    // A receipt the endpoint lookup cannot read. Whatever holds first, nothing may WRITE.
+    std::fs::write(&path, "{not a receipt").unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    b.restart(FakePane::default());
+    for _ in 0..8 {
+        b.step();
+    }
+
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "a lookup that failed may not rewrite the only record of where the child runs"
+    );
 }
 
 #[test]
@@ -2594,6 +2639,171 @@ fn a_receipt_that_becomes_unreadable_between_two_frames_stops_the_launch() {
         b.pane.steps().len(),
         1,
         "exactly one launch once a reader can interpret it again"
+    );
+}
+
+/// A receipt from a newer writer: a state this build has never heard of, and not a terminal one.
+fn newer_writer_receipt(id: &str) -> String {
+    format!(
+        r#"{{"schema_version":3,"request_id":"{id}","state":"paused_by_operator","claimed_by":null,"session":null,"launch_state":"started","error":null,"next_action":null,"args_hash":"h","kind":"job","updated_at":1}}"#
+    )
+}
+
+/// A HOLD THAT OUTLASTS THE GRACE GIVES ITS SEAT BACK. `live_child_budget` subtracts
+/// `spawn.jobs.len()`, and nothing in `step_spawns` ever dropped a held job: sixteen of them stopped
+/// spawning for EVERY project on the host, permanently, which a downgrade with jobs in flight
+/// reaches without any malice. Leaving the queue is neither an answer nor abandonment — the receipt
+/// is not written, and discovery offers the request again.
+/// → `docs/decisions.md`, "a held seat goes back to the admission gate".
+#[test]
+fn a_job_held_past_the_grace_gives_up_its_seat_and_is_offered_again() {
+    let mut b = broker();
+    b.publish(REQ, args(MESSAGE));
+    // TWO frames: enough to claim and STAGE a row, not to launch. The row is what makes this the
+    // case the review row feared — a held job it called "not re-queueable" because something of its
+    // own is already in the registry.
+    b.step();
+    b.step();
+    assert!(b.row("service-2").is_some(), "its row is staged");
+    let path = spawn::receipt_path(&b.requests(), REQ);
+    let staged = std::fs::read(&path).expect("a staged receipt exists");
+    std::fs::write(&path, newer_writer_receipt(REQ)).expect("a newer writer replaces it");
+    let replaced = std::fs::read(&path).expect("read it back");
+
+    // A SHORT HOLD KEEPS ITS SEAT, which is the reservation argument: the phase is untouched, so
+    // the release resumes that exact phase and launches into the slot it is already counted for.
+    b.step();
+    assert_eq!(
+        b.app.spawn.jobs.len(),
+        1,
+        "a hold inside the grace is still a reservation"
+    );
+
+    b.clock.set(b.clock.get() + HELD_SEAT_GRACE_MS);
+    b.step();
+
+    assert!(
+        b.app.spawn.jobs.is_empty(),
+        "past the grace the seat goes back, or sixteen holds stop the host for ever"
+    );
+    assert!(
+        b.pane.steps().is_empty(),
+        "and nothing was launched to free it: {:?}",
+        b.pane.steps()
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("still there"),
+        replaced,
+        "the receipt is not answered, rewritten or renamed"
+    );
+    assert!(
+        b.row("service-2").is_some(),
+        "and the row it staged is left alone: leaving the queue destroys nothing"
+    );
+
+    // AND NOW IT IS ON SCREEN. A job held after it was queued had only a `note_once` line; released,
+    // it converges on the hold discovery already counts and announces.
+    b.discover();
+    assert_eq!(
+        b.app.status, "1 spawn request(s) held: a receipt cannot be read — see the log",
+        "the released request is reported where holds are reported"
+    );
+    assert!(
+        b.app.spawn.jobs.is_empty(),
+        "and it is not re-queued while its receipt still cannot be read"
+    );
+
+    // RESTORED: queued again by discovery, and launched exactly once.
+    std::fs::write(&path, &staged).expect("restore the staged receipt");
+    b.discover();
+    for _ in 0..4 {
+        b.step();
+    }
+    assert_eq!(
+        b.pane.steps().len(),
+        1,
+        "exactly one launch once a reader can interpret it again"
+    );
+}
+
+/// AND THE RELEASED SEAT GOES BACK TO THE ADMISSION GATE, NOT AROUND IT. This is why releasing the
+/// seat is not the same change as excluding held jobs from the budget: an excluded job stays queued,
+/// so when its hold ends it advances and launches with nothing left to check, and the ceiling is
+/// exceeded by one per hold. A released job re-enters through discovery, which weighs it against
+/// `MAX_LIVE_CHILDREN` like any other request.
+#[test]
+fn a_released_seat_is_re_admitted_under_the_ceiling_not_around_it() {
+    let mut b = broker();
+    // The fleet one short of the ceiling, as the previous frame's views saw it: room for exactly one.
+    b.app.projects = (0..spawn::MAX_LIVE_CHILDREN - 1)
+        .map(|n| {
+            let mut view = crate::tests::view(&format!("kid-{n}"), Posture::Working, vec![]);
+            view.spawned_by = Some("service".into());
+            view.session_live = true;
+            view
+        })
+        .collect();
+
+    b.publish(REQ, args(MESSAGE));
+    // DISCOVERY ONLY, never a phase: an advance would write the registry, and the `refresh` that
+    // follows rebuilds `projects` from it — which would throw this test's fleet away.
+    b.discover();
+    assert_eq!(b.app.spawn.jobs.len(), 1, "it takes the last seat");
+    std::fs::write(
+        spawn::receipt_path(&b.requests(), REQ),
+        newer_writer_receipt(REQ),
+    )
+    .expect("a newer writer replaces it");
+
+    let second = req_id(2);
+    b.publish(&second, args("a second ask"));
+    b.step();
+    b.discover();
+    assert_eq!(
+        b.app.spawn.jobs.len(),
+        1,
+        "inside the grace the second request waits: {}",
+        b.app.status
+    );
+
+    b.clock.set(b.clock.get() + HELD_SEAT_GRACE_MS);
+    b.step();
+    b.discover();
+    let queued: Vec<&str> = b
+        .app
+        .spawn
+        .jobs
+        .iter()
+        .map(|job| job.request.request_id.as_str())
+        .collect();
+    assert_eq!(
+        queued,
+        vec![second.as_str()],
+        "the freed seat admits the request that was waiting for it"
+    );
+
+    // THE HOLD ENDS, and the first request does NOT get to walk past the ceiling to the seat it
+    // used to own.
+    // Absence is a reading this build CAN make, so removing the file ends the hold.
+    std::fs::remove_file(spawn::receipt_path(&b.requests(), REQ)).expect("the hold ends");
+    b.discover();
+    let queued: Vec<&str> = b
+        .app
+        .spawn
+        .jobs
+        .iter()
+        .map(|job| job.request.request_id.as_str())
+        .collect();
+    assert_eq!(
+        queued,
+        vec![second.as_str()],
+        "it waits for a slot like any other request: {}",
+        b.app.status
+    );
+    assert!(
+        b.app.status.contains("waiting") && b.app.status.contains("already running"),
+        "and the human is told why: {}",
+        b.app.status
     );
 }
 

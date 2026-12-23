@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::clock::Epoch;
 
 use super::dialog_keys;
-use super::driver::{Driver, StepHandle};
+use super::driver::{Driver, Killed, StepHandle};
 use super::launch::{LaunchError, LaunchOutcome, ManagedEnv};
 use super::orphan_client;
 
@@ -274,6 +274,127 @@ pub(crate) fn session_already_gone(stderr: &str) -> bool {
 /// checkout through this exact arm. → [`crate::tmux::Killed`].
 pub(crate) fn server_never_answered(stderr: &str) -> bool {
     stderr.contains("no server running") || stderr.contains("error connecting to")
+}
+
+/// The markers a bound mutation prints. BOTH BRANCHES PRINT ONE, so no classification rides on a
+/// MISSING marker: `BOUND` means the expected server ran the true branch, `MISMATCH` means another
+/// server ran the false one, and neither means nothing readable answered at all.
+const BOUND: &str = "pmbound";
+const KILLED: &str = "pmkilled";
+const MISMATCH: &str = "pmmismatch";
+/// Prefix of the bound pane-pid reading, which tmux renders EMPTY for a pane that is not there.
+const PANE_PID: &str = "pmpid:";
+
+/// The `if-shell -F` condition that is true ONLY on the server whose `<pid>:<start_time>` is
+/// `expected`, and `None` when that is not two NUMBERS.
+///
+/// Both fields are parsed for the reason [`parse_server_identity`] parses them — an identity that
+/// cannot be read is unverifiable — and for a second one here: this is interpolated into a tmux
+/// FORMAT, where an unvalidated `#{` would rewrite the test it is supposed to be bound by.
+pub(super) fn only_on_server(expected: &str) -> Option<String> {
+    let (pid, started) = expected.split_once(':')?;
+    pid.parse::<u64>().ok()?;
+    started.parse::<u64>().ok()?;
+    Some(format!(
+        "#{{&&:#{{==:#{{pid}},{pid}}},#{{==:#{{start_time}},{started}}}}}"
+    ))
+}
+
+/// Is this a session name that can be embedded in a tmux COMMAND STRING? The `if-shell` branches are
+/// parsed by tmux, not by a shell, so a name carrying a quote or a `;` would re-split the branch and
+/// aim it somewhere else. [`session_name`](super::session_name) only ever produces this set, so an
+/// outlier is REFUSED rather than quoted: a refusal keeps a row, a mis-parse kills the wrong target.
+pub(super) fn plain_name(session: &str) -> bool {
+    !session.is_empty()
+        && session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// SIGTERM to the process GROUP named by one tmux `#{pane_pid}` reading, bound or not: the pane runs
+/// the step wrapper (`sh`) and the agent is its child, so the GROUP is what reaches the agent. An
+/// unreadable or impossible pid means no pane, which is the outcome a stop request wanted anyway.
+fn term_group(session: &str, raw: &str) -> Result<()> {
+    let Some(pid) = raw
+        .trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|pid| *pid > 1)
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return Ok(());
+    };
+    match rustix::process::kill_process_group(pid, rustix::process::Signal::TERM) {
+        Ok(()) => Ok(()),
+        // Gone between the query and the signal: the job stopped on its own.
+        Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => bail!("SIGTERM to {session}'s process group ({pid:?}): {error}"),
+    }
+}
+
+/// What one bound kill proved, from its MARKERS rather than its exit code.
+///
+/// MEASURED on 3.6a, twice on two machines: a wrong `start_time` prints the mismatch marker at
+/// **rc 0** with the target still ALIVE, so rc 0 alone is not an answer and a kill must require rc 0
+/// AND the positive marker. A `BOUND` marker with no `KILLED` is the EXPECTED server itself
+/// reporting that the kill found nothing — `can't find session: <name>` at rc 1 — which is this
+/// launch's own absence, proven in the same connection rather than by a second listing. It binds the
+/// SERVER INCARNATION only: it does not distinguish a same-named session recreated on that server.
+///
+/// AND ABSENCE MUST STILL NAME THE TARGET, exactly as the unbound [`Driver::terminate`] requires.
+/// `pmtui-codex` reviewed the first version of this function and found it read EVERY non-`KILLED`
+/// outcome after `BOUND` as absence: a command sequence that stopped for any other reason proves
+/// only WHO ANSWERED, never that the session was gone, and `AlreadyGone` satisfies
+/// [`Killed::kill_is_settled`], so `drop_row` would then delete files on the strength of an
+/// ambiguous reply. Binding the kill was supposed to ADD evidence, not license a weaker reading of
+/// it than the path it replaces. → `docs/decisions.md`, "a bound kill still has to name its absence".
+pub(super) fn classify_bound_kill(
+    ok: bool,
+    stdout: &str,
+    stderr: &str,
+    expected: &str,
+    session: &str,
+) -> Killed {
+    let said = |marker: &str| stdout.lines().any(|line| line.trim() == marker);
+    if said(BOUND) {
+        if ok && said(KILLED) {
+            return Killed::Confirmed;
+        }
+        // TWO WHOLE DIAGNOSTICS, AND ONLY TWO, BOTH MEANING "NOT ON THE SERVER THAT ANSWERED".
+        // `BOUND` already proves WHICH server answered, which is why this may accept
+        // `no current target` at all — a wording naming no session, which the UNBOUND path must
+        // send to a listing to find out whose it was. Attribution is what binding adds; it does not
+        // widen what counts as absence, and it does not loosen how the wording is read.
+        //
+        // MATCHED AS WHOLE LINES, NOT SUBSTRINGS. `pmtui-codex` re-reviewed the substring version
+        // against upstream 3.6a `cmd-find.c` and measured both wordings on a private server: a
+        // target named `pm-live` would have accepted an absence reported for `pm-live-old`, because
+        // the name is a PREFIX, and any diagnostic merely mentioning `no current target` would have
+        // counted — including in a SUCCESS response that never printed `KILLED`. Hence the `!ok`
+        // requirement: these are failure diagnostics, so a success that did not kill is not one.
+        // → `docs/decisions.md`, "a bound kill still has to name its absence".
+        let whole_line = |want: &str| stderr.lines().any(|line| line.trim() == want);
+        let names_this_session = whole_line(&format!("can't find session: {session}"));
+        if !ok && (names_this_session || whole_line("no current target")) {
+            return Killed::AlreadyGone;
+        }
+        return Killed::Unconfirmed {
+            detail: format!(
+                "{expected} answered for {session} but proved neither a kill nor an absence ({})",
+                stderr.trim()
+            ),
+        };
+    }
+    Killed::Unconfirmed {
+        detail: if said(MISMATCH) {
+            format!("another tmux server answers that socket, not {expected}")
+        } else {
+            format!(
+                "nothing identified as {expected} answered ({})",
+                stderr.trim()
+            )
+        },
+    }
 }
 
 /// A tmux I/O failure during an interactive launch, with its whole cause chain. Ambiguous by
@@ -889,26 +1010,48 @@ impl Driver for TmuxDriver {
             // No pane means nothing to stop, which is the outcome the caller wanted.
             return Ok(());
         }
-        let raw = String::from_utf8_lossy(&out.stdout);
-        let Some(pid) = raw
-            .trim()
-            .parse::<i32>()
-            .ok()
-            .filter(|pid| *pid > 1)
-            .and_then(rustix::process::Pid::from_raw)
+        term_group(session, &String::from_utf8_lossy(&out.stdout))
+    }
+
+    /// ONE CONNECTION THAT ONLY HANDS OUT A PID ON THE EXPECTED SERVER. The pid and the signal are
+    /// still two steps — nothing can bind a kernel signal to a tmux server — but the READ that
+    /// chooses the target is bound, which is the half a replaced socket could redirect.
+    fn request_stop_bound(&self, session: &str, expected: Option<&str>) -> Result<()> {
+        let Some(expected) = expected else {
+            return self.request_stop(session);
+        };
+        let Some(condition) = only_on_server(expected).filter(|_| plain_name(session)) else {
+            bail!("cannot bind a stop of {session} to tmux server {expected}");
+        };
+        let out = self
+            .base()
+            .arg("if-shell")
+            .arg("-F")
+            .arg(condition)
+            .arg(format!(
+                "display-message -p {BOUND} ; display-message -p -t '{}' '{PANE_PID}#{{pane_pid}}'",
+                exact_pane(session)
+            ))
+            .arg(format!("display-message -p {MISMATCH}"))
+            .output()
+            .context("run tmux if-shell display-message #{pane_pid}")?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if !stdout.lines().any(|line| line.trim() == BOUND) {
+            bail!(
+                "nothing identified as tmux server {expected} answered for {session}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let Some(raw) = stdout
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(PANE_PID))
         else {
             return Ok(());
         };
-        match rustix::process::kill_process_group(pid, rustix::process::Signal::TERM) {
-            Ok(()) => Ok(()),
-            // Gone between the query and the signal: the job stopped on its own.
-            Err(rustix::io::Errno::SRCH) => Ok(()),
-            Err(error) => bail!("SIGTERM to {session}'s process group ({pid:?}): {error}"),
-        }
+        term_group(session, raw)
     }
 
     fn terminate(&self, session: &str) -> Result<crate::tmux::Killed> {
-        use crate::tmux::Killed;
         let out = self
             .base()
             .arg("kill-session")
@@ -969,6 +1112,45 @@ impl Driver for TmuxDriver {
                 bail!("tmux kill-session failed for {session}: {}", stderr.trim())
             }
         }
+    }
+
+    /// THE TEST AND THE KILL IN ONE CONNECTION, so the server this kills is the server this
+    /// identified. `terminate` above cannot be it: its stderr carries no `#{pid}`, so a kill that
+    /// lands on a replacement at the same address is `Confirmed` and still wrong.
+    ///
+    /// A client that printed the identity and THEN killed would not be a guard — the kill has to sit
+    /// inside the condition. [`classify_bound_kill`] holds the measurements; this holds the
+    /// invocation. The kill target is in session syntax (`=name`) and the identity is validated as
+    /// two numbers, because both are interpolated into a string tmux itself parses.
+    /// → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+    fn terminate_bound(&self, session: &str, expected: Option<&str>) -> Result<Killed> {
+        let Some(expected) = expected else {
+            return self.terminate(session);
+        };
+        let Some(condition) = only_on_server(expected).filter(|_| plain_name(session)) else {
+            return Ok(Killed::Unconfirmed {
+                detail: format!("cannot bind a kill of {session} to tmux server {expected}"),
+            });
+        };
+        let out = self
+            .base()
+            .arg("if-shell")
+            .arg("-F")
+            .arg(condition)
+            .arg(format!(
+                "display-message -p {BOUND} ; kill-session -t '{}' ; display-message -p {KILLED}",
+                exact(session)
+            ))
+            .arg(format!("display-message -p {MISMATCH}"))
+            .output()
+            .context("run tmux if-shell kill-session")?;
+        Ok(classify_bound_kill(
+            out.status.success(),
+            &String::from_utf8_lossy(&out.stdout),
+            &String::from_utf8_lossy(&out.stderr),
+            expected,
+            session,
+        ))
     }
 
     /// Short single-line text is sent literally (`send-keys -l -- <text>`); multiline or large text

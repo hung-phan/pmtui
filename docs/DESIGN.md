@@ -144,6 +144,17 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   absent so nothing resurrects it (the `Running` handle may still create it). Empty `sessions/` and
   `.project-state/` go by `remove_dir`, never `remove_dir_all`. `d` confirms first and NAMES what it
   deletes; a failed purge never blocks the removal, and a dirty worktree cancels it.
+- A DESTRUCTIVE STEP KILLS ON THE SERVER ITS PROBE CLEARED, not at that server's ADDRESS.
+  `observe_server` and a following `terminate` are two connections, and a socket path can be
+  answered by a different process in between, which no `Killed` variant can see. So `remove` and the
+  harvest's cancel carry the attested `<pid>:<start_time>` into `terminate_bound` /
+  `request_stop_bound`: ONE `if-shell -F` connection whose true branch holds the mutation. The
+  classification reads the MARKERS both branches print, never the exit code — measured on 3.6a, a
+  wrong `start_time` exits **0** with the target alive — and never the stderr wording, which for a
+  live-but-empty server names no session at all. It binds the server INCARNATION only: a same-named
+  session recreated on that same server is not distinguished. A caller with no recorded identity (a
+  chat child, by design) passes `None` and keeps the unbound path.
+  → `docs/decisions.md`, "a kill reaches the server the probe cleared".
 - A human attach is detected by tmux clients plus a short-lived attach-intent marker. Terminal
   liveness alone never means a human is present.
 - The foreground `tmux attach-session` carries `arm_parent_death` (`PR_SET_PDEATHSIG`, linux only).

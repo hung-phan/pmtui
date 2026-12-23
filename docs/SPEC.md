@@ -259,10 +259,18 @@ nothing. State of another session in the same folder MUST stay.
   that the session is no longer the one it was deciding about.
 - Each session runs on one named terminal server. The product MUST read where a session runs from
   its own record, and it MUST ask that server only. The product MUST NOT answer, stop, or retire a
-  session that no record can place. It reports that it cannot place the session. The person then
-  removes the row.
+  session that no record can place. It reports that it cannot place the session, and it MUST name
+  every loss a removal would cause and the command that clears the row.
+- A person MAY name the terminal server of a session that no record places, and the removal then
+  runs against the server they named, as any removal does. The product MUST NOT read that name for
+  a session a record DOES place, and it MUST NOT supply one itself. No automatic step may name a
+  server: only a person may, and only for one removal at a time.
 - A removal that names a server this product is not on MUST refuse, and MUST change nothing. The
   name of a terminal comes from the session alone, so the same name can exist on every server.
+- A server name is an address, and a different server can answer it. Where a record names the server
+  process a session was launched on, the product MUST stop that session on THAT process, in the same
+  request that tests it. It MUST NOT accept a stop that it cannot attribute to that process, and it
+  MUST then keep the files and say so.
 
 The product MUST answer a job one time only. It reads the answer from state that retirement deletes, so
 the recorded answer wins over a later answer. One harvest runs at a time.
@@ -360,6 +368,13 @@ The product DOES bound how many children are alive at one time, across every par
 child is a real agent process in its own terminal, so that number is what a person's machine feels.
 The bound counts the children that are live and the children already on their way, and not the rows:
 a row that belongs to a child which has ended must give its place back.
+
+A request on its way that the product cannot read MUST also give its place back. A receipt that
+cannot be interpreted holds the request where it stands. The product keeps its place for a short
+time, because a hold that ends inside that time continues from the same point. After that time the
+request leaves the queue, with its row, its request and its receipt unchanged, and the product
+reports it with the other held requests. It takes a place again only through the same bound as any
+other request.
 
 Over the bound the product MUST NOT refuse the request. It leaves the request where it is, reports
 it as queued, and starts it when a child ends. The procedure already tells a worker to ask again

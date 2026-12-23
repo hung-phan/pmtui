@@ -681,6 +681,60 @@ fn a_cancel_whose_kill_nobody_answered_answers_nothing() {
     );
 }
 
+/// THE SERVER CHANGED BETWEEN THE PROBE AND THE MUTATION, which is the one state a second
+/// connection to the same ADDRESS cannot rule out: `observe_server` answers as this launch's own
+/// server, so the verdict is `StillRunning`, and by the time the signal and the kill land a
+/// replacement holds the socket. Unbound, both would reach that stranger — a SIGTERM to its pane's
+/// process group, then a kill-session answering for a namesake it does not have.
+///
+/// Both mutations refuse here, nothing is signalled or killed, and the child this dashboard can no
+/// longer reach is left alone rather than answered `cancelled`.
+/// → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+#[test]
+fn a_cancel_signals_and_kills_only_the_server_its_probe_cleared() {
+    let fx = fixture(LaunchKind::Job, "", None, None);
+    spawn::publish_cancel(&fx.parent_requests, REQUEST).expect("the parent asks");
+    let pane = FakePane::live_quiet(&fx.child_session).replaced_after_probe("stranger:2");
+    let own = crate::tests::FAKE_SERVER;
+    let mut app = app_for(&fx, pane.clone());
+    let clock = std::rc::Rc::new(std::cell::Cell::new(10_000u128));
+    let now = clock.clone();
+    app.spawn.now_ms = Box::new(move || now.get());
+
+    sweep(&mut app, &fx);
+    let log = std::fs::read_to_string(&app.status_log).unwrap_or_default();
+    assert!(
+        log.contains("could not signal kid"),
+        "the SIGTERM is bound too, so it refuses the replacement: {log}"
+    );
+    assert!(
+        pane.stop_requests().is_empty(),
+        "and nothing was signalled on it"
+    );
+
+    clock.set(10_000 + CANCEL_GRACE_MS);
+    sweep(&mut app, &fx);
+
+    assert!(
+        pane.terminated().is_empty(),
+        "and no kill was delivered to a server this launch did not run on"
+    );
+    assert!(
+        pane.is_alive(&fx.child_session).unwrap(),
+        "so the child is untouched"
+    );
+    assert!(receipt(&fx).is_none(), "nothing was answered");
+    assert!(
+        rows(&fx).contains(&"kid".to_string()),
+        "and the row is kept"
+    );
+    let log = std::fs::read_to_string(&app.status_log).unwrap_or_default();
+    assert!(
+        log.contains("could not kill kid") && log.contains(own),
+        "and the log names the server the kill was bound to and refused: {log}"
+    );
+}
+
 /// ONE WORKTREE PER JOB, EVEN IF THE LAUNCH IS ASKED TWICE. A relaunch must not make a second branch or
 /// throw away what the first one already wrote, so preparing again returns the SAME worktree.
 #[test]

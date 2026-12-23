@@ -82,6 +82,7 @@ fn agent_loop_state_round_trips_full_and_minimal() {
             pane_dialog: false,
         }),
         decider_latched: true,
+        decider_latched_at: Some(1_700_000_000),
         decider_latch_reason: Some("transport unavailable".into()),
         decider_runs: Vec::new(),
         turn_seq: 0,

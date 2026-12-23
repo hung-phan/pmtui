@@ -877,15 +877,31 @@ pub(crate) struct Removed {
 /// wrong server with no human asking for anything.
 ///
 /// ABSENT EVIDENCE REFUSES, for a row whose launch got past `pending`: something was started for it
-/// and nothing records where, so a kill here is aimed at a NAME rather than at that child. A row
-/// with no launch at all is a human's own session, which lives on the server its dashboard runs on,
-/// and a driver that reports no socket cannot disagree with anything.
+/// and nothing records where, so a kill here is aimed at a NAME rather than at that child — UNLESS a
+/// person names the server themselves (`launched_on`), which is the one thing that turns that
+/// silence into an answer. A row with no launch at all is a human's own session, which lives on the
+/// server its dashboard runs on, and a driver that reports no socket cannot disagree with anything.
 /// What this process may do about `row`'s terminal.
 enum Reach {
     /// This row's terminal is on this server, or the row never had one: end it.
-    EndIt,
+    ///
+    /// `bound` is the server INCARNATION the kill must be bound to — the identity this verdict was
+    /// reached on. `None` where there is none to bind to (a chat child records none by design, and a
+    /// row with no launch is a person's own session), which keeps those rows' behaviour exactly as it
+    /// was. → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+    EndIt { bound: Option<String> },
+    /// The launch's OWN server already said the pane is gone, so there is nothing to kill.
+    ///
+    /// A kill here could only hit a session that took this name on that same incarnation between the
+    /// attestation and the kill — `pmtui-codex` raised exactly that as a residual. Issuing it proved
+    /// nothing either way, because the absence was already proved on the server that owns this
+    /// launch, one command earlier and by the identity-aware listing rather than by a diagnostic. So
+    /// the speculative kill is not a safety net; it is the only way this path can destroy something.
+    /// → `docs/decisions.md`, "a proved absence is not killed again".
+    AlreadyEnded,
     /// Nothing here may touch it. Either another server owns it, or nothing records which server
-    /// does — and a removal is not a row-only operation, so "leave the terminal and drop the row"
+    /// does and no person has said — and a removal is not a row-only operation, so "leave the
+    /// terminal and drop the row"
     /// is not a safe middle. `drop_row` publishes a final answer, prunes a clean worktree and
     /// purges the session's output: against a child still RUNNING somewhere, that destroys the
     /// working checkout under it and tells its parent it was cancelled here. Measured by
@@ -901,25 +917,75 @@ fn reach_for_removal(
     row: &agent_manager::registry::ProjectEntry,
     reg: &Registry,
     driver: &dyn agent_manager::tmux::Driver,
+    launched_on: Option<&str>,
 ) -> Reach {
     use crate::app::spawning::{Attested, Endpoint};
     use agent_manager::registry::LaunchState;
-    // A driver that reports no socket cannot disagree with anything.
-    let Some(ours) = driver.socket() else {
-        return Reach::EndIt;
-    };
+    // A driver that reports no socket cannot disagree about WHICH SOCKET — so the mismatch check
+    // below is skipped for one, and nothing else is.
+    //
+    // IT USED TO RETURN HERE, which skipped the identity attestation as well and handed back an
+    // UNBOUND kill for a row that records an identity perfectly well. `pmtui-codex` found it and
+    // called it a driver-contract hole rather than a live bug, because `session_cli.rs` always
+    // builds the driver `with_socket`. That is true today and is exactly the kind of claim that
+    // rots: the guard would vanish silently the first time a destructive path met a driver without
+    // one. Comparing sockets and proving an incarnation are different questions, and only the first
+    // needs `ours`. → `docs/decisions.md`, "a driver with no socket still has an identity to prove".
+    let ours = driver.socket();
     let launched_something = row.launch.as_ref().is_some_and(|launch| {
         !matches!(
             launch.state,
             LaunchState::Pending | LaunchState::FailedBeforeStart
         )
     });
-    match crate::app::spawning::endpoint_of(row, parent_requests_dir(reg, row)) {
-        Endpoint::At(named) if named != ours => Reach::Refuse(Refusal::Terminal(format!(
-            "{} runs on tmux server {named}, not {ours}, so it must be removed from a pmtui on \
-             that server. Nothing here was changed.",
-            row.id
-        ))),
+    // A PERSON ANSWERS A SILENCE, and only a silence. `--launched-on` fills in the endpoint for a
+    // launched row whose records name NONE — the one case nothing could clear — and is ignored
+    // everywhere else, so it can neither overrule a record nor stand in for the asking process's
+    // own socket, which `endpoint_of` forbids. The named socket then goes through the SAME mismatch
+    // and server-identity checks a recorded one does, so a person on the wrong pmtui is still
+    // refused by name. → `docs/decisions.md`, "a person may name the server a record never did".
+    //
+    // AND A LOOKUP THAT FAILED IS NOT A LOOKUP THAT FOUND NOTHING. `pmtui-codex` found that
+    // `endpoint_of` erases a receipt READ ERROR with `.ok().flatten()`, so an unreadable receipt is
+    // indistinguishable from an absent one — and this vouch is what made that difference
+    // load-bearing: `Unknown` used to mean only "refuse", and now it also means "a person may name
+    // the server". If the receipt would have named a DIFFERENT server, admitting the vouch removes
+    // against the person's own while the real child keeps running, which is the exact loss the
+    // gating exists to prevent. So a failed read refuses, and says so rather than inviting a vouch
+    // it would not honour. → `docs/decisions.md`, "a receipt nobody could read names no server".
+    //
+    // ONE READ, because two disagreed. The first version asked `receipt_lookup_failed` and then let
+    // `endpoint_of` read the receipt AGAIN: `pmtui-codex` found that a valid FOREIGN receipt on read
+    // one and an I/O error on read two answer "the read was fine" then "nothing names a server",
+    // which is the exact pair that admits a local vouch over a record naming somewhere else. A
+    // fallible resolver answers both questions from one read, so they cannot disagree.
+    let placed = match crate::app::spawning::try_endpoint_of(row, parent_requests_dir(reg, row)) {
+        Err(error) => {
+            return Reach::Refuse(Refusal::Terminal(format!(
+                "{} was not changed: its launch receipt could not be read ({}), so nothing here \
+                 can tell whether a record already names its tmux server. Naming one with \
+                 --launched-on would not be honoured while that read fails. Kept: its row, its \
+                 log and state under {}.",
+                row.id,
+                crate::display::truncate(&error.to_string(), 80),
+                row.root.display(),
+            )));
+        }
+        Ok(Endpoint::Unknown) if launched_something => {
+            launched_on.map_or(Endpoint::Unknown, Endpoint::from_recorded)
+        }
+        Ok(found) => found,
+    };
+    match placed {
+        // The socket comparison, and the ONLY thing a driver without a socket skips.
+        Endpoint::At(ref named) if ours.is_some_and(|ours| named != ours) => {
+            Reach::Refuse(Refusal::Terminal(format!(
+                "{} runs on tmux server {named}, not {}, so it must be removed from a pmtui on \
+                 that server. Nothing here was changed.",
+                row.id,
+                ours.unwrap_or_default(),
+            )))
+        }
         // THE NAME MATCHES; THE SERVER BEHIND IT MIGHT NOT. A socket name is an ADDRESS, and the
         // server answering it can be a replacement: `pmtui-codex` reproduced a removal taking a live
         // job's checkout against a stable replacement with no same-named pane, where the kill
@@ -934,16 +1000,39 @@ fn reach_for_removal(
         // place decides what an identity match means.
         // → `docs/decisions.md`, "a kill on a stranger is not a kill".
         Endpoint::At(_) => match row.launch.as_ref().and_then(|l| l.server.as_deref()) {
-            None => Reach::EndIt,
+            // NOTHING TO BIND TO, so the kill stays unbound and this row keeps its old path — but
+            // ONLY WHERE THE ADDRESS WAS STILL COMPARED. `pmtui-codex` found the gap this leaves
+            // once a socket-less driver no longer returns early: with neither `driver.socket()` nor
+            // `launch.server`, a NAMED endpoint got an unbound kill having passed no check at all —
+            // not the address comparison above, which needs `ours`, and not an identity proof, which
+            // needs a record. One of the two must have happened. A chat child records no identity by
+            // design, which is why this is not an unconditional rule; its removal still compares
+            // addresses, because the real CLI always knows its own socket.
+            None if ours.is_none() => Reach::Refuse(Refusal::Terminal(format!(
+                "{} was not changed: it names tmux server {}, and nothing here can either compare \
+                 that against this process's own server or prove the terminal's identity, so a \
+                 kill could land anywhere. Kept: its row, its log and state under {}.",
+                row.id,
+                match &placed {
+                    Endpoint::At(named) => named.as_str(),
+                    _ => "(unknown)",
+                },
+                row.root.display(),
+            ))),
+            None => Reach::EndIt { bound: None },
             Some(recorded) => {
                 let answer = driver
                     .observe_server(&agent_manager::tmux::session_name(&row.id, &row.root))
                     .unwrap_or(agent_manager::tmux::ServerAnswer::Unasked);
                 match crate::app::spawning::attest(Some(recorded), &answer) {
-                    // The launch's OWN server answered. Either it still holds the pane, or it says
-                    // the pane is gone; both are this launch's business and the kill below is bound
-                    // to nothing worse than the probe-then-kill race, which is its own backlog row.
-                    Attested::StillRunning | Attested::ThisLaunchIsGone => Reach::EndIt,
+                    // The launch's OWN server still holds the pane, and the identity travels with
+                    // the verdict so the kill below lands on the server THIS answer came from.
+                    Attested::StillRunning => Reach::EndIt {
+                        bound: Some(recorded.to_string()),
+                    },
+                    // AND IT SAYS THE PANE IS GONE, so nothing is killed. This used to share the arm
+                    // above and issue the kill anyway.
+                    Attested::ThisLaunchIsGone => Reach::AlreadyEnded,
                     verdict => Reach::Refuse(Refusal::Terminal(format!(
                         "{} was not changed: {}, so nothing here can prove the terminal it would \
                          kill is its own. Kept: its row, its log and state under {}{}, and its \
@@ -970,13 +1059,14 @@ fn reach_for_removal(
         // A row with no launch at all is a person's own session, which lives on the server its
         // dashboard runs on. Only a row something was LAUNCHED for can have gone elsewhere.
         //
-        // AN UNPLACEABLE LAUNCHED ROW IS REFUSED, and that leaves a row a person cannot clear —
-        // which is a dead end, and the reason an earlier version of this dropped the row anyway.
-        // That version destroyed a running child's worktree and published `cancelled` naming this
-        // server. A row nobody can remove is recoverable; a deleted checkout is not. Forgetting a
-        // row safely needs a verb of its own that keeps the checkout, the branch and the state, and
-        // a receipt state that says "abandoned, whereabouts unknown" rather than "stopped" — and
-        // the receipt contract has no such state. → `docs/review-backlog.md`.
+        // AN UNPLACEABLE LAUNCHED ROW IS REFUSED UNTIL A PERSON PLACES IT. Refusing alone left a
+        // row nothing could clear, which is the dead end that made an earlier version drop the row
+        // anyway — and that version destroyed a running child's worktree and published `cancelled`
+        // naming this server. The product does not guess, and a person CAN look: `--launched-on`
+        // takes the socket they name and runs the ordinary removal against it, so the refusal is
+        // answerable rather than terminal. Forgetting a row while its child keeps running is still
+        // a verb this product does not have, and still needs a receipt state that says "abandoned,
+        // whereabouts unknown" rather than "stopped". → `docs/review-backlog.md`.
         // NAMES ALL THREE LOSSES, AND LEADS WITH THE ID. An independent audit of the previous
         // wording found it overclaimed one loss and omitted two: `prune` REFUSES a dirty worktree
         // (`worktree.rs`) and then `state_kept` skips the purge, so "would delete a checkout" is
@@ -989,12 +1079,13 @@ fn reach_for_removal(
         // and never reached a single consequence. It also lets `lead_with_name` swap in the
         // display name, which it could not do while the id sat mid-sentence.
         Endpoint::Unknown if launched_something => Reach::Refuse(Refusal::Terminal(format!(
-            "{} was not changed: nothing records which tmux server it ran on, so removing it here \
-             could end an unrelated terminal, delete its log, state and any clean checkout, and \
-             answer its parent as cancelled here.",
-            row.id
+            "{id} was not changed: nothing records which tmux server it ran on, so removing it \
+             here could end an unrelated terminal, delete its log, state and any clean checkout, \
+             and answer its parent as cancelled here. Once you have found that server, name it: \
+             pmtui session --id {id} --remove --yes --socket NAME --launched-on NAME.",
+            id = row.id
         ))),
-        Endpoint::Unknown => Reach::EndIt,
+        Endpoint::Unknown => Reach::EndIt { bound: None },
     }
 }
 
@@ -1032,6 +1123,9 @@ pub(crate) fn remove(
     id: &str,
     session: &str,
     driver: &dyn agent_manager::tmux::Driver,
+    // `--launched-on`: the tmux server a PERSON says this row ran on, for the one row whose own
+    // records name none. Read only in that case, by [`reach_for_removal`].
+    launched_on: Option<&str>,
 ) -> Result<Removed, Refusal> {
     // WHOSE SERVER IS THIS? ASKED BEFORE ANYTHING IS KILLED. A tmux session is named from the
     // row's id and root alone, so the SAME NAME exists on every server, and terminating it here
@@ -1049,12 +1143,15 @@ pub(crate) fn remove(
     let reach = match row.as_ref() {
         // A row that is GONE leaves nothing to compare against, the caller's own server is all
         // there is, and reaping that pane is the only thing `d` would ever do for it.
-        None => Reach::EndIt,
-        Some(row) => reach_for_removal(row, &reg, driver),
+        None => Reach::EndIt { bound: None },
+        Some(row) => reach_for_removal(row, &reg, driver, launched_on),
     };
-    if let Reach::Refuse(refusal) = reach {
-        return Err(refusal);
-    }
+    let kill = match reach {
+        Reach::Refuse(refusal) => return Err(refusal),
+        Reach::EndIt { bound } => Some(bound),
+        // The launch's own server already proved the pane gone; see `Reach::AlreadyEnded`.
+        Reach::AlreadyEnded => None,
+    };
 
     // THE TERMINAL DIES FIRST — before the row is dropped. A row that has already left the
     // registry can still have a LIVE pane (removed out of band, or a registry rewritten under it),
@@ -1062,8 +1159,28 @@ pub(crate) fn remove(
     // that terminal running, which a test caught.
     //
     // The caller's name is used rather than one derived from the row, because when the row is
-    // gone there is nothing to derive from. For a row that exists the two agree: both are
-    // `session_name(id, root)`.
+    // gone there is nothing to derive from.
+    //
+    // AND WHEN THE ROW EXISTS, THE TWO MUST AGREE — CHECKED, NOT ASSUMED. This comment used to
+    // claim they always do, "both are `session_name(id, root)`". `pmtui-codex` disproved it: the
+    // caller's name came from a registry snapshot the CLI read earlier, while `reach_for_removal`
+    // attested the name derived from the row RELOADED above. If the id is reused with a DIFFERENT
+    // ROOT between those two reads, the attestation clears one session and the kill lands on
+    // another — on the same server, so no identity check catches it. SPEC already refuses this: "If
+    // a new session takes that id and folder first, the removal MUST change nothing, and it MUST
+    // report that the session is no longer the one it was deciding about." The lease recheck below
+    // cannot stand in for this, because it revalidates the NEW launch.
+    // → `docs/decisions.md`, "the row we cleared is the row we kill".
+    if let Some(row) = row.as_ref() {
+        let derived = agent_manager::tmux::session_name(&row.id, &row.root);
+        if derived != session {
+            return Err(Refusal::Terminal(format!(
+                "{id} was not changed: it now names terminal {derived}, not the {session} this \
+                 removal was deciding about, so it is no longer the session it was asked about. \
+                 Nothing was killed and nothing was deleted."
+            )));
+        }
+    }
     // AND A KILL THAT WAS NOT PROVED STOPS THE REMOVAL. Two arms, and the SECOND is the one that
     // was measured. `let _ =` used to discard `Err`, so `permission denied` or an unrunnable tmux
     // left the agent running while `drop_row` published a final `cancelled`, purged the state subtree
@@ -1075,8 +1192,20 @@ pub(crate) fn remove(
     // SILENCE and cannot rule out SUBSTITUTION, because a replacement server at the same address
     // answers just as well. Terminal rather than Retryable: `Retryable` means a contended write
     // lease, and neither a denied kill nor an unreachable socket clears by asking again.
-    // → `docs/decisions.md`, "a kill nobody answered is not a kill".
-    match driver.terminate(session) {
+    // AND IT IS THE SAME SERVER THE CHECK ABOVE CLEARED. The verdict came from `observe_server`, and
+    // a plain `terminate` is a SECOND connection to the same ADDRESS: measured on 3.6a, a kill bound
+    // to a wrong incarnation exits 0 with the target alive, so the exit code cannot say which server
+    // answered. `terminate_bound` tests the identity and kills in ONE connection; a row with nothing
+    // recorded passes `None` and keeps the unbound path.
+    // → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+    //
+    // AND A PROVED ABSENCE IS NOT KILLED AGAIN. `kill` is `None` only when the launch's OWN server
+    // answered the identity-aware listing saying the pane is gone, which is strictly better evidence
+    // than a kill's own diagnostic — so issuing one could only hit a session that took this name on
+    // that incarnation in between. → `docs/decisions.md`, "a proved absence is not killed again".
+    match kill.map_or(Ok(agent_manager::tmux::Killed::AlreadyGone), |bound| {
+        driver.terminate_bound(session, bound.as_deref())
+    }) {
         Err(error) => {
             return Err(Refusal::Terminal(format!(
                 "{id} was not changed: its terminal could not be stopped ({}), so nothing was \

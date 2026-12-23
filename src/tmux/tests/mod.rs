@@ -8,6 +8,7 @@ use std::path::Path;
 use super::StepHandle;
 
 mod activity;
+mod bound_kill;
 mod codex;
 mod dialog;
 mod dialog_keys;

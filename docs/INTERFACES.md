@@ -206,7 +206,7 @@ own pmtui does the write under its own lease.
 pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socket <name>]
 #   --pause | --resume | --rename <name> | --tier standard|autopilot | --cadence <secs|30m>
 #   --goal <text> | --directive <text> | --rescind-directive | --message <text>
-#   --answer <text> --stop <id> | --remove --yes | --audit | --steering
+#   --answer <text> --stop <id> | --remove --yes [--launched-on <socket>] | --audit | --steering
 pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket <name>]
 pmtui session --complete-dir <path> [--json]
 pmtui session --jobs [--json] [--registry <path>]
@@ -236,6 +236,20 @@ pmtui session --jobs [--json] [--registry <path>]
   oldest-first and the overlay tail-follows, so keeping the head hid the rows `v` was pressed for
   under a title saying the opposite. The audit field is BOXED in `Output`, or
   `result_large_err` refuses the verb.
+- `--launched-on <socket>` is a MODIFIER too, accepted only with `--remove` (any other verb is exit
+  2). It is the tmux server a PERSON says the row ran on, and it is read ONLY for a launched row
+  whose own records name none — the row `remove` otherwise refuses and nothing can clear, because
+  the harvest will not retire it either. It NEVER overrules a record: a row that names its own
+  server is placed by that name and takes the ordinary "runs on tmux server X, not Y" refusal. The
+  named socket is then checked exactly as a recorded one is, identity included, so a replacement
+  server answering that address is still refused. Give it with a matching `--socket`, because the
+  removal runs against the named server — ending its terminal, pruning a clean worktree, purging the
+  state and answering the parent `cancelled` there. It asserts nothing about whether the child is
+  still running, so it is NOT a forget: a row whose child may still be working is cleared by the
+  person taking responsibility for that, and the refusal names every loss before they do.
+  THE DASHBOARD NEVER SENDS IT. `d` is a confirmation that the human wants the row gone, not a
+  claim about where its child is, so `remove_project` passes none and the refusal names this
+  command instead. → `docs/decisions.md`, "a person may name the server a record never did".
 - `--start-pmd` is a MODIFIER, accepted only with `--create`, `--tier autopilot` and `--restart`
   (any other verb is exit 2). It starts this host's pmd — the sibling of the running pmtui,
   detached, logging to `pmd.log` beside the registry — through `daemonctl::ensure_pmd_with`, the

@@ -59,6 +59,15 @@ pub(super) const READINESS_CAPTURE_LINES: usize = 40;
 /// human who pressed `d` sees the row go. The kill is unconditional once it is up.
 pub(crate) const CANCEL_GRACE_MS: u128 = 5_000;
 
+/// How long a job whose receipt cannot be read keeps its place in the queue.
+///
+/// A held job still counts against [`spawn::MAX_LIVE_CHILDREN`], which is right for a SHORT hold:
+/// the phase is untouched, so the seat is a reservation the release will use. It is wrong for a long
+/// one — a hold ends only when a person upgrades pmtui or restores the receipt, and sixteen held
+/// jobs stopped spawning for every project on the host with nothing to release them.
+/// → `docs/decisions.md`, "a held seat goes back to the admission gate".
+pub(crate) const HELD_SEAT_GRACE_MS: u128 = 60_000;
+
 /// How often the orphan-receipt sweep reads every receipt.
 pub(crate) const ORPHAN_SWEEP_EVERY_MS: u128 = 30_000;
 
@@ -136,6 +145,9 @@ pub(crate) struct SpawnJob {
     /// A staged row that no request file backs any more ([`App::adopt_orphaned_rows`]). It is
     /// finished from its row alone and never launched.
     pub(crate) orphan: bool,
+    /// Monotonic millisecond the current hold began, cleared the moment its receipt reads again.
+    /// Past [`HELD_SEAT_GRACE_MS`] the job leaves the queue so its seat is not held for ever.
+    held_since_ms: Option<u128>,
 }
 
 /// The row a request staged: its stable id and its project root.
@@ -316,6 +328,7 @@ impl SpawnJob {
             hash,
             phase: SpawnPhase::Discovered,
             orphan: false,
+            held_since_ms: None,
         }
     }
 
@@ -345,6 +358,7 @@ impl SpawnJob {
                 child: SpawnChild::of(row, Endpoint::of_row(row)),
             },
             orphan: true,
+            held_since_ms: None,
         }
     }
 
@@ -663,8 +677,31 @@ impl App {
                              is left exactly as it stands \u{2014} {reason}"
                         ),
                     );
+                    // AND THE SEAT GOES BACK TO THE ADMISSION GATE once the hold is no longer
+                    // short. `live_child_budget` subtracts `jobs.len()`, so a job nothing releases
+                    // holds one of sixteen slots for every project on the host. Leaving the queue
+                    // is not abandonment and not an answer: the row, the request and the receipt
+                    // are untouched, discovery lists the request again — reporting it in the held
+                    // count — and re-queues it UNDER the ceiling once a reader can interpret it.
+                    // → `docs/decisions.md`, "a held seat goes back to the admission gate".
+                    let now = (self.spawn.now_ms)();
+                    let since = *job.held_since_ms.get_or_insert(now);
+                    if now.saturating_sub(since) >= HELD_SEAT_GRACE_MS {
+                        job.phase = SpawnPhase::Done;
+                        self.note_once(
+                            format!("receipt-hold-released:{id}"),
+                            format!(
+                                "spawn: {id} has been held for over {}s, so it gives up its place \
+                                 in the queue; nothing it staged is changed, and it is queued again \
+                                 when its receipt can be read",
+                                HELD_SEAT_GRACE_MS / 1_000
+                            ),
+                        );
+                    }
                     continue;
                 }
+                // THE PHASE SURVIVED THE HOLD, so a hold that ends inside the grace resumes from it.
+                job.held_since_ms = None;
             }
             let phase = std::mem::replace(&mut job.phase, SpawnPhase::Done);
             job.phase = self.advance(job, phase);
@@ -1187,23 +1224,49 @@ impl Endpoint {
 /// about THIS child. Anything else is `Unknown`, which is NOT proof of anything and must never be
 /// replaced by the asking process's own socket.
 /// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
-pub(crate) fn endpoint_of(row: &ProjectEntry, requests_dir: Option<PathBuf>) -> Endpoint {
+/// The endpoint from ONE read, with that read's own FAILURE preserved rather than erased.
+///
+/// `pmtui-codex` found the two-read version of this: a destructive caller asked "did the read fail?"
+/// and then `endpoint_of` read the receipt AGAIN. A valid foreign receipt on read 1 and an I/O error
+/// on read 2 answered "the read was fine" and then "nothing names a server" — which is exactly the
+/// pair that admits a local vouch over a record naming somewhere else. One read answers one
+/// question, so the pair cannot disagree.
+/// → `docs/decisions.md`, "a receipt nobody could read names no server".
+pub(crate) fn try_endpoint_of(
+    row: &ProjectEntry,
+    requests_dir: Option<PathBuf>,
+) -> anyhow::Result<Endpoint> {
     let Some(launch) = row.launch.as_ref() else {
-        return Endpoint::Unknown;
+        return Ok(Endpoint::Unknown);
     };
     if let at @ Endpoint::At(_) = Endpoint::of_row(row) {
-        return at;
+        return Ok(at);
     }
-    let found = requests_dir
-        .and_then(|dir| spawn::read_receipt(&dir, &launch.request_id).ok().flatten())
+    let Some(dir) = requests_dir else {
+        return Ok(Endpoint::Unknown);
+    };
+    let found = spawn::read_receipt(&dir, &launch.request_id)?
         .filter(|receipt| receipt_is_about(receipt, row, launch))
         .filter(receipt_attests_a_launch)
         .and_then(|receipt| receipt.session.map(|session| session.socket))
         .filter(|socket| !socket.is_empty());
-    match found {
+    Ok(match found {
         Some(socket) => Endpoint::At(socket),
         None => Endpoint::Unknown,
-    }
+    })
+}
+
+/// [`try_endpoint_of`] with an unreadable receipt read as `Unknown`.
+///
+/// For a reader that CANNOT ACT on the difference. `pmtui-codex` checked that claim across the
+/// callers and found it false of one: the reloading wrapper it then had also fed spawn recovery,
+/// which WRITES a receipt, and `Unknown` serializes here as an empty socket — erasing the only
+/// record of where a legacy child runs. That wrapper is now deleted; every caller passes the
+/// registry it already holds. A caller that would write or delete on the answer uses [`try_endpoint_of`] (or
+/// `try_launch_endpoint`) and holds on the error.
+/// → `docs/decisions.md`, "a failed lookup must not erase the endpoint it could not read".
+pub(crate) fn endpoint_of(row: &ProjectEntry, requests_dir: Option<PathBuf>) -> Endpoint {
+    try_endpoint_of(row, requests_dir).unwrap_or(Endpoint::Unknown)
 }
 
 /// Whether this receipt is ABOUT this row's child, and not merely filed under the same request id.

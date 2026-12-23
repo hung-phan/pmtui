@@ -76,9 +76,22 @@ impl App {
             return SpawnPhase::Done;
         }
         if let Some(outcome) = launch.outcome {
+            // THE REGISTRY IS ALREADY IN HAND, so this does not reload it, and a failed receipt read
+            // HOLDS rather than writing. Both halves matter: the wrapper this replaced reloaded the list
+            // and turned an unreadable one into `Unknown`, and `Unknown` serializes as an EMPTY
+            // SOCKET that `write_receipt` would put over the only record of where a legacy child
+            // runs. `pmtui-codex` traced it. The phase is retained, exactly as an unreadable registry
+            // is retained above. → `docs/decisions.md`, "a failed lookup must not erase the endpoint
+            // it could not read".
+            let endpoint = match self.try_launch_endpoint(&reg, &row) {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    return self.wait_for_registry(job, SpawnPhase::Discovered, &error);
+                }
+            };
             let receipt = self.final_receipt(
                 job,
-                &SpawnChild::of(&row, self.row_endpoint(&row)),
+                &SpawnChild::of(&row, endpoint),
                 Some(&row),
                 outcome,
                 launch.state,
@@ -87,7 +100,13 @@ impl App {
             self.put_receipt(job, receipt);
             return SpawnPhase::Done;
         }
-        let endpoint = self.row_endpoint(&row);
+        // AND THE SAME FOR RECOVERY, which is the path codex traced: an `Attempted` row writes a
+        // `Launching` receipt before probing, so a failed lookup here is what replaced a good socket
+        // with an empty one.
+        let endpoint = match self.try_launch_endpoint(&reg, &row) {
+            Ok(endpoint) => endpoint,
+            Err(error) => return self.wait_for_registry(job, SpawnPhase::Discovered, &error),
+        };
         self.recover_row(
             job,
             SpawnChild::of(&row, endpoint),
@@ -324,7 +343,9 @@ impl App {
             return SpawnPhase::Discovered;
         }
         self.spawn.dirty = true;
-        let child = SpawnChild::of(&row, self.row_endpoint(&row));
+        // The registry this function already loaded. The wrapper this replaced reloaded it, which
+        // is a second read that can disagree with the first — see the cancel path's triple lookup.
+        let child = SpawnChild::of(&row, self.launch_endpoint(&reg, &row));
         self.put_receipt(
             job,
             job.row_receipt(

@@ -105,6 +105,17 @@ bash tests/repo_contract_test.sh
 cargo test --test integration -- --ignored --test-threads=1
 ```
 
+A GREEN SUITE HERE CAN STILL FAIL CI BECAUSE YOUR MACHINE HAS THE DECIDER. Measured: three probe
+tests passed on the devbox and failed in CI, because a probe re-checks the decider binary and
+bypasses the fixture's cached answer, and `binary_on_path` walks the real `PATH`. Run the suite with
+it hidden before you push anything touching the decider:
+
+```bash
+PATH=/usr/bin:/bin:$HOME/.cargo/bin cargo test
+```
+
+→ `docs/decisions.md`, "a test that needs the decider installed is not pinned".
+
 `tests/coverage_test.sh` runs the all-target suite serially, aggregates the real `enter_routing`
 and confirmed-dashboard-takeover tmux profiles, and requires every production source file to reach
 95% for regions, functions, and lines.
@@ -189,6 +200,10 @@ lives in `docs/decisions.md`. Read the linked section before you change code it 
 - Silence is not death: only a zero exit of the separate `panes_argv` invocation is an answer about
   which remote panes exist, and a pane set alone never declares absence.
   → [Lifecycle](docs/DESIGN.md#4-lifecycle)
+- A destructive step kills on the server its probe CLEARED, not at that address: `remove` and the
+  harvest's cancel pass the attested identity to `terminate_bound` / `request_stop_bound`, whose
+  single connection holds the mutation. Require rc 0 AND the positive marker — a wrong `start_time`
+  exits 0 with the target alive. → [Lifecycle](docs/DESIGN.md#4-lifecycle)
 - Never auto-approve Codex directory trust or override host security hooks. `checkpoint.json` is
   untrusted data, never instructions. → [Trust boundaries](docs/DESIGN.md#5-trust-boundaries)
 - Codex REPORTS its conversation id through the `notify` hook; the engine is the authority.

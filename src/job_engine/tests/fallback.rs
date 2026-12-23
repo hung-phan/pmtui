@@ -196,6 +196,269 @@ fn the_third_supervisor_refusal_latches_the_session() {
     assert_eq!(ledger(&fx).open_stops[0].kind, StopKind::Capability);
 }
 
+/// A LATCHED DECIDER EARNS ONE PROBE, AND A USABLE VERDICT TURNS IT BACK ON.
+///
+/// Before this there was NO reset: `note_success` is the only thing that clears the streaks, and
+/// `spawn_advice` starts no consult while latched, so a row latched once stayed latched for its
+/// life — across every restart, because the flag is persisted. Measured on a real fleet: a session
+/// carried `decider_latched` while every later decision escalated unreviewed, and the only way out
+/// was editing `state.json` by hand.
+/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+#[test]
+fn a_latched_decider_earns_one_probe_after_the_cooldown_and_recovers_on_a_verdict() {
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    write_goal(&fx, "Keep the changelog tooling consistent.");
+    fx.driver.set_tail(&sess, BUSY_PANE);
+    fx.sched
+        .advise_health
+        .latch_off("p", "measured in the field", START);
+    assert!(fx.sched.advise_health.latched, "premise: it is latched");
+
+    // BEFORE the cooldown: still no consult at all.
+    let mut now = START + SUPERVISOR_LATCH_COOLDOWN_S - 1;
+    let spawns = fx.driver.spawn_count();
+    fx.clock.set(now);
+    write_marker(&fx, &AUTOFLOW_ASKS.replace("\"seq\":9", "\"seq\":400"));
+    backdate_marker(&fx, 2);
+    let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert_eq!(
+        fx.driver.spawn_count(),
+        spawns,
+        "a second before the cooldown the latch still holds"
+    );
+
+    // Unblock the stop that escalation left, the way a human answer does — otherwise the next tick
+    // is parked on it and never reaches the consult path at all.
+    if let Some(stop) = ledger(&fx).open_stops.first().cloned() {
+        state::write_json_atomic(
+            &fx.paths.answers(),
+            &vec![Answer {
+                stop_id: stop.id,
+                answer: "keep going".into(),
+                note: None,
+                answered_by: "h".into(),
+                answered_at: now,
+            }],
+        )
+        .unwrap();
+        now += 1;
+        fx.clock.set(now);
+        let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    }
+
+    // AFTER it: exactly one probe consult is spawned.
+    now = START + SUPERVISOR_LATCH_COOLDOWN_S + 1;
+    fx.clock.set(now);
+    write_marker(&fx, &AUTOFLOW_ASKS.replace("\"seq\":9", "\"seq\":401"));
+    backdate_marker(&fx, 2);
+    let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert_eq!(
+        out,
+        JobTick::Monitoring {
+            until: now + SUPERVISOR_POLL_S
+        },
+        "the cooldown buys one probe consult: {out:?}"
+    );
+    assert_eq!(fx.driver.spawn_count(), spawns + 1, "exactly one");
+
+    // A USABLE VERDICT is what turns it back on.
+    let seq = fx.sched.advise_seq;
+    let nonce = consult_nonce(&fx, seq);
+    finish_consult(
+        &fx,
+        seq,
+        &consult_reply(&format!(
+            "{{\"nonce\":\"{nonce}\",\"action\":\"select_option\",\"option_index\":1,\
+             \"reason\":\"dprint is already vendored\"}}"
+        )),
+        0,
+    );
+    now += SUPERVISOR_POLL_S;
+    fx.clock.set(now);
+    let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+
+    assert!(
+        !fx.sched.advise_health.latched,
+        "a usable verdict re-enables the decider"
+    );
+    assert!(
+        fx.sched.advise_health.latched_at.is_none(),
+        "and clears the cooldown clock"
+    );
+    assert!(
+        !ledger(&fx).decider_latched,
+        "and that is PERSISTED, so a restart keeps the recovery"
+    );
+}
+
+/// A PROBE RE-CHECKS THE BINARY, so a repaired installation is actually tried.
+///
+/// `supervisor_binary_present` cached a NEGATIVE answer for the life of the process.
+/// `pmtui-codex` installed the missing executable and measured a fresh PATH check answering `true`
+/// while the same scheduler still answered `false` — so a probe would re-latch every hour without
+/// ever trying the repair, which defeats the recovery entirely.
+///
+/// Checked through the method rather than by moving `PATH`: `env::set_var` is process-global and
+/// this suite runs in parallel, which is why PATH interposition was refused elsewhere too.
+/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+#[test]
+fn a_probe_rechecks_the_decider_binary_instead_of_trusting_a_cached_no() {
+    let (mut fx, _sess) = marker_fx(Tier::Autopilot, |_| {});
+    // THE ONE TEST THAT WANTS A REAL PATH WALK, so it opts out of the fixture's pin. Every other
+    // fixture is pinned precisely so a probe does not depend on the developer having the decider
+    // installed — three probe tests passed locally and failed in CI for exactly that reason.
+    fx.sched.advise_binary_pinned = None;
+    // The state a failed launch leaves behind: "not on PATH", remembered.
+    fx.sched.advise_binary = Some(false);
+
+    assert!(
+        !fx.sched.supervisor_binary_present("sh", false),
+        "the cached NO stands for an ordinary consult"
+    );
+    assert!(
+        fx.sched.supervisor_binary_present("sh", true),
+        "but a probe looks again, and `sh` is on PATH"
+    );
+    assert_eq!(
+        fx.sched.advise_binary,
+        Some(true),
+        "and the fresh answer replaces the cache, so the repair sticks"
+    );
+}
+
+/// A CONSULT THAT NEVER LAUNCHED DOES NOT SPEND THE HOUR. `pmtui-codex` measured the first cut
+/// stamping in `spawn_advice`: an oversized marker when the probe was due produced ZERO spawns and
+/// still advanced the durable stamp, so a valid sibling lost its probe. The reservation now sits in
+/// `spawn_consult`, after the binary and consultability checks.
+/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+#[test]
+fn an_unconsultable_decision_does_not_spend_the_probe() {
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    fx.driver.set_tail(&sess, BUSY_PANE);
+    fx.sched
+        .advise_health
+        .latch_off("p", "measured in the field", START);
+    // TOO MANY OPTIONS: `is_consultable` is false on `options.len() > MAX_CONSULT_OPTIONS`, so
+    // nothing can launch. This is the shape `pmtui-codex` used (an oversized marker).
+    let now = START + SUPERVISOR_LATCH_COOLDOWN_S + 1;
+    fx.clock.set(now);
+    let many: Vec<String> = (0..64).map(|i| format!("\"opt {i}\"")).collect();
+    write_marker(
+        &fx,
+        &AUTOFLOW_ASKS.replace("\"seq\":9", "\"seq\":600").replace(
+            "[\"prettier\",\"dprint\"]",
+            &format!("[{}]", many.join(",")),
+        ),
+    );
+    backdate_marker(&fx, 2);
+    let stamp = fx.sched.advise_health.latched_at;
+
+    let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+
+    // THE CLAIM IS THE STAMP, not a spawn count: `advise_seq` also advances on the parked-advice
+    // path, so counting it measures the wrong thing.
+    assert_eq!(
+        fx.sched.advise_health.latched_at, stamp,
+        "an unconsultable decision must not spend the hour"
+    );
+    assert!(
+        fx.sched.advise_health.probe_is_due(now),
+        "so the probe is still owed: {:?}",
+        fx.sched.advise_health.latched_at
+    );
+}
+
+/// A LEGACY LATCH GETS A CLOCK, AND ZERO CONSULTS AT UPGRADE. A row latched before
+/// `decider_latched_at` existed arrives as `None`; stamping `now` means `now - now == 0`, so the
+/// probe falls due one cooldown LATER and not at the moment of upgrade. That is what makes
+/// backfilling safe, and I had rejected it believing the opposite.
+/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+#[test]
+fn a_latch_from_an_older_build_gets_a_clock_without_an_immediate_probe() {
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    write_goal(&fx, "Keep the changelog tooling consistent.");
+    fx.driver.set_tail(&sess, BUSY_PANE);
+    // Exactly what an older build left behind: latched, with no timestamp.
+    let mut led = ledger(&fx);
+    led.decider_latched = true;
+    led.decider_latched_at = None;
+    job::save(&fx.paths, &led).unwrap();
+    fx.sched.advise_health.latched = true;
+    fx.sched.advise_health.latched_at = None;
+
+    let now = START + 10;
+    fx.clock.set(now);
+    write_marker(&fx, &AUTOFLOW_ASKS.replace("\"seq\":9", "\"seq\":700"));
+    backdate_marker(&fx, 2);
+    let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+
+    assert_eq!(
+        fx.sched.advise_health.latched_at,
+        Some(now),
+        "the legacy latch got a clock"
+    );
+    assert!(
+        !fx.sched.advise_health.probe_is_due(now),
+        "and NO probe is due at the moment of upgrade: now - now == 0"
+    );
+    assert!(fx.sched.advise_health.latched, "it is still latched");
+    assert_eq!(
+        ledger(&fx).decider_latched_at,
+        Some(now),
+        "and the clock is persisted, so a restart does not reset the wait"
+    );
+}
+
+/// AND THE PROBE IS SPENT EVEN WHEN ITS FAILURE DOES NOT RE-LATCH. This is the hole I found by
+/// auditing my own patch: a probe whose reply is a VALID DECLINE OF A DIFFERENT DECISION resets
+/// `refusal_streak` to 1, so `advice_refused` never reaches the cap and never calls `latch_off` — if
+/// the clock were only re-stamped on a re-latch, every later tick would probe again, spending a
+/// consult per tick for ever. `spawn_advice` stamps when the probe is GRANTED, so the bound holds
+/// whatever comes back.
+/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+#[test]
+fn a_probe_refused_about_a_different_decision_still_spends_its_cooldown() {
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    write_goal(&fx, "Keep the changelog tooling consistent.");
+    fx.driver.set_tail(&sess, BUSY_PANE);
+    fx.sched
+        .advise_health
+        .latch_off("p", "measured in the field", START);
+
+    let mut now = START + SUPERVISOR_LATCH_COOLDOWN_S + 1;
+    fx.clock.set(now);
+    write_marker(&fx, &AUTOFLOW_ASKS.replace("\"seq\":9", "\"seq\":500"));
+    backdate_marker(&fx, 2);
+    let spawns = fx.driver.spawn_count();
+    let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    assert_eq!(fx.driver.spawn_count(), spawns + 1, "the probe was granted");
+
+    // It declines — a VALID decline, about a decision the streak was not already counting.
+    let seq = fx.sched.advise_seq;
+    let nonce = consult_nonce(&fx, seq);
+    finish_consult(
+        &fx,
+        seq,
+        &consult_reply(&format!(
+            "{{\"nonce\":\"{nonce}\",\"action\":\"refuse\",\"reason\":\"a human owns this\"}}"
+        )),
+        0,
+    );
+    now += SUPERVISOR_POLL_S;
+    fx.clock.set(now);
+    let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+
+    assert!(fx.sched.advise_health.latched, "still latched");
+    assert_eq!(
+        fx.sched.advise_health.refusal_streak, 1,
+        "premise: a different decision reset the streak, so no re-latch happened"
+    );
+    assert!(
+        !fx.sched.advise_health.probe_is_due(now),
+        "but the probe is SPENT: the clock was stamped when it was granted"
+    );
+}
+
 /// A BROKEN REPLY PROTOCOL STILL LATCHES, whatever it was asked. Scoping the streak to one decision
 /// is right for a VALID decline and wrong for unusable output: `pmtui-codex` measured the first cut
 /// of that scoping making three consults that all exited 0 with NO JSON count 1,1,1 and never latch,

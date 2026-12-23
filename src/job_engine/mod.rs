@@ -212,7 +212,18 @@ pub struct JobScheduler {
     /// the shell exits 127, which reaches the harness as an ordinary "no result" — so on a
     /// codex-only box every session paid three `Capability` escalations before the latch
     /// noticed. Probing first turns that into one quiet latch and an immediate escalation.
-    advise_binary: Option<bool>,
+    pub(super) advise_binary: Option<bool>,
+    /// A PINNED answer about the decider binary, which the fresh probe check honours too.
+    ///
+    /// `advise_binary` alone is a CACHE, and a probe deliberately bypasses it to see a repaired
+    /// install — so seeding the cache cannot make a probe test pass, and `binary_on_path` is a free
+    /// function walking the real `PATH`. That made three probe tests pass only on a machine with the
+    /// decider installed, and fail in CI, which has none. `PATH` interposition is refused here
+    /// because `env::set_var` is process-global and this suite runs in parallel, so the override is
+    /// explicit state instead. Only [`JobScheduler::set_decider_binary_available`] sets it; nothing
+    /// in production does. → `docs/decisions.md`, "a test that needs the decider installed is not
+    /// pinned".
+    pub(super) advise_binary_pinned: Option<bool>,
     /// The supervisor's latch + streaks (see [`AdviseHealth`]).
     advise_health: AdviseHealth,
     /// `(pane fingerprint, advice text)` of the last verdict actually delivered — the
@@ -299,6 +310,7 @@ impl JobScheduler {
             advise_seq: 0,
             advice_cleanup_seq: Cell::new(0),
             advise_binary: None,
+            advise_binary_pinned: None,
             advise_health: AdviseHealth::default(),
             advise_last: None,
             worker_skill_installed: false,
@@ -330,6 +342,8 @@ impl JobScheduler {
     /// stub CLI). Production leaves this unset and uses the one-shot process `PATH` probe.
     pub fn set_decider_binary_available(&mut self, available: bool) {
         self.advise_binary = Some(available);
+        // PINNED, so a probe's fresh re-check honours it rather than walking the real PATH.
+        self.advise_binary_pinned = Some(available);
     }
 
     /// Whether THIS session's engine finds the worker skill, so the nudge may take its lean
@@ -447,6 +461,10 @@ impl JobScheduler {
             // `docs/review-backlog.md`.
             // → `docs/decisions.md`, "three right refusals are not a broken decider".
             self.advise_health.latched = l.decider_latched;
+            // A LEGACY LATCH ARRIVES WITH `None` and is backfilled on the first tick that knows the
+            // time — see `AdviseHealth::adopt_legacy_latch`. It cannot be done here: this runs with
+            // no clock, and inventing one would be the fake-time mixing that bit the marker tests.
+            self.advise_health.latched_at = l.decider_latched_at;
             self.advise_health.reason = l.decider_latch_reason.clone();
             self.advise_seq = self
                 .advise_seq
@@ -630,6 +648,7 @@ impl JobScheduler {
     ) -> Result<()> {
         next.advice_inflight = self.parked_advice();
         next.decider_latched = self.advise_health.latched;
+        next.decider_latched_at = self.advise_health.latched_at;
         next.decider_latch_reason = self.advise_health.reason.clone();
         // PRESERVE A HUMAN-PINNED CADENCE across this write. pmtui's `c` edit sets `cadence_s`
         // and `cadence_pinned` on disk out of band, while `next` was cloned from the `base`

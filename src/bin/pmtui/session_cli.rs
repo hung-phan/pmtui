@@ -147,6 +147,11 @@ pub(crate) struct Args {
     /// waits on one. A DASHBOARD passes it, on a human's keypress; without it this surface only
     /// probes. → `docs/decisions.md`, "a dashboard may ask a far host to start its pmd".
     pub(crate) start_pmd: bool,
+    /// `--launched-on`: the tmux server a PERSON says a row ran on, for `--remove` alone. It
+    /// answers the silence left by a row whose own records name no server — the row nothing could
+    /// clear — and is never read for a row that records one.
+    /// → `docs/decisions.md`, "a person may name the server a record never did".
+    pub(crate) launched_on: Option<String>,
 }
 
 /// The families the exit code is derived from.
@@ -259,6 +264,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--rescind-directive",
     "--start-pmd",
     "--jobs",
+    "--launched-on",
 ];
 
 /// Is this session's `brief.md` missing or blank? The one question `--tier autopilot` has to ask
@@ -278,6 +284,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     let mut socket = agent_manager::remote::DEFAULT_SOCKET.to_string();
     let mut yes = false;
     let mut start_pmd = false;
+    let mut launched_on: Option<String> = None;
     let mut stop: Option<String> = None;
     let mut verb: Option<Verb> = None;
     let json = argv.iter().any(|a| a == "--json");
@@ -345,6 +352,17 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             "--start-pmd" => {
                 start_pmd = true;
                 i += 1;
+            }
+            // EMPTY IS NOT AN ANSWER, for `--goal`'s reason: over ssh an empty argument is more
+            // likely a shell that expanded to nothing, and `Endpoint::from_recorded` reads an
+            // empty socket as "nothing answered" — so it would travel as a vouch and mean none.
+            "--launched-on" => {
+                let named = value("the tmux socket it ran on")?;
+                if named.trim().is_empty() {
+                    return bad("--launched-on needs the name of a tmux server".into());
+                }
+                launched_on = Some(named);
+                i += 2;
             }
             "--pause" => {
                 set(Verb::Pause, &mut verb)?;
@@ -514,6 +532,9 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             "--remove closes {id} for good and deletes its state \u{2014} pass --yes to confirm"
         ));
     }
+    if launched_on.is_some() && verb != Verb::Remove {
+        return bad("--launched-on only qualifies --remove".into());
+    }
     Ok(Some(Args {
         id,
         verb,
@@ -521,6 +542,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
         socket,
         json,
         start_pmd,
+        launched_on,
     }))
 }
 
@@ -825,7 +847,14 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             // Derived the way the dashboard derives it, so the CLI cannot end another terminal.
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
             let driver = (deps.driver)(&args.socket);
-            session_ops::remove(&reg_path, &args.id, &session, driver.as_ref()).map(|done| {
+            session_ops::remove(
+                &reg_path,
+                &args.id,
+                &session,
+                driver.as_ref(),
+                args.launched_on.as_deref(),
+            )
+            .map(|done| {
                 removal_warnings = done.warnings.clone();
                 if done.state_kept {
                     Done::AlreadyThere
@@ -1010,6 +1039,10 @@ Verbs (exactly one):
   --remove --yes          close it for good: end its terminal, answer its parent, delete its
                           own state and drop its row. --yes is required.
 
+  --launched-on <socket>  with --remove only: the tmux server you say this row ran on. It is
+                          read ONLY for a launched row whose own records name none, which is
+                          otherwise refused and clearable by nothing. Give it with a --socket
+                          that matches, because the removal then runs on that server.
   --start-pmd             with --create (Autopilot), --tier autopilot or --restart: start this
                           host's pmd if none runs, rather than only report that none does
   --id <session-id>       who to act on, as shown by `pmtui message --list`
