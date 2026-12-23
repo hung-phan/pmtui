@@ -25,6 +25,48 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-23 — v0.4.10, and three plans dropped on evidence
+
+**Released v0.4.10** (`cd83063`, 5 assets). The first release run CONCLUDED AS FAILURE — `build
+darwin/arm64` was cancelled, so the `release` job was skipped — and I reported it as healthy because
+I read that job's `queued` state instead of the run's conclusion. The human caught it. Recovery was
+the documented one: `gh run rerun --failed`, no re-tag, because `verify` and CI were already green on
+the tagged commit. The rule in `AGENTS.md` covers a release cancelled by a later MERGE; this one was
+cancelled by runner availability, and the recovery is the same.
+
+**Three planned tasks dropped, each on a measurement rather than an opinion.** All three were plans I
+had already stated, so this entry exists to stop them being re-queued.
+
+- **The `--forget` verb.** `d` already removes rows. `session_ops.rs:991` refuses only when a launch
+  got past `pending` AND nothing records its socket. `LaunchRecord.socket` landed 2026-12-21, and the
+  live registry has ZERO rows with any launch record — so the verb has no users. Its own row already
+  said "a recovery exception rather than an ongoing state"; I had read that and queued it anyway. Do
+  not start it, and do not start the registry forward-compatibility work it needs, until a row that
+  `d` actually refuses is SEEN.
+- **The registry catch-all (gate 1 of that spec).** Measured: an unknown `ProjectEntry` key does not
+  survive a load→save round-trip. But every field dates to the initial commit, so nothing has ever
+  been dropped — a latent prerequisite, not a live hazard, and I had presented it as the latter. Note
+  the asymmetry for whoever does add a field: the LEDGER refuses unknown fields (an old pmd fails
+  loudly, erasing nothing) while the REGISTRY silently drops them.
+- **The "remote trio".** Justified as affecting this fleet; `pmtui.json` here is
+  `{"theme": "catppuccin-mocha"}` with NO hosts, and there is no spawn history on this machine. The
+  three rows are also not one group — the third is two dashboards on one registry, not a remote at all.
+
+**The `s1_steady_progress` flake did not reproduce: 0 failures in 40 full-suite runs under a 24-way
+fork/CPU load**, panics captured with backtraces, no panic files written. Row closed. Reading
+established only half a mechanism — `marker_is_mid_write` compares the marker mtime against REAL wall
+clock with a 1s grace, deliberately, while the scenario drives a FAKE clock, and `s1`'s last step
+leaves 2s against that 1s grace. But load makes `mtime.elapsed()` LARGER, which clears the grace more
+easily, so that story does not produce the observed `left: 3, right: 4`. Recorded rather than patched:
+`set_marker_mtime` already exists for the fake-clock base, and swapping to it blindly would defeat the
+write-race guard the grace exists for.
+
+**Follow-ups** — a leaked `pmd` and a live `claude` REPL from a deleted agent worktree are still
+running; auto mode refused the kill and it was not routed around. 14 rows remain and none of them
+earns a start on its own merits right now.
+
+---
+
 ## 2026-12-23 — clearing the backlog, and what clearing it actually found
 
 The human asked for every open row fixed and validated in ONE PR. This entry is the batch. Branch

@@ -18,19 +18,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 ## observed, not yet diagnosed (17)
 
-- [ ] **`src/job_engine/tests/scenarios.rs:374` · `s1_steady_progress_monitors_and_coalesces`** ·
-  `flaked under load, WITH its panic captured`
-  - **Claim, MEASURED 2026-12-23** — failed once during a `cargo test` run while a 13-minute
-    real-tmux suite competed for the machine: `one nudge per confirmed cadence, left: 3, right: 4`.
-    Passed in isolation and in two uncontended full runs of the same tree. The change in flight was
-    in `src/tmux/real.rs`; this fixture uses `FakeDriver` (`src/job_engine/tests/mod.rs:51`), so the
-    change cannot be the cause.
-  - **THE LEAD, and it is better than the sibling flake rows have** — the fixture writes markers with
-    a REAL mtime while the scenario drives a FAKE clock. A nudge-coalescing assertion that counts
-    nudges per cadence is exactly what a real-time/fake-time mismatch perturbs under load.
-  - **Fix** — unknown, but the next step is not another load run: check whether any marker freshness
-    or backdating on this path reads `SystemTime` rather than the injected clock.
-
 - [ ] **`src/job_engine/fallback.rs` · `AdviseHealth::latched`** · `a latched decider has no path
   back, for the life of the row`
   - **Claim, MEASURED on this machine 2026-12-23** — `start-up` carried `decider_latched: true` in
@@ -256,19 +243,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     loss, overstated it, and omitted two, and it was truncated by the status line before any of them.
     → `docs/decisions.md`, "a refusal names every loss it prevents, and leads with the id". The dead
     end itself is unchanged — that is what this row is still open for.
-
-- [ ] **session_ops.rs** · `the files are purged outside the lease that protects the row`
-  - **Claim** — `retire` revalidates the launch, and the leased `retain` checks it again, but the
-    worktree prune and the state purge run BETWEEN those two reads and outside the lease, because
-    `Registry::try_update` takes the same lock and it cannot be held across them. A session
-    re-created at the same id and root inside that window would have its files cleared. Raised by
-    `pmtui-codex` on 2026-12-21 as a code trace; not induced.
-  - **Why it survives** — dropping the row FIRST and purging after would close it, but that breaks
-    the stronger guarantee: a worktree that refuses to prune KEEPS the row, and a row already gone
-    cannot be kept. `still_the_same_launch` narrows the window to the fs work rather than removing
-    it.
-  - **Fix** — a leased scope that can perform fs work and the registry write together, or an
-    ordering that keeps the dirty-worktree guarantee without needing both.
 
 - [ ] **tests/integration/job_scheduler.rs:1030** · `flake observed under the full serial suite`
   - **A MECHANISM FOR "a later sweep wrote the escalation over the selection audit" WAS FOUND AND
