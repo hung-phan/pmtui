@@ -879,6 +879,50 @@ fn set_launch_state(b: &Broker, state: LaunchState) {
     });
 }
 
+/// A FAILED LOOKUP MUST NOT ERASE THE ENDPOINT IT COULD NOT READ. `pmtui-codex` traced this through
+/// recovery: `Unknown` serializes as an EMPTY SOCKET (`receipt_session`) and `write_receipt`
+/// REPLACES the file, so for a legacy row whose receipt is its only placement evidence, a lookup
+/// failure let recovery put an empty socket over the one record of where the child runs. The row
+/// here records no socket of its own, which is what makes the receipt the only evidence.
+///
+/// The guarantee is BYTE-IDENTICAL: not "a reasonable receipt", but the same file, because anything
+/// written on a failed lookup is written without knowing where the child is.
+///
+/// READ WHAT THIS DOES AND DOES NOT PIN. It pins the OUTCOME, and mutation-testing shows it does NOT
+/// pin the `try_launch_endpoint` hold that was written for it: reverting that hold leaves this
+/// green, because the frame-level disposition check holds an unreadable receipt BEFORE `precheck`
+/// ever looks an endpoint up. Both of the failure modes the hold closes are races a single-threaded
+/// test cannot stage — the registry becoming unreadable between `precheck`'s own load and a second
+/// one, or the receipt becoming unreadable between the frame check and the lookup. The hold is
+/// correct by construction rather than by this test, and is kept for that reason; this test guards
+/// the outcome, including against a future change to the frame check that would stop holding first.
+/// → `docs/decisions.md`, "a failed lookup must not erase the endpoint it could not read".
+#[test]
+fn a_failed_endpoint_lookup_leaves_a_legacy_receipt_byte_identical() {
+    let mut b = staged_then_crashed();
+    // LEGACY: the launch moved on without recording its endpoint, so only the receipt names one.
+    b.update_row("service-2", |row| {
+        let launch = row.launch.as_mut().unwrap();
+        launch.state = LaunchState::Attempted;
+        launch.socket = None;
+    });
+    let path = agent_manager::spawn::receipt_path(&b.requests(), REQ);
+    // A receipt the endpoint lookup cannot read. Whatever holds first, nothing may WRITE.
+    std::fs::write(&path, "{not a receipt").unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    b.restart(FakePane::default());
+    for _ in 0..8 {
+        b.step();
+    }
+
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "a lookup that failed may not rewrite the only record of where the child runs"
+    );
+}
+
 #[test]
 fn recovery_from_attempted_without_terminal_is_outcome_unknown_without_a_second_launch() {
     let mut b = staged_then_crashed();

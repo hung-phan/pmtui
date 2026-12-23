@@ -1099,8 +1099,28 @@ impl App {
         super::spawning::endpoint_of(row, crate::session_ops::parent_requests_dir(reg, row))
     }
 
+    /// [`Self::launch_endpoint`] with the receipt read's own FAILURE preserved, for a caller that
+    /// would WRITE on the answer.
+    ///
+    /// `Unknown` serializes as an EMPTY SOCKET (`receipt_session`), and `write_receipt` replaces the
+    /// file — so a caller that writes a receipt on a failed lookup erases the only record of where a
+    /// legacy child runs. `pmtui-codex` traced exactly that through spawn recovery. A writer holds
+    /// instead. → `docs/decisions.md`, "a failed lookup must not erase the endpoint it could not
+    /// read".
+    pub(crate) fn try_launch_endpoint(
+        &self,
+        reg: &Registry,
+        row: &ProjectEntry,
+    ) -> anyhow::Result<Endpoint> {
+        super::spawning::try_endpoint_of(row, crate::session_ops::parent_requests_dir(reg, row))
+    }
+
     /// [`Self::launch_endpoint`] for a caller holding no registry. It loads one only on the legacy
     /// path, where the row records no endpoint; a row this build launched never gets that far.
+    ///
+    /// PREFER [`Self::try_launch_endpoint`] WHERE A REGISTRY IS IN HAND. This one reloads it, so an
+    /// unreadable session list becomes `None` and then `Unknown` — a second, independent way to
+    /// answer "nowhere" for a row that is somewhere.
     pub(super) fn row_endpoint(&self, row: &ProjectEntry) -> Endpoint {
         super::spawning::endpoint_of(row, self.parent_requests_dir(row))
     }
