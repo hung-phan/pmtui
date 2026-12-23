@@ -94,8 +94,23 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Why it survives** — it is a UNIT test, so CI's `tests` job can hit it and a red `tests` job
     blocks a release gate the way v0.3.11's did; but it has been seen exactly once, and the fix is
     the same per-process naming the `fleet.rs` flake needed, not a behaviour change.
-  - **Fix** — give the socket a per-process suffix, as `TmuxSocket::new` does for the integration
-    suite, so no two tests in one binary can claim the same name.
+  - **THE PRESCRIBED FIX CANNOT WORK, checked 2026-12-23 by reading the lock paths.** A per-process
+    socket suffix changes nothing here, because neither lock this test takes is keyed on the socket
+    NAME alone. `daemon_lock_path(registry, socket)` is registry-scoped and the registry is in the
+    test's own `tempdir`; the owner lock is the path the TEST passes, `dir.path().join("owner.lock")`,
+    also in that tempdir. Both are already unique per run. The only socket-global lock in `lease.rs`
+    is `socket_owner_lock_path`, and `start_pmd_beside` does not use it — it takes `owner` as an
+    argument. So the row's own evidence and its own fix do not meet.
+  - **What the failure actually says.** `belongs to another registry` is returned when
+    `try_acquire(owner)` answers `Ok(None)`, which `lock_outcome` produces only on `EWOULDBLOCK` —
+    another open file description holds that exact path. `flock` is per-description, so a second
+    `try_acquire` on one path blocks even WITHIN this process; the four calls here are sequential and
+    each guard is dropped, so that needs a concurrent holder of a path inside this test's tempdir,
+    which nothing else should be able to name.
+  - **Fix** — unknown, and do not apply the rename: it would look like a fix and change nothing. What
+    would settle it is making the failure name the lock path it tested, in the TEST rather than in the
+    user-facing message, which must not grow an internal path. Same shape as the `codex.rs:30` row:
+    capture why before hunting.
 
 - [ ] **`src/tmux/real.rs` · `terminate`, `request_stop`** · `a destructive step opens its own connection`
   - **Claim** — a probe and the kill that follows it are SEPARATE tmux invocations, so the kill can
@@ -231,15 +246,19 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     have". → `docs/decisions.md`, "a socket path is an address, not a server process".
 
 - [ ] **`job_engine/fallback.rs:86`, `job_engine/supervisor.rs:615, :672, :684, :696`** · `five decider
-  reaps still act on Err alone`
+  reaps still act on Err alone (four, after `interrupt_advice` was examined and rejected)`
   - **Claim** — these branch on `terminate` returning `Ok` versus `Err`, so a `Killed::Unconfirmed`
     reads as success. Found by an independent attack on the `Killed` patch; the call sites were read,
     their behaviour was not run.
-  - **FIVE, NOT TEN, and `fork_core.rs:523` NEVER EXISTED** (checked 2026-12-22). The original row
-    named ten sites across four files as one class. `fork_core.rs` is not a file in this repository.
+  - **FOUR, NOT TEN. AND THE 2026-12-22 CLAIM THAT `fork_core.rs` DOES NOT EXIST WAS WRONG** — that
+    check used `src/bin/pmtui/app/fork_core.rs`, a path this row never gave, and a wrong path answers
+    "no such file" exactly like a deleted one. The file is `src/bin/pmtui/fork_core.rs`, line 523 is
+    real and destructive, and it is now GUARDED → `docs/decisions.md`, "a discard that proved nothing
+    keeps the row". The original row named ten sites across four files as one class.
     `mod.rs:824, :828, :849, :852` are `abort` and `interrupt_advice`; `abort`'s two are now guarded
     → `docs/decisions.md`, "an abort that proved nothing records nothing". What is left is the
-    decider-consult reaps.
+    decider-consult reaps. OF THE TEN, SIX HELD UP: four `supervisor.rs`, plus `fallback.rs` and
+    `interrupt_advice`, both examined below.
   - **Why they survive, and it is a DIFFERENT COST from the guarded sites** — each reaps a
     short-lived supervisor consult. Acting on an unconfirmed kill leaks that pane and may repeat a
     decision. It does not destroy a checkout, answer a parent, or record a session's end, which is
