@@ -433,6 +433,19 @@ impl JobScheduler {
         }
         if let Some(l) = &ledger {
             self.run = l.run.clone();
+            // THE LATCH IS DELIBERATELY PERSISTED, and `the_latch_never_falls_back_to_blanket_approval`
+            // is what says so: a restarted daemon that forgot it would consult again and could
+            // auto-approve on a transport that had already proved unusable. Escalating is the safe
+            // side. I tried dropping it — on the argument that `AdviseHealth::warned` is in-memory,
+            // so the loud half of the latch is already per-run — and that test refused it, correctly.
+            //
+            // The cost is real and is NOT fixed here: nothing clears the flag. `note_success` is the
+            // only reset and a latched decider starts no consult (`supervisor.rs`), so there is no
+            // path back. Measured on this machine: `start-up` carried `decider_latched: true` with
+            // every later decision escalating unreviewed and no way to undo it. `pmd doctor` now at
+            // least REPORTS it. A reset verb is a product decision, recorded in
+            // `docs/review-backlog.md`.
+            // → `docs/decisions.md`, "three right refusals are not a broken decider".
             self.advise_health.latched = l.decider_latched;
             self.advise_health.reason = l.decider_latch_reason.clone();
             self.advise_seq = self

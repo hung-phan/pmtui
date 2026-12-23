@@ -307,6 +307,7 @@ fn inspect_project_files(
         expected_engine,
         checks,
     );
+    inspect_decider_latch(index, label, ledger.as_ref(), checks);
     inspect_checkpoint(index, label, paths, checks);
     inspect_answers(index, label, paths, checks);
 
@@ -535,6 +536,43 @@ fn inspect_turn_signal(
             format!("{label} turn-end hook has fired {turns} times"),
         )),
     }
+}
+
+/// WHETHER THE DECIDER IS SWITCHED OFF FOR THIS ROW, which nothing used to say.
+///
+/// `AdviseHealth::latch_off` prints ONE stderr line, once per run, and then every policy-eligible
+/// decision escalates with no verdict. A human watching the dashboard sees only that decisions keep
+/// needing them. Measured on this machine: `start-up` carried `decider_latched: true` while a stream
+/// of `[escalation:Urgent] start-up: 1 decision needs you` went out, and the reason was three
+/// CORRECT refusals of three different questions.
+/// → `docs/decisions.md`, "three right refusals are not a broken decider".
+fn inspect_decider_latch(
+    index: usize,
+    label: &str,
+    ledger: Option<&AgentLoopState>,
+    checks: &mut Vec<Check>,
+) {
+    let id = format!("project.{index}.decider_latch");
+    let Some(ledger) = ledger.filter(|l| l.decider_latched) else {
+        return;
+    };
+    checks.push(
+        Check::warn(
+            id,
+            format!("{label} has the decider latched off, so every decision escalates unreviewed"),
+        )
+        .with_detail(
+            ledger
+                .decider_latch_reason
+                .clone()
+                .unwrap_or_else(|| "no reason was recorded".to_string()),
+        )
+        .with_remediation(
+            "nothing clears this flag — a latched decider starts no consult, so it can never \
+             record the success that would reset it. Stop pmd and set `decider_latched` to false \
+             in this session's state.json to undo it",
+        ),
+    );
 }
 
 fn inspect_checkpoint(index: usize, label: &str, paths: &ProjectPaths, checks: &mut Vec<Check>) {

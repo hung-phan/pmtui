@@ -45,4 +45,8 @@ mod single_instance;
 mod spawn;
 mod stubs;
 mod terminal_handoff;
+// The library's `make_executable`. It is `#[cfg(test)]` inside the lib crate, so this target
+// cannot `use` it; reached by path rather than copied a third time.
+#[path = "../../src/state/test_support.rs"]
+mod test_support;
 mod ui_gallery;

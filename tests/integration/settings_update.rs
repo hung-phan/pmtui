@@ -10,7 +10,6 @@
 //! No network: the stub is the only installer the child can see, because `$XDG_DATA_HOME` is the one
 //! this test wrote.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -56,8 +55,7 @@ exit 0
         ),
     )
     .expect("write the stub installer");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-        .expect("make the stub executable");
+    crate::test_support::make_executable(&script);
     data
 }
 
@@ -241,8 +239,7 @@ fn old_installer(root: &Path) -> std::path::PathBuf {
         "#!/bin/sh\nprintf '\u{2717} unknown argument: %s (try --help)\\n' \"$1\" >&2\nexit 1\n",
     )
     .expect("write the old installer");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-        .expect("make it executable");
+    crate::test_support::make_executable(&script);
     data
 }
 

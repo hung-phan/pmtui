@@ -49,8 +49,7 @@ fn stub_engine(dir: &Path, log: &Path) -> std::path::PathBuf {
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::make_executable(&claude);
     bin
 }
 

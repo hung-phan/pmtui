@@ -950,7 +950,25 @@ impl Driver for TmuxDriver {
                 detail: stderr.trim().to_string(),
             });
         }
-        bail!("tmux kill-session failed for {session}: {}", stderr.trim())
+        // A DIAGNOSTIC THAT NAMES NOTHING IS A QUESTION, SO ASK THE LISTING instead of widening the
+        // substring match, which would let tmux's own wording decide whether files get deleted.
+        // Measured on 3.6a: a server up with ZERO sessions answers `no current target`, and the same
+        // server answers `observe_server` with an identity and no rows. The claim is exactly the
+        // `can't find session: <name>` arm's — a server answered and the target is not on it — and it
+        // is NOT an identity claim; that comparison stays in broker policy.
+        // → `docs/decisions.md`, "a live but empty server is not a failed kill".
+        match self.observe_server(session)? {
+            crate::tmux::ServerAnswer::Answered { present: false, .. } => Ok(Killed::AlreadyGone),
+            // Nothing answered the listing either, so nothing about this address settles a kill.
+            crate::tmux::ServerAnswer::Unasked => Ok(Killed::Unconfirmed {
+                detail: stderr.trim().to_string(),
+            }),
+            // The target IS on the server that answered and the kill still failed: a terminal we
+            // could not stop, which is the only thing left for `bail!` to mean.
+            crate::tmux::ServerAnswer::Answered { present: true, .. } => {
+                bail!("tmux kill-session failed for {session}: {}", stderr.trim())
+            }
+        }
     }
 
     /// Short single-line text is sent literally (`send-keys -l -- <text>`); multiline or large text

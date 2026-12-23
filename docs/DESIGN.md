@@ -46,6 +46,13 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   write lease (keyed by the protected file's path alone). A contended lock (`Ok(None)`) REFUSES the
   action; an unlockable path (`Err`) proceeds unlocked. Budget 100 × 20ms. Never hand-roll
   load → mutate → save: that is a lost update.
+- Work that must be ATOMIC with a registry write takes `Registry::lease` and writes through the
+  `WriteLease` it returns — the same single load → mutate → save, with the hold extended over the
+  caller's own steps. `session_ops::drop_row` is the case: the files it deletes are addressed by
+  `(root, id)` alone, so the launch it rechecks must stay true until the row is gone. There is no
+  second lock to order against, and a nested `Registry::update` inside a leased scope reports
+  `Contended` rather than hanging. → `docs/decisions.md`, "the files a row names are deleted under
+  its lease".
 - "ONE pmtui" IS A DASHBOARD, NOT A PROCESS. A delegated verb runs a second pmtui on the owning
   host, so `answers.json` has two writers and takes the same lease (`state::try_append_answer`, and
   contention is the 3 family). `config.json` and `control.json` deliberately do NOT — three of

@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use crate::probe::{TmuxSocket, tmux_available, wait_until};
 
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 
 #[derive(Debug, PartialEq, Eq)]
 struct FileSnapshot {
@@ -130,7 +130,7 @@ fn install_probe(dir: &Path, name: &str, sentinel: &Path) -> PathBuf {
         format!("#!/bin/sh\nprintf called > '{}'\n", sentinel.display()),
     )
     .unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::make_executable(&binary);
     binary
 }
 

@@ -253,6 +253,10 @@ nothing. State of another session in the same folder MUST stay.
   answers the parent and keeps the row, the log and the working copy. It says so on the row.
 - The product MUST NOT retire a job before readiness records its own outcome.
 - If a person removes a job row, this is a cancellation, and the product answers it as one.
+- A removal deletes the files of the session it was decided against, and of no other session. The
+  files of a session are named by its folder and its id, which a later session can hold again. If a
+  new session takes that id and folder first, the removal MUST change nothing, and it MUST report
+  that the session is no longer the one it was deciding about.
 - Each session runs on one named terminal server. The product MUST read where a session runs from
   its own record, and it MUST ask that server only. The product MUST NOT answer, stop, or retire a
   session that no record can place. It reports that it cannot place the session. The person then
@@ -292,6 +296,10 @@ These guarantees hold for all three commands:
   and the published request stays.
 - A receipt continues after its request. A repeat after cleanup therefore returns the final answer, and
   MUST NOT make a second child.
+- A launch that no dashboard confirmed is answered as unknown, and the row stays. The product MUST NOT
+  report that the terminal of that child is gone unless a terminal server answered and did not hold it.
+  A recorded server name is an address. Silence at that address is not an answer about the child, so
+  the product names the server, and says the child may still run and that its files are kept.
 - A receipt that is present and cannot be interpreted MUST NOT be read as an absent one. The product
   MUST NOT launch, re-stage, publish an outcome over it, retire the row that produced it, or clear a
   pending stop on that evidence; a command MUST say the receipt cannot be read and MUST NOT report on

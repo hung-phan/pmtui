@@ -5,7 +5,6 @@
 //! are what keeps an acceptance run deterministic and free.
 
 use std::path::Path;
-use std::process::Command;
 
 use crate::pmtui_fixture::EnterFixture;
 
@@ -93,7 +92,7 @@ pub(crate) fn write_stubs(
     )
     .unwrap();
     for f in [&claude, &tmuxw] {
-        Command::new("chmod").arg("+x").arg(f).status().unwrap();
+        crate::test_support::make_executable(f);
     }
     (bin, tmuxw.display().to_string())
 }
@@ -166,7 +165,7 @@ pub(crate) fn write_resume_fallback_stubs(
     )
     .unwrap();
     for f in [&claude, &tmuxw] {
-        Command::new("chmod").arg("+x").arg(f).status().unwrap();
+        crate::test_support::make_executable(f);
     }
     (bin, tmuxw.display().to_string())
 }
@@ -207,10 +206,9 @@ pub(crate) const DIALOG_STUB: &str = "#!/bin/sh\n\
      while IFS= read -r l; do printf 'LEAKED %s\\n' \"$l\"; done\n";
 
 pub(crate) fn write_stub(fx: &EnterFixture, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let stub = fx.dir.path().join("bin/claude");
     std::fs::write(&stub, body).unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::make_executable(&stub);
 }
 
 /// The `claude` stub for the nudge-counting tests, written into the fixture's `bin/claude`.
@@ -332,11 +330,10 @@ pub(crate) fn next_step_reporting_claude_stub(
 /// `claude` to the stub — no per-client `set-environment` and no `unsafe` process-global
 /// `std::env::set_var` required.
 pub(crate) fn install_claude_stub(dir: &Path, body: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let claude = bin.join("claude");
     std::fs::write(&claude, body).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::make_executable(&claude);
     bin
 }

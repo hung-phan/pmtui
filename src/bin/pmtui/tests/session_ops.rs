@@ -481,8 +481,7 @@ fn a_cleanup_whose_launch_no_longer_matches_writes_and_deletes_nothing() {
     std::fs::write(&marker, "a conversation id").unwrap();
 
     // `retire`'s own front gate, which refuses before it even calls the cleanup.
-    let why =
-        super::retire(&reg, "kid", "550e8400-e29b-41d4-a716-446655440001").expect_err("refused");
+    let why = super::retire(&reg, "kid", OTHER_REQ_ID).expect_err("refused");
     assert!(!why.is_retryable(), "a different launch is not a retry");
 
     // AND THE GATE INSIDE THE CLEANUP, which covers the window between the two — reached directly,
@@ -497,8 +496,7 @@ fn a_cleanup_whose_launch_no_longer_matches_writes_and_deletes_nothing() {
         .clone();
     Registry::update(&reg, |r| {
         for entry in r.projects.iter_mut().filter(|entry| entry.id == "kid") {
-            entry.launch.as_mut().unwrap().request_id =
-                "550e8400-e29b-41d4-a716-446655440001".into();
+            entry.launch.as_mut().unwrap().request_id = OTHER_REQ_ID.into();
         }
     })
     .unwrap();
@@ -532,6 +530,50 @@ fn a_cleanup_whose_launch_no_longer_matches_writes_and_deletes_nothing() {
             "{what}: nor is its row dropped"
         );
     }
+}
+
+/// THE FILES A ROW NAMES ARE DELETED UNDER ITS LEASE, so a session re-created at the same id and
+/// root while a cleanup runs keeps its state.
+///
+/// THE RENDEZVOUS IS THE LEASE ITSELF, which is what makes this a proof rather than a race: the
+/// re-creation takes the write lease FIRST, so the retirement cannot reach its own leased recheck
+/// until the new launch is on disk. Before the fix the recheck and the deletions needed no lease, so
+/// the purge ran here — inside the 150ms below — and cleared the state of the session that now holds
+/// the id, with only the final `retain` ever waiting.
+/// → `docs/decisions.md`, "the files a row names are deleted under its lease".
+#[test]
+fn a_cleanup_cannot_clear_a_session_re_created_while_it_ran() {
+    let (_d, reg, root) = with_child(LaunchKind::Job);
+    // The state subtree, which is addressed by (root, id) alone and so belongs to whichever launch
+    // holds the id NOW.
+    let state = ProjectPaths::for_session(&root, "kid").state_dir();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("state.json"), "{}").unwrap();
+
+    let lease = Registry::lease(&reg).expect("the lease is free");
+    let retiring = {
+        let reg = reg.clone();
+        std::thread::spawn(move || super::retire(&reg, "kid", REQ_ID))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    lease
+        .update(|r| {
+            for entry in r.projects.iter_mut().filter(|entry| entry.id == "kid") {
+                entry.launch.as_mut().unwrap().request_id = OTHER_REQ_ID.into();
+            }
+        })
+        .unwrap();
+
+    let outcome = retiring.join().unwrap();
+    assert!(
+        state.join("state.json").exists(),
+        "the re-created session's state is left alone"
+    );
+    // EITHER IDENTITY GATE IS A CORRECT ANSWER: the leased recheck ("no longer the session this was
+    // deciding about") is the one this exercises, and `retire`'s own front gate ("no longer the
+    // launch that finished") is what answers if the re-creation beats even its first read.
+    let why = outcome.expect_err("refused");
+    assert!(why.message().contains("no longer the"), "{}", why.message());
 }
 
 /// AN AUTOMATIC RETIREMENT WHOSE WORKTREE WILL NOT PRUNE KEEPS THE ROW, AND SAYS SO.
@@ -790,6 +832,9 @@ use agent_manager::spawn::{self, ReceiptState};
 
 /// A spawn request id must be a lowercase UUID, which `write_receipt` enforces.
 const REQ_ID: &str = "11111111-2222-3333-4444-555555555555";
+/// The launch a later session at the same id carries: what the identity gates must tell from
+/// [`REQ_ID`].
+const OTHER_REQ_ID: &str = "550e8400-e29b-41d4-a716-446655440001";
 
 /// A registry holding a parent and its spawned `kind` child, plus the child's launch record.
 fn with_child(kind: LaunchKind) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {

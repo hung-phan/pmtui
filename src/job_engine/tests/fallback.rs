@@ -144,11 +144,32 @@ fn an_explicit_supervisor_refusal_hands_the_real_question_to_the_human() {
     );
 }
 
+/// THE THIRD REFUSAL OF **ONE** DECISION latches. Priming `refused_decision` with this consult's own
+/// question is what makes it a streak rather than three unrelated refusals — see its sibling
+/// `three_refusals_of_different_decisions_do_not_latch_the_session`, and
+/// `docs/decisions.md`, "three right refusals are not a broken decider".
 #[test]
 fn the_third_supervisor_refusal_latches_the_session() {
     let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
-    fx.sched.advise_health.refusal_streak = SUPERVISOR_MAX_REFUSALS - 1;
     let seq = start_consult(&mut fx);
+    fx.sched.advise_health.refusal_streak = SUPERVISOR_MAX_REFUSALS - 1;
+    fx.sched.advise_health.refused_decision =
+        fx.sched
+            .advise
+            .as_ref()
+            .map(|inflight| match &inflight.target {
+                AdviceTarget::Marker {
+                    decision_fingerprint,
+                    ..
+                } => format!("m:{decision_fingerprint}"),
+                AdviceTarget::Dialog { dialog, .. } => {
+                    format!("d:{}", dialog.identity_fingerprint())
+                }
+            });
+    assert!(
+        fx.sched.advise_health.refused_decision.is_some(),
+        "the premise is a streak ABOUT this consult's question"
+    );
     let nonce = consult_nonce(&fx, seq);
     finish_consult(
         &fx,
@@ -173,6 +194,158 @@ fn the_third_supervisor_refusal_latches_the_session() {
     assert!(fx.sched.advise_health.latched);
     assert!(fx.sched.advise_health.warned);
     assert_eq!(ledger(&fx).open_stops[0].kind, StopKind::Capability);
+}
+
+/// A BROKEN REPLY PROTOCOL STILL LATCHES, whatever it was asked. Scoping the streak to one decision
+/// is right for a VALID decline and wrong for unusable output: `pmtui-codex` measured the first cut
+/// of that scoping making three consults that all exited 0 with NO JSON count 1,1,1 and never latch,
+/// where the old code latched on the third. Unusable output is unusable whatever the question was.
+/// → `docs/decisions.md`, "three right refusals are not a broken decider".
+#[test]
+fn three_unusable_replies_still_latch_even_on_three_different_decisions() {
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    write_goal(&fx, "Keep the changelog tooling consistent.");
+    fx.driver.set_tail(&sess, BUSY_PANE);
+    let mut now = START;
+    for round in 1..=SUPERVISOR_MAX_REFUSALS {
+        fx.clock.set(now);
+        // A DIFFERENT decision each round, so only the protocol rule can make this a streak.
+        write_marker(
+            &fx,
+            &AUTOFLOW_ASKS
+                .replace("\"seq\":9", &format!("\"seq\":{}", 300 + round))
+                .replace("formatter", &format!("formatter for round {round}")),
+        );
+        backdate_marker(&fx, (10 - round) as u64);
+        assert_eq!(
+            fx.sched.tick(&fx.driver, &fx.clock).unwrap(),
+            JobTick::Monitoring {
+                until: now + SUPERVISOR_POLL_S
+            },
+            "round {round} must spawn a consult"
+        );
+        // Exit 0 with NO JSON: the consult ran and its reply cannot be used.
+        finish_consult(&fx, round as u64, "I thought about it for a while.\n", 0);
+        now += SUPERVISOR_POLL_S;
+        fx.clock.set(now);
+        let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+        assert!(
+            matches!(out, JobTick::Escalated(_)),
+            "round {round}: {out:?}"
+        );
+        assert_eq!(
+            fx.sched.advise_health.refusal_streak, round,
+            "round {round}: an unusable reply counts whatever was asked"
+        );
+        assert!(
+            fx.sched.advise_health.refused_decision.is_none(),
+            "round {round}: a protocol failure is about no one decision"
+        );
+        let stop_id = ledger(&fx).open_stops[0].id.clone();
+        state::write_json_atomic(
+            &fx.paths.answers(),
+            &vec![Answer {
+                stop_id,
+                answer: "keep going".into(),
+                note: None,
+                answered_by: "h".into(),
+                answered_at: now,
+            }],
+        )
+        .unwrap();
+        now += 1;
+        fx.clock.set(now);
+        let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    }
+    assert!(
+        fx.sched.advise_health.latched,
+        "three unusable replies latch, which is what the cap is for"
+    );
+}
+
+/// AND THREE REFUSALS OF THREE DIFFERENT DECISIONS DO NOT LATCH. A decider that correctly declines
+/// three human-owned questions in a row is the decider WORKING, and switching it off for that is
+/// the defect this test exists to stop coming back.
+///
+/// MEASURED ON A REAL FLEET, not invented: the `start-up` session on this machine latched with
+/// "3 consults in a row were unusable", and the three refusals were a coverage-floor choice, a
+/// milestone pick, and an operator-role question the decider declined because "it must be answered
+/// by the human, not auto-approved". Every decision after that escalated with no verdict, and the
+/// only trace was one unrepeated stderr line.
+/// → `docs/decisions.md`, "three right refusals are not a broken decider".
+#[test]
+fn three_refusals_of_different_decisions_do_not_latch_the_session() {
+    let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
+    fx.driver.set_tail(&sess, IDLE_PANE);
+    let mut now = START;
+    for round in 1..=SUPERVISOR_MAX_REFUSALS {
+        fx.clock.set(now);
+        // A DIFFERENT question each round, which is the whole point.
+        write_marker(
+            &fx,
+            &AUTOFLOW_ASKS
+                .replace("\"seq\":9", &format!("\"seq\":{}", 200 + round))
+                .replace(
+                    "formatter",
+                    &format!("formatter for round {round} of this run"),
+                ),
+        );
+        backdate_marker(&fx, (10 - round) as u64);
+        let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+        assert_eq!(
+            out,
+            JobTick::Monitoring {
+                until: now + SUPERVISOR_POLL_S
+            },
+            "round {round} must spawn a consult, got {out:?}"
+        );
+        let seq = round as u64;
+        let nonce = consult_nonce(&fx, seq);
+        finish_consult(
+            &fx,
+            seq,
+            &consult_reply(&format!(
+                "{{\"nonce\":\"{nonce}\",\"action\":\"refuse\",\"reason\":\"this must be \
+                 answered by the human, not auto-approved\"}}"
+            )),
+            0,
+        );
+        now += SUPERVISOR_POLL_S;
+        fx.clock.set(now);
+        let out = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+        assert!(
+            matches!(out, JobTick::Escalated(_)),
+            "round {round}: a refusal still reaches the human, got {out:?}"
+        );
+        assert_eq!(
+            fx.sched.advise_health.refusal_streak, 1,
+            "round {round}: a different decision restarts the count, it does not add to it"
+        );
+        assert!(
+            !fx.sched.advise_health.latched,
+            "round {round}: the decider must stay on — it was right all three times"
+        );
+        // Unblock for the next round the way a human answer does.
+        let stop_id = ledger(&fx).open_stops[0].id.clone();
+        state::write_json_atomic(
+            &fx.paths.answers(),
+            &vec![Answer {
+                stop_id,
+                answer: "keep going".into(),
+                note: None,
+                answered_by: "h".into(),
+                answered_at: now,
+            }],
+        )
+        .unwrap();
+        now += 1;
+        fx.clock.set(now);
+        let _ = fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    }
+    assert!(
+        !ledger(&fx).decider_latched,
+        "and nothing was persisted that would survive a restart"
+    );
 }
 
 #[test]
@@ -200,6 +373,7 @@ fn a_blank_consult_question_is_replaced_with_a_truthful_placeholder() {
                 &base,
                 &consult,
                 &AdviceTarget::Marker {
+                    decision_fingerprint: 0,
                     stop_ids: Vec::new(),
                     report_seq: 0,
                 },

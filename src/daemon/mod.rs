@@ -504,8 +504,18 @@ impl Daemon {
                     }
                 }
             }
-            // Poison path: consecutive tick errors (corrupt state) pause the project
-            // after the threshold, surfaced once, rather than a tight loop.
+            // Poison path: consecutive tick errors pause the project after the threshold, surfaced
+            // once, rather than a tight loop.
+            //
+            // THE MESSAGE DOES NOT DIAGNOSE THE CAUSE, because it used to and was wrong. It said
+            // "(corrupt state?)", and the most reachable cause is a ledger that is PERFECTLY
+            // WELL-FORMED but newer than this binary: `AgentLoopState` is `deny_unknown_fields`, so
+            // an older pmd beside a newer pmtui fails every tick with "unknown field `…`". Measured
+            // on this machine with `human_held_for`. A human acting on "corrupt state?" repairs or
+            // deletes state that was never broken, which is the one outcome worth preventing here.
+            // The error text already names the field and the fields this build expects, so it
+            // identifies version skew on sight without the harness guessing.
+            // → `docs/decisions.md`, "a well-formed ledger is not corrupt state".
             Err(e) => {
                 r.boot_failures += 1;
                 if r.boot_failures >= POISON_THRESHOLD && !r.poisoned {
@@ -513,7 +523,9 @@ impl Daemon {
                     let _ = notifier.notify(&Escalation::stuck(
                         &p.id,
                         &format!(
-                            "paused after {} consecutive tick errors (corrupt state?): {e:#}",
+                            "paused after {} consecutive tick errors; if the error names an \
+                             unknown field, this pmd is older than the state and needs updating \
+                             rather than repair: {e:#}",
                             r.boot_failures
                         ),
                     ));

@@ -214,6 +214,62 @@ fn disabled_project_is_not_driven_then_enabling_drives() {
     );
 }
 
+/// A WELL-FORMED LEDGER FROM A NEWER BUILD IS NOT CORRUPT STATE, and the pause must not say it is.
+///
+/// `AgentLoopState` is `deny_unknown_fields` on purpose — tolerating an unknown field would let an
+/// older pmd read a newer one's ledger, drop the field, and write the loss back for good. So an
+/// older pmd beside a newer pmtui fails EVERY tick with "unknown field `…`" on a file that is
+/// perfectly well-formed. Measured on this machine with `human_held_for`: the escalation read
+/// "paused after 3 consecutive tick errors (corrupt state?)", and a human acting on that repairs or
+/// deletes state that was never broken.
+/// → `docs/decisions.md`, "a well-formed ledger is not corrupt state".
+#[test]
+fn a_ledger_from_a_newer_build_is_not_called_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_agent_loop_config(dir.path(), "skew", Tier::Autopilot);
+    // VALID JSON, every required field present, plus one field this build does not know.
+    let paths = ProjectPaths::for_session(dir.path(), "skew");
+    let mut ledger = serde_json::to_value(crate::job::AgentLoopState::fresh(
+        crate::registry::Engine::Claude,
+        None,
+        1000,
+    ))
+    .unwrap();
+    ledger
+        .as_object_mut()
+        .unwrap()
+        .insert("a_field_from_the_future".into(), serde_json::json!(0));
+    std::fs::write(paths.pmstate(), serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+    let p = agent_loop_entry("skew", dir.path());
+    let driver = FakeDriver::new();
+    let clock = FakeClock::new(1000);
+    let notif = CaptureNotifier::new();
+    let mut daemon = Daemon::new();
+
+    for _ in 0..POISON_THRESHOLD {
+        daemon.sweep(&reg(vec![p.clone()]), &driver, &clock, &notif);
+    }
+    assert!(
+        daemon.is_poisoned("skew"),
+        "the row still pauses, which is right"
+    );
+
+    let seen = notif.seen.lock().unwrap();
+    let text = format!("{:?}", seen[0]);
+    assert!(
+        text.contains("a_field_from_the_future"),
+        "the unknown field is the evidence and must reach the human: {text}"
+    );
+    assert!(
+        !text.contains("corrupt"),
+        "but the harness must not diagnose corruption it cannot show: {text}"
+    );
+    assert!(
+        text.contains("older than the state"),
+        "and it names the reachable cause instead: {text}"
+    );
+}
+
 #[test]
 fn poison_pauses_after_threshold_and_notifies_once() {
     // A readable Autopilot config (so the row IS driven) but a MALFORMED ledger ->

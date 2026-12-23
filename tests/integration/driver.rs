@@ -908,3 +908,64 @@ fn terminate_separates_a_kill_from_an_absence_from_a_silence() {
         "the keeper is killed last, so the server outlives the cases above"
     );
 }
+
+/// THE FOURTH THING A REAL SERVER ANSWERS: nothing at all about the target. Measured on 3.6a — a
+/// server that is UP WITH ZERO SESSIONS answers `kill-session -t <absent>` with exit 1 and
+/// `no current target`, which names no session and so matches no absence predicate. `terminate` used
+/// to `bail!` on it, and `session_ops::remove` then refused with "its terminal could not be stopped"
+/// for a row whose terminal demonstrably does not exist.
+///
+/// Real tmux is the only witness for this: the wording, the exit code, and the fact that the SAME
+/// empty server still answers `display-message -p` while `list-sessions` exits 0 with zero lines, are
+/// all tmux's behaviour. A fake can assert none of them.
+/// → `docs/decisions.md`, "a live but empty server is not a failed kill".
+#[test]
+fn a_live_but_empty_server_is_not_a_failed_kill() {
+    use agent_manager::tmux::ServerAnswer;
+
+    if !tmux_available() {
+        eprintln!("skipping empty-server kill test: tmux not available");
+        return;
+    }
+    let socket = TmuxSocket::new("pm-kill-empty");
+    let driver = TmuxDriver::with_socket(socket.name());
+
+    Command::new("tmux")
+        .args(["-L", socket.name(), "new-session", "-d", "-s", "pm-seed"])
+        .args(["sleep", "300"])
+        .status()
+        .expect("a session to start the server with");
+    // `exit-empty off` is what leaves a server up with nothing on it. By default tmux exits with its
+    // last session, which turns this into the silence case and proves nothing.
+    Command::new("tmux")
+        .args(["-L", socket.name(), "set-option", "-s", "exit-empty", "off"])
+        .status()
+        .expect("a server that outlives its sessions");
+    assert_eq!(
+        driver.terminate("pm-seed").expect("a live kill"),
+        Killed::Confirmed
+    );
+
+    // The premise, asserted rather than assumed: a server answers here, and it has no sessions.
+    let ServerAnswer::Answered {
+        identity: Some(_),
+        present,
+    } = driver.observe_server("pm-absent-here").unwrap()
+    else {
+        panic!("a live but empty server still answers and still names itself");
+    };
+    assert!(!present, "and it holds no session of that name");
+
+    let answer = driver
+        .terminate("pm-absent-here")
+        .expect("a server that answered and has no such session is not a failure to stop one");
+    assert_eq!(
+        answer,
+        Killed::AlreadyGone,
+        "the listing settles what the diagnostic could not: {answer:?}"
+    );
+    assert!(
+        answer.kill_is_settled(),
+        "which is what `session_ops::remove` reads before it will retire the row"
+    );
+}

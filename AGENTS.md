@@ -167,7 +167,8 @@ lives in `docs/decisions.md`. Read the linked section before you change code it 
 - One project session, one tmux terminal. pmd is the sole writer of `state.json`, the worker of
   `needs-you.json` and `checkpoint.json`, and pmtui of the human-owned files.
   → [Ownership and writes](docs/DESIGN.md#1-ownership-and-writes)
-- Every registry mutation goes through `Registry::update`, under the write lease. Never hand-roll
+- Every registry mutation goes through `Registry::update`, under the write lease — or through
+  `Registry::lease` when file work must be atomic with the write. Never hand-roll
   load → mutate → save. → [Ownership and writes](docs/DESIGN.md#1-ownership-and-writes)
 - Every pane input owns `input.lock` across the final recheck, the paste and the Enter. On codex
   only, a second Enter and a read-back prove submission. → [Pane input](docs/DESIGN.md#2-pane-input)

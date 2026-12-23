@@ -90,10 +90,7 @@ fn r_restart_standard_codex_resumes_the_exact_live_user_rollout() {
         ),
     )
     .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    crate::test_support::make_executable(&codex);
     seed_standard_loop_session_at(&fx.reg_path, &fx.proj, "bot", 300);
     let mut registry = Registry::load(&fx.reg_path).unwrap();
     registry.projects[0].engine = Some(Engine::Codex);

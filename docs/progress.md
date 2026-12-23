@@ -25,6 +25,97 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-23 — clearing the backlog, and what clearing it actually found
+
+The human asked for every open row fixed and validated in ONE PR. This entry is the batch. Branch
+`fix/clear-the-backlog`. Backlog 26 -> 14 so far.
+
+**The headline is a LIVE defect the human reported, not a backlog row.** "When I am on autopilot,
+claude sends me something to input, but the autopilot decider doesn't work on it." `pmd.log` had the
+answer: `start-up`'s decider was LATCHED OFF after "3 consults in a row were unusable", and the three
+refusals were three DIFFERENT questions, one of which the decider correctly declined as human-owned.
+`SUPERVISOR_MAX_REFUSALS` was never scoped to one decision despite its own doc saying it was.
+→ `docs/decisions.md`, "three right refusals are not a broken decider".
+
+**What landed, mine**
+
+- The refusal streak keys on the consult question; `pmd doctor` reports a latched row with its reason.
+- The poison pause no longer says "(corrupt state?)" about a ledger a NEWER pmd wrote — measured on
+  this session's own row with `human_held_for`.
+- `PaneDialog::floor_text`: the authority floor takes the UNION of both wrap joins, so a mid-word
+  wrap cannot hide a marker. The row had assumed pane width was the only way out.
+- `reap_consult`, and three operator-facing strings that were false.
+
+**What landed, from five subagents in isolated worktrees** — each verified here before merging, and
+each asked to report a refutation as a valid outcome:
+
+- 20 ETXTBSY sites (not the row's 29) share the library's exec guard by `#[path]`, not a third copy.
+- `terminate` asks the listing when tmux names no target, so a live-but-EMPTY server is an absence
+  rather than a failure. I reproduced the tmux measurement myself; it needs `exit-empty off`, which
+  the row did not know.
+- One of three "silence-collapsing readers" guarded, two REFUTED: `child_terminal_running` has one
+  caller, and `activity.rs` never held the code its line number named.
+- The `remote::tests::fleet` flake row was already fixed by #206 twelve days after the row was
+  written. Closed on dated `git log -S` evidence, not on its 110 clean runs.
+
+**The finding that changes how this file should be read.** Six of the twelve rows closed in this batch
+needed NO code: four were already fixed and nobody deleted them, and two were decisions whose every
+mechanical route the row itself had already refuted. `docs/review-backlog.md` says "tick and delete";
+that has been neglected, so a third of the "backlog" was bookkeeping debt. Before measuring or fixing
+a row, check whether its own text already says FIXED, and check `git log -S` for its mechanism.
+
+**Evidence** — `cargo build --locked`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -D
+warnings` (0), `cargo test` (1410 lib + 1738 bin + 38 + 20, 0 failed), `cargo audit`,
+`tests/install_sh_test.sh`, `tests/repo_contract_test.sh` all green on the integrated tree. Real-tmux
+and coverage are the two that must run on the FINAL integrated tree and had only been run per-worktree
+when this was written.
+
+**Follow-ups** — a latched decider still has no reset path (its own row). On an unanswered socket a
+child's parent still gets a final `outcome_unknown` rather than a retry; only the sentence is true now.
+`AlreadyGone` does not compare server identity. All three need a fourth `ServerAnswer` variant shared
+by every reader of the type.
+
+---
+
+## 2026-12-23 — the prescribed fix was wrong, and three strings were false
+
+**What changed** — `src/job_engine/supervisor.rs` gains `reap_consult`, which centralises the four
+consult `terminate` calls, keeps `Killed::Unconfirmed` NONBLOCKING, and logs one terse line so a
+leaked `pmsup-*` pane is attributable. Three operator-facing strings are corrected: "no answer
+**collected** within {N}s", "the deadline was extended once for an attached human and still expired
+after {N}s", and "the consult recorded no usable exit code".
+
+**Why** — `docs/review-backlog.md` prescribed guarding those four sites against `Unconfirmed`. None
+of them acts ON the kill: each holds its own evidence and terminates as cleanup afterwards, so the
+guard would only make the decider refuse more often. The row's reads were right and its prescription
+was a regression.
+
+**Evidence** — `pmtui-codex` ran the cases in a scratch copy of the scheduler rather than reading
+them. A valid nonce-bearing verdict with exit 0, written before the clock passed the deadline, still
+recorded "no answer within 210s" and still counted streak 1 — the deadline runs before `observe`, so
+it only ever proved pmd did not COLLECT an answer. An attach at +10 with a detach at +11, left to
+expire, told that human they had been attached for longer than 210s. And `Observation::Orphaned`
+covers a corrupt done-signal on a LIVE session (`tmux/driver.rs`), so "the session died" was
+unsupportable. 60 supervisor tests pass;
+`an_unconfirmed_reap_does_not_change_what_a_timed_out_consult_records` fails when `reap_consult` is
+mutated to refuse on `Unconfirmed`, which is the backlog's own prescription.
+
+**My second wrong turn in the same row.** Having rejected the guard, I proposed exempting
+`Unconfirmed` from the no-result streak, on the theory that an unreachable socket latches the decider
+off in three consults — and wrote a test asserting it. Both halves were wrong: `advice_failed` is the
+consult-DELIVERY circuit breaker and a transport fault is what it exists to count, a kill can fail
+after a genuine no-result or a successful exit with nothing here to separate them, and
+`ensure_session` runs first and treats an unreachable worker as absent, so a lost socket latches on a
+failed SPAWN rather than needing three timeouts. The test was deleted rather than retitled.
+
+Also closed a STALE row in the same pass: "a remote peer named, not its id" was fixed by #229
+(`a_cross_host_name_is_refused_with_the_id_and_spends_no_hop`) and nobody deleted it.
+
+**Follow-ups** — the leaked-pane bound on an unreachable socket is still only the consult's shell
+`timeout`; nothing reclaims such a pane. Backlog 26 -> 24.
+
+---
+
 ## 2026-12-23 — three warnings that were wrong about their own row
 
 The tail of the same batch. Each of these told a human something untrue and asked them to act on it.

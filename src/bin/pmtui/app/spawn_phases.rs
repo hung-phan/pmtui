@@ -18,10 +18,10 @@ use agent_manager::worktree;
 
 use super::create::{NewSession, fresh_standard_argv, reserve_new_session};
 use super::spawning::{
-    ChildTerminal, Endpoint, PlanRefusal, READINESS_AFTER_FIRST_MS, READINESS_CAPTURE_LINES,
-    READINESS_GAP_MS, READINESS_WINDOW_MS, SpawnChild, SpawnJob, SpawnPhase, job_worktree,
-    launch_state, plan_child, proves_staged, receipt_session, set_launch_state, tmux_program,
-    worktree_path, write_job_receipt,
+    ChildPlace, ChildTerminal, Endpoint, PlanRefusal, READINESS_AFTER_FIRST_MS,
+    READINESS_CAPTURE_LINES, READINESS_GAP_MS, READINESS_WINDOW_MS, SpawnChild, SpawnJob,
+    SpawnPhase, job_worktree, launch_state, plan_child, proves_staged, receipt_session,
+    set_launch_state, tmux_program, worktree_path, write_job_receipt,
 };
 use crate::*;
 
@@ -678,7 +678,8 @@ impl App {
                         &child.endpoint,
                     ),
                 );
-                if self.child_terminal_running(&child) {
+                let place = self.child_terminal_place(&child);
+                if place == ChildPlace::Running {
                     // NO IDENTITY: THIS DASHBOARD DID NOT LAUNCH IT. An `Attempted` row with a live
                     // terminal is the recovery case — the launch happened in a window another
                     // dashboard died in, or before this one took the lease — so the server it ran
@@ -688,18 +689,26 @@ impl App {
                     // server process".
                     return self.promote(job, child, &row, None);
                 }
-                // "ITS TERMINAL IS GONE" IS ONLY TRUE IF WE KNEW WHERE TO LOOK. The parent reads
-                // this, and `outcome_unknown` on its own reads as "it is over" — so when no record
-                // places the child, the message has to say that at the point of use rather than
-                // leave it to a log line or a backlog row. → `docs/decisions.md`, "an endpoint
-                // nothing names is not an endpoint known to be empty".
-                let message = match child.endpoint.socket() {
-                    Some(_) => format!(
+                // "ITS TERMINAL IS GONE" IS ONLY TRUE IF WE KNEW WHERE TO LOOK, AND A RECORDED
+                // SOCKET IS NOT KNOWING. The parent reads this, and `outcome_unknown` on its own
+                // reads as "it is over" — so a socket nothing answered at says that at the point of
+                // use, exactly as a row that names no socket already did. → `docs/decisions.md`,
+                // "a named socket nobody answered is not an empty one", and "an endpoint nothing
+                // names is not an endpoint known to be empty".
+                let message = match (child.endpoint.socket(), place) {
+                    (Some(_), ChildPlace::Gone) => format!(
                         "a dashboard stopped before it confirmed {}'s launch, and its terminal is \
                          gone; its Message may have been read, so it is not sent again",
                         child.id
                     ),
-                    None => format!(
+                    (Some(socket), _) => format!(
+                        "a dashboard stopped before it confirmed {}'s launch, and nothing answered \
+                         at the tmux server it names ({socket}) \u{2014} it may still be running, \
+                         and its files are kept; its Message may have been read, so it is not sent \
+                         again",
+                        child.id
+                    ),
+                    (None, _) => format!(
                         "a dashboard stopped before it confirmed {}'s launch, and no record says \
                          which tmux server it was launched on \u{2014} it may still be running, \
                          and its files are kept; its Message may have been read, so it is not sent \
@@ -919,14 +928,35 @@ impl App {
         }
     }
 
-    /// [`super::spawning::terminal_running`] for a spawned child, on the server its row names.
-    fn child_terminal_running(&self, child: &SpawnChild) -> bool {
+    /// Where a recovered child's terminal is, on the server its row names.
+    ///
+    /// `observe_server` RATHER THAN `is_alive`, and a swap rather than a second probe: this is the
+    /// one reader whose answer becomes "its terminal is gone" in a receipt, and `has-session`
+    /// answers `Ok(false)` for an unreachable socket exactly as it does for a session that ended.
+    /// Only the zero exit of that one invocation is an answer about absence. `pane_dead` runs ONLY
+    /// after that server placed the session, so it answers a different question rather than
+    /// overturning this one. → `docs/decisions.md`, "a named socket nobody answered is not an empty
+    /// one", and "silence is not an orphan".
+    fn child_terminal_place(&self, child: &SpawnChild) -> ChildPlace {
         let Some(socket) = child.endpoint.socket() else {
-            return false;
+            return ChildPlace::Unanswered;
         };
         let foreign = self.foreign_driver(socket);
         let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
-        super::spawning::terminal_running(probe, &child.session()).unwrap_or(false)
+        let session = child.session();
+        match probe.observe_server(&session) {
+            // A corpse left by `remain-on-exit` is not a terminal. An unreadable `pane_dead` keeps
+            // the answer that records nothing, which is also that probe's documented default.
+            Ok(tmux::ServerAnswer::Answered { present: true, .. }) => {
+                if probe.pane_dead(&session).unwrap_or(false) {
+                    ChildPlace::Gone
+                } else {
+                    ChildPlace::Running
+                }
+            }
+            Ok(tmux::ServerAnswer::Answered { present: false, .. }) => ChildPlace::Gone,
+            Ok(tmux::ServerAnswer::Unasked) | Err(_) => ChildPlace::Unanswered,
+        }
     }
 
     /// ON THE CHILD'S OWN SERVER. A dashboard that inherits a half-launched child observes a

@@ -17,7 +17,6 @@
 //! Driven through `$EDITOR`, which is the cheapest of the dozen handoffs: no engine, no network and
 //! no re-exec afterwards, so what is observed is the repaint and nothing else.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -59,8 +58,7 @@ fn scribbling_editor(root: &Path) -> std::path::PathBuf {
         ),
     )
     .expect("write the stub editor");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-        .expect("make the stub executable");
+    crate::test_support::make_executable(&script);
     script
 }
 

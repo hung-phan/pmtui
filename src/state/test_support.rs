@@ -12,7 +12,8 @@
 //! a failure".
 //!
 //! The `pmtui` binary is a separate crate and cannot see this `#[cfg(test)]` module, so its tests
-//! keep their own copy in `src/bin/pmtui/tests/mod.rs`.
+//! keep their own copy in `src/bin/pmtui/tests/mod.rs`. The `integration` target reaches THIS file
+//! through `#[path]` (`tests/integration/main.rs`).
 
 use std::path::Path;
 
