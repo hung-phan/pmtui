@@ -549,6 +549,16 @@ fn autopilot_off_stops_the_nudges_without_killing_the_session() {
             "a-loop → Autopilot",
             Duration::from_secs(15),
         );
+    // THE PANE AT THE STAGE THAT CAN FAIL, not one taken 35 seconds later. Every assertion below
+    // printed `off_pane`, which is captured AFTER an unconditional sleep of `CADENCE_S * 5 + 10`;
+    // and when `turned_on` is false every later stage short-circuits, so nothing runs in between
+    // and the printed pane cannot say whether `a-loop → Autopilot` ever appeared. A CI failure was
+    // diagnosed against that pane as "pmd nudge text where `a-loop → Autopilot` belonged" — a
+    // reading the evidence could not support.
+    let dial_pane = fx
+        .host
+        .capture_tail(&fx.host_session, 200)
+        .unwrap_or_default();
     let loop_up = turned_on
         && wait_until(Duration::from_secs(30), || {
             fx.agent.is_alive(&loop_s).unwrap_or(false)
@@ -612,15 +622,15 @@ fn autopilot_off_stops_the_nudges_without_killing_the_session() {
     // ---- assertions (both servers and the daemon are already gone) ----
     assert!(
         fx.up,
-        "pmtui should paint its dashboard; pane was:\n{off_pane}"
+        "pmtui should paint its dashboard; pane was:\n{dial_pane}"
     );
     assert!(
         rows_up,
-        "both seeded rows should appear; pane was:\n{off_pane}"
+        "both seeded rows should appear; pane was:\n{dial_pane}"
     );
     assert!(
         turned_on,
-        "`m` should turn autopilot ON for a-loop; pane was:\n{off_pane}"
+        "`m` should turn autopilot ON for a-loop; pane was:\n{dial_pane}"
     );
     assert!(
         loop_up,

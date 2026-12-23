@@ -113,6 +113,12 @@ pub(crate) const DAEMON_STOP_WAIT: Duration = Duration::from_millis(50);
 /// Start `pmd` for `(registry, socket)` unless one holds its lock: the check every start goes
 /// through, the dashboard's `ensure_daemon` and `pmtui session --start-pmd` alike. `owner` is the
 /// socket-owner lock, so a socket another registry's pmd drives is refused, not shared.
+/// Matching `pmd`'s own `SINGLETON_TRIES`/`SINGLETON_RETRY` on the same lock. Three attempts sleep
+/// TWICE, so the worst case is about 100 ms and not 150 — `pmtui-codex` measured 102 ms. A genuine
+/// foreign owner holds for life, so the refusal still arrives.
+const OWNER_TRIES: u32 = 3;
+const OWNER_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+
 pub(crate) fn ensure_pmd_with(
     registry: &Path,
     socket: &str,
@@ -123,11 +129,28 @@ pub(crate) fn ensure_pmd_with(
     if let Some(parent) = lock.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    match lease::try_acquire(&lock) {
+    // BOTH LOCKS RETRY, not only the owner one below. `pmtui-codex` reproduced the first cut of
+    // this fix: with the transient on THIS lock the branch reported `AlreadyRunning` in 2 ms, never
+    // called `spawn`, and no daemon existed — a SKIPPED START, which is the outcome the retry is
+    // for. Guarding only the owner lock fixed the false refusal and left the skip.
+    //
+    // BOUNDED, NOT CURED: three tries at 50 ms covers about 100 ms, and a 200 ms hold was measured
+    // still refusing at 102 ms. This removes the transient a fork-to-exec window produces, not
+    // every contention.
+    match lease::acquire_with_retry(&lock, OWNER_TRIES, OWNER_RETRY) {
         // Was free => no daemon is running => drop the probe lease so pmd can take it, then spawn.
         Ok(Some(l)) => {
             drop(l);
-            match lease::try_acquire(owner) {
+            // RETRY, BECAUSE A CONTENDED ATTEMPT IS NOT PROOF OF A LIVE OWNER. `flock` is held per
+            // OPEN FILE DESCRIPTION, and this process forks a tmux child on practically every
+            // frame: a child forked in the instant between an open and its drop inherits the
+            // descriptor and keeps the lock until it execs. Without a retry that transient made
+            // `ensure_daemon` answer "belongs to another registry" and start NO daemon, so
+            // autopilot silently did nothing. `pmd` already retries on this exact path
+            // (`bin/pmd.rs:441`); pmtui did not, and that asymmetry was the whole bug.
+            // → `docs/decisions.md`, "a stub nobody can exec yet is not a failure" for the
+            // inherited-descriptor mechanism, and `src/lease.rs:215` for the residual race.
+            match lease::acquire_with_retry(owner, OWNER_TRIES, OWNER_RETRY) {
                 Ok(Some(owner_probe)) => {
                     drop(owner_probe);
                     spawn()

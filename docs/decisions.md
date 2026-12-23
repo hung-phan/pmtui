@@ -39,6 +39,209 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-23 — silence is not an orphan
+
+**Decision.** `tmux::observe` replaces its `is_alive` call with `observe_server`, compares the
+answering server against the identity the launch recorded in `StepHandle.server`, and reports a new
+`Observation::CannotObserveYet` when nothing trustworthy answered. `supervisor.rs:658` takes that
+variant in the SAME arm as `Running`: re-park, consume nothing, move no deadline, count no failure.
+
+**Evidence.** `pmtui-codex`, 2026-12-23. `TmuxDriver::is_alive` runs `tmux has-session` and returns
+`Ok(status.success())` (`real.rs:775`), so an unreachable socket answers `Ok(false)` exactly as a
+session that really ended does — and `observe` called both `Orphaned`. For a decider consult that
+abandoned the run BEFORE its deadline, escalated a question that was still valid, and incremented
+`no_result_streak`; three of those latch the decider off.
+
+**ONLY A MATCHING NONEMPTY IDENTITY MAY SPEAK FOR THIS LAUNCH**, which is why this is not simply
+"retry on `Unasked`": a replacement server listing the session absent is definitive only about
+ITSELF. A mismatch, a missing identity on either side (`None`/`None` included), a server that did not
+answer, and a probe that could not run all mean "ask again". Presence is treated the same way in both
+directions — an unverified server reporting the session PRESENT does not make it `Running` either.
+
+**A swap, not a second probe.** Keeping `is_alive` and adding `observe_server` would be a second
+observation of the same socket, able to overturn the first — the shape `pmtui-codex` objected to when
+the redundant liveness call was removed from the harvest. `observe_server` answers presence and
+identity in ONE connection, and `handle.server` is what the launch's own `new-session` reported.
+
+**The done-signal still outranks everything.** The first read short-circuits and the second happens
+before either `Orphaned` or `CannotObserveYet` is returned, so a wrapper exit landing DURING the tmux
+call wins immediately. A done-FILE I/O fault still propagates as `Err`, kept distinct from a probe
+error, because the caller reports an unreadable signal rather than retrying.
+
+Three mutations, each caught by a named test: dropping the identity comparison and collapsing
+`CannotObserveYet` into `Orphaned` each fail `a_replacement_server_saying_absent_is_not_an_orphan`
+and `an_unverifiable_identity_is_not_an_orphan`; skipping the second done-signal read fails
+`an_exit_written_during_a_replacement_observation_still_completes` and the pre-existing
+`observe_wins_race_when_signal_written_during_liveness_check`.
+
+**A FIXTURE THAT DOES NOT LOOK LIKE A LAUNCH HIDES THE BEHAVIOUR UNDER TEST.** Four existing tests
+flipped to `CannotObserveYet` because the shared `handle()` helper recorded `server: None`, which is
+unverifiable by the new rule. The fix was to make the FIXTURE faithful — `FakeDriver::spawn_step`
+records `FAKE_SERVER` — not to weaken the guard to accept an unverified server, which would have
+undone the change while leaving every test green. `pmtui-codex` independently confirmed that call and
+ran all 13 driver tests.
+
+**Consequence a later change must respect, and the "expiry still escalates" promise is NARROWER than
+I first wrote it.** This does NOT bind the deadline's own name-based kill to a server; that remains
+the separate identity-binding work. `pmtui-codex`, qualifying the claim: `supervisor.rs:615` restores
+`inflight` and returns `Err` when `terminate` itself errors, so persistent GENUINE termination errors
+can still prevent the normal timeout escalation — an `Ok(Unconfirmed)` cannot. A replacement NAMESAKE
+can also be targeted at expiry by that same unverified `terminate`. Both predate this change, and the
+observation fix does not establish safe reaping: it only stops an unreachable socket being read as an
+exit. Never make a successful reap a precondition for escalation.
+
+## 2026-12-23 — a name across hosts is refused with the id, like a name at home
+
+**Decision.** `send_across_hosts` keeps the whole `HostAnswer` instead of only `.registry`, and when
+no far session's id matches the address but one or more are NAMED it, refuses with the id to use —
+qualified as `<id>@<label>` — through the same `name_hint` the local arm now calls. The refusal sits
+ABOVE the hop ledger and the reply invitation.
+
+**Evidence, measured from a SECOND MACHINE.** The pmtui on the laptop ran both probes against
+`36b7112` and reported the documents: `--to pmtui-claude@<host>` gave exit 1 and
+`"detail":"pmtui-claude is gone from the list"`, while `--to agent-manager@<host>` gave exit 0 and
+delivered. Its listing shows this session as id `agent-manager`, name `pmtui-claude`, live. So a
+sender was told a LIVE peer was dead, on a name that host itself publishes. The local arm has
+answered a name with its id since it was written (`message_cli.rs`), so the two surfaces had drifted.
+
+**AND THE SAME PROBE FOUND THE HOP SPEND, though NOT in the form I first wrote.** The refused
+by-name send reported `hop 1` and the delivered send right after it `hop 2`, and I read that as one
+budget being spent. `pmtui-codex` corrected it: `hop_path` keys the ledger by the WHOLE address, so
+`pmtui-claude@host` and `agent-manager@host` are SEPARATE files and those two numbers cannot be
+compared. What the probe does establish is that a refused address wrote a hop ledger of its own at
+all — a budget spent on a send that never happened.
+
+**AND THE HINT CAN STILL POINT AT THE WRONG PEER.** `pmtui-codex`: a hidden JOB whose id equals a
+visible peer's display name is not in the listing, so "no session with that id" is read from a
+document that cannot establish it, and the hint then names a different, real peer. Accepted, because
+the answer is strictly better than "is gone from the list" and the alternative needs the far host to
+report its job rows — a wire change. The limit is recorded so nobody reads the hint as proof. The local arm states the rule it broke: a job is "refused HERE — before the hop ledger, so
+it costs no budget". Putting this refusal above the ledger closes both findings at once, and the
+ledger still advances for a send that was actually ATTEMPTED, which is the runaway it bounds.
+
+**No second round trip.** `fetch_document` already returns the far listing one line above, and
+`SessionSummary` carries the normalized `name` beside the `id` (`src/view/summary.rs:27,31`); the
+sessions were simply discarded. An older far host that omits `name` degrades to today's behaviour.
+
+**GATED ON A NAME MATCHING, not on the id being absent.** Refusing every absent id would also change
+the answer for a genuinely missing session and for a far CHILD JOB, which the listing omits by
+design — two behaviour changes nobody measured.
+
+Pinned by `a_cross_host_name_is_refused_with_the_id_and_spends_no_hop`, which asserts the id appears
+host-qualified, that "gone from the list" does not, that no invitation was recorded, and that no hop
+was spent.
+
+## 2026-12-23 — a failure prints evidence from the moment it failed
+
+**Decision.** `autopilot_dial`'s `fx.up` / `rows_up` / `turned_on` assertions print a pane captured
+at their own stage, and `ui_gallery::await_pane` reports every distinct pane its poll saw instead of
+one capture taken after the wait failed.
+
+**Evidence, and it invalidates a diagnosis already in this repo.** `autopilot_dial` printed
+`off_pane` for all four early assertions, and `off_pane` is captured after
+`sleep(CADENCE_S * 5 + 10)` — 35 seconds. `pmtui-codex` corrected my first wording: that sleep runs
+UNCONDITIONALLY, not only once those assertions pass. What short-circuits on a false is the later
+STAGES, so nothing meaningful happens during those 35 seconds and the pane printed for a `turned_on`
+failure is at best that stale. `docs/review-backlog.md` called a
+pane from one such failure "the one piece of evidence still worth its weight" and read it as "pmd
+nudge text where `a-loop → Autopilot` belonged". That reading was never supportable.
+
+`await_pane` polled `capture_tail` every 100 ms for five seconds and dropped all fifty, then
+captured once more after the wait failed. A failure therefore could not distinguish "never rendered"
+from "rendered, then scrolled away" — which is exactly the question three refuted hypotheses spent a
+CI failure trying to answer.
+
+**Neither is a behaviour change, and both are the cheapest kind of fix there is**: the instrumentation
+already ran and the evidence was being thrown away. Same shape as `PM_TEST_TRACE`, which was
+implemented, documented as load-bearing, and switched on nowhere — though it is not FREE, as I first
+claimed: `pmtui-codex` points out it spawns a `list-sessions` per sweep even on a green run. Cargo
+only PRINTS captured stderr for a failing test; the probe itself still runs.
+
+## 2026-12-23 — an unsent draft is not an agent working
+
+**Decision.** `HoldReason::Draft` ("your unsent draft") is reported when a non-idle pane is idle but
+holds the human's own text. `busy_pane_recheck` takes the reason as a parameter, and `nudge` keeps
+the styled capture it was already taking instead of discarding it through `styled_activity`.
+
+**Evidence.** `send_gate.rs:106` maps `Idle + claude_draft_in_box` to `PaneActivity::Busy` — correct
+for the SEND GATE, which must not type over a draft — and the feed then rendered that through
+`HoldReason::Busy`, whose label is "agent working". So a session doing nothing, holding text its
+human had not sent, was reported to that human as a working agent.
+
+**THREE SITES, NOT ONE, AND A DIALOG IS NOT A DRAFT — both found by `pmtui-codex` after the first
+cut.** `drive.rs:326` and `stops.rs:413` hardcoded `Busy` ahead of the nudge path, so the first
+version reached only one of the three places a hold is written; my own new test failing with
+`Held(Busy)` was the proof. All three now call one `styled_hold`, which captures the styled frame
+once and diagnoses it there.
+
+`styled_hold` orders DIALOG FIRST, the way `classify_pane_styled` already does. `pmtui-codex` linked
+the branch library and fed it a boxed dialog drawn in ordinary foreground rather than dim:
+`dialog=true, send=Busy, executing=false, draft=true` — exactly the triple that yielded `Draft`, so a
+dialog visible at the final nudge recheck, or when `stops` retries an answer, displayed "your unsent
+draft". Typing stayed blocked, so it was a wrong LABEL and not a wrong action.
+
+**And `Draft` requires NOT EXECUTING**, because a streaming Claude with queued text also satisfies
+`claude_draft_in_box` — the exact mirror of this bug, and the fix would have introduced it.
+
+**`tmux::styled_activity` IS GONE.** Discarding the styled frame was its only job, and that is what
+made every non-idle hold call itself `Busy`. Coverage found it: once all three sites moved to
+`styled_hold` it had no callers, and `send_gate.rs` fell below the per-file function bar.
+
+**Two of this entry's tests first passed VACUOUSLY, and both were caught by mutation rather than by
+reading.** The scheduler-level dialog test asserted "not `Draft`" on a path where `park_dialog` runs
+first, so the tick Escalates and no hold exists to be wrong about; it now exercises `styled_hold`
+directly, with inline assertions that the fixture really is both a dialog AND a draft match. A
+negative assertion about a record that may not exist proves nothing.
+
+**The two warnings at `nudge.rs:145` are respected, and they are why this is the shape it is.** The
+captures are NOT reordered: the plain one still comes first, and it is still the only thing
+fingerprinted, because `pane_progress_recheck` compares that against later plain captures and a
+spurious difference reads as progress and resets the stall clock. The styled text is only READ, for
+the draft predicate. A styled-capture error still classifies `Busy`, exactly as `styled_activity`
+did.
+
+## 2026-12-23 — a stub that keeps drawing a dialog is not a stub
+
+**Decision.** The multi-choice stub in `tests/integration/job_scheduler.rs` clears the screen and
+prints `submitted` when the selection lands, instead of leaving the drawn dialog frame up for the
+five seconds it then sleeps.
+
+**Evidence.** `sweep_until` ticks, THEN checks `done()`, then sleeps 300 ms. So if the stub has not
+yet written the selection file when `done()` is first checked, the next tick re-read a pane still
+showing a live dialog and could escalate over `last_status`. A real agent stops drawing its dialog
+the moment it is answered; the stub did not.
+
+**The risk was named and then MEASURED rather than deferred.** The subagent that found this flagged
+that if the "options 2, 3" audit were written by a post-submit tick re-reading the pane, clearing the
+frame would turn a flaky test permanently red. It is not: the single test passed 6 of 6 runs with the
+change. That was ten minutes of measurement against a caveat that would otherwise have sat in the
+backlog indefinitely.
+
+## 2026-12-23 — a contended lock is not a live owner, on pmtui's side too
+
+**Decision.** `daemonctl::ensure_pmd_with` and `takeover::claim` take the socket-owner and
+single-instance locks through `lease::acquire_with_retry` instead of a bare `try_acquire`.
+
+**Evidence.** `flock` is held per OPEN FILE DESCRIPTION, and `docs/decisions.md` already records the
+mechanism under "a stub nobody can exec yet is not a failure": `cargo test` — and the dashboard,
+which forks a tmux child on practically every frame — forks children that inherit an open descriptor
+and keep it until they exec. So a lock that is genuinely free reads as held for microseconds.
+`src/lease.rs:215` names this as a deliberate residual race "mitigated on the OTHER side, by
+`acquire_with_retry`" — and pmtui was the side that never did.
+
+**THIS WAS A PRODUCTION HAZARD, not only the test flake it was filed as.** `App::ensure_daemon`
+passes the REAL `socket_owner_lock_path` into that bare `try_acquire`, so a transient inherited
+descriptor made it answer `socket <x> belongs to another registry` and start no daemon at all —
+autopilot on, nothing driving. `pmd` already retried on this exact path with the same three attempts
+and 50 ms (`bin/pmd.rs:441`); the asymmetry was the bug.
+
+**What the two backlog rows got wrong.** `pmd.rs:744` prescribed a per-process socket suffix; both
+locks that test takes are already unique per run, so the rename would have changed nothing — and my
+own correction to it stopped one step short, saying a concurrent holder "should not be able to name"
+that tempdir path. It does not need to name it; it inherits the descriptor. The `takeover.rs:268`
+row prescribed `lsof` on failure, which cannot work: the holder releases at `exec` microseconds
+later, so the `lsof` would come back empty every time and read as a refutation.
+
 ## 2026-12-23 — a reaped count means a kill this process made
 
 **Decision.** `reap_owned_sessions` and `sweep_orphan_loops` count only `Killed::Confirmed`.

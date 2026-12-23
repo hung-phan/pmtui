@@ -39,8 +39,23 @@ pub struct StepHandle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observation {
     Running,
-    Completed { exit_code: i32 },
+    Completed {
+        exit_code: i32,
+    },
     Orphaned,
+    /// NOTHING THIS LAUNCH'S SERVER SAID COULD BE TRUSTED YET — not "it is gone".
+    ///
+    /// `is_alive` ran `tmux has-session` and answered `Ok(false)` for an unreachable socket exactly
+    /// as it did for a session that really ended, so `observe` called both `Orphaned`. For a decider
+    /// consult that abandoned the run BEFORE its deadline, escalated a question that was still valid,
+    /// and incremented `no_result_streak` — three of which latch the decider off. Reported by
+    /// `pmtui-codex` on 2026-12-23.
+    ///
+    /// The caller must RETRY within its existing deadline: consume nothing, move no deadline, count
+    /// no failure. A deadline that expires still escalates, because that check runs before `observe`
+    /// and independently of it.
+    /// → `docs/decisions.md`, "silence is not an orphan".
+    CannotObserveYet,
 }
 
 /// WHAT A `kill-session` ACTUALLY PROVES — mutation evidence, not identity.
@@ -433,15 +448,39 @@ pub fn observe(driver: &dyn Driver, handle: &StepHandle) -> Result<Observation> 
         DoneSignal::Corrupt => return Ok(Observation::Orphaned),
         DoneSignal::Absent | DoneSignal::Pending => {}
     }
-    if driver.is_alive(&handle.session)? {
+    // ONE CONNECTION, AND ONLY A MATCHING IDENTITY MAY SPEAK FOR THIS LAUNCH. `observe_server`
+    // replaces `is_alive` rather than joining it: `has-session` answers `Ok(false)` for an
+    // unreachable socket and for a finished session alike, and a second probe would be a second
+    // observation that could overturn the first. `handle.server` is what this launch's own
+    // `new-session` reported, so the comparison needs nothing from upstream and no extra call.
+    //
+    // A REPLACEMENT LISTING THE SESSION ABSENT IS DEFINITIVE ONLY ABOUT ITSELF (`pmtui-codex`), so a
+    // mismatch, a missing identity on either side, a server that did not answer, and a probe that
+    // could not run all mean "ask again", never "gone".
+    //
+    // A done-FILE I/O fault still propagates as `Err` and is NOT folded in here: the caller tells
+    // those apart, reporting an unreadable signal rather than retrying.
+    // → `docs/decisions.md`, "silence is not an orphan".
+    let present = match driver.observe_server(&handle.session) {
+        Ok(ServerAnswer::Answered {
+            identity: Some(answered),
+            present,
+        }) => match handle.server.as_deref() {
+            Some(launched) if !answered.is_empty() && answered == launched => Some(present),
+            _ => None,
+        },
+        Ok(_) | Err(_) => None,
+    };
+    if present == Some(true) {
         return Ok(Observation::Running);
     }
-    // Session gone with no signal seen yet — re-read to catch a step that wrote
-    // its signal and died between our two checks. Done always wins; anything else
-    // (absent, still-partial, or corrupt) is an orphan.
+    // Re-read before answering either way, so a wrapper exit that landed DURING the tmux call wins
+    // immediately — it is the launch's own proof and outranks anything a server said about it.
     match read_done_signal(&handle.done_signal)? {
         DoneSignal::Code(code) => Ok(Observation::Completed { exit_code: code }),
-        _ => Ok(Observation::Orphaned),
+        // Its own server answered and the session is not there.
+        _ if present == Some(false) => Ok(Observation::Orphaned),
+        _ => Ok(Observation::CannotObserveYet),
     }
 }
 

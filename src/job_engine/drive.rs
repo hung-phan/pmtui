@@ -323,12 +323,14 @@ impl JobScheduler {
                 }
                 // The idle verdict reads a styled capture of its own, so it can tell Claude's
                 // dim hint from a person's draft; the readers above keep the plain text.
-                match tmux::styled_activity(driver, &session, 40) {
-                    PaneActivity::Idle => self.idle_observed(driver, now, base, &capture),
+                match styled_hold(driver, &session) {
+                    (PaneActivity::Idle, _) => self.idle_observed(driver, now, base, &capture),
                     // Busy: re-check soon, consume nothing (no nudge, no budget, no answer)
                     // — but run the stall backstop so a Busy-forever pane can't hang
-                    // silently.
-                    PaneActivity::Busy => self.busy_pane_recheck(now, base, &capture),
+                    // silently. The REASON comes from the same frame that classified it.
+                    (PaneActivity::Busy, reason) => {
+                        self.busy_pane_recheck(now, base, &capture, reason)
+                    }
                 }
             }
             // A transient capture error must not wedge the session: treat as Busy and
@@ -518,13 +520,17 @@ impl JobScheduler {
     /// progress. A changed normalized fingerprint restarts inactivity from `now`; spinner
     /// timers, token counters and footer churn normalize away and cannot keep a wedged pane
     /// alive.
+    /// `reason` is a PARAMETER because a non-idle pane is not always a working agent: an idle pane
+    /// holding the human's own draft classifies `Busy` at the send gate and must not be reported as
+    /// one. The fingerprint still comes from the PLAIN capture either way.
     pub(super) fn busy_pane_recheck(
         &mut self,
         now: Epoch,
         base: &AgentLoopState,
         capture: &str,
+        reason: HoldReason,
     ) -> Result<JobTick> {
-        self.pane_progress_recheck(now, base, capture, HoldReason::Busy)
+        self.pane_progress_recheck(now, base, capture, reason)
     }
 
     fn pane_progress_recheck(
@@ -796,4 +802,47 @@ impl JobScheduler {
             reason,
         )?))
     }
+}
+
+/// ONE STYLED CAPTURE, CLASSIFIED AND DIAGNOSED TOGETHER.
+///
+/// `tmux::styled_activity` captured the frame and threw it away — so every non-idle hold could only
+/// call itself `Busy`, and that helper is now GONE because discarding the frame was its only job
+/// — including an IDLE pane holding the human's own unsent text, which the send
+/// gate maps to `Busy` so a nudge cannot type over it. The feed then told that human "agent
+/// working" about a session doing nothing.
+///
+/// `Draft` ONLY WHEN THE PANE IS NOT EXECUTING. A streaming Claude with queued text also satisfies
+/// `claude_draft_in_box`, so the draft predicate alone would label a working agent "your unsent
+/// draft" — the exact mirror of the bug this fixes. Raised by `pmtui-codex`, which also found that
+/// the first cut of this only reached the NUDGE path while `drive` and `stops` hardcoded `Busy`
+/// ahead of it; all three now read the same frame.
+///
+/// The PLAIN capture stays the only thing fingerprinted: `pane_progress_recheck` compares that
+/// against later plain captures, and a spurious difference reads as progress and resets the stall
+/// clock. → `docs/decisions.md`, "an unsent draft is not an agent working".
+pub(super) fn styled_hold(driver: &dyn Driver, session: &str) -> (PaneActivity, HoldReason) {
+    let styled = driver.capture_tail_styled(session, 40).ok();
+    // A capture error still classifies Busy, exactly as the removed `styled_activity` did.
+    let activity = styled
+        .as_deref()
+        .map_or(PaneActivity::Busy, crate::tmux::classify_pane_styled);
+    // DIALOG FIRST, in the SAME ORDER `classify_pane_styled` uses: dialog, then the underlying
+    // activity, then an idle box holding a draft. `pmtui-codex` linked this library and fed it a
+    // boxed dialog drawn in ordinary foreground rather than dim — `dialog=true, send=Busy,
+    // executing=false, draft=true`, which is exactly the triple that yielded `Draft`. So a dialog
+    // visible at the final nudge recheck, or when `stops` retries an answer, displayed "your unsent
+    // draft". Typing was still blocked, so this was a wrong LABEL rather than a wrong action, and
+    // the ordering is the fix: a dialog is a question waiting for a human, not a draft and not work.
+    let reason = match styled.as_deref() {
+        Some(styled)
+            if crate::tmux::classify_dialog(&crate::tmux::unstyled(styled)).is_none()
+                && !crate::tmux::pane_is_executing(styled)
+                && crate::tmux::claude_draft_in_box(styled) =>
+        {
+            HoldReason::Draft
+        }
+        _ => HoldReason::Busy,
+    };
+    (activity, reason)
 }

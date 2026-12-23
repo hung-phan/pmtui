@@ -359,6 +359,11 @@ fn cap_one_line(s: String, max: usize) -> String {
 pub enum HoldReason {
     /// The pane classified Busy — the agent is visibly working.
     Busy,
+    /// The pane is IDLE and holds the human's own unsent text. Reported separately because
+    /// `send_gate` maps a drafted idle pane to `Busy` — correct for the send gate, which must not
+    /// type over a draft, and a lie in the feed, where it read as "agent working" for a session
+    /// doing nothing. → `docs/decisions.md`, "an unsent draft is not an agent working".
+    Draft,
     /// A nudge is outstanding: the agent has not reported since we last spoke.
     AwaitingReport,
     /// A turn is in progress (the turn-end hook has not fired since the nudge).
@@ -374,6 +379,7 @@ impl HoldReason {
     pub fn label(&self) -> &'static str {
         match self {
             HoldReason::Busy => "agent working",
+            HoldReason::Draft => "your unsent draft",
             HoldReason::AwaitingReport => "waiting on its report",
             HoldReason::TurnInProgress => "mid-turn",
             HoldReason::IdleUnconfirmed => "confirming idle",

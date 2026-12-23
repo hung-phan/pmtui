@@ -27,9 +27,16 @@ fn run_discovery_probe(path: &Path, expectation: &str) {
         .env("PATH", path)
         .output()
         .expect("run Codex discovery probe");
+    // THE STATUS, NOT JUST THE PIPES. stderr was already here; what the one observed failure could
+    // not say was HOW the child died. It reported a non-zero exit with EMPTY stdout, and libtest
+    // writes its own failure summary to stdout, so an ordinary child assertion would have left
+    // something there — a signal or an abort would not. `status` renders `signal: 9` or
+    // `exit status: 101`, which separates those. The backlog row asked for stderr; stderr was never
+    // the gap. → `docs/review-backlog.md`.
     assert!(
         output.status.success(),
-        "probe failed\nstdout:\n{}\nstderr:\n{}",
+        "probe failed ({})\nstdout:\n{}\nstderr:\n{}",
+        output.status,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );

@@ -1494,3 +1494,128 @@ fn an_out_of_range_human_cadence_is_clamped_rather_than_pinned_as_given() {
         Some(crate::job_engine::CADENCE_MAX_S)
     );
 }
+
+/// AN IDLE PANE HOLDING THE HUMAN'S OWN DRAFT IS NOT REPORTED AS A WORKING AGENT.
+///
+/// `send_gate` maps `Idle + claude_draft_in_box` to `PaneActivity::Busy` — correct for the SEND
+/// GATE, which must not type over a draft — and the autopilot feed rendered that through
+/// `HoldReason::Busy`, whose label is "agent working". So a session doing nothing, holding text its
+/// human never sent, was reported to that human as busy.
+/// → `docs/decisions.md`, "an unsent draft is not an agent working".
+#[test]
+fn an_unsent_draft_is_held_as_a_draft_not_as_a_working_agent() {
+    let mut fx = setup(Tier::Standard, Engine::Claude, Some(300));
+    let sess = loop_session(&fx);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap(); // launch
+    fx.driver
+        .set_tail(&sess, crate::tmux::tests::FIXTURE_CLAUDE_STYLED_DRAFT);
+    fx.clock.set(START + LAUNCH_GRACE_S);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+
+    let evs = ledger(&fx).events;
+    assert!(
+        evs.iter().any(|e| matches!(
+            e.kind,
+            job::AutopilotEventKind::Held(job::HoldReason::Draft)
+        )),
+        "the hold names the draft: {evs:?}"
+    );
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e.kind, job::AutopilotEventKind::Held(job::HoldReason::Busy))),
+        "and NOT 'agent working', which is the false report this fixes: {evs:?}"
+    );
+    assert_eq!(
+        job::HoldReason::Draft.label(),
+        "your unsent draft",
+        "the words the human reads"
+    );
+}
+
+/// AND A STREAMING AGENT WITH QUEUED TEXT IS STILL WORKING - the mirror of the bug above, which
+/// `pmtui-codex` raised the moment the first cut landed: a draft predicate alone also matches a
+/// pane that is plainly executing, so the fix could have started calling a busy agent "your unsent
+/// draft". `styled_hold` requires NOT executing, and this fixture is what fails if that goes.
+/// -> `docs/decisions.md`, "an unsent draft is not an agent working".
+#[test]
+fn a_draft_above_a_streaming_transcript_is_still_held_as_work() {
+    // Same shape as `tmux::tests::send_gate::a_draft_above_a_streaming_transcript_is_still_work`:
+    // a drafted box over a live "Thinking" transcript.
+    const STREAMING_WITH_DRAFT: &str = concat!(
+        "\x1b[39m\u{23fa} reading the file\n",
+        "\x1b[38;5;246m\u{273b} Thinking\u{2026} (esc to interrupt)\x1b[39m\n",
+        "\x1b[38;5;244m\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n",
+        "\x1b[39m\u{276f} half typed\n",
+        "\x1b[38;5;244m\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n",
+    );
+    let mut fx = setup(Tier::Standard, Engine::Claude, Some(300));
+    let sess = loop_session(&fx);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+    fx.driver.set_tail(&sess, STREAMING_WITH_DRAFT);
+    fx.clock.set(START + LAUNCH_GRACE_S);
+    fx.sched.tick(&fx.driver, &fx.clock).unwrap();
+
+    let evs = ledger(&fx).events;
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e.kind, job::AutopilotEventKind::Held(job::HoldReason::Busy))),
+        "a working agent is still 'agent working': {evs:?}"
+    );
+    assert!(
+        !evs.iter().any(|e| matches!(
+            e.kind,
+            job::AutopilotEventKind::Held(job::HoldReason::Draft)
+        )),
+        "and never 'your unsent draft' while it is executing: {evs:?}"
+    );
+}
+
+/// AND A DIALOG IS A QUESTION WAITING FOR A HUMAN, NOT A DRAFT.
+///
+/// `pmtui-codex` linked this library and fed `styled_hold` a boxed dialog drawn in ORDINARY
+/// foreground rather than dim: `dialog=true, send=Busy, executing=false, draft=true` - exactly the
+/// triple that yielded `Draft`, so a dialog displayed "your unsent draft".
+///
+/// TESTED AT `styled_hold` DIRECTLY, because the scheduler cannot reach it this way: on the drive
+/// path `park_dialog` runs FIRST and the tick Escalates, which is why my first attempt at a
+/// scheduler-level test asserted a hold that never existed. The hazard is on the paths with no
+/// parking arm ahead of them - the final nudge recheck, and `stops` retrying an answer - so the
+/// function is where the guard has to be proved.
+/// -> `docs/decisions.md`, "an unsent draft is not an agent working".
+#[test]
+fn styled_hold_never_calls_a_dialog_an_unsent_draft() {
+    // `the_styled_verdict_is_busy_on_a_dialog_even_inside_a_box`'s frame with the dim SGR 2 REMOVED,
+    // which is the variant `pmtui-codex` built: ordinary foreground makes the draft predicate match.
+    const BOXED_DIALOG: &str = concat!(
+        "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n",
+        "\u{276f} Do you want to proceed?\n",
+        "  1. Yes\n",
+        "  2. No\n",
+        "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n",
+        "Esc to cancel\n",
+    );
+    assert!(
+        crate::tmux::classify_dialog(&crate::tmux::unstyled(BOXED_DIALOG)).is_some(),
+        "the fixture really is a dialog, or this test proves nothing"
+    );
+    assert!(
+        crate::tmux::claude_draft_in_box(BOXED_DIALOG),
+        "and the draft predicate really does match it, which is the whole hazard"
+    );
+
+    let driver = crate::tmux::fake::FakeDriver::new();
+    driver.set_alive("s-dialog", true);
+    driver.set_tail("s-dialog", BOXED_DIALOG);
+
+    let (activity, reason) = crate::job_engine::drive::styled_hold(&driver, "s-dialog");
+    assert_eq!(
+        activity,
+        crate::tmux::PaneActivity::Busy,
+        "the send gate still refuses to type into it"
+    );
+    assert_eq!(
+        reason,
+        job::HoldReason::Busy,
+        "but it is NOT the human's unsent draft"
+    );
+}

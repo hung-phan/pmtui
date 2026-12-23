@@ -106,6 +106,14 @@ jobs:
           cache-bin: "false"
           cache-on-failure: "true"
       - name: Run real-tmux acceptance
+        # PM_TEST_TRACE prints every tick's `JobTick` plus the live session list from
+        # `sweep_until`, which its own doc calls load-bearing: both bugs found while writing that
+        # helper were invisible without it. Cargo prints captured stderr only for FAILING tests, so
+        # the next flake arrives self-diagnosing. NOT free: it spawns a `list-sessions` per sweep
+        # even on a green run. Cargo only PRINTS captured stderr for a failing test; the probe
+        # itself still runs.
+        env:
+          PM_TEST_TRACE: "1"
         run: cargo test --test integration -- --ignored --test-threads=1
 
   verify:

@@ -141,17 +141,6 @@ pub fn pane_is_executing(styled: &str) -> bool {
     classify_with(&plain, is_prompt_row) == PaneActivity::Busy
 }
 
-/// [`classify_pane_styled`] on a fresh styled capture of `session`, for a caller that reads the
-/// pane's PLAIN capture for everything else. The two are separate captures on purpose: the plain
-/// readers (dialog recognition, fingerprints) compare their text with later plain captures, and
-/// text rebuilt from a styled capture need not match it byte for byte. A capture that fails is
-/// Busy.
-pub fn styled_activity(driver: &dyn super::Driver, session: &str, lines: usize) -> PaneActivity {
-    driver
-        .capture_tail_styled(session, lines)
-        .map_or(PaneActivity::Busy, |styled| classify_pane_styled(&styled))
-}
-
 /// Whether Claude's input box holds unsent text, read from a STYLED capture.
 ///
 /// Measured on Claude Code v2.1.296: an empty box's hint is drawn with SGR 2 (dim) — `❯

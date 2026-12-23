@@ -10,9 +10,7 @@ use anyhow::Result;
 
 use crate::advise;
 use crate::clock::Epoch;
-use crate::job::{
-    AgentLoopState, AutopilotEventKind, DecisionKind, DecisionRecord, HoldReason, JobRun,
-};
+use crate::job::{AgentLoopState, AutopilotEventKind, DecisionKind, DecisionRecord, JobRun};
 use crate::lease;
 use crate::pmstate::{OpenStop, PaneDialogStop, StopKind, StopStatus};
 use crate::state::{self, Answer};
@@ -393,8 +391,8 @@ impl JobScheduler {
                     return Ok(tick);
                 }
                 let session = self.loop_session();
-                match tmux::styled_activity(driver, &session, 40) {
-                    PaneActivity::Idle => {
+                match super::drive::styled_hold(driver, &session) {
+                    (PaneActivity::Idle, _) => {
                         // The resume path: a human answer just landed (it rides in
                         // `pending_context`), so flag it for the "Since last wake" block. Not a
                         // marker-less-finish correction — the answer is the thing to deliver here.
@@ -402,7 +400,7 @@ impl JobScheduler {
                     }
                     // Busy / transient error: re-park a short recheck (the answer is
                     // already on the ledger); the next idle nudge (drive path) delivers it.
-                    _ => {
+                    (_, reason) => {
                         let until = now + BUSY_RECHECK_S;
                         // Holding the human's answer for a busy pane is a hold like any other —
                         // record it so the feed shows why the answer hasn't landed yet.
@@ -410,7 +408,7 @@ impl JobScheduler {
                             base,
                             now,
                             JobRun::Monitoring { until },
-                            Some(AutopilotEventKind::Held(HoldReason::Busy)),
+                            Some(AutopilotEventKind::Held(reason)),
                         )?;
                         Ok(JobTick::Monitoring { until })
                     }
