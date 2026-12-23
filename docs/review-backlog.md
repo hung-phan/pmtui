@@ -16,7 +16,22 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (5)
+## observed, not yet diagnosed (6)
+
+- [ ] **`.github/workflows/release.yml:212`** · `the pinned upload-artifact targets Node.js 20,
+  which is deprecated`
+  - **Claim** — every darwin build logs: "Node.js 20 is deprecated. The following actions target
+    Node.js 20 but are being forced to run on Node.js 24:
+    `actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02`". GitHub is currently FORCING
+    it onto Node 24, so it still works; when that forcing ends, the release's artifact upload breaks
+    and no release publishes. Read from the web UI annotations by the human on v0.4.11.
+  - **Why this is the controllable one** — the arm64 capacity row above is GitHub's to fix and we can
+    only tolerate it. This is a pin in our own file, and the failure it leads to is total: the upload
+    step is what every `build` leg hands to `release`.
+  - **Fix** — bump the pin to a release targeting Node 24, SHA-pinned with the tag in a trailing
+    comment as the rest of this file does, and check `download-artifact@d3f86a10` (v4.3.0, `:226`)
+    for the same deprecation at the same time. Do NOT assume which tag is current: read the action's
+    releases first, because this pin was correct when it was written.
 
 - [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a
   release needs two or three manual reruns`
@@ -30,6 +45,17 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     do not clear it. A rerun does clear this one, which is the v0.1.17 artifact-timeout behaviour.
     Read the timestamps before choosing: the two look identical in `gh pr checks` and the remedy
     differs.
+  - **CONFIRMED BY GITHUB'S OWN ANNOTATIONS, which the API does not expose** — the human read these
+    in the web UI, which is where `release.yml:148-151` says this class is legible and nowhere else:
+    - `build darwin/arm64`: "The job was not acquired by Runner of type hosted even after multiple
+      attempts" — GitHub's allocator giving up, which is what the 15-minute wait with `steps=0` is.
+    - `build darwin/arm64`: "Due to capacity constraints, jobs targeting macOS arm64 runners may
+      experience longer queue times." GitHub NAMES the cause. So a rerun is a lottery against
+      capacity rather than a remedy, and it wins only if the queue happens to clear inside the
+      allocator's own retry budget.
+    - `release`: "Internal server error. Correlation ID: 9324e8de-ac56-457d-9803-f3cf6501c44a" — so
+      on at least one attempt `release` did not merely skip, it failed on GitHub's side. That is a
+      SECOND failure mode in the same run and must not be conflated with the skip.
   - **The asymmetry is the lead** — `macos-15-intel` allocated and built in under five minutes on the
     same run where `macos-15` arm64 got nothing, twice. So this is arm64 capacity for that image
     generation, not the workflow's own configuration. The pairing is deliberate and documented: both
