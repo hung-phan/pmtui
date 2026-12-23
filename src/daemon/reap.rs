@@ -37,14 +37,31 @@ pub(super) fn orphan_loops<'a>(sessions: &'a [String], expected: &HashSet<String
         .collect()
 }
 
-/// Kill every session pmd owns on this socket. Returns how many were terminated (for the
-/// shutdown log line). `terminate` is idempotent, so a session that dies between the list
-/// and the kill is not an error.
+/// THE COUNT MEANS WHAT THE LOG LINE SAYS: a kill THIS call made.
+///
+/// `.is_ok()` counted `Killed::Unconfirmed` — nothing answered at that address — as reaped, so the
+/// shutdown line could claim sessions it never killed. `AlreadyGone` is excluded for the same
+/// reason: a server answering "not there" means something else ended it, not that pmd did. The old
+/// comment here justified counting a session that died between the list and the kill; it is no
+/// longer counted, because "reaped" is a claim about this process. `pmtui-codex` on 2026-12-23:
+/// listing moments earlier proves only that the pane existed THEN.
+///
+/// This filter cannot prevent a kill landing on a SUBSTITUTED server — that is the separate
+/// identity-binding work. → `docs/decisions.md`, "a kill nobody answered is not a kill".
+fn confirmed_kill(driver: &TmuxDriver, session: &str) -> bool {
+    matches!(
+        driver.terminate(session),
+        Ok(crate::tmux::Killed::Confirmed)
+    )
+}
+
+/// Kill every session pmd owns on this socket. Returns how many this call CONFIRMED it killed (for
+/// the shutdown log line) — see [`confirmed_kill`].
 pub fn reap_owned_sessions(driver: &TmuxDriver) -> usize {
     let sessions = driver.list_sessions();
     owned_to_reap(&sessions)
         .into_iter()
-        .filter(|s| driver.terminate(s).is_ok())
+        .filter(|s| confirmed_kill(driver, s))
         .count()
 }
 
@@ -59,6 +76,6 @@ pub fn sweep_orphan_loops(driver: &TmuxDriver, reg: &Registry) -> usize {
     let sessions = driver.list_sessions();
     orphan_loops(&sessions, &expected)
         .into_iter()
-        .filter(|s| driver.terminate(s).is_ok())
+        .filter(|s| confirmed_kill(driver, s))
         .count()
 }

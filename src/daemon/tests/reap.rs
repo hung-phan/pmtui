@@ -13,6 +13,32 @@ struct ScriptedTmux {
 
 impl ScriptedTmux {
     fn new(sessions: &[&str]) -> Self {
+        Self::scripted(
+            sessions,
+            "kill-session) printf '%s\\n' \"$*\" >> '{log}' ;;",
+        )
+    }
+
+    /// A tmux whose `kill-session` reaches NO SERVER: it still records the attempt, then answers
+    /// `no server running`, which `terminate` classifies as `Killed::Unconfirmed`. The kill was
+    /// issued and nothing was proved killed.
+    fn silent_kill(sessions: &[&str]) -> Self {
+        Self::scripted(
+            sessions,
+            "kill-session) printf '%s\\n' \"$*\" >> '{log}' ;              echo 'no server running on /tmp/tmux-0/scripted' >&2 ; exit 1 ;;",
+        )
+    }
+
+    /// A tmux whose server ANSWERS and names the target absent: `can't find session: <name>`, which
+    /// `terminate` classifies as `Killed::AlreadyGone`. Something ended it, but not this call.
+    fn already_gone_kill(sessions: &[&str]) -> Self {
+        Self::scripted(
+            sessions,
+            "kill-session) printf '%s\\n' \"$*\" >> '{log}' ;              echo \"can't find session: $3\" >&2 ; exit 1 ;;",
+        )
+    }
+
+    fn scripted(sessions: &[&str], kill_arm: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("tmux");
         let session_list = dir.path().join("sessions");
@@ -26,12 +52,12 @@ set -eu
 [ "${{1:-}}" = "-L" ] && shift 2
 case "${{1:-}}" in
 list-sessions) cat '{}' ;;
-kill-session) printf '%s\n' "$*" >> '{}' ;;
+{}
 *) exit 1 ;;
 esac
 "#,
                 session_list.display(),
-                log.display()
+                kill_arm.replace("{log}", &log.display().to_string())
             ),
         )
         .unwrap();
@@ -123,5 +149,60 @@ fn concrete_reapers_terminate_only_the_sessions_they_own() {
             format!("kill-session -t ={transient}"),
             format!("kill-session -t ={orphan}"),
         ]
+    );
+}
+
+/// A "REAPED" COUNT IS A CLAIM ABOUT THIS PROCESS, so a kill that proved nothing is not counted.
+///
+/// Both reapers filtered on `terminate(…).is_ok()`, and `Killed::Unconfirmed` is an `Ok` — nothing
+/// answered at that address. The shutdown line then said "reaped N owned session(s)" for sessions it
+/// never killed. `pmtui-codex` on 2026-12-23: listing moments earlier proves only that the pane
+/// existed THEN, so a later silence is not evidence the kill landed.
+/// → `docs/decisions.md`, "a reaped count means a kill this process made".
+#[test]
+fn a_kill_that_proved_nothing_is_not_counted_as_reaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let transient = "pmsup-consult-1";
+    let orphan_root = dir.path().join("orphan");
+    let orphan = session_name("orphan", &orphan_root);
+    let fixture = ScriptedTmux::silent_kill(&[transient, &orphan]);
+
+    assert_eq!(
+        reap_owned_sessions(&fixture.driver),
+        0,
+        "nothing answered, so nothing was reaped"
+    );
+    let registry = Registry { projects: vec![] };
+    assert_eq!(
+        sweep_orphan_loops(&fixture.driver, &registry),
+        0,
+        "and the orphan sweep makes the same claim honestly"
+    );
+    // THE KILLS WERE STILL ISSUED. Not counting them is a reporting change, not a decision to stop
+    // trying — both reapers must still attempt every session they own.
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            format!("kill-session -t ={transient}"),
+            format!("kill-session -t ={orphan}"),
+        ],
+        "both kills were attempted"
+    );
+
+    // AND `AlreadyGone` IS NOT COUNTED EITHER, which is the half a settled-based filter would get
+    // wrong. A server answering "can't find session" means something ENDED it, not that this call
+    // did, and the log line claims a kill this process made. `pmtui-codex` offered counting settled
+    // with a relabelled line as the alternative; this pins the choice, because mutation showed a
+    // `kill_is_settled` filter passing the silent case above unnoticed.
+    let answered = ScriptedTmux::already_gone_kill(&[transient]);
+    assert_eq!(
+        reap_owned_sessions(&answered.driver),
+        0,
+        "a server said it was already gone, so this call reaped nothing"
+    );
+    assert_eq!(
+        answered.calls(),
+        vec![format!("kill-session -t ={transient}")],
+        "the kill was still attempted"
     );
 }

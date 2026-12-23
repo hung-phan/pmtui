@@ -271,16 +271,20 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     the in-memory `advise` tracking. Both halves are defensible. The ledger claim is approximately
     TRUE from the engine's side, because the run really was abandoned; and nothing consumes a verdict
     the leaked consult might still produce, since the tracking that would read its done-signal is
-    gone, so no wrong decision is acted on. The leaked PANE is bounded and self-healing:
-    `OWNED_PREFIXES = ["pmsup-"]`, so `reap_owned_sessions` kills it when pmd exits. Guarding it would
+    gone, so no wrong decision is acted on. The leaked PANE is bounded, though
+    "self-healing" OVERSTATED IT and `pmtui-codex` corrected the wording: `OWNED_PREFIXES =
+    ["pmsup-"]` means graceful shutdown and startup ATTEMPT to reap visible `pmsup-*` sessions on
+    their REACHABLE socket, which is no guarantee at all about an unreachable original server. The
+    consult's own shell `timeout` is the other bound. Guarding it would
     also make `abort` refuse more often, because `abort` calls it with `?` — a real cost against a
     weak benefit. Contrast `abort`, whose own doc says it stops the agent EDITING and which then
     records an end: that claim is simply false on an unconfirmed kill.
-  - **The orphan sweep is a THIRD shape, and the original row missed it.** `daemon/reap.rs:47, :62`
-    both read `.filter(|s| driver.terminate(s).is_ok())`, so an `Unconfirmed` kill is counted as
-    reaped. Neither is worth fixing: the count feeds one log line, nothing is deleted, and the
-    sessions came from `list_sessions()` on the SAME driver moments earlier, so silence there means
-    the server went away between the two calls. Recorded so the next reader does not file it again.
+  - **The orphan sweep was a THIRD shape the original row missed, and it is now FIXED.**
+    `daemon/reap.rs` counted an `Unconfirmed` kill as reaped. I recorded it as not worth fixing
+    because the sessions came from `list_sessions()` on the same driver moments earlier;
+    `pmtui-codex` refuted that — listing moments earlier proves only that the pane existed THEN.
+    Both reapers now count only `Confirmed`. → `docs/decisions.md`, "a reaped count means a kill this
+    process made".
   - **Fix** — the four `supervisor.rs` reaps, one at a time, each with its own evidence of what the
     wrong answer costs there. Do not widen the guard on the strength of `abort`'s reasoning, and do
     not start from `interrupt_advice`: it was already looked at and rejected above.
@@ -295,6 +299,17 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   - **Why it survives** — neither answers a parent or deletes state, so neither is in the class the
     `Liveness` work was scoped to. `outcome_unknown` keeps the row enabled and `Orphaned` is a
     display state.
+  - **`pmtui-codex` GAVE THIS ROW A CONCRETE CONSEQUENCE on 2026-12-23, at `supervisor.rs:672`.**
+    That site receives `Observation::Orphaned`, and `tmux::observe` still turns `is_alive(false)` plus
+    no done-signal into `Orphaned` INCLUDING when the socket could not be reached. So an unreachable
+    socket abandons a decider consult BEFORE its deadline, escalates a question that was still valid,
+    and increments `no_result_streak` — and three of those latch the decider off. That is more than a
+    leaked pane, though still not lost worker data.
+  - **AND THE FIX BELONGS AT OBSERVATION, NOT AT THE KILL.** `pmtui-codex` was explicit: distinguish
+    "cannot observe yet" from "gone", retry within the EXISTING deadline, and once that deadline
+    expires still escalate. DO NOT MAKE SUCCESSFUL REAPING A PRECONDITION FOR ESCALATION — waiting on
+    a kill acknowledgement here strands an otherwise answerable decision, which is why the four
+    `supervisor.rs` reaps are deliberately unguarded (see the row about them).
   - **Fix** — take them one at a time, each with its own evidence about what the wrong answer costs.
 
 - [ ] **session_ops.rs** · `a launched row nothing can place cannot be removed at all`
