@@ -226,6 +226,11 @@ pub(crate) struct PaneInner {
     /// Answer a server observation WITHOUT an identity, as an older tmux does when the format
     /// renders empty. Distinct from `unanswered`: a server DID reply.
     server_unnamed: bool,
+    /// A DIFFERENT SERVER ANSWERS BY THE TIME A MUTATION LANDS. `observe_server` still answers as
+    /// `server`, so a probe clears the row and the bound kill then finds a stranger — the one state
+    /// a second connection to the same address cannot rule out, and the reason the kill carries the
+    /// identity instead of reconnecting by path.
+    server_after_probe: Option<String>,
     fail_terminate: bool,
     /// `terminate` answers `Killed::Unconfirmed` while the SERVER STILL ANSWERS every observation.
     /// Distinct from `unanswered`, which also silences `observe_server` and so never reaches a kill:
@@ -436,6 +441,21 @@ impl FakePane {
     pub(crate) fn nameless(self) -> Self {
         self.with(|inner| inner.server_unnamed = true)
     }
+    /// The socket is answered by `identity` once a MUTATION reaches it, while every observation
+    /// still answers as this fake's own server. See `PaneInner::server_after_probe`.
+    pub(crate) fn replaced_after_probe(self, identity: &str) -> Self {
+        self.with(|inner| inner.server_after_probe = Some(identity.to_string()))
+    }
+    /// Which server a BOUND mutation finds, which is `server_identity` unless a test armed a
+    /// replacement. An unnamed server identifies as nothing and so matches no expectation.
+    fn answering_identity(&self) -> Option<String> {
+        (!self.0.server_unnamed).then(|| {
+            self.0
+                .server_after_probe
+                .clone()
+                .unwrap_or_else(|| self.server_identity())
+        })
+    }
     /// Which notional server this fake is, defaulting to [`FAKE_SERVER`].
     pub(crate) fn server_identity(&self) -> String {
         self.0
@@ -641,6 +661,39 @@ impl Driver for FakePane {
         }
         self.0.alive.lock().unwrap().remove(session);
         Ok(agent_manager::tmux::Killed::Confirmed)
+    }
+
+    /// THE KILL TESTS THE IDENTITY ITSELF, as the real `if-shell` form does: a mismatch kills
+    /// NOTHING and records no kill, so a test can tell "refused the stranger" from "killed it and
+    /// then said so". A matching expectation falls through to `terminate`, which keeps every armed
+    /// failure (`failing_terminate`, `unconfirmed_terminate`) on the bound path too.
+    fn terminate_bound(
+        &self,
+        session: &str,
+        expected: Option<&str>,
+    ) -> Result<agent_manager::tmux::Killed> {
+        let Some(expected) = expected else {
+            return self.terminate(session);
+        };
+        if self.0.unanswered || self.answering_identity().as_deref() != Some(expected) {
+            return Ok(agent_manager::tmux::Killed::Unconfirmed {
+                // THE REAL DRIVER'S OWN WORDING: its false branch prints a marker and nothing else,
+                // so a mismatch can name the expectation it refused but never the stranger.
+                detail: format!("another tmux server answers that socket, not {expected}"),
+            });
+        }
+        self.terminate(session)
+    }
+
+    /// The signal, bound the same way: a mismatch is an `Err` and nothing is signalled.
+    fn request_stop_bound(&self, session: &str, expected: Option<&str>) -> Result<()> {
+        let Some(expected) = expected else {
+            return self.request_stop(session);
+        };
+        if self.0.unanswered || self.answering_identity().as_deref() != Some(expected) {
+            anyhow::bail!("another tmux server answers that socket, not {expected}");
+        }
+        self.request_stop(session)
     }
     fn resize_window(&self, session: &str, cols: u16, rows: u16) -> Result<()> {
         self.0

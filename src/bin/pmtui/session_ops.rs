@@ -884,7 +884,12 @@ pub(crate) struct Removed {
 /// What this process may do about `row`'s terminal.
 enum Reach {
     /// This row's terminal is on this server, or the row never had one: end it.
-    EndIt,
+    ///
+    /// `bound` is the server INCARNATION the kill must be bound to — the identity this verdict was
+    /// reached on. `None` where there is none to bind to (a chat child records none by design, and a
+    /// row with no launch is a person's own session), which keeps those rows' behaviour exactly as it
+    /// was. → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+    EndIt { bound: Option<String> },
     /// Nothing here may touch it. Either another server owns it, or nothing records which server
     /// does and no person has said — and a removal is not a row-only operation, so "leave the
     /// terminal and drop the row"
@@ -909,7 +914,7 @@ fn reach_for_removal(
     use agent_manager::registry::LaunchState;
     // A driver that reports no socket cannot disagree with anything.
     let Some(ours) = driver.socket() else {
-        return Reach::EndIt;
+        return Reach::EndIt { bound: None };
     };
     let launched_something = row.launch.as_ref().is_some_and(|launch| {
         !matches!(
@@ -949,16 +954,19 @@ fn reach_for_removal(
         // place decides what an identity match means.
         // → `docs/decisions.md`, "a kill on a stranger is not a kill".
         Endpoint::At(_) => match row.launch.as_ref().and_then(|l| l.server.as_deref()) {
-            None => Reach::EndIt,
+            // NOTHING TO BIND TO, so the kill stays unbound and this row keeps its old path.
+            None => Reach::EndIt { bound: None },
             Some(recorded) => {
                 let answer = driver
                     .observe_server(&agent_manager::tmux::session_name(&row.id, &row.root))
                     .unwrap_or(agent_manager::tmux::ServerAnswer::Unasked);
                 match crate::app::spawning::attest(Some(recorded), &answer) {
                     // The launch's OWN server answered. Either it still holds the pane, or it says
-                    // the pane is gone; both are this launch's business and the kill below is bound
-                    // to nothing worse than the probe-then-kill race, which is its own backlog row.
-                    Attested::StillRunning | Attested::ThisLaunchIsGone => Reach::EndIt,
+                    // the pane is gone; both are this launch's business, and the identity travels
+                    // with the verdict so the kill below lands on the server THIS answer came from.
+                    Attested::StillRunning | Attested::ThisLaunchIsGone => Reach::EndIt {
+                        bound: Some(recorded.to_string()),
+                    },
                     verdict => Reach::Refuse(Refusal::Terminal(format!(
                         "{} was not changed: {}, so nothing here can prove the terminal it would \
                          kill is its own. Kept: its row, its log and state under {}{}, and its \
@@ -1011,7 +1019,7 @@ fn reach_for_removal(
              pmtui session --id {id} --remove --yes --socket NAME --launched-on NAME.",
             id = row.id
         ))),
-        Endpoint::Unknown => Reach::EndIt,
+        Endpoint::Unknown => Reach::EndIt { bound: None },
     }
 }
 
@@ -1069,12 +1077,13 @@ pub(crate) fn remove(
     let reach = match row.as_ref() {
         // A row that is GONE leaves nothing to compare against, the caller's own server is all
         // there is, and reaping that pane is the only thing `d` would ever do for it.
-        None => Reach::EndIt,
+        None => Reach::EndIt { bound: None },
         Some(row) => reach_for_removal(row, &reg, driver, launched_on),
     };
-    if let Reach::Refuse(refusal) = reach {
-        return Err(refusal);
-    }
+    let bound = match reach {
+        Reach::Refuse(refusal) => return Err(refusal),
+        Reach::EndIt { bound } => bound,
+    };
 
     // THE TERMINAL DIES FIRST — before the row is dropped. A row that has already left the
     // registry can still have a LIVE pane (removed out of band, or a registry rewritten under it),
@@ -1095,8 +1104,13 @@ pub(crate) fn remove(
     // SILENCE and cannot rule out SUBSTITUTION, because a replacement server at the same address
     // answers just as well. Terminal rather than Retryable: `Retryable` means a contended write
     // lease, and neither a denied kill nor an unreachable socket clears by asking again.
-    // → `docs/decisions.md`, "a kill nobody answered is not a kill".
-    match driver.terminate(session) {
+    // AND IT IS THE SAME SERVER THE CHECK ABOVE CLEARED. The verdict came from `observe_server`, and
+    // a plain `terminate` is a SECOND connection to the same ADDRESS: measured on 3.6a, a kill bound
+    // to a wrong incarnation exits 0 with the target alive, so the exit code cannot say which server
+    // answered. `terminate_bound` tests the identity and kills in ONE connection; a row with nothing
+    // recorded passes `None` and keeps the unbound path.
+    // → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+    match driver.terminate_bound(session, bound.as_deref()) {
         Err(error) => {
             return Err(Refusal::Terminal(format!(
                 "{id} was not changed: its terminal could not be stopped ({}), so nothing was \

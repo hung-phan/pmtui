@@ -267,6 +267,10 @@ nothing. State of another session in the same folder MUST stay.
   server: only a person may, and only for one removal at a time.
 - A removal that names a server this product is not on MUST refuse, and MUST change nothing. The
   name of a terminal comes from the session alone, so the same name can exist on every server.
+- A server name is an address, and a different server can answer it. Where a record names the server
+  process a session was launched on, the product MUST stop that session on THAT process, in the same
+  request that tests it. It MUST NOT accept a stop that it cannot attribute to that process, and it
+  MUST then keep the files and say so.
 
 The product MUST answer a job one time only. It reads the answer from state that retirement deletes, so
 the recorded answer wins over a later answer. One harvest runs at a time.

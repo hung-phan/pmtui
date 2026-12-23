@@ -2088,6 +2088,40 @@ fn remove_proceeds_when_the_launchs_own_server_answers() {
     );
 }
 
+/// THE PROBE CLEARED ONE SERVER AND THE KILL WOULD HAVE REACHED ANOTHER. The check above runs
+/// `observe_server`, and an unbound `terminate` is a SECOND connection to the same ADDRESS — a
+/// socket path is an address, and the process behind it can change in between, which `AlreadyGone`
+/// and `Confirmed` alike cannot see. Measured on 3.6a, twice on two machines: a kill bound to a
+/// wrong incarnation exits **0** with the target still alive, so the exit code is no defence either.
+///
+/// Here the identity check passes and the replacement is in place by the time the kill lands, so the
+/// bound kill must refuse and the files must stay. → `docs/decisions.md`, "a kill reaches the server
+/// the probe cleared".
+#[test]
+fn remove_refuses_when_the_server_changed_between_the_probe_and_the_kill() {
+    let (_d, reg, root) = launched_on(crate::tests::FAKE_SERVER);
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still working").replaced_after_probe("stranger:2");
+
+    let why = remove(&reg, "alpha", &session, &pane).expect_err("refused");
+
+    assert!(!why.is_retryable(), "{}", why.message());
+    assert!(
+        why.message()
+            .contains("nothing proved its terminal was killed"),
+        "the kill proved nothing, which is the guard that must catch this: {}",
+        why.message()
+    );
+    assert!(
+        agent_manager::tmux::Driver::is_alive(&pane, &session).unwrap(),
+        "and the pane was NOT killed on a server this launch did not run on"
+    );
+    assert!(
+        std::fs::read_to_string(&reg).unwrap().contains("alpha"),
+        "so the row and its files are kept"
+    );
+}
+
 /// A CHAT CHILD RECORDS NO IDENTITY BY DESIGN, so the guard must not touch it. `pmtui-codex` warned
 /// that an unconditional rule would strand every NEW chat row and not merely a legacy job, and
 /// recording identity at `launch_interactive` was already designed, reviewed and REFUSED.

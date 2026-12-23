@@ -909,6 +909,134 @@ fn terminate_separates_a_kill_from_an_absence_from_a_silence() {
     );
 }
 
+/// THE KILL AND THE TEST THAT GUARDS IT, IN ONE CONNECTION, against real tmux — the only witness
+/// for any of it. `terminate` is a SECOND connection to an ADDRESS, so the server it reaches need
+/// not be the one an observation cleared, and its stderr carries no `#{pid}` to tell.
+///
+/// WHAT MAKES THIS A TEST AND NOT A DEMONSTRATION: a wrong `start_time` exits **0**, so a bound kill
+/// that trusted the exit code would report a confirmed kill of a pane it never touched. The target is
+/// asserted ALIVE after that refusal. Measured on 3.6a here and independently by `pmtui-codex`.
+/// → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+#[test]
+fn terminate_bound_kills_only_the_server_it_identified() {
+    use agent_manager::tmux::ServerAnswer;
+
+    if !tmux_available() {
+        eprintln!("skipping bound-kill test: tmux not available");
+        return;
+    }
+    let socket = TmuxSocket::new("pm-bind");
+    let driver = TmuxDriver::with_socket(socket.name());
+
+    // A KEEPER holds the server up, so an absence stays an absence instead of becoming the
+    // silence case when the server exits with its last pane.
+    for name in ["pm-bind-target", "pm-bind-stop", "pm-bind-keeper"] {
+        Command::new("tmux")
+            .args(["-L", socket.name(), "new-session", "-d", "-s", name])
+            .args(["sleep", "300"])
+            .status()
+            .expect("a real session to kill");
+    }
+    let ServerAnswer::Answered {
+        identity: Some(server),
+        ..
+    } = driver.observe_server("pm-bind-target").unwrap()
+    else {
+        panic!("the server names itself, which is what the kill is bound to");
+    };
+    let (pid, start) = server.split_once(':').expect("<pid>:<start_time>");
+    let stranger = format!("{pid}:{}", start.parse::<u64>().unwrap() + 1);
+
+    let answer = driver
+        .terminate_bound("pm-bind-target", Some(&stranger))
+        .expect("a mismatch is not an Err — nothing failed, nothing was killed");
+    assert!(
+        matches!(answer, Killed::Unconfirmed { .. }),
+        "a kill bound to another incarnation proves nothing: {answer:?}"
+    );
+    assert!(
+        driver.is_alive("pm-bind-target").unwrap(),
+        "AND THE TARGET IS STILL ALIVE, which the exit code alone would have denied"
+    );
+    // The same refusal for the SIGNAL: the pane pid comes from the bound read, so a stranger hands
+    // out no pid at all and `sleep 300` keeps running.
+    driver
+        .request_stop_bound("pm-bind-stop", Some(&stranger))
+        .expect_err("a stop bound to another incarnation refuses");
+    assert!(
+        driver.is_alive("pm-bind-stop").unwrap(),
+        "and nothing in that pane's process group was signalled"
+    );
+    // AN IDENTITY THAT IS NOT TWO NUMBERS BINDS TO NOTHING, so neither mutation is even attempted.
+    let answer = driver
+        .terminate_bound("pm-bind-target", Some("not-two-numbers"))
+        .expect("an unusable identity is a refusal, not an error");
+    assert!(
+        !answer.kill_is_settled(),
+        "an identity that cannot be read proves no kill: {answer:?}"
+    );
+    driver
+        .request_stop_bound("pm-bind-stop", Some("not-two-numbers"))
+        .expect_err("and the signal refuses it too");
+    assert!(
+        driver.is_alive("pm-bind-target").unwrap() && driver.is_alive("pm-bind-stop").unwrap(),
+        "with both panes untouched"
+    );
+
+    assert_eq!(
+        driver
+            .terminate_bound("pm-bind-target", Some(&server))
+            .expect("the launch's own server"),
+        Killed::Confirmed,
+        "the expected server executes the kill and says so"
+    );
+    assert!(!driver.is_alive("pm-bind-target").unwrap());
+    assert_eq!(
+        driver
+            .terminate_bound("pm-bind-target", Some(&server))
+            .expect("a second kill"),
+        Killed::AlreadyGone,
+        "and the SAME server reporting the target absent is this launch's own absence"
+    );
+    // NOTHING RECORDED, NOTHING BOUND: a chat child passes `None` and gets the unbound calls, which
+    // is the behaviour it had before any of this existed.
+    assert_eq!(
+        driver
+            .terminate_bound("pm-bind-target", None)
+            .expect("the unbound path"),
+        Killed::AlreadyGone,
+        "`None` is `terminate` itself, wording and all"
+    );
+    driver
+        .request_stop_bound("pm-bind-target", None)
+        .expect("and the unbound stop");
+    // A BOUND READ THAT FINDS NO PANE IS NOT A FAILURE. Measured on 3.6a: the expected server prints
+    // its marker and renders `#{pane_pid}` EMPTY, which is the outcome a stop request wanted.
+    driver
+        .request_stop_bound("pm-bind-target", Some(&server))
+        .expect("no pane on the expected server means nothing to stop");
+
+    // A socket no server ever listened on: no marker either way, so nothing is settled.
+    let silent = TmuxSocket::new("pm-bind-silent");
+    let answer = TmuxDriver::with_socket(silent.name())
+        .terminate_bound("pm-bind-target", Some(&server))
+        .expect("silence is idempotent, as `terminate`'s contract requires");
+    assert!(
+        !answer.kill_is_settled(),
+        "silence binds to nothing: {answer:?}"
+    );
+
+    driver
+        .request_stop_bound("pm-bind-stop", Some(&server))
+        .expect("the expected server hands out the pane pid");
+    assert!(
+        driver
+            .terminate_bound("pm-bind-keeper", Some(&server))
+            .expect("teardown")
+            .kill_is_settled()
+    );
+}
+
 /// THE FOURTH THING A REAL SERVER ANSWERS: nothing at all about the target. Measured on 3.6a — a
 /// server that is UP WITH ZERO SESSIONS answers `kill-session -t <absent>` with exit 1 and
 /// `no current target`, which names no session and so matches no absence predicate. `terminate` used
@@ -948,7 +1076,7 @@ fn a_live_but_empty_server_is_not_a_failed_kill() {
 
     // The premise, asserted rather than assumed: a server answers here, and it has no sessions.
     let ServerAnswer::Answered {
-        identity: Some(_),
+        identity: Some(server),
         present,
     } = driver.observe_server("pm-absent-here").unwrap()
     else {
@@ -967,5 +1095,16 @@ fn a_live_but_empty_server_is_not_a_failed_kill() {
     assert!(
         answer.kill_is_settled(),
         "which is what `session_ops::remove` reads before it will retire the row"
+    );
+    // AND THE BOUND KILL KEEPS THE SAME ARM, with the identity checked rather than assumed.
+    // Measured on 3.6a: the true branch prints its marker and the kill then says `no current
+    // target` — a wording that names no session and matches no absence predicate at all, which is
+    // exactly why `classify_bound_kill` reads the MARKERS and not the stderr.
+    assert_eq!(
+        driver
+            .terminate_bound("pm-absent-here", Some(&server))
+            .expect("the same server, now asked for a bound kill"),
+        Killed::AlreadyGone,
+        "an empty server is not a failed kill on the bound path either"
     );
 }
