@@ -16,7 +16,33 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## observed, not yet diagnosed (4)
+## observed, not yet diagnosed (5)
+
+- [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a
+  release needs two or three manual reruns`
+  - **Claim** — v0.4.11 concluded FAILURE twice before publishing. Each time `build darwin/arm64`
+    was CANCELLED, which skips `release`, so three green tarballs shipped nothing. v0.4.10 needed one
+    rerun for the same job. Two releases in a row have now required manual intervention.
+  - **Measured signature, which separates it from the case this file already documents** —
+    `steps=0`, but `startedAt` 18:41:15 and `completedAt` 18:56:15: it waited FIFTEEN MINUTES and
+    was then cancelled with no runner. The comment at `release.yml:139-147` records a DIFFERENT
+    class — an unsupported runner label cancels INSTANTLY, `started_at == completed_at`, and reruns
+    do not clear it. A rerun does clear this one, which is the v0.1.17 artifact-timeout behaviour.
+    Read the timestamps before choosing: the two look identical in `gh pr checks` and the remedy
+    differs.
+  - **The asymmetry is the lead** — `macos-15-intel` allocated and built in under five minutes on the
+    same run where `macos-15` arm64 got nothing, twice. So this is arm64 capacity for that image
+    generation, not the workflow's own configuration. The pairing is deliberate and documented: both
+    darwin assets must come from one macOS generation, so floating ONE label is not available as a
+    fix. → `release.yml:132-154`.
+  - **Fix shape, none of it verified** — raise the job's queue tolerance if GitHub exposes one;
+    or move BOTH darwin legs to a generation with arm64 capacity, which needs checking what Intel
+    images still exist, since Intel macOS runners are themselves being retired; or publish the
+    release from the assets that did build and attach darwin/arm64 when it lands, which changes what
+    a release means and should not be done to dodge a queue.
+  - **Do NOT close this by making `release` run when a build was cancelled.** A release missing one
+    platform's tarball would publish silently, and `install.sh` resolves the latest version for every
+    platform.
 
 - [ ] **`src/worker/tests/turn_end_hooks.rs:104` · `the_version_probe_reads_stdout_and_gives_up_on_failure_or_a_hang`** ·
   `flaked once under full-suite load, and the failing assertion was not captured`
