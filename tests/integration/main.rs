@@ -18,6 +18,7 @@ mod direct_dispatch;
 mod doctor;
 mod driver;
 mod enter_routing;
+mod fixture_reaper;
 mod indicators;
 mod job_scheduler;
 mod keystrokes;

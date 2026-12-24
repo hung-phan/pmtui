@@ -17,6 +17,39 @@ use crate::probe::{
     wait_for_pane_text_within, wait_until,
 };
 
+/// Kill the scratch servers an EARLIER run of this suite abandoned, before naming our own.
+///
+/// Teardown here is `Drop`, and `Drop` cannot run when a run is killed or cancelled — so that run's
+/// `am-<tag>-<pid>` servers outlive it, holding whatever their panes started. Measured twice in one
+/// day on the devbox: four abandoned servers, one still holding a `claude` REPL 21 hours later.
+///
+/// The owning run's pid is IN the socket name, so a dead owner is PROVABLE rather than guessed. A
+/// reused pid reads as alive and its socket is left alone, which leaks one more run — the failure
+/// this cannot have is killing a server that is still somebody's.
+/// → `docs/decisions.md`, "a killed test run cannot clean up after itself".
+fn reap_abandoned_servers() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(reap_abandoned_servers_once);
+}
+
+/// The sweep itself, separated from its `Once` so a test can run it on demand.
+pub(crate) fn reap_abandoned_servers_once() {
+    // `${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)` is how tmux itself resolves the directory, and the
+    // same form this suite already uses to delete a socket file (`probe::kill_server_and_socket`).
+    let script = r#"
+d="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
+for s in "$d"/am-*; do
+  [ -S "$s" ] || continue
+  n=${s##*/}; pid=${n##*-}
+  case "$pid" in ''|*[!0-9]*) continue ;; esac
+  kill -0 "$pid" 2>/dev/null && continue
+  tmux -L "$n" kill-server 2>/dev/null
+  rm -f "$s"
+done
+"#;
+    let _ = Command::new("sh").arg("-c").arg(script).status();
+}
+
 /// The shared fixture for the three Enter-routing acceptance tests: a scratch registry, a
 /// `claude` stub on `PATH` (a `cat` that keeps its pane alive and spends nothing), a
 /// per-pid HOST tmux server running a real `pmtui` in a WIDE pane, and a second per-pid
@@ -173,6 +206,7 @@ pub(crate) fn enter_fixture_with_env(
         std::fs::create_dir_all(&p).unwrap();
         std::fs::canonicalize(&p).unwrap()
     };
+    reap_abandoned_servers();
     let host_socket = format!("am-{tag}h-{}", std::process::id());
     let agent_socket = format!("am-{tag}a-{}", std::process::id());
     let host_session = format!("am{tag}-{}", std::process::id());
