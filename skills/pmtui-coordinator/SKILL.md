@@ -43,14 +43,27 @@ Keep each entry to one line. The checkpoint is printed back into your context on
 
    A child session is not in this step. The listing marks it `kind: chat`. It stays `ready` in
    `spawn --status`. Never wait for that to change.
+
+   **Read a child's evidence only when it changes a decision.** The listing gives you each child's
+   summary and never its evidence. Reach the evidence as `pmtui-spawn` says, and read it for one
+   child at a time. Never read every child to see what they said.
+
+   Your saved arguments in `dispatched.md` are what reaches it, so keep that file exact.
 3. **Trim.** Remove finished children from `in_progress`. Shorten `done`.
 4. **Dispatch more.** Dispatch everything in `next`, all before you ask about any of them. First
    write each request's arguments in `dispatched.md`, next to your checkpoint, one section per
    request id. A request may have no child yet. The dispatch command reports `queued` for it. It is
    ABSENT from the listing in step 1. Keep it in `in_progress`, and ask about it with the dispatch
    command again, with the same id and arguments. Report it as `queued`, and do not give a reason.
-5. **Report.** Write a fresh `status` that names each child's state and every blocker. While
-   children work, write `"state": "monitoring"` with `next_check_s`.
+5. **Report what holds the goal.** Your `status` is one line, so spend it on priority and not on a
+   roll call. Say which blocker holds the goal, and say what can proceed without it. For example:
+   `Release waits on the signing decision; docs can proceed`.
+
+   Each part has its own place. The next action goes in `next_step`. Every child's state goes in
+   your checkpoint, because the listing already holds it. Every human decision gets its own stop.
+
+   DO NOT INVENT A DEPENDENCY to rank your blockers. When the evidence establishes no order, say
+   so. While children work, write `"state": "monitoring"` with `next_check_s`.
 6. **Block only when you must.** Write `"state": "blocked"` only when a blocker needs a decision
    before more work can go out, or when nothing else is in flight. Give one stop per blocker:
    - a child's question: `ambiguity`

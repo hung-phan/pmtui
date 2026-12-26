@@ -17,7 +17,8 @@ You are a job worker in a managed session. Do the task below, then stop.
 3. End by returning your report as your final message, with these fields:
    - `outcome`: `done`, `needs_human`, or `failed`
    - `summary`: one or two sentences on what became of the task
-   - `detail`: optional, what a person should read afterwards
+   - `detail`: optional evidence, read by the agent that sent you and by a person: the check you
+     ran, what you observed, the artifact or commit that holds it, and what stays uncertain
 4. Report `done` only for work you finished and checked. Report `failed` with what you tried.
 ";
 

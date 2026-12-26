@@ -59,7 +59,7 @@ pub fn result_schema_json() -> String {
   "properties": {
     "outcome": { "type": "string", "enum": ["done", "needs_human", "failed"] },
     "summary": { "type": "string", "description": "One or two sentences: what became of the task." },
-    "detail": { "type": "string", "description": "Optional longer prose for a human reading afterwards." }
+    "detail": { "type": "string", "description": "Optional evidence for the agent that sent you and for a human: the check you ran, what you observed, the artifact or commit holding it, and what stays uncertain." }
   }
 }
 "#

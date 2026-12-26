@@ -99,6 +99,17 @@ told to name the child's branch, which the summary-only projection could not ans
 dashboard's OWN git observation, never the child's claim, and it is `null` for a session, outside a
 repository, until a run ends, and on a `cancelled` receipt (job-terminal, so the harvest never
 fills it in afterwards).
+THE LISTING CARRIES `summary` AND NOT `result.detail`. A child's evidence is up to `DETAIL_MAX`
+(16 KiB) and this listing is up to 256 entries an agent reads on every wake, so projecting it would
+be megabytes of prose in one document. A parent reads evidence at `.receipt.result.detail` on the
+dispatch answer instead, which carries the receipt verbatim; the envelope's own top-level `detail`
+is the pending hint above and never a child's report. There is no id-only read: `--request-id`
+without `--message` is `invalid_argument`, so a later read REPEATS the dispatch with the same
+arguments, and the conflict and second-child rules of that verb apply to it.
+`detail` is the child's ASSERTION, where `work` below is the dashboard's OBSERVATION. A reader
+checks a consequential claim against the artifact the child names. Absent `detail` is ordinary: a
+failed codex run and a fallback report both produce none, and it never implies success.
+
 `work` is `spawn_status::StatusWork`, NOT the receipt's `ReceiptWork`: that type carries
 `skip_serializing_if` on four of its five fields, so embedding it verbatim omitted `touched` on
 exactly the clean case, against this document's own contract that a parent's parse never branches
