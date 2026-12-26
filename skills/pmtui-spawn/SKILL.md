@@ -70,6 +70,21 @@ not run the commands below.
   on your project folder's branch. Its summary says whether it landed. When it did not land, the
   commit is still on `work.branch`. Report the branch and the reason. Then do the two checks
   after this list.
+
+  A child also answers `result.detail`, up to 16 KB, holding the evidence behind its summary. Read
+  it at `.receipt.result.detail`. A top-level `.detail` is a pending hint instead, so never read
+  that one for evidence. The `--status` listing drops the field, and your own dispatch returns the
+  whole receipt. So keep the answer your dispatch already gave you.
+
+  TO READ IT LATER, REPEAT THE DISPATCH COMMAND of step 3, with the same id and the same arguments.
+  That is a dispatch and not a read. Changed arguments are refused as a conflict. A terminal
+  receipt whose request file is gone PUBLISHES A SECOND CHILD. So repeat it only for a child the
+  listing already calls finished, and only with the arguments you sent.
+
+  `detail` is the child's own account, and `work.commit` is observed from git. So check any claim
+  you act on against the artifact it names. A child may answer no `detail` at all, and a failed
+  codex run and a fallback report both do. Missing evidence never shows success, and never earns a
+  new dispatch.
 - `needs_human`: relay `result.summary` as the child's question. Do not dispatch it again.
 - `ended_without_result`: the run stopped before anyone read its result. Tell the human, and name
   `error.message`. Its branch can still hold finished work. Do not dispatch the task again until
