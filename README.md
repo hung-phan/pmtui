@@ -65,6 +65,17 @@ npx skills add hung-phan/pmtui -g -y -a claude-code -a codex
 
 To install the skills into one project only, remove `-g` and run the command in that project.
 
+That command takes the skills from `main`. To pin them to a release, add the tag:
+
+```bash
+npx skills add hung-phan/pmtui#v0.4.12 -g -y -a claude-code -a codex
+```
+
+The installer uses the pinned form, so your skills match the binary you run. You never type these
+skills. The agent in a session picks one from the shape of its work.
+[GUIDE §Work with jobs and peers](docs/GUIDE.md#work-with-jobs-and-peers) says what each one does
+and which keys stay yours.
+
 Each update installs the skills again. This includes the daily check that finds no new release. A
 session without `pmtui-worker` still runs, with a shorter protocol in its nudge. `pmd doctor` warns
 about a session whose engine cannot find a skill.
