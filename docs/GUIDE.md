@@ -395,12 +395,16 @@ You do not type these skills. The installer installs them, and the agent in a se
 when its work has that shape. This section tells you what the agent can do, and which keys stay
 yours.
 
-| Skill | What the agent does |
-|---|---|
-| `pmtui-worker` | the wake loop of each Autopilot session |
-| `pmtui-spawn` | sends one independent part of its work to a child job |
-| `pmtui-message` | sends one message to another session |
-| `pmtui-coordinator` | runs a queue of child jobs |
+| Skill | What the agent does | It applies when |
+|---|---|---|
+| `pmtui-worker` | the wake loop of each Autopilot session | the session runs on Autopilot |
+| `pmtui-spawn` | sends one independent part of its work to a child job | a part can finish without it |
+| `pmtui-message` | sends one message to another session | another session owns what it needs |
+| `pmtui-coordinator` | runs a queue of child jobs | the goal has many parts that can run at once |
+
+The agent picks a skill from the shape of the work. You do not name one. To make a coordinator,
+give the session a goal with parts that can run at the same time, and raise the cadence so it
+collects results often.
 
 A session that pmtui starts gets `PMTUI_BIN` in its environment. A session that `pmd` starts gets it
 only when `pmtui` is in the same folder as `pmd`. A child job does not get it. The spawn skill stops
@@ -420,6 +424,10 @@ its row shows `<id> · job`.
 - `s`, `m`, `r` and `f` refuse a job row, because no agent listens.
 - The preview shows what the job said, the tools it ran and how it ended. `enter` attaches to the
   raw pane.
+- A job answers a short summary, and it may add longer evidence: the check it ran, what it saw, and
+  the commit or file holding the result. To read that evidence, run the same `pmtui spawn` command
+  again with the same request id and the same arguments, then read `.receipt.result.detail` in the
+  JSON. A job that failed may add no evidence at all, and no evidence never means that it worked.
 - No timer stops a job. The agent asks `pmtui spawn --status` for the result.
 
 In a git repository, each child works in its own worktree on the branch
@@ -480,6 +488,22 @@ You do not turn this on. The skill applies when the work has that shape.
 - The cadence (`c`) sets how fast it collects results. A busy coordinator needs a short cadence.
 - You do not merge. Each child lands its own commit. The coordinator reports a commit that could not
   land.
+
+**What its report tells you.** The status line names the blocker that holds the goal, and what can
+go on without it. You read something like `Release waits on the signing decision; docs can
+proceed`. It is not a list of every child. Press `v` for the audit when you want each child's state,
+and read the checkpoint when you want the whole queue.
+
+The coordinator must not invent an order. When nothing establishes which blocker comes first, the
+report says so instead of ranking them.
+
+**What it reads from a child.** A child answers a short summary and, when it has one, a longer piece
+of evidence. The evidence holds the check the child ran, what it saw, and the commit or file that
+holds the result. The coordinator reads that evidence only for a child whose answer changes a
+decision, because reading every child costs a dispatch each.
+
+A child wrote that evidence itself. The branch and commit of its work come from git instead, so
+pmtui observed those. Trust the two differently when you read a report that rests on them.
 
 ## Sessions on another machine
 
