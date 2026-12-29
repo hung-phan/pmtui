@@ -641,6 +641,7 @@ fn a_message_to_an_autopilot_row_with_no_agent_is_retryable() {
             coordinator_lease_s: 60,
             decider_engine: Engine::Claude,
             decider_model: None,
+            schedule: None,
         },
     )
     .unwrap();
@@ -676,6 +677,7 @@ fn a_message_to_a_paused_autopilot_row_is_terminal() {
             coordinator_lease_s: 60,
             decider_engine: Engine::Claude,
             decider_model: None,
+            schedule: None,
         },
     )
     .unwrap();

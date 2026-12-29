@@ -90,6 +90,7 @@ fn setup_with(
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
+            schedule: None,
         },
     )
     .unwrap();

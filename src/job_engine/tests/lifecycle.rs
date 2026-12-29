@@ -188,6 +188,7 @@ fn no_ledger_is_waiting_for_intake() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
+            schedule: None,
         },
     )
     .unwrap();

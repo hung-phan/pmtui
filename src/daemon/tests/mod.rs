@@ -72,6 +72,7 @@ fn seed_agent_loop_config(root: &std::path::Path, id: &str, tier: Tier) {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
+            schedule: None,
         },
     )
     .unwrap();
