@@ -16,6 +16,27 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
+## found by inspection, not reproduced (2) — the spawn-broker lock's edges
+
+Both found by `pmtui-codex` on 2026-12-29, reviewing "a job is removed under the broker lease,
+whoever asked" (`docs/decisions.md`, 2026-12-29). It states it did NOT reproduce either one, and
+that neither defeats the ordinary same-path test for an extant job row. Recorded rather than fixed
+because each widens the lock's scope, and that is a design question.
+
+- [ ] **A symlink alias to the registry is a second lock.** The broker lock path is derived from the
+  registry's SPELLING (`src/lease.rs:133`), `session_cli.rs:571` returns that spelling verbatim, and
+  `Registry::load` follows file symlinks. So two processes naming the same registry through
+  different paths each take their own lock and both broker. **Fix:** canonicalise the registry path
+  before deriving the lock, or refuse a registry argument that is a symlink. Weigh against the
+  blast radius: every lock path in the product is derived this way, not only this one.
+- [ ] **`remove` decides whether it needs the lease from its pre-lock snapshot.**
+  `src/bin/pmtui/session_ops.rs:1155-1167` reads the registry, then takes the lease only when THAT
+  read saw a job. A row absent or not-a-job at that read, reused as a job before the kill, reaches
+  the rowless or unbound kill path without a lease; the launch is revalidated later, at `:1346`,
+  under `drop_row`'s registry lease. **Fix:** re-read under the lease and refuse on disagreement.
+  Not: take the lease for every removal — that would refuse an ordinary session's `d` whenever a
+  broker runs, which is the cost the decision entry already rejected.
+
 ## observed, not yet diagnosed (4)
 
 - [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a

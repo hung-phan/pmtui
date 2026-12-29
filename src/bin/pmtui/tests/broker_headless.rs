@@ -196,6 +196,27 @@ fn a_headless_host_has_no_singleton_no_pmd_and_no_remote_host() {
 }
 
 #[test]
+fn a_headless_host_sends_no_terminal_notification() {
+    let fx = broker();
+    let mut app = headless(&fx.registry, &fx.pane);
+    let capture = CaptureNotifier::default();
+    app.notifier = Box::new(capture.clone());
+    app.refresh();
+
+    let paths = ProjectPaths::for_session(fx.registry.with_file_name("service"), "service");
+    std::fs::create_dir_all(paths.needs_you().parent().unwrap()).unwrap();
+    std::fs::write(
+        paths.needs_you(),
+        r#"{"seq":1,"state":"blocked","status":"stuck","next_step":"n"}"#,
+    )
+    .unwrap();
+    app.refresh();
+
+    assert_eq!(app.projects[0].posture, Posture::NeedsYou, "newly needy");
+    assert!(capture.sent().is_empty(), "{:?}", capture.sent());
+}
+
+#[test]
 fn the_production_pause_sleeps_and_never_stops_the_loop() {
     let before = std::time::Instant::now();
     assert!(broker_loop::sleep(std::time::Duration::from_millis(2)));

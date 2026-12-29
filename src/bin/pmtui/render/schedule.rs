@@ -19,16 +19,31 @@ pub(crate) fn schedule_state(v: &ProjectView, now: Epoch, offset_secs: i64) -> (
     if v.job {
         return ("\u{2014}".into(), quiet);
     }
+    if v.spawn_staged {
+        return ("starting\u{2026}".into(), quiet);
+    }
+    // pmd never drives a disabled row, so no appointment on it fires.
+    if !v.enabled {
+        return ("paused".into(), quiet);
+    }
     if !daemon::pmd_drives_row(v.mode, v.tier) {
         return ("needs Autopilot (m)".into(), wants);
     }
     let Some(s) = &v.schedule else {
         return ("\u{2014}".into(), quiet);
     };
-    // shortcut: pmd stamps a missed day too, so this reads `fired today` for it; store the outcome
-    // in the ledger to tell them apart.
-    if v.schedule_fired_day == Some(local_day_index(now, offset_secs)) {
-        ("fired today".into(), agent_manager::theme::live())
+    // The stamp means pmd spent the day, not that a task ran: a missed or failed one is stamped too.
+    // shortcut: store the outcome in the ledger to tell them apart.
+    //
+    // THE SAME RELATION `due` USES, and `==` was measured wrong here. `pmtui-codex` set the stamp to
+    // day 2 and the clock to day 1 at 08:00 with a 09:00 appointment: this read "next 09:00" while
+    // `due` returned `Idle` and would keep returning it, so the view promised a run that is
+    // suppressed. A spent day is a HIGH-WATER MARK on both sides or on neither.
+    // → `docs/decisions.md`, "a spent day is a high-water mark, and Autopilot is read at the stamp".
+    if v.schedule_fired_day
+        .is_some_and(|fired| local_day_index(now, offset_secs) <= fired)
+    {
+        ("day processed".into(), quiet)
     } else if due(s.at_sod, v.schedule_fired_day, now, offset_secs) == Due::Missed {
         ("missed today".into(), wants)
     } else {

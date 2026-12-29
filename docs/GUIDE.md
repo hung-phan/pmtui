@@ -188,6 +188,43 @@ On a paused card, `p` resumes the session. `m` works only in the card detail. `c
 `w` and `a` work only in the Sessions view. A terminal of 150 columns shows all five lanes. A
 terminal of 105 columns shows three, and 72 columns shows two. The lanes scroll with the selection.
 
+### The Scheduler view (`3`)
+
+A session can hold one daily task. Press `t` and type `HH:MM task`. The time is the local time of the
+machine. An empty entry removes the task.
+
+**A scheduled task needs two processes: `pmd` and a broker.** Saving a task starts neither of them.
+They do NOT have to run at the same time. `pmd` can publish the request and exit, and a broker
+started later still runs the job.
+
+- `pmd` watches the time. When the task is due, it publishes a request for a child job.
+- The broker starts the child job. The broker is an open dashboard, or `pmtui broker`, which needs no
+  dashboard and no terminal.
+
+| What has run by the set time | What happens |
+|---|---|
+| `pmd`, and a broker at any time after | the job starts when the broker reads the request |
+| `pmd` only | the request waits, and nothing runs until some broker starts |
+| a broker only | nothing is published, so there is nothing to run |
+| neither | nothing happens |
+
+Saving a task does not warn you that a process is missing. When you close the dashboard, its broker
+stops. To run tasks with no dashboard, keep `pmd` running and also run `pmtui broker`. It runs in the
+foreground and does not start `pmd`. Give both the same `--registry` and `--socket` as your
+dashboard. One broker at a time holds the lock, and while a headless broker HOLDS it a dashboard
+cannot delete a job row. A second broker that is only standing by takes nothing, so it blocks
+nothing.
+
+- `pmd` acts only on an Autopilot session.
+- `pmd` publishes at most once for each scheduled day. That is a limit on PUBLICATION, not on when
+  the job runs and not on how many jobs run at once. After a broker outage, several days' requests
+  can start together.
+- If `pmd` sees the task more than one hour late, it skips that day.
+- The one-hour limit applies only to `pmd`. A published request has no time limit. If no broker runs,
+  the job can start hours later, when a broker next runs.
+- `pmd` and `pmtui` read the time zone once, when they start. After a time zone or daylight saving
+  change, restart both.
+
 ### The audit (`v`)
 
 Press `v` on an Autopilot row to see what Autopilot did.
@@ -435,6 +472,9 @@ In a git repository, each child works in its own worktree on the branch
 `pm/<id>-<first 8 characters of the request id>`. The child commits there. Then it lands its commit
 on the branch that was current in your checkout when it started. It never pushes. If it cannot land the
 commit, for example after a conflict, the commit stays on its branch, and its summary says so.
+
+An open dashboard or `pmtui broker` starts and finishes child jobs. This section says "dashboard"
+for both.
 
 When a job ends:
 

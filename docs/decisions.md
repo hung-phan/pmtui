@@ -39,6 +39,76 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-29 — a spent day is a high-water mark, and Autopilot is read at the stamp
+
+**Chosen:** `schedule::due` returns `Idle` when `today <= fired_day`, not only when they are equal,
+and `keep_appointment` refuses before stamping anything unless the config it just read says
+`Tier::Autopilot`.
+
+**Evidence:** both holes were driven live by `pmtui-codex` against the commit that introduced them.
+
+For the latch, it fired days 1 and 2, deleted the request files, restarted pmd and moved the clock
+back to day 1 — and measured a SECOND published request for a day already spent. Equality alone is
+not at-most-once: it assumes a clock that only moves forward, and a laptop carried west, an NTP
+correction or a VM restored from a snapshot all break that assumption. `src/schedule/tests.rs`
+covers both, and reverting to `==` fails `a_clock_moved_backwards_does_not_re_fire_a_spent_day` and
+`moving_west_does_not_re_fire_a_spent_day`.
+
+For the tier, `pmd_drives_row` reads the tier early in the sweep (`src/daemon/mod.rs`) and the tick
+re-reads the config later (`src/job_engine/mod.rs`), and `keep_appointment` tested neither. Codex
+drove a tick whose freshly read config said Standard and measured one published request — a row the
+human had taken OFF Autopilot starting work on its own.
+
+**Alternative rejected:** clearing `schedule_fired_day` whenever the clock looks wrong. The stamp
+is the only record that a day is spent, and the cases that move a clock backwards are exactly the
+cases where re-firing is the harm. Also rejected: trusting the daemon's earlier tier read. The
+fresher read is the authority, because the human flipped the dial in between.
+
+**Consequence:** a Standard row spends NO day, so re-enabling Autopilot inside the one-hour window
+still fires. Do not "simplify" `today <= fired` back to equality, and do not move the tier check
+after the stamp. THE VIEW KEEPS THE SAME RELATION: `render/schedule.rs` compared the stamp with
+`==`, and codex's second pass measured the result — stamp at day 2, clock at day 1, 08:00, a 09:00
+appointment, and the column read `next 09:00` for a day `due` had already suppressed. One relation
+on both sides or the two drift again. Both are mutation-checked:
+`a_config_that_says_standard_publishes_nothing_and_spends_no_day` in
+`src/job_engine/tests/appointment.rs` fails when the guard is removed.
+
+---
+
+## 2026-12-29 — a job is removed under the broker lease, whoever asked
+
+**Chosen:** `session_ops::remove` itself takes the spawn-broker lease for a job row and holds it
+across the kill, the receipt and the checkout. A caller that already holds the lease says so with
+`Broker::Held`; everything else passes `Broker::Take`. An unopenable lock refuses as retryable, and
+a held one refuses as terminal, naming the process to stop.
+
+**Evidence:** the gate used to live only in the dashboard's `d` handler
+(`src/bin/pmtui/app/lifecycle.rs`, `remove_project`). `pmtui-codex` found that
+`session_cli.rs`'s `Verb::Remove` arm called `session_ops::remove` directly, so
+`pmtui session --remove --yes` — which is also how a REMOTE row is closed, over ssh — ended a job
+with no lease at all, free to race a broker mid-harvest on the same child. The same review found
+the dashboard's own pre-check read a DIFFERENT registry snapshot from the one `remove` acts on, and
+mapped an unreadable registry to "not a job" through `is_ok_and`. "the spawn broker gets a second
+host, not a port" (2026-12-29) then made a second brokering process routine rather than
+hypothetical, because `pmtui broker` runs with no dashboard.
+
+**Alternative rejected:** copying the gate into the CLI arm. Two gates is how this defect was
+built: each one reads its own snapshot, and the next entry point starts a third. Also rejected:
+deleting the dashboard's pre-check and relying on the shared gate alone. It is not redundant —
+`remove`'s `Err` arm clears the human's un-sent draft, which for a removal that changed nothing
+deletes prose for a session that still exists.
+
+**Consequence:** the dashboard's pre-check is an EARLY-OUT and not the gate, so a stale or
+unreadable read there opens no hole; do not "fix" its `is_ok_and` by making it fail closed and
+calling the job safe. `Broker::Held` is a claim about the lease, so derive it from
+`is_spawn_broker()` and never from whether a row looked like a job: `flock` is per open file
+description, so a second `try_acquire` inside the holder refuses ITSELF, which would make the
+broker the one process unable to remove a job. The gate sits before `reach_for_removal`, so a
+refusal kills nothing. Tested in `src/bin/pmtui/tests/session_ops.rs` by holding the real lock in
+the test process, which contends exactly as another process does.
+
+---
+
 ## 2026-12-29 — a schedule is intent, and the day it fired is runtime state
 
 An appointment spans the ownership line in [Ownership and writes](DESIGN.md#1-ownership-and-writes),
@@ -60,7 +130,9 @@ lock file cannot be created, which would silently un-atomic a latch that must be
 
 **THE TIME IS SECONDS OF DAY, NOT AN INSTANT.** A stored `next_at` drifts by an hour across a DST
 change and keeps firing at the wrong clock time until a human retypes it. Seconds-of-day is ONE
-representation of "when", and the occurrence is derived at read time.
+representation of "when", and the occurrence is derived at read time. The UTC offset is NOT derived at
+read time: `clock::local_utc_offset_secs` reads it once and caches it. After a DST change, a
+long-running pmd or dashboard stays an hour off until it restarts.
 
 **THE LATCH IS A LOCAL DAY INDEX, NOT A TIMESTAMP.** Three nights the machine slept through collapse
 to one firing on the day it wakes, rather than three at once. Only equality and ordering of the index
@@ -75,7 +147,8 @@ moved out of the pmtui binary into `src/clock.rs` for the same reason.
 
 **`Missed` sends nothing.** Past a one-hour grace the day is stamped and no work starts: a 09:00 task
 that arrives at 23:00 is worse than silence, because a human reads the hour it ran as the hour it
-mattered. The hour is a judgement and not a measurement.
+mattered. The hour is a judgement and not a measurement. The grace bounds PUBLICATION only: a
+published request waits for a broker with no time limit, so its job can start hours later.
 
 **The latch is stamped BEFORE the work is published**, so a crash between the two loses ONE firing.
 Stamping afterwards would risk publishing on every 500ms sweep for ever. Losing one is the direction

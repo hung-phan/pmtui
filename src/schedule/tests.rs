@@ -106,3 +106,46 @@ fn format_round_trips_every_minute_of_the_day() {
         assert_eq!(parse_hhmm(&text), Ok(sod), "{text} did not round-trip");
     }
 }
+
+/// REGRESSION, found by `pmtui-codex` running the code: equality let a day fire twice when the
+/// clock moved backwards. It fired days 1 and 2, moved the clock to day 1, and got a second day-1
+/// firing. A clock goes back for ordinary reasons, so a day at or before the mark is spent.
+#[test]
+fn a_clock_moved_backwards_does_not_re_fire_a_spent_day() {
+    let fired = Some(2_i64);
+    assert_eq!(
+        due(NINE, fired, at(1, NINE), 0),
+        Due::Idle,
+        "day 1 is spent"
+    );
+    assert_eq!(
+        due(NINE, fired, at(2, NINE), 0),
+        Due::Idle,
+        "day 2 is the mark"
+    );
+    assert_eq!(
+        due(NINE, fired, at(3, NINE), 0),
+        Due::Fire,
+        "day 3 is later"
+    );
+}
+
+/// The same hazard through the OFFSET rather than the clock: carrying a laptop west moves the local
+/// day index back, and must not buy a second firing.
+#[test]
+fn moving_west_does_not_re_fire_a_spent_day() {
+    let utc_0200_on_day_2 = at(2, 2 * 3_600);
+    let today_utc = super::local_day_index(utc_0200_on_day_2, 0);
+    // At UTC-08:00 that instant is still day 1 locally, 18:00.
+    let today_west = super::local_day_index(utc_0200_on_day_2, -8 * 3_600);
+    assert_eq!(
+        today_west,
+        today_utc - 1,
+        "the offset must move the day back"
+    );
+    assert_eq!(
+        due(NINE, Some(today_utc), utc_0200_on_day_2, -8 * 3_600),
+        Due::Idle,
+        "a day behind the mark is spent, however the index moved"
+    );
+}

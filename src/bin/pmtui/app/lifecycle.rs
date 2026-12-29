@@ -522,8 +522,12 @@ impl App {
             crate::app::Delegation::Local => {}
         }
         let name = self.shown_name(None, id);
-        // The harvest writes a job's answer and files too, and `harvesting` serializes the two only
-        // inside one process, so the lease holder alone removes a job.
+        // AN EARLY-OUT, NOT THE GATE. `session_ops::remove` holds the lease across the removal and
+        // fails closed on its OWN read, so this read may be stale or unreadable without opening a
+        // hole: the worst it can do is let a job reach `remove`, which then takes the lease or
+        // refuses. What it buys is this row's name in the refusal and, above all, the human's
+        // un-sent draft, which the `Err` arm below would clear for a removal that changed nothing.
+        // It also takes the broker role, so a dashboard that removes a job keeps brokering.
         let is_job = Registry::load(&self.registry_path).is_ok_and(|reg| {
             reg.projects.iter().any(|row| {
                 row.id == id
@@ -551,6 +555,14 @@ impl App {
             session,
             self.agent_tmux.as_ref(),
             None,
+            // WHETHER THE LEASE IS ACTUALLY HELD, not whether the read above called this a job: a
+            // dashboard that already brokers holds it for every row, and asking `remove` to take
+            // it again would make this process refuse itself.
+            if self.is_spawn_broker() {
+                crate::session_ops::Broker::Held
+            } else {
+                crate::session_ops::Broker::Take
+            },
         ) {
             Ok(done) => {
                 for warning in &done.warnings {

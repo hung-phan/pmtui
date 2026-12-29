@@ -1118,6 +1118,19 @@ pub(crate) fn retire(reg_path: &Path, id: &str, request_id: &str) -> Result<Remo
     drop_row(reg_path, &reg, &row, id, None, false)
 }
 
+/// Whether the caller of [`remove`] already holds the spawn-broker lease.
+///
+/// `flock` is held per open file description, so a SECOND `try_acquire` inside the process that
+/// already holds the lock refuses ITSELF. A dashboard takes the broker role before it removes, so
+/// it has to say so rather than contend with its own lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Broker {
+    /// The caller holds the lease, and keeps holding it across the removal.
+    Held,
+    /// The caller does not hold it. [`remove`] takes it for the removal, or refuses.
+    Take,
+}
+
 pub(crate) fn remove(
     reg_path: &Path,
     id: &str,
@@ -1126,6 +1139,7 @@ pub(crate) fn remove(
     // `--launched-on`: the tmux server a PERSON says this row ran on, for the one row whose own
     // records name none. Read only in that case, by [`reach_for_removal`].
     launched_on: Option<&str>,
+    broker: Broker,
 ) -> Result<Removed, Refusal> {
     // WHOSE SERVER IS THIS? ASKED BEFORE ANYTHING IS KILLED. A tmux session is named from the
     // row's id and root alone, so the SAME NAME exists on every server, and terminating it here
@@ -1140,6 +1154,38 @@ pub(crate) fn remove(
     // → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
     let reg = read(reg_path)?;
     let row = reg.projects.iter().find(|p| p.id == id).cloned();
+    // A JOB IS THE BROKER'S TO END, AND THE LEASE IS HELD ACROSS THE WHOLE REMOVAL — the kill, the
+    // receipt and the checkout. The harvest writes a finished job's answer and prunes its worktree,
+    // and `harvesting` serializes those two only INSIDE one process. The dashboard's `d` carried
+    // this gate alone, so `pmtui session --remove` reached this function without it, and `pmtui
+    // broker` turned a second brokering process into a routine thing to have running. The gate
+    // belongs at the shared boundary, under the lease, and not at one key's handler.
+    // → `docs/decisions.md`, "a job is removed under the broker lease, whoever asked".
+    let _broker = match row.as_ref() {
+        Some(row) if row.is_job() && broker == Broker::Take => {
+            let path = agent_manager::lease::spawn_broker_lock_path(reg_path);
+            match agent_manager::lease::try_acquire(&path) {
+                Ok(Some(held)) => Some(held),
+                Ok(None) => {
+                    return Err(Refusal::Terminal(format!(
+                        "{id} was not changed: it is a job, and another pmtui (a dashboard or \
+                         `pmtui broker`) holds the spawn-broker lock, so that one may be finishing \
+                         it. Stop it, then remove again."
+                    )));
+                }
+                // FAILS CLOSED, and retryable: an unopenable lock is not permission, and the next
+                // attempt opens it again.
+                Err(error) => {
+                    return Err(Refusal::Retryable(format!(
+                        "{id} was not changed: the spawn-broker lock {} could not be opened \
+                         ({error}), so nothing was killed and nothing was deleted.",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        _ => None,
+    };
     let reach = match row.as_ref() {
         // A row that is GONE leaves nothing to compare against, the caller's own server is all
         // there is, and reaping that pane is the only thing `d` would ever do for it.

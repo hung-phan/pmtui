@@ -91,9 +91,10 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 
 ## 3. Children and messaging
 
-- An agent requests a session only through `spawn-requests/`; the dashboard is the only process that
-  turns a request into a registry row. pmd publishes a request there too, for a session's due schedule,
-  and does nothing more with it.
+- An agent requests a session only through `spawn-requests/`; only the broker turns a request into a
+  registry row. The broker is a running dashboard or `pmtui broker`, and where this section says the
+  dashboard brokers a child, it means the broker. pmd publishes a request there too, for a session's
+  due schedule, and does nothing more with it.
 - An agent reaches ANOTHER agent only through the same pane gate a human's `s` uses. The message
   arrives as one ordinary user turn wearing an ENVELOPE naming the sender and the command that
   replies; a peer carries no authority. Six sends to one peer in ten minutes is the bound, enforced
@@ -117,7 +118,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 - A job in a git repository works in its OWN WORKTREE, on its own branch, and is told to commit
   there, then to LAND that commit itself on the branch the project checkout was on at launch (recorded
   as `LaunchRecord::land_target`), never pushing and never
-  discarding anyone's work. Isolation is the dashboard's job; integration is the child's. `a` is the
+  discarding anyone's work. Isolation is the broker's job; integration is the child's. `a` is the
   human's fallback for work that did not land: it cherry-picks one listed child's commit, confirmed,
   refused while their tree is dirty or when the commit is already there, aborted on a conflict.
   Uncommitted work is never deleted to tidy up: a dirty worktree keeps its row, its state and its
@@ -125,8 +126,8 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   through `git branch -d` — commits already on a branch-backed HEAD — and never on a detached HEAD.
 - `spawn::MAX_LIVE_CHILDREN` (16) is the ONLY ceiling: live children plus queued ones, globally,
   read from the previous frame's views. Over it a request is left UNCLAIMED — durable, caller reads
-  `queued` (exit 3), claimed when a child exits — and the dashboard says on screen that requests are
-  waiting. `spawn::MAX_UNFINISHED_PER_PARENT` (16) only paces concurrent launches; it caps nothing.
+  `queued` (exit 3), claimed when a child exits — and the broker says in its status log that requests
+  are waiting. `spawn::MAX_UNFINISHED_PER_PARENT` (16) only paces concurrent launches; it caps nothing.
   Nothing bounds how deep children go. Any future ceiling must count LIVE children, never rows.
 - A job is ANSWERED ONCE, and one harvest runs at a time. The recorded answer beats anything a later
   pass can reconstruct — INCLUDING an answer this build cannot read, which is held rather than

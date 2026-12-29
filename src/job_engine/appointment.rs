@@ -8,7 +8,7 @@ use crate::clock::{Epoch, local_day_index};
 use crate::job::AgentLoopState;
 use crate::schedule::{self, Due};
 use crate::spawn::{self, SpawnArgs, SpawnRequest};
-use crate::state::Config;
+use crate::state::{Config, Tier};
 
 use super::JobScheduler;
 use super::session::format_uuid_v4;
@@ -23,6 +23,15 @@ impl JobScheduler {
         let Some(appointment) = &config.schedule else {
             return Ok(());
         };
+        // AUTOPILOT OFF MEANS OFF, TESTED AGAINST THIS READ. `daemon::pmd_drives_row` already
+        // gated the sweep, but it read the tier EARLIER (`daemon/mod.rs`) than the config this tick
+        // re-reads, so a flip in between reached here and published for a Standard row. Measured:
+        // `pmtui-codex` drove a tick whose freshly read config said Standard and got one request.
+        // The fresher read is the authority, and the day is NOT spent, so re-enabling Autopilot
+        // inside the window still keeps the appointment.
+        if config.autonomy != Tier::Autopilot {
+            return Ok(());
+        }
         let due = schedule::due(
             appointment.at_sod,
             ledger.schedule_fired_day,

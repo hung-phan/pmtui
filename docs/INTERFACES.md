@@ -60,8 +60,8 @@ Dispatch (`--message`) and `--cancel`:
 
 The dispatch and `--cancel` `--json` document is one object with SIX keys, every one always present:
 `schema_version` (the envelope's, `1`; the nested receipt carries its own), `request_id`, `state`,
-`receipt` (the dashboard's, verbatim, or `null`), `error` (or `null`), and `detail`. `detail` is the
-same text the plain line prints after ` — ` for `queued` (no dashboard has claimed it yet, OR it is
+`receipt` (the broker's, verbatim, or `null`), `error` (or `null`), and `detail`. `detail` is the
+same text the plain line prints after ` — ` for `queued` (no broker has claimed it yet, OR it is
 waiting for a free child seat) and `in_progress`, each naming the request id to re-ask under; it is
 `null` in every other state and whenever `error` is set. Both renderers take it from
 `spawn_cli::pending_detail`, so the wordings cannot drift.
@@ -87,7 +87,8 @@ The `summary` quotes the raw `state` spelling ONLY when the file parsed as JSON 
 a word this build does not know; for malformed bytes, an I/O fault, or a receipt naming another
 request, it is the reader's own error, which may name no state at all. `ready` means the job is STILL RUNNING. It
 also lists a request WITH NO RECEIPT as `unclaimed`, the one state no receipt file ever holds: only
-a dashboard claims a request, so on a host whose dashboard is closed requests wait and the listing
+the broker (a running dashboard or `pmtui broker`) claims a request, so on a host with no broker
+running requests wait and the listing
 used to answer `children: []`. Such an entry carries the `request_id`, the `title` its parent asked
 for, the `kind` from the request and its `created_at` as `updated_at`; `id`, `summary` and `work`
 are `null`, because nothing has run, and `title` is `null` too for a request dispatched without
@@ -96,7 +97,7 @@ its receipt, and listing both would double-count every child. It
 also carries the receipt's `kind` and a `work` block (`branch`, `commit`, `touched`,
 `touched_total`, `uncommitted`) — the coordinator skill's one call is this listing and it is then
 told to name the child's branch, which the summary-only projection could not answer. `work` is the
-dashboard's OWN git observation, never the child's claim, and it is `null` for a session, outside a
+broker's OWN git observation, never the child's claim, and it is `null` for a session, outside a
 repository, until a run ends, and on a `cancelled` receipt (job-terminal, so the harvest never
 fills it in afterwards).
 THE LISTING CARRIES `summary` AND NOT `result.detail`. A child's evidence is up to `DETAIL_MAX`
@@ -106,7 +107,7 @@ dispatch answer instead, which carries the receipt verbatim; the envelope's own 
 is the pending hint above and never a child's report. There is no id-only read: `--request-id`
 without `--message` is `invalid_argument`, so a later read REPEATS the dispatch with the same
 arguments, and the conflict and second-child rules of that verb apply to it.
-`detail` is the child's ASSERTION, where `work` below is the dashboard's OBSERVATION. A reader
+`detail` is the child's ASSERTION, where `work` below is the broker's OBSERVATION. A reader
 checks a consequential claim against the artifact the child names. Absent `detail` is ordinary: a
 failed codex run and a fallback report both produce none, and it never implies success.
 
@@ -128,7 +129,7 @@ not an answer). A JOB `ready` receipt whose row is gone is answered `ended_witho
 orphan sweep (`App::answer_orphan_receipts`), once: only when no row names the child, no broker
 job holds the request, the receipt has not changed for `ORPHAN_GRACE_SECS` (300), the process its
 `claimed_by` names is not alive (unless it is this one), and its recorded `tmux_session` is not
-alive on the dashboard's socket and has no client — a probe that fails counts as alive. It carries `error.code: job_failed`,
+alive on the broker's socket and has no client — a probe that fails counts as alive. It carries `error.code: job_failed`,
 the harvest's own code for a terminal gone with no result, and is FINAL, so a re-ask under the same
 request id exits 1 rather than reading `in_progress` for ever. The sweep runs at most every 30s, because it reads every receipt.
 `outcome_unknown` answers neither and stays out of the tables, though `exit_code`
@@ -334,11 +335,13 @@ pmtui session --jobs [--json] [--registry <path>]
   corrupt one answers exit 1. The base must be absolute, and a name that draws differently from
   what it holds (a bidi or zero-width character) is dropped too.
 - `--fork` IS here too (`fork_core::fork`), and it belongs on THIS surface rather than on `spawn`:
-  a spawn request is claimed by a dashboard's broker, so a fork through it would need a dashboard
-  on the far host. Its `ForkRefusal::retryable` is the 3-vs-1 split — a contended input lock, an
+  a spawn request is claimed by a broker, so a fork through it would need a dashboard or
+  `pmtui broker` running on the far host. Its `ForkRefusal::retryable` is the 3-vs-1 split — a
+  contended input lock, an
   attached human and a source mid-turn are ask-again. The outcome names the child.
 - `--remove` is DESTRUCTIVE and needs `--yes`: over ssh there is nobody to ask. It reports
-  `changed: false` when a dirty worktree kept the session's state — the row still went.
+  `changed: false` when a dirty worktree kept the session's state — the row still went. A JOB row
+  is removed only under the spawn-broker lock, so it is refused while another process holds it.
 - `--answer` takes the stop id as `--stop`, which is not a verb of its own and may be given on
   either side of it. The TEXT arrives already resolved: only the caller knows whether the human
   meant what they typed or the option they highlighted, so `resolve_answer` runs there and this

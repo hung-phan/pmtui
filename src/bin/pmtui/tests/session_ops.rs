@@ -264,7 +264,7 @@ fn remove(
     session: &str,
     driver: &dyn agent_manager::tmux::Driver,
 ) -> Result<Removed, super::Refusal> {
-    super::remove(reg, id, session, driver, None)
+    super::remove(reg, id, session, driver, None, super::Broker::Take)
 }
 
 /// REMOVE ends the terminal, drops the row, and leaves a sibling alone.
@@ -468,7 +468,15 @@ fn a_person_who_names_the_server_can_clear_a_row_nothing_could_place() {
     // The fake drives `pm-test`, which is the server being named.
     let pane = FakePane::live(&session, "> whatever is left of it");
 
-    super::remove(&reg, "alpha", &session, &pane, Some("pm-test")).expect("cleared");
+    super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("pm-test"),
+        super::Broker::Take,
+    )
+    .expect("cleared");
 
     assert_eq!(
         pane.terminated(),
@@ -496,8 +504,15 @@ fn a_vouch_for_another_server_refuses_here_and_kills_nothing() {
     // A LIVE NAMESAKE on this server, which is the thing that must not be killed.
     let pane = FakePane::live(&session, "> something else entirely").on_socket("pm-here");
 
-    let why = super::remove(&reg, "alpha", &session, &pane, Some("am-elsewhere"))
-        .expect_err("refused: not this server");
+    let why = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("am-elsewhere"),
+        super::Broker::Take,
+    )
+    .expect_err("refused: not this server");
 
     assert!(!why.is_retryable(), "{}", why.message());
     assert!(
@@ -530,8 +545,15 @@ fn a_vouch_never_overrules_the_server_a_row_records() {
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live(&session, "> something else entirely").on_socket("pm-here");
 
-    let why = super::remove(&reg, "alpha", &session, &pane, Some("pm-here"))
-        .expect_err("the record decides, so this is still elsewhere");
+    let why = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("pm-here"),
+        super::Broker::Take,
+    )
+    .expect_err("the record decides, so this is still elsewhere");
 
     assert!(
         why.message().contains("runs on tmux server am-elsewhere"),
@@ -560,8 +582,15 @@ fn a_vouched_socket_answered_by_a_stranger_is_still_refused() {
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live(&session, "> still working").on_server("stranger:2");
 
-    let why = super::remove(&reg, "alpha", &session, &pane, Some("pm-test"))
-        .expect_err("a stranger answered the named socket");
+    let why = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("pm-test"),
+        super::Broker::Take,
+    )
+    .expect_err("a stranger answered the named socket");
 
     assert!(
         why.message().contains("stranger:2"),
@@ -1043,7 +1072,7 @@ fn a_named_endpoint_with_no_comparison_and_no_identity_is_refused() {
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live(&session, "> a live agent").socket_unknown();
 
-    let why = super::remove(&reg, "alpha", &session, &pane, None)
+    let why = super::remove(&reg, "alpha", &session, &pane, None, super::Broker::Take)
         .expect_err("nothing could compare the address or prove the identity");
 
     assert!(!why.is_retryable());
@@ -1114,8 +1143,15 @@ fn a_readable_receipt_naming_another_server_beats_a_vouch() {
 
     let session = pane_name(&reg, "kid");
     let pane = FakePane::live(&session, "> a live child").on_socket("pm-here");
-    let why = super::remove(&reg, "kid", &session, &pane, Some("pm-here"))
-        .expect_err("a readable record names the server, so no vouch applies");
+    let why = super::remove(
+        &reg,
+        "kid",
+        &session,
+        &pane,
+        Some("pm-here"),
+        super::Broker::Take,
+    )
+    .expect_err("a readable record names the server, so no vouch applies");
 
     assert!(
         why.message().contains("am-far-away"),
@@ -1156,8 +1192,15 @@ fn an_unreadable_receipt_refuses_rather_than_accepting_a_vouch() {
 
     let session = pane_name(&reg, "kid");
     let pane = FakePane::live(&session, "> a live child").on_socket("pm-here");
-    let why = super::remove(&reg, "kid", &session, &pane, Some("pm-here"))
-        .expect_err("an unreadable record is not an absent one");
+    let why = super::remove(
+        &reg,
+        "kid",
+        &session,
+        &pane,
+        Some("pm-here"),
+        super::Broker::Take,
+    )
+    .expect_err("an unreadable record is not an absent one");
 
     assert!(!why.is_retryable());
     assert!(
@@ -2440,4 +2483,89 @@ fn remove_leaves_a_chat_child_that_records_no_server_on_its_old_path() {
         .expect("a chat child records no identity, so the guard must not reach it");
 
     assert_eq!(pane.terminated(), vec![session]);
+}
+
+/// The spawn-broker lock, held the way another process holds it: `flock` is per open file
+/// description, so a second `try_acquire` here contends exactly as a second process does.
+fn hold_the_broker_lock(reg: &std::path::Path) -> agent_manager::lease::ProjectLease {
+    agent_manager::lease::try_acquire(&agent_manager::lease::spawn_broker_lock_path(reg))
+        .expect("the lock opened")
+        .expect("nothing else holds it")
+}
+
+/// A JOB IS REMOVED ONLY UNDER THE BROKER LEASE, AND `remove` IS WHERE THAT IS ENFORCED.
+///
+/// The dashboard's `d` carried this gate alone, so `pmtui session --remove` — including over ssh,
+/// where it is how a remote row is closed — reached this function without it, while the broker was
+/// free to be mid-harvest on the same child. `pmtui broker` then made a second brokering process a
+/// routine thing to have running. Measured by `pmtui-codex`.
+/// → `docs/decisions.md`, "a job is removed under the broker lease, whoever asked".
+#[test]
+fn a_job_is_refused_while_another_process_brokers() {
+    let (_d, reg, _root) = with_child(LaunchKind::Job);
+    let _held = hold_the_broker_lock(&reg);
+    let pane = FakePane::default();
+
+    let why = remove(&reg, "kid", &pane_name(&reg, "kid"), &pane).expect_err("refused");
+
+    assert!(!why.is_retryable(), "{}", why.message());
+    assert!(
+        why.message().contains("spawn-broker lock"),
+        "the refusal names what to stop: {}",
+        why.message()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "and it refuses BEFORE the kill: {:?}",
+        pane.terminated()
+    );
+    assert!(
+        Registry::load(&reg)
+            .unwrap()
+            .projects
+            .iter()
+            .any(|p| p.id == "kid"),
+        "the row is still there"
+    );
+}
+
+/// AND THE HOLDER DOES NOT REFUSE ITSELF. A dashboard that already brokers holds the lock for every
+/// row, so asking `remove` to take it again would make the broker the one process that cannot
+/// remove a job.
+#[test]
+fn the_process_that_already_brokers_removes_the_job() {
+    let (_d, reg, _root) = with_child(LaunchKind::Job);
+    let _held = hold_the_broker_lock(&reg);
+
+    super::remove(
+        &reg,
+        "kid",
+        &pane_name(&reg, "kid"),
+        &FakePane::default(),
+        None,
+        super::Broker::Held,
+    )
+    .expect("removed");
+
+    assert!(
+        !Registry::load(&reg)
+            .unwrap()
+            .projects
+            .iter()
+            .any(|p| p.id == "kid"),
+        "the row is gone"
+    );
+}
+
+/// AND THE GATE IS THE JOB'S ALONE. A person's own session has no broker to race, so a broker
+/// running elsewhere must not stop them closing it.
+#[test]
+fn an_ordinary_row_is_removed_while_another_process_brokers() {
+    let (_d, reg, root) = fixture();
+    let _held = hold_the_broker_lock(&reg);
+    let session = agent_manager::tmux::session_name("alpha", &root);
+
+    remove(&reg, "alpha", &session, &FakePane::live(&session, "> idle")).expect("removed");
+
+    assert!(Registry::load(&reg).unwrap().projects.is_empty());
 }

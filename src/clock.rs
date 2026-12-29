@@ -32,9 +32,10 @@ impl Clock for SystemClock {
 /// never showed. Cached for the process's life, which is why a laptop carried across a timezone
 /// needs a restart to render and fire at the new local time; the alternative is a subprocess per
 /// frame, and the dashboard redraws twice a second.
-/// shortcut: no DST transition tracking, so an appointment inside a transition can land an hour
-/// out for one day; upgrade this to a real timezone database if a daily appointment ever matters
-/// to the minute across a transition.
+/// shortcut: no DST transition tracking, and the cache does NOT expire at the transition, so a pmd
+/// or dashboard that was already running fires and renders an hour out UNTIL IT RESTARTS — not for
+/// one day. Upgrade this to a real timezone database if a daily appointment ever matters to the
+/// minute across a transition.
 pub fn local_utc_offset_secs() -> i64 {
     static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *OFFSET.get_or_init(|| {

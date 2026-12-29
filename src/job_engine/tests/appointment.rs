@@ -121,3 +121,26 @@ fn a_publish_failure_spends_the_day_without_failing_the_tick() {
     tick(&mut fx);
     assert_eq!(ledger(&fx).schedule_fired_day, Some(1));
 }
+
+/// REGRESSION, driven live by `pmtui-codex`: `pmd_drives_row` reads the tier EARLIER in the sweep
+/// than this tick re-reads the config, so a flip to Standard in between reached `keep_appointment`
+/// and published for an undriven row. The fresher read is the authority.
+#[test]
+fn a_config_that_says_standard_publishes_nothing_and_spends_no_day() {
+    let mut fx = scheduled(at(1, NINE));
+    let mut config: Config = state::read_json(&fx.paths.config()).unwrap();
+    config.autonomy = Tier::Standard;
+    state::write_json_atomic(&fx.paths.config(), &config).unwrap();
+
+    tick(&mut fx);
+
+    assert!(
+        requests(&fx).is_empty(),
+        "a Standard row must publish nothing, whatever an earlier read of the tier said"
+    );
+    assert_eq!(
+        ledger(&fx).schedule_fired_day,
+        None,
+        "and the day must NOT be spent, so re-enabling Autopilot inside the window still fires"
+    );
+}

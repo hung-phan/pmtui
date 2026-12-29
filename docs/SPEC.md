@@ -1612,7 +1612,9 @@ Exactly one process brokers one session list, so two of them MUST NOT both turn 
 child. A process that does not hold that role advances nothing, and says so one time in its status log.
 
 - `pmtui broker` MUST NOT claim the dashboard, start the supervisor, or replace itself with an update.
-- Only the process that holds the role removes a job. Another dashboard MUST refuse and say why.
+- Only the process that holds the role removes a job. The lease of that role enforces this, not the kind
+  of process. `pmtui session --remove` MUST take the lease too. A process that cannot take it MUST refuse
+  and say why.
 
 - The dashboard advances each request by at most one step for each frame, so a request MUST NOT block the
   dashboard.
@@ -1633,7 +1635,8 @@ child. A process that does not hold that role advances nothing, and says so one 
 - When the daily schedule of a session on Autopilot is due, the supervisor publishes one request for a child
   job with the task of the schedule. It MUST publish at most one for each session and local day. It MUST
   record the day before it publishes. If the supervisor finds the schedule more than one hour late, it MUST
-  record the day and publish nothing.
+  record the day and publish nothing. That limit bounds publication only. A published request waits for a
+  broker with no time limit, so its job can start hours later.
 - The supervisor MUST NOT claim or launch a request, and MUST NOT write a receipt. It reads a spawn file
   only when a request with the same id is already there, so that it does not write over that request.
 

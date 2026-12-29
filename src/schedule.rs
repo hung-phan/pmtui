@@ -28,12 +28,17 @@ pub enum Due {
 
 /// Whether `at_sod` is due at `now`, given the day it last fired.
 ///
-/// `fired_day` is the latch and carries the whole "exactly once per day" guarantee: a caller that
+/// `fired_day` is the latch and carries the whole "at most once a day" guarantee: a caller that
 /// stamps it before sending can crash between the two and lose ONE firing, which is the direction
 /// to be wrong in. Stamping after would risk a loop that sends every tick forever.
+///
+/// THE LATCH IS A HIGH-WATER MARK, NOT AN EQUALITY TEST. Equality held only while the clock moved
+/// forward: `pmtui-codex` fired days 1 and 2, moved the clock back to day 1, and measured a SECOND
+/// firing for day 1. A clock goes backwards for ordinary reasons — ntp correcting a drifted laptop,
+/// a timezone carried west — so a day at or before the mark is spent, and only a LATER day fires.
 pub fn due(at_sod: u32, fired_day: Option<i64>, now: Epoch, offset_secs: i64) -> Due {
     let today = local_day_index(now, offset_secs);
-    if fired_day == Some(today) {
+    if fired_day.is_some_and(|fired| today <= fired) {
         return Due::Idle;
     }
     let sod = local_seconds_of_day(now, offset_secs);

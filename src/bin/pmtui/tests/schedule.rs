@@ -108,7 +108,7 @@ fn the_view_shows_each_row_state_at_80_and_100_columns() {
             "triage the queue",
             "next 23:59",
             "rotate logs",
-            "fired today",
+            "day processed",
             "needs Autopilot (m)",
             "@devbox",
             "remote",
@@ -132,6 +132,20 @@ fn the_state_column_tells_missed_next_and_job_apart() {
     job.job = true;
     job.tier = Some(Tier::Standard);
     assert_eq!(state(&job, 8), "\u{2014}");
+}
+
+#[test]
+fn a_disabled_row_never_reads_as_due_and_a_spent_day_claims_no_run() {
+    let mut row = scheduled("s0", 9 * 3600, "triage");
+    let state = |v: &ProjectView| schedule_state(v, 8 * 3600, 0).0;
+    row.schedule_fired_day = Some(local_day_index(8 * 3600, 0));
+    assert_eq!(state(&row), "day processed");
+    row.enabled = false;
+    assert_eq!(state(&row), "paused");
+    row.tier = Some(Tier::Standard);
+    assert_eq!(state(&row), "paused", "`m` would not start it");
+    row.spawn_staged = true;
+    assert_eq!(state(&row), "starting\u{2026}");
 }
 
 #[test]
@@ -295,4 +309,29 @@ fn the_view_moves_the_selection_and_leaves_by_its_keys() {
         press(&mut app, code);
         assert!(format!("{:?}", app.mode).starts_with(mode), "{code:?}");
     }
+}
+
+/// THE VIEW AND `due` AGREE ABOUT A SPENT DAY, AND `==` DID NOT.
+///
+/// `pmtui-codex` set the stamp to day 2 and the clock back to day 1 at 08:00, with a 09:00
+/// appointment: the column read `next 09:00` while `schedule::due` returned `Idle` for that time
+/// and every later one that day. The view promised a run that is suppressed.
+/// -> `docs/decisions.md`, "a spent day is a high-water mark, and Autopilot is read at the stamp".
+#[test]
+fn a_day_the_stamp_already_passed_never_reads_as_upcoming() {
+    let mut row = scheduled("s0", 9 * 3600, "triage");
+    // Day 1 at 08:00, an hour before the appointment, with the stamp a day AHEAD of the clock.
+    let now = 86_400 + 8 * 3600;
+    row.schedule_fired_day = Some(local_day_index(now, 0) + 1);
+
+    assert_eq!(
+        schedule_state(&row, now, 0).0,
+        "day processed",
+        "a stamp at or beyond today is spent, exactly as `schedule::due` reads it"
+    );
+    assert_eq!(
+        agent_manager::schedule::due(9 * 3600, row.schedule_fired_day, now, 0),
+        agent_manager::schedule::Due::Idle,
+        "and this is the relation the view has to match"
+    );
 }
