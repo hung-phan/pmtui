@@ -30,7 +30,6 @@ use crate::tmux::{self, Driver};
 use self::fallback::AdviseHealth;
 use self::supervisor::{AdviseInFlight, SUPERVISOR_ENV};
 
-mod appointment;
 mod budget;
 mod dialog_advice;
 mod drive;
@@ -253,8 +252,6 @@ pub struct JobScheduler {
     /// The session list this session's terminal names as `PMTUI_REGISTRY`; see
     /// [`JobScheduler::set_registry_path`]. `None` omits the variable.
     registry_path: Option<PathBuf>,
-    /// Seconds east of UTC the schedule is read in. A field so a test can pin it.
-    utc_offset_secs: i64,
     /// NO-PROGRESS circuit breaker (slice 1): escalate once the working tree is byte-identical
     /// across this many CONSECUTIVE nudges (`0` = disabled). Read ONCE from `PM_NO_PROGRESS`
     /// when the scheduler is built (default [`progress::DEFAULT_NO_PROGRESS_NUDGES`]); tests set
@@ -321,7 +318,6 @@ impl JobScheduler {
             claude_home: None,
             pmtui_bin: None,
             registry_path: None,
-            utc_offset_secs: crate::clock::local_utc_offset_secs(),
             no_progress_threshold: progress::no_progress_threshold_from_env(
                 std::env::var(progress::NO_PROGRESS_ENV).ok().as_deref(),
             ),
@@ -567,10 +563,6 @@ impl JobScheduler {
             self.save_control_ledger(&mut ledger, human_cadence_changed)?;
             self.run = ledger.run.clone();
         }
-
-        // Before the router: a parked or not-yet-due row never reaches `drive`, and its
-        // appointment must still be kept. Every arm below saves from this stamped `ledger`.
-        self.keep_appointment(&config, &mut ledger, now)?;
 
         match self.run.clone() {
             // Idle / a due Monitoring → the DRIVE path (launch-once + nudge-if-idle).

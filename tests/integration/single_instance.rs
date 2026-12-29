@@ -224,7 +224,6 @@ fn a_second_registry_cannot_own_or_reap_the_same_tmux_socket() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();

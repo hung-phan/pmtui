@@ -129,7 +129,6 @@ fn run_finite_wake_case(engine: Engine) {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();

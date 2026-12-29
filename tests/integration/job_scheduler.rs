@@ -77,7 +77,6 @@ fn harness_does_not_nudge_a_dead_pane() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();
@@ -284,7 +283,6 @@ fn standard_autopilot_resume_ghost_falls_back_to_create_over_real_tmux() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();
@@ -431,7 +429,6 @@ fn harness_does_not_nudge_a_streaming_pane() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();
@@ -1273,7 +1270,6 @@ fn a_disposed_decision_lands_on_disk_over_real_tmux() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();
@@ -1379,7 +1375,6 @@ fn typed_after_nudges(prefix: &str, id: &str, goal: &str, want_nudges: usize) ->
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();
@@ -1621,7 +1616,6 @@ fn one_marker_with_two_decisions_is_delivered_once_with_both_answers() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();

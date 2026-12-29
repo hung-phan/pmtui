@@ -244,7 +244,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
         render_settings(f, app, f.area(), *cursor, *open);
         return;
     }
-    if matches!(app.mode, UiMode::Schedule | UiMode::Scheduling { .. }) {
+    if matches!(app.mode, UiMode::Schedule) {
         render_schedule(f, app, f.area());
         return;
     }
@@ -382,7 +382,6 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
         | UiMode::Board
         // `Settings` and the Scheduler returned above with the other whole-screen views.
         | UiMode::Schedule
-        | UiMode::Scheduling { .. }
         | UiMode::Settings { .. }
         | UiMode::Sending { .. }
         | UiMode::WakeView { .. }

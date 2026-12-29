@@ -863,8 +863,6 @@ pub(crate) fn wait_until_free(lock: &std::path::Path) {
 
 fn view(id: &str, posture: Posture, stops: Vec<Stop>) -> ProjectView {
     ProjectView {
-        schedule: None,
-        schedule_fired_day: None,
         id: id.into(),
         host: None,
         display_name: None,
@@ -1509,7 +1507,6 @@ fn config_at(tier: Tier) -> Config {
         coordinator_lease_s: 1860,
         decider_engine: Engine::Claude,
         decider_model: None,
-        schedule: None,
     }
 }
 

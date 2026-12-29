@@ -18,7 +18,6 @@ pub(crate) mod refresh;
 pub(crate) mod remote_ops;
 mod rename;
 mod replies;
-mod schedule;
 pub(crate) mod scroll;
 mod sending;
 mod spawn_harvest;
@@ -675,6 +674,11 @@ impl App {
             cursor: 0,
             open: None,
         };
+    }
+
+    pub(crate) fn open_schedule(&mut self) {
+        self.board_detail_open = false;
+        self.mode = UiMode::Schedule;
     }
 
     /// Leave Settings for the session list, applying nothing.

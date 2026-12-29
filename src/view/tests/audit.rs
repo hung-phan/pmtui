@@ -193,7 +193,6 @@ fn the_audit_carries_the_configured_decider_and_the_ledgers_counters() {
         coordinator_lease_s: 60,
         decider_engine: crate::registry::Engine::Codex,
         decider_model: Some("gpt-audit".into()),
-        schedule: None,
     };
 
     let audit = SessionAudit::of("alpha", Some(&l), Some(&config));

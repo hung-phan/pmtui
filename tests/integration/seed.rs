@@ -25,7 +25,6 @@ pub(crate) fn seed_supervisor_session(root: &Path, id: &str, goal: &str) -> Proj
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();
@@ -93,7 +92,6 @@ pub(crate) fn seed_standard_loop_session_at(
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();
