@@ -85,6 +85,7 @@ mod message_cli;
 mod mode;
 mod path_complete;
 mod render;
+mod schedule_cli;
 mod seed;
 mod send;
 mod serve_cli;
@@ -177,10 +178,13 @@ enum Action {
     ServeHelp,
     Session(session_cli::Args),
     SessionUsage(session_cli::Output, bool),
+    Schedule(schedule_cli::Args),
+    ScheduleUsage(schedule_cli::Output, bool),
     Help,
     SpawnHelp,
     MessageHelp,
     SessionHelp,
+    ScheduleHelp,
     Version,
 }
 
@@ -253,6 +257,15 @@ fn parse_action(argv: &[String]) -> std::result::Result<Action, spawn_cli::Usage
             Err(doc) => Ok(Action::SessionUsage(doc, spawn_cli::wants_json(argv))),
         };
     }
+    // Its own usage document too, and for `session`'s reason: `command: "schedule"` is the
+    // version-skew discriminator and has to survive a usage error to be any use.
+    if argv.first().is_some_and(|arg| arg == "schedule") {
+        return match schedule_cli::parse(&argv[1..]) {
+            Ok(Some(parsed)) => Ok(Action::Schedule(parsed)),
+            Ok(None) => Ok(Action::ScheduleHelp),
+            Err(doc) => Ok(Action::ScheduleUsage(doc, spawn_cli::wants_json(argv))),
+        };
+    }
     let broker = argv.first().is_some_and(|arg| arg == "broker");
     match parse_args_from(&argv[usize::from(broker)..]) {
         Ok(args) if args.help && broker => Ok(Action::BrokerHelp),
@@ -272,6 +285,7 @@ const HELP: &str = concat!(
     "       pmtui spawn --message <text> [options]\n",
     "       pmtui message --to <session-id> --message <text>\n",
     "       pmtui session --id <session-id> <verb>\n",
+    "       pmtui schedule --list\n",
     "       pmtui broker [--registry <path>] [--socket <name>]\n",
     "       pmtui --version\n\n",
     "--registry <path>  registry JSON (default: ~/.config/pmd/registry.json)\n",
@@ -282,6 +296,7 @@ const HELP: &str = concat!(
     "message            from inside a managed session, send one message to another session's\n",
     "                   agent (see `pmtui message --help`)\n",
     "session            act on one session, or list or create sessions (see `pmtui session --help`)\n",
+    "schedule           act on this host's daily tasks (see `pmtui schedule --help`)\n",
     "broker             start and harvest child jobs with no dashboard (see `pmtui broker --help`)\n",
 );
 
@@ -469,6 +484,28 @@ fn dispatch(
                 &format!("{}\n", session_cli::render(&output, args.json)),
             );
             Ok(session_cli::exit_code(&output))
+        }
+        Ok(Action::ScheduleUsage(doc, json)) => {
+            let code = schedule_cli::exit_code(&doc);
+            emit(out, &format!("{}\n", schedule_cli::render(&doc, json)));
+            Ok(code)
+        }
+        Ok(Action::ScheduleHelp) => {
+            emit(out, &schedule_cli::help());
+            Ok(0)
+        }
+        Ok(Action::Schedule(args)) => {
+            let deps = schedule_cli::ScheduleDeps {
+                env: &|k| std::env::var(k).ok(),
+                default_registry: &session_cli::default_registry,
+                start_pmd: &daemonctl::start_pmd_here,
+            };
+            let output = schedule_cli::run(&args, &deps);
+            emit(
+                out,
+                &format!("{}\n", schedule_cli::render(&output, args.json)),
+            );
+            Ok(schedule_cli::exit_code(&output))
         }
         Ok(Action::Message(cli)) => {
             let output = message_cli::run_message(&cli, message);

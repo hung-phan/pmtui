@@ -1,0 +1,927 @@
+//! `pmtui schedule` — the verbs, the exit-code families, and the traps a far caller depends on.
+//!
+//! The traps are the point of this surface, and each one here is a defect a design review named:
+//! a retried create minting two tasks, a toggle that is not safe to retry, a write that overwrites
+//! a change the caller never saw, a time or a folder interpreted on the wrong machine, a saved
+//! task reported as a running one, and a write that proceeds with no lock.
+//! → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
+
+use std::path::{Path, PathBuf};
+
+use agent_manager::scheduler::{ScheduleEntry, schedules_path};
+
+use super::{Args, Output, ScheduleDeps, Verb, exit_code, parse, render, usage};
+
+fn argv(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+fn parsed(words: &[&str]) -> Args {
+    parse(&argv(words))
+        .expect("parses")
+        .expect("not the help form")
+}
+
+fn rejected(words: &[&str]) -> Output {
+    parse(&argv(words)).expect_err("is a usage error")
+}
+
+/// A registry path and a folder that exists, which is all this surface reads: it never loads the
+/// registry itself, only `<registry>.schedules.json` beside it.
+fn fixture() -> (tempfile::TempDir, PathBuf, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let registry = dir.path().join("registry.json");
+    (dir, registry, folder.display().to_string())
+}
+
+fn no_pmd(_reg: &Path, _socket: &str) -> crate::daemonctl::DaemonEnsure {
+    crate::daemonctl::DaemonEnsure::Failed("no pmd in this test".into())
+}
+
+/// One verb against a real temp registry. `--registry` is always given, so neither the
+/// environment nor the default is consulted.
+fn run_verb(reg: &Path, words: &[&str]) -> Output {
+    run_verb_with(reg, words, &no_pmd)
+}
+
+fn run_verb_with(
+    reg: &Path,
+    words: &[&str],
+    start_pmd: &dyn Fn(&Path, &str) -> crate::daemonctl::DaemonEnsure,
+) -> Output {
+    let mut words = argv(words);
+    words.push("--registry".into());
+    words.push(reg.display().to_string());
+    let args = parse(&words).expect("parses").expect("not help");
+    let deps = ScheduleDeps {
+        env: &|_| None,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+        start_pmd: &|reg, socket| start_pmd(reg, socket),
+    };
+    super::run(&args, &deps)
+}
+
+fn on_disk(reg: &Path) -> Vec<ScheduleEntry> {
+    crate::app::schedule::load_schedules(reg).unwrap().entries
+}
+
+fn expectation(entry: &ScheduleEntry) -> String {
+    serde_json::to_string(entry).unwrap()
+}
+
+/// `--create` with the four arguments it needs, as a far dashboard sends them.
+fn create(reg: &Path, folder: &str, at: &str, task: &str, op: &str) -> Output {
+    run_verb(
+        reg,
+        &[
+            "--create", "--folder", folder, "--at", at, "--task", task, "--op-id", op,
+        ],
+    )
+}
+
+// ---- parsing ---------------------------------------------------------------------------
+
+#[test]
+fn every_verb_parses() {
+    assert_eq!(parsed(&["--list"]).verb, Verb::List);
+    assert_eq!(
+        parsed(&[
+            "--create", "--folder", "/tmp", "--at", "09:00", "--task", "sweep", "--op-id", "op-1",
+        ])
+        .verb,
+        Verb::Create {
+            folder: "/tmp".into(),
+            at_sod: 32_400,
+            task: "sweep".into(),
+            op_id: "op-1".into(),
+        }
+    );
+    assert_eq!(
+        parsed(&["--enable", "sched-1"]).verb,
+        Verb::SetEnabled {
+            id: "sched-1".into(),
+            on: true
+        }
+    );
+    assert_eq!(
+        parsed(&["--disable", "sched-1"]).verb,
+        Verb::SetEnabled {
+            id: "sched-1".into(),
+            on: false
+        }
+    );
+    let seen = ScheduleEntry {
+        id: "sched-1".into(),
+        folder: "/tmp".into(),
+        at_sod: 32_400,
+        task: "sweep".into(),
+        enabled: true,
+    };
+    assert_eq!(
+        parsed(&["--delete", "sched-1", "--expect", &expectation(&seen)]).verb,
+        Verb::Delete {
+            id: "sched-1".into(),
+            expect: Box::new(seen.clone()),
+        }
+    );
+    assert_eq!(
+        parsed(&[
+            "--edit",
+            "sched-1",
+            "--expect",
+            &expectation(&seen),
+            "--at",
+            "10:30",
+        ])
+        .verb,
+        Verb::Edit {
+            id: "sched-1".into(),
+            expect: Box::new(seen),
+            folder: None,
+            at_sod: Some(37_800),
+            task: None,
+        }
+    );
+}
+
+/// TWO VERBS IS A USAGE ERROR, not last-one-wins: "enable and also delete" has no safe reading.
+#[test]
+fn two_verbs_are_refused() {
+    let out = rejected(&["--enable", "a", "--disable", "a"]);
+    assert_eq!(out.state, "usage_error");
+    assert_eq!(exit_code(&out), 2);
+}
+
+#[test]
+fn the_arguments_each_verb_needs_are_required() {
+    // A create needs all four, and the op id by name: without it a retry mints a second task.
+    assert_eq!(
+        exit_code(&rejected(&[
+            "--create", "--folder", "/tmp", "--at", "09:00", "--task", "x"
+        ])),
+        2
+    );
+    assert!(
+        rejected(&["--create", "--at", "09:00", "--task", "x", "--op-id", "o"])
+            .detail
+            .contains("--folder"),
+    );
+    assert!(
+        rejected(&[
+            "--create", "--folder", "/tmp", "--task", "x", "--op-id", "o"
+        ])
+        .detail
+        .contains("--at"),
+    );
+    assert!(
+        rejected(&[
+            "--create", "--folder", "/tmp", "--at", "09:00", "--op-id", "o"
+        ])
+        .detail
+        .contains("--task"),
+    );
+    // A write that overwrites or removes somebody's task may not run without what was SEEN.
+    assert!(
+        rejected(&["--edit", "sched-1", "--at", "09:00"])
+            .detail
+            .contains("--expect"),
+    );
+    assert!(
+        rejected(&["--delete", "sched-1"])
+            .detail
+            .contains("--expect")
+    );
+    // An edit has to name something to change.
+    assert!(
+        rejected(&[
+            "--edit",
+            "sched-1",
+            "--expect",
+            r#"{"id":"sched-1","folder":"/tmp","at_sod":0,"task":"x","enabled":true}"#,
+        ])
+        .detail
+        .contains("at least one"),
+    );
+    // And no verb at all is a usage error, not a default.
+    assert_eq!(exit_code(&rejected(&["--json"])), 2);
+}
+
+/// THE EXPECTATION IS BOUND TO THE ENTRY IT NAMES. An expectation read for one task cannot
+/// authorise a write to another, however the caller came to hold it.
+#[test]
+fn an_expectation_for_another_entry_is_refused() {
+    let other = ScheduleEntry {
+        id: "sched-2".into(),
+        folder: "/tmp".into(),
+        at_sod: 0,
+        task: "x".into(),
+        enabled: true,
+    };
+    let out = rejected(&["--delete", "sched-1", "--expect", &expectation(&other)]);
+    assert_eq!(exit_code(&out), 2);
+    assert!(out.detail.contains("sched-2"), "{}", out.detail);
+}
+
+/// A MODIFIER BELONGS TO ITS VERB. Accepting one the verb never reads lets a caller believe it
+/// asked for something this invocation did not do.
+#[test]
+fn a_modifier_the_verb_does_not_read_is_refused() {
+    for words in [
+        vec!["--list", "--folder", "/tmp"],
+        vec!["--enable", "a", "--at", "09:00"],
+        vec!["--disable", "a", "--task", "x"],
+        vec!["--delete", "a", "--op-id", "o"],
+        vec![
+            "--create",
+            "--folder",
+            "/tmp",
+            "--at",
+            "09:00",
+            "--task",
+            "x",
+            "--op-id",
+            "o",
+            "--expect",
+            r#"{"id":"a","folder":"/tmp","at_sod":0,"task":"x","enabled":true}"#,
+        ],
+    ] {
+        let out = rejected(&words);
+        assert_eq!(exit_code(&out), 2, "{words:?} → {}", out.detail);
+    }
+    // `--start-pmd` is a modifier too, and a read verb starts nothing.
+    assert_eq!(exit_code(&rejected(&["--list", "--start-pmd"])), 2);
+}
+
+#[test]
+fn malformed_values_are_usage_errors() {
+    assert_eq!(exit_code(&rejected(&["--at", "9am", "--list"])), 2);
+    assert_eq!(exit_code(&rejected(&["--edit"])), 2);
+    // A value that is one of this surface's own flags is a MISSING value.
+    assert_eq!(exit_code(&rejected(&["--edit", "--json"])), 2);
+    // An op id becomes an entry id, so it is bounded and plain.
+    for bad in ["", "op id", "../escape", &"o".repeat(65)] {
+        let out = rejected(&[
+            "--create", "--folder", "/tmp", "--at", "09:00", "--task", "x", "--op-id", bad,
+        ]);
+        assert_eq!(exit_code(&out), 2, "{bad:?}");
+    }
+    // An empty task is a shell that expanded to nothing, not a task.
+    assert_eq!(
+        exit_code(&rejected(&[
+            "--create", "--folder", "/tmp", "--at", "09:00", "--task", "  ", "--op-id", "o"
+        ])),
+        2
+    );
+    assert_eq!(exit_code(&rejected(&["--delete", "a", "--expect", "{"])), 2);
+    assert_eq!(exit_code(&rejected(&["--list", "--wat"])), 2);
+}
+
+#[test]
+fn help_is_not_an_error() {
+    assert!(parse(&argv(&["--help"])).expect("help parses").is_none());
+    assert!(parse(&argv(&["-h"])).expect("help parses").is_none());
+    assert!(super::help().contains("pmtui schedule"));
+}
+
+/// THE EXIT-CODE CONTRACT. A caller branches on these, so each family is pinned.
+#[test]
+fn the_exit_code_families_are_fixed() {
+    for (state, code) in [("done", 0), ("busy", 3), ("failed", 1), ("usage_error", 2)] {
+        let out = Output {
+            command: "schedule",
+            verb: "create",
+            id: "sched-1".into(),
+            state,
+            changed: false,
+            pmd_ready: false,
+            detail: String::new(),
+            registry: None,
+            entries: None,
+        };
+        assert_eq!(exit_code(&out), code, "{state}");
+    }
+}
+
+/// THE VERSION-SKEW DISCRIMINATOR, on every document including a usage error: a new build's usage
+/// error exits 2 exactly as an old build's "unknown argument" does.
+#[test]
+fn every_document_names_the_command() {
+    let err = rejected(&["--list", "--wat"]);
+    assert_eq!(err.command, "schedule");
+    assert_eq!(usage("x".into()).command, "schedule");
+    let doc: serde_json::Value =
+        serde_json::from_str(&render(&err, true)).expect("a usage error is still JSON");
+    assert_eq!(doc["command"], "schedule");
+    // Plain prints the one line a human reads.
+    assert_eq!(render(&err, false), err.detail);
+}
+
+// ---- the traps -------------------------------------------------------------------------
+
+/// TRAP 1: A LOST SSH REPLY FOLLOWED BY A RETRY MUST NOT MINT TWO SCHEDULES. The operation id is
+/// recorded as the entry id, so the second call finds the first attempt and creates nothing.
+#[test]
+fn a_create_is_idempotent_on_its_operation_id() {
+    let (_d, reg, folder) = fixture();
+    let first = create(&reg, &folder, "09:00", "sweep the logs", "op-1");
+    assert_eq!((first.state, first.changed), ("done", true));
+    assert_eq!(first.id, "sched-op-1");
+    assert_eq!(on_disk(&reg).len(), 1);
+
+    let again = create(&reg, &folder, "09:00", "sweep the logs", "op-1");
+    assert_eq!(
+        (again.state, again.changed),
+        ("done", false),
+        "a retry is not an error and changes nothing"
+    );
+    assert_eq!(exit_code(&again), 0);
+    assert_eq!(
+        on_disk(&reg).len(),
+        1,
+        "the retry minted NO second schedule"
+    );
+
+    // A different operation id is a different task.
+    create(&reg, &folder, "10:00", "sweep the logs", "op-2");
+    assert_eq!(on_disk(&reg).len(), 2);
+}
+
+/// An id already spoken for by a DIFFERENT task is refused: answering "already in that state" for
+/// it would tell the caller its own task is saved when another one is.
+#[test]
+fn a_reused_operation_id_naming_another_task_is_refused() {
+    let (_d, reg, folder) = fixture();
+    create(&reg, &folder, "09:00", "sweep the logs", "op-1");
+    let out = create(&reg, &folder, "09:00", "something else", "op-1");
+    assert_eq!(exit_code(&out), 1);
+    assert_eq!(on_disk(&reg)[0].task, "sweep the logs");
+}
+
+/// TRAP 2: ENABLE AND DISABLE ARE ABSOLUTE. A toggle is not safe to retry, so the second call must
+/// leave the task where the first one put it.
+#[test]
+fn enable_and_disable_are_absolute_not_a_toggle() {
+    let (_d, reg, folder) = fixture();
+    create(&reg, &folder, "09:00", "sweep", "op-1");
+
+    let off = run_verb(&reg, &["--disable", "sched-op-1"]);
+    assert_eq!((off.state, off.changed), ("done", true));
+    assert!(!on_disk(&reg)[0].enabled);
+
+    let again = run_verb(&reg, &["--disable", "sched-op-1"]);
+    assert_eq!((again.state, again.changed), ("done", false));
+    assert_eq!(exit_code(&again), 0);
+    assert!(
+        !on_disk(&reg)[0].enabled,
+        "a retried disable did NOT turn it back on"
+    );
+
+    let on = run_verb(&reg, &["--enable", "sched-op-1"]);
+    assert!(on.changed);
+    assert!(on_disk(&reg)[0].enabled);
+}
+
+/// TRAP 3: THE WRITE IS BOUND TO WHAT THE PERSON SAW. A caller over ssh cannot share this host's
+/// lock, so the comparison happens HERE, under it, and a stale edit is refused rather than
+/// overwriting a change the caller never read.
+#[test]
+fn a_stale_edit_is_refused_and_writes_nothing() {
+    let (_d, reg, folder) = fixture();
+    create(&reg, &folder, "09:00", "sweep", "op-1");
+    let seen = on_disk(&reg).remove(0);
+    // Somebody else changes the task between the read and the write.
+    run_verb(
+        &reg,
+        &[
+            "--edit",
+            "sched-op-1",
+            "--expect",
+            &expectation(&seen),
+            "--task",
+            "the task the other dashboard wants",
+        ],
+    );
+
+    let stale = run_verb(
+        &reg,
+        &[
+            "--edit",
+            "sched-op-1",
+            "--expect",
+            &expectation(&seen),
+            "--at",
+            "11:00",
+        ],
+    );
+    assert_eq!(stale.state, "failed");
+    assert_eq!(exit_code(&stale), 1);
+    let after = on_disk(&reg).remove(0);
+    assert_eq!(
+        after.task, "the task the other dashboard wants",
+        "the other dashboard's change SURVIVED"
+    );
+    assert_eq!(after.at_sod, 32_400, "and the stale time never landed");
+}
+
+#[test]
+fn a_stale_delete_is_refused_and_writes_nothing() {
+    let (_d, reg, folder) = fixture();
+    create(&reg, &folder, "09:00", "sweep", "op-1");
+    let seen = on_disk(&reg).remove(0);
+    run_verb(&reg, &["--disable", "sched-op-1"]);
+
+    let out = run_verb(
+        &reg,
+        &["--delete", "sched-op-1", "--expect", &expectation(&seen)],
+    );
+    assert_eq!(exit_code(&out), 1);
+    assert_eq!(
+        on_disk(&reg).len(),
+        1,
+        "an entry somebody else changed is NOT deleted under a stale read"
+    );
+}
+
+/// And a delete against what the entry still holds removes exactly that one.
+#[test]
+fn a_delete_that_matches_what_was_seen_removes_the_task() {
+    let (_d, reg, folder) = fixture();
+    create(&reg, &folder, "09:00", "sweep", "op-1");
+    create(&reg, &folder, "10:00", "the other one", "op-2");
+    let seen = on_disk(&reg).remove(0);
+
+    let out = run_verb(
+        &reg,
+        &["--delete", "sched-op-1", "--expect", &expectation(&seen)],
+    );
+    assert_eq!((out.state, out.changed), ("done", true));
+    assert_eq!(out.detail, "sched-op-1: deleted");
+    assert_eq!(
+        on_disk(&reg)
+            .iter()
+            .map(|e| e.id.clone())
+            .collect::<Vec<_>>(),
+        ["sched-op-2"],
+    );
+}
+
+/// The write lands when the entry is still what the caller read, and an edit to the values it
+/// already holds is already-in-that-state rather than a second write.
+#[test]
+fn an_edit_that_matches_what_was_seen_lands() {
+    let (_d, reg, folder) = fixture();
+    let other = Path::new(&folder).parent().unwrap().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    create(&reg, &folder, "09:00", "sweep", "op-1");
+    let seen = on_disk(&reg).remove(0);
+
+    let out = run_verb(
+        &reg,
+        &[
+            "--edit",
+            "sched-op-1",
+            "--expect",
+            &expectation(&seen),
+            "--at",
+            "10:30",
+            "--task",
+            "sweep twice",
+            "--folder",
+            other.to_str().unwrap(),
+        ],
+    );
+    assert_eq!((out.state, out.changed), ("done", true));
+    assert!(out.detail.contains("10:30"), "{}", out.detail);
+    let after = on_disk(&reg).remove(0);
+    assert_eq!((after.at_sod, after.task.as_str()), (37_800, "sweep twice"));
+    assert_eq!(after.folder, std::fs::canonicalize(&other).unwrap());
+
+    let noop = run_verb(
+        &reg,
+        &[
+            "--edit",
+            "sched-op-1",
+            "--expect",
+            &expectation(&after),
+            "--at",
+            "10:30",
+        ],
+    );
+    assert_eq!((noop.state, noop.changed), ("done", false));
+}
+
+/// A verb naming an entry this host does not hold will not work by retrying.
+#[test]
+fn a_verb_for_an_unknown_entry_is_terminal() {
+    let (_d, reg, _folder) = fixture();
+    assert_eq!(exit_code(&run_verb(&reg, &["--enable", "sched-gone"])), 1);
+    let seen = ScheduleEntry {
+        id: "sched-gone".into(),
+        folder: "/tmp".into(),
+        at_sod: 0,
+        task: "x".into(),
+        enabled: true,
+    };
+    assert_eq!(
+        exit_code(&run_verb(
+            &reg,
+            &["--delete", "sched-gone", "--expect", &expectation(&seen)]
+        )),
+        1
+    );
+    assert_eq!(
+        exit_code(&run_verb(
+            &reg,
+            &[
+                "--edit",
+                "sched-gone",
+                "--expect",
+                &expectation(&seen),
+                "--at",
+                "09:00"
+            ]
+        )),
+        1
+    );
+}
+
+/// TRAP 4: THIS MACHINE INTERPRETS THE TASK. `HH:MM` is this host's local time of day, and the
+/// folder is validated and completed HERE, because a caller cannot confirm a path that exists only
+/// on its own machine.
+#[test]
+fn this_host_interprets_the_time_and_the_folder() {
+    let (_d, reg, folder) = fixture();
+    // A folder named through a parent link resolves to the real one HERE.
+    let indirect = format!("{folder}/../work");
+    let out = create(&reg, &indirect, "09:15", "sweep", "op-1");
+    assert_eq!(out.state, "done");
+    let entry = on_disk(&reg).remove(0);
+    assert_eq!(entry.at_sod, 9 * 3_600 + 15 * 60, "HH:MM is seconds of day");
+    assert_eq!(entry.folder, std::fs::canonicalize(&folder).unwrap());
+
+    // A folder that does not exist here is refused, and no entry is written for it.
+    let missing = create(
+        &reg,
+        "/nonexistent/pmtui-test/nowhere",
+        "09:00",
+        "x",
+        "op-2",
+    );
+    assert_eq!(missing.state, "failed");
+    assert_eq!(exit_code(&missing), 1);
+    assert!(
+        missing.detail.contains("not a folder"),
+        "{}",
+        missing.detail
+    );
+    assert_eq!(on_disk(&reg).len(), 1);
+}
+
+/// TRAP 5: SAVING A TASK IS NOT A SUPERVISOR RUNNING. The two facts are reported apart, and a pmd
+/// that could not start never fails a write that landed.
+#[test]
+fn a_failed_pmd_start_never_fails_a_committed_write() {
+    let (_d, reg, folder) = fixture();
+    let out = run_verb_with(
+        &reg,
+        &[
+            "--create",
+            "--folder",
+            &folder,
+            "--at",
+            "09:00",
+            "--task",
+            "sweep",
+            "--op-id",
+            "op-1",
+            "--start-pmd",
+        ],
+        &no_pmd,
+    );
+    assert_eq!(
+        (out.state, out.changed, out.pmd_ready),
+        ("done", true, false),
+        "the task is saved and nothing will fire it"
+    );
+    assert_eq!(exit_code(&out), 0);
+    assert!(
+        out.detail.contains("pmd could not be started"),
+        "{}",
+        out.detail
+    );
+    assert_eq!(on_disk(&reg).len(), 1);
+}
+
+/// And a pmd that DID start is reported as ready, on the same write.
+#[test]
+fn a_started_pmd_is_reported_beside_the_write() {
+    let (_d, reg, folder) = fixture();
+    let started = |_: &Path, _: &str| -> crate::daemonctl::DaemonEnsure {
+        crate::daemonctl::DaemonEnsure::Started
+    };
+    let out = run_verb_with(
+        &reg,
+        &[
+            "--create",
+            "--folder",
+            &folder,
+            "--at",
+            "09:00",
+            "--task",
+            "sweep",
+            "--op-id",
+            "op-1",
+            "--start-pmd",
+        ],
+        &started,
+    );
+    assert!(out.changed && out.pmd_ready);
+}
+
+/// A START IS ONLY FOR A WRITE THAT LANDED AND LEFT A TASK ON. A refusal starts nothing, and
+/// neither does a write that leaves every task off: the dashboard's own save makes the same two
+/// checks (`App::write_schedules`).
+#[test]
+fn a_start_waits_for_a_committed_write_that_leaves_a_task_on() {
+    let (_d, reg, folder) = fixture();
+    let asked = std::cell::Cell::new(0);
+    let counting = |_: &Path, _: &str| -> crate::daemonctl::DaemonEnsure {
+        asked.set(asked.get() + 1);
+        crate::daemonctl::DaemonEnsure::Started
+    };
+    create(&reg, &folder, "09:00", "sweep", "op-1");
+
+    let refused = run_verb_with(&reg, &["--enable", "sched-gone", "--start-pmd"], &counting);
+    assert_eq!(refused.state, "failed");
+    assert_eq!(asked.get(), 0, "a refusal starts no daemon");
+
+    let off = run_verb_with(&reg, &["--disable", "sched-op-1", "--start-pmd"], &counting);
+    assert_eq!(off.state, "done");
+    assert_eq!(asked.get(), 0, "and nothing is left to fire");
+
+    let on = run_verb_with(&reg, &["--enable", "sched-op-1", "--start-pmd"], &counting);
+    assert!(on.pmd_ready);
+    assert_eq!(asked.get(), 1);
+}
+
+/// TRAP 6: EVERY WRITE GOES THROUGH THE SCHEDULES-FILE WRITE LEASE. A held lease means nothing was
+/// committed, which is the one answer that says to ask again under the same arguments.
+#[test]
+fn a_held_write_lease_asks_again_and_writes_nothing() {
+    let (_d, reg, folder) = fixture();
+    create(&reg, &folder, "09:00", "sweep", "op-1");
+    let held = agent_manager::lease::try_acquire(&agent_manager::lease::write_lock_path(
+        &schedules_path(&reg),
+    ))
+    .unwrap()
+    .unwrap();
+
+    let out = run_verb(&reg, &["--disable", "sched-op-1"]);
+    assert_eq!(out.state, "busy");
+    assert_eq!(exit_code(&out), 3);
+    assert!(!out.changed);
+    drop(held);
+    assert!(on_disk(&reg)[0].enabled, "nothing was written");
+}
+
+/// AN UNOPENABLE LOCK FAILS CLOSED. Proceeding unlocked is the one outcome that loses another
+/// dashboard's edit with nothing said about it.
+#[test]
+fn a_lock_that_cannot_be_opened_never_writes_unlocked() {
+    let (_d, reg, folder) = fixture();
+    create(&reg, &folder, "09:00", "sweep", "op-1");
+    // A DIRECTORY where the lock file belongs, so it cannot be opened at all.
+    let lock = agent_manager::lease::write_lock_path(&schedules_path(&reg));
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir_all(&lock).unwrap();
+
+    let out = run_verb(&reg, &["--disable", "sched-op-1"]);
+    assert_eq!(exit_code(&out), 3);
+    assert!(on_disk(&reg)[0].enabled, "the task is untouched");
+}
+
+/// TRAP 7: A LIST NAMES THE REGISTRY IT READ EVEN WHEN IT IS EMPTY, because a caller offering a
+/// host that has no task yet needs exactly that.
+#[test]
+fn an_empty_list_still_names_the_registry() {
+    let (_d, reg, folder) = fixture();
+    let empty = run_verb(&reg, &["--list"]);
+    assert_eq!((empty.state, exit_code(&empty)), ("done", 0));
+    assert_eq!(
+        empty.registry.as_deref(),
+        Some(reg.display().to_string().as_str())
+    );
+    assert_eq!(empty.entries.as_deref(), Some(&[][..]));
+    assert_eq!(empty.detail, "0 scheduled tasks");
+
+    create(&reg, &folder, "10:00", "second", "op-2");
+    create(&reg, &folder, "09:00", "first", "op-1");
+    let listed = run_verb(&reg, &["--list"]);
+    let entries = listed
+        .entries
+        .expect("a list that could be read carries its entries");
+    assert_eq!(
+        entries.iter().map(|e| e.task.as_str()).collect::<Vec<_>>(),
+        ["first", "second"],
+        "in the tab's own order"
+    );
+    assert_eq!(listed.detail, "2 scheduled tasks");
+    assert!(!listed.changed, "a read verb changes nothing");
+}
+
+/// A FILE THIS BUILD CANNOT READ IS NOT AN EMPTY LIST. The document carries no `entries` at all,
+/// so a reader tells "no tasks" from "I could not read them".
+#[test]
+fn a_file_that_cannot_be_read_is_terminal_and_carries_no_entries() {
+    let (_d, reg, folder) = fixture();
+    std::fs::write(schedules_path(&reg), "not json").unwrap();
+    let out = run_verb(&reg, &["--list"]);
+    assert_eq!(exit_code(&out), 1);
+    assert!(out.entries.is_none(), "absent, never empty");
+    assert!(out.registry.is_some(), "and it still names what it read");
+
+    // A write refuses too, rather than replacing a file it could not understand.
+    let out = create(&reg, &folder, "09:00", "sweep", "op-1");
+    assert_eq!(exit_code(&out), 1);
+    assert_eq!(
+        std::fs::read_to_string(schedules_path(&reg)).unwrap(),
+        "not json"
+    );
+}
+
+/// `--list` takes no lease, so the mutation never sees it. This pins the arm that answers a caller
+/// that routed a read into the write path.
+#[test]
+fn the_mutation_refuses_a_read_verb() {
+    let mut schedules = agent_manager::scheduler::Schedules::default();
+    let applied = super::apply(&Verb::List, &mut schedules, None);
+    assert!(matches!(applied, super::Applied::Refused(_)));
+    assert!(schedules.entries.is_empty());
+    // A read reports "read", as `session --audit` does, and never a word that sounds like a write.
+    assert_eq!(Verb::List.past_tense(), "read");
+}
+
+/// `pmd_ready` IS THIS HOST'S OWN SUPERVISOR, read from the daemon lease a pmd holds for
+/// `(registry, socket)`. `--socket` names it, because an ssh invocation has no `$TMUX`.
+#[test]
+fn a_running_pmd_is_reported_to_the_caller() {
+    let (_d, reg, _folder) = fixture();
+    assert_eq!(parsed(&["--list", "--socket", "mine"]).socket, "mine");
+
+    let out = run_verb(&reg, &["--list", "--socket", "mine"]);
+    assert!(!out.pmd_ready, "nothing holds the lease yet");
+
+    let _held =
+        agent_manager::lease::try_acquire(&agent_manager::lease::daemon_lock_path(&reg, "mine"))
+            .unwrap()
+            .unwrap();
+    let out = run_verb(&reg, &["--list", "--socket", "mine"]);
+    assert!(out.pmd_ready, "a held daemon lease is a supervisor running");
+    // And the socket is read, not assumed: another server's lease is another server's.
+    assert!(!run_verb(&reg, &["--list", "--socket", "other"]).pmd_ready);
+}
+
+/// `~` AND `~/…` ARE THIS HOST'S OWN, which is the point of completing the folder here:
+/// `canonicalize` does not know either form. The twin of the dashboard form's expansion.
+#[test]
+fn a_tilde_folder_is_this_hosts_own_home() {
+    let home = std::env::var_os("HOME").expect("the suite runs with a HOME");
+    assert_eq!(super::expand_home("~"), PathBuf::from(&home));
+    assert_eq!(
+        super::expand_home("~/work"),
+        PathBuf::from(&home).join("work")
+    );
+    assert_eq!(super::expand_home("/absolute"), PathBuf::from("/absolute"));
+}
+
+/// A DOCUMENT THAT CANNOT BE SERIALIZED STILL NAMES THE COMMAND, because a caller that asked for
+/// JSON parses stdout and an empty string tells it nothing. Reachable through a folder that is not
+/// UTF-8, which serde refuses.
+#[test]
+fn a_document_that_cannot_be_serialized_still_names_the_command() {
+    use std::os::unix::ffi::OsStringExt;
+    let mut out = Output {
+        command: "schedule",
+        verb: "list",
+        id: String::new(),
+        state: "done",
+        changed: false,
+        pmd_ready: false,
+        detail: "1 scheduled task".into(),
+        registry: None,
+        entries: Some(vec![ScheduleEntry {
+            id: "sched-1".into(),
+            folder: PathBuf::from(std::ffi::OsString::from_vec(vec![0x66, 0xff])),
+            at_sod: 0,
+            task: "x".into(),
+            enabled: true,
+        }]),
+    };
+    assert!(render(&out, true).contains("\"command\": \"schedule\""));
+    out.entries = None;
+    let doc: serde_json::Value = serde_json::from_str(&render(&out, true)).expect("JSON");
+    assert_eq!(doc["command"], "schedule");
+}
+
+/// `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default: `session`'s own precedence,
+/// so a task is not written beside the wrong fleet's registry.
+#[test]
+fn the_registry_precedence_matches_session() {
+    let args = parsed(&["--list"]);
+    let from_env = super::run(
+        &args,
+        &ScheduleDeps {
+            env: &|k| (k == "PMTUI_REGISTRY").then(|| "/nonexistent/env/registry.json".to_string()),
+            default_registry: &|| PathBuf::from("/nonexistent/default/registry.json"),
+            start_pmd: &no_pmd,
+        },
+    );
+    assert_eq!(
+        from_env.registry.as_deref(),
+        Some("/nonexistent/env/registry.json")
+    );
+    // A RELATIVE value in the environment is ignored, exactly as `message` and `session` ignore it.
+    let from_default = super::run(
+        &args,
+        &ScheduleDeps {
+            env: &|_| Some("relative/registry.json".to_string()),
+            default_registry: &|| PathBuf::from("/nonexistent/default/registry.json"),
+            start_pmd: &no_pmd,
+        },
+    );
+    assert_eq!(
+        from_default.registry.as_deref(),
+        Some("/nonexistent/default/registry.json")
+    );
+}
+
+// ---- the whole command line, through `main`'s own dispatch -------------------------------
+
+fn dispatch_schedule(line: &[&str]) -> (i32, String) {
+    let mut waiter = crate::spawn_cli::ThreadWaiter::new();
+    let mut spawn = crate::spawn_cli::SpawnDeps {
+        env: &|_| None,
+        clock: &agent_manager::clock::SystemClock,
+        waiter: &mut waiter,
+    };
+    let message = crate::message_cli::MessageDeps {
+        env: &|_| None,
+        clock: &agent_manager::clock::SystemClock,
+        driver: &|_| None,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = crate::dispatch(
+        crate::parse_action(&argv(line)),
+        &mut |_| panic!("a schedule command must never open the dashboard"),
+        &mut |_| panic!("a schedule command must never start a broker"),
+        &mut spawn,
+        &message,
+        &mut out,
+        &mut err,
+    )
+    .unwrap();
+    let mut text = String::from_utf8(out).unwrap();
+    text.push_str(&String::from_utf8(err).unwrap());
+    (code, text)
+}
+
+/// THE HAPPY PATH, end to end: the verb runs, the document is printed, and the exit code is the
+/// contract's own. No `--start-pmd`, so this host's daemon is probed and never started.
+#[test]
+fn a_schedule_verb_runs_through_the_dispatch() {
+    let (_d, reg, folder) = fixture();
+    let (code, text) = dispatch_schedule(&[
+        "schedule",
+        "--create",
+        "--folder",
+        &folder,
+        "--at",
+        "09:00",
+        "--task",
+        "sweep",
+        "--op-id",
+        "op-1",
+        "--json",
+        "--registry",
+        &reg.display().to_string(),
+    ]);
+    assert_eq!(code, 0);
+    assert!(text.contains("\"command\": \"schedule\""), "{text}");
+    assert_eq!(on_disk(&reg).len(), 1);
+
+    // A usage error keeps the discriminator, and the help form is not an error.
+    let (code, text) = dispatch_schedule(&["schedule", "--wat", "--json"]);
+    assert_eq!(code, 2);
+    assert!(text.contains("\"command\": \"schedule\""), "{text}");
+    let (code, text) = dispatch_schedule(&["schedule", "--help"]);
+    assert_eq!(code, 0);
+    assert!(text.contains("pmtui schedule"), "{text}");
+
+    // WITH NO `--registry` the dispatch resolves this host's own, through the environment and then
+    // the default. A READ, so the only claim made about the answer is that it is this surface's.
+    let (_code, text) = dispatch_schedule(&["schedule", "--list", "--json"]);
+    assert!(text.contains("\"command\": \"schedule\""), "{text}");
+}

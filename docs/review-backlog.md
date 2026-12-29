@@ -16,6 +16,24 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
+## a scheduled job's row never leaves, on a machine with nothing else on the agent server (1)
+
+- [ ] **BLOCKER, measured on a second machine 2026-12-29.** A finished scheduled job keeps its row
+  for ever. `finish_job_row` takes the keep-the-row branch when `Attested::may_prune()` is false
+  (`src/bin/pmtui/app/spawn_harvest.rs` around 962-997, `src/bin/pmtui/app/spawning.rs:218`), and
+  `d` refuses the same row. The far machine ran two jobs at the same moment, same task, separate
+  registries and private sockets, with ONE variable: whether another tmux session lived on the
+  agent server. Alone, receipt `done` at 09:34:18, server gone at the same moment, and the row
+  survived 240 seconds of one-second polling with the dashboard open. With one extra `sleep 900`
+  session, the row retired inside the same poll. A spawned child normally has its PARENT'S terminal
+  on that server, so the server outlives it and answers; a scheduled task has no parent, so on a
+  machine whose fleet is scheduled tasks alone the server exits with the job and nothing ever
+  answers. **Fix under review:** a proven process exit (`job.done`, which
+  `job_wrapper_finished` already accepts to finalize an outcome) authorises RETIREMENT, while
+  attestation stays required to KILL. `may_prune` carries no rationale of its own, but the
+  neighbouring evidence is real and is `pmtui-codex`'s, so it is being asked first. Rejected
+  without evidence: widening `may_prune` outright.
+
 ## scheduled tasks: what a job is NOT checked against (3)
 
 Found while closing `pmtui-codex`'s review of the folder scheduler, 2026-12-29. A scheduled job is
