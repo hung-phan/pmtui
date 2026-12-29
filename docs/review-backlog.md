@@ -36,15 +36,20 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 ## the scheduler across hosts: what is not built, and what cannot be told apart (2)
 
-- [ ] **Tab `3` is local-only and does not say so.** `schedules.json` is a sibling of the LOCAL
-  registry and there is no host awareness anywhere in the scheduler. Confirmed from the far side on
-  2026-12-29 by the pmtui session on the owner's other machine: with this host holding one entry, its
-  tab 1 read `@devbox (11) · 1 need you` with this host's rows, while tab 3 read `no scheduled
-  tasks`, `press n to add one`, no host chip and no mention of this host. Worse than a missing
-  feature: the header ABOVE the task list still showed `1 need you` and `10 idle`, counts fetched
-  from this host over ssh, so one screen mixes a fleet-wide count with a single-machine list.
-  **Fix:** the fetch and the tab aggregation, which sit on `pmtui schedule` (landed). Until then the
-  empty state should not read as a statement about the fleet.
+- [x] **Tab `3` is local-only and does not say so.** FIXED: the list now covers this machine and
+  every configured host, the title names the scope, and each row carries its owner. My framing of
+  this row was wrong — the header's counts were already fleet-wide and the LIST was the
+  single-machine half. → `docs/decisions.md`, "the Scheduler tab names the machines it covers, and
+  the list was the liar" (2026-12-29).
+- [ ] **A delegated schedule write blocks the dashboard.** It runs inline, so a keypress aimed at a
+  slow host stalls the UI for up to ssh's `ConnectTimeout`. Every delegated verb already pays this;
+  `Space` on the Scheduler tab now pays it too, and `Space` feels like a local toggle. **Fix:** move
+  delegated writes off the render thread, which is a change to every delegated verb and not just
+  this one.
+- [ ] **A far schedule changed by somebody else does not appear while you watch it.** The far list is
+  read once per tab-open plus once after each delegated write, matching the local cache's shortcut.
+  **Fix:** fold the schedule read into the 2s fleet poll. Weigh it: that is a third ssh round trip
+  per host per interval.
 - [ ] **Two builds cannot name themselves in a skew test.** `Cargo.toml` is 0.4.12 and the scheduler
   did not bump it, so the merged scheduler and the released build both print `pmtui 0.4.12`. A far
   host older than `pmtui schedule` answers that word with exit 2, which a bad argument also answers.

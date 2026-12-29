@@ -127,7 +127,10 @@ fn binding_applies(app: &App, binding: &Binding) -> bool {
     match binding.applies {
         Applies::Always => true,
         Applies::StopStillOpen => app.answering_stop().is_some(),
-        Applies::ScheduledTask => !app.schedule.entries.is_empty(),
+        // THE WHOLE FLEET'S TASKS, not this machine's cache: `e`, `d` and Space act on the selected
+        // ROW, which may be a far host's, so gating on the local file alone offered no chip at all
+        // on a dashboard whose only tasks live elsewhere.
+        Applies::ScheduledTask => app.schedule_selection().is_some(),
         Applies::AnyRow => !app.projects.is_empty(),
         Applies::NotNative => sel.is_some(),
         Applies::Driven => sel.is_some_and(|v| pmd_drives(v.mode)),

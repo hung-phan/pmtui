@@ -1,15 +1,70 @@
-//! The `3 Scheduler` view's state, and the one writer of the schedules file.
+//! The `3 Scheduler` view's state: this machine's schedules file, every configured host's, and
+//! the writes each machine performs for itself.
+//!
+//! THE HOST IS WHERE THE FILE LIVES. Every machine owns its own `<registry>.schedules.json` and
+//! its own pmd fires its own entries, so this view READS a far host's tasks over ssh and
+//! DELEGATES every far write to that host's own `pmtui schedule`.
+//! → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use crate::*;
+use agent_manager::remote::{RemoteHost, RemoteSchedules};
 use agent_manager::schedule::{fmt_hhmm, parse_hhmm};
 use agent_manager::scheduler::{ScheduleEntry, Schedules, schedules_path};
 
+/// WHICH MACHINE, WHICH FILE, WHICH ENTRY — the only safe address for a scheduled task.
+///
+/// Two machines mint the same `sched-<nanos>`, so an id alone names whichever host was read first.
+/// The machine part is the ssh TARGET and not the label, because nothing stops two configured
+/// hosts sharing a label. The registry travels with it because every delegated write passes it as
+/// `--registry`: that is what makes the write land in the file the person was reading, rather than
+/// in whatever that host would resolve now.
+/// → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task"; the
+/// same rule as `RowKey = (host, id)` in `docs/DESIGN.md`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Owner {
+    /// `None` is this machine.
+    pub(crate) ssh: Option<String>,
+    /// The registry the entry was read from, as its own machine named it.
+    pub(crate) registry: String,
+    pub(crate) id: String,
+}
+
+/// What one host last said about its scheduled tasks.
+///
+/// The same shape, and the same rule, as `HostSnapshot`: ONLY an answer that listed may replace
+/// the rows, so no failure can be read as "that host has no tasks".
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FarSchedules {
+    /// The last LISTING — the registry that host resolved, and its entries. `None` until one has
+    /// landed.
+    pub(crate) listed: Option<(String, Vec<ScheduleEntry>)>,
+    /// Why the last attempt established nothing, in the words the view draws. `None` when the last
+    /// attempt listed.
+    pub(crate) trouble: Option<String>,
+    /// An ask is out, so re-opening the tab starts no second thread for this host.
+    pub(crate) asking: bool,
+}
+
+/// One row of the fleet-wide list: a task, and who owns it.
+#[derive(Clone, Debug)]
+pub(crate) struct ScheduleRow {
+    pub(crate) owner: Owner,
+    /// What the owning machine is called ON SCREEN. `None` is this one.
+    pub(crate) host: Option<String>,
+    pub(crate) entry: ScheduleEntry,
+}
+
 /// The `n` / `e` form. It IS a [`CreateForm`], so the folder row is the create form's own directory
-/// completer: `dir` is the folder, `name` holds the time and `goal` the task.
+/// completer: `dir` is the folder, `name` holds the time and `goal` the task. The create form's
+/// Host row says which machine a NEW task is for.
 #[derive(Clone, Debug)]
 pub(crate) struct ScheduleForm {
-    /// The entry being edited; `None` creates one.
-    pub(crate) editing: Option<String>,
+    /// The entry being edited, BY OWNER — captured when the form opened, so a save cannot be
+    /// resolved against a selection that has moved since; `None` creates one.
+    pub(crate) editing: Option<Owner>,
     /// WHAT THE FORM WAS OPENED WITH, so a save writes only the fields the human actually touched.
     ///
     /// Without it an edit wrote all three fields from a form that may be minutes old, so a second
@@ -17,7 +72,14 @@ pub(crate) struct ScheduleForm {
     /// by `pmtui-codex` across two real `App` instances on one schedule file: "A saved a new task;
     /// B's time-only save restored the ORIGINAL task."
     /// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
-    opened_with: Option<ScheduleEntry>,
+    ///
+    /// It is also what a DELEGATED edit sends as `--expect`, so the far host compares it under its
+    /// own lease.
+    pub(crate) opened_with: Option<ScheduleEntry>,
+    /// The operation id a `--create` carries, minted when the form OPENED. A lost ssh reply
+    /// followed by a retry would otherwise mint two schedules; the entry id is `sched-<op_id>`, so
+    /// the retry finds its own first attempt.
+    op_id: String,
     pub(crate) form: CreateForm,
 }
 
@@ -26,62 +88,125 @@ impl ScheduleForm {
     pub(crate) const TIME: usize = CreateForm::NAME;
     pub(crate) const TASK: usize = CreateForm::GOAL;
 
-    fn new(entry: Option<&ScheduleEntry>) -> Self {
+    /// `row` is the entry being edited. `hosts` are the destinations a CREATE may pick between and
+    /// `host` the one it starts on; an EDIT passes an empty `hosts` and the row's own machine,
+    /// because a task cannot change machine — its fields are changed where it lives. `form.host`
+    /// then names that machine for the title and suppresses this machine's folder completion,
+    /// without offering a row that could move the task.
+    fn new(row: Option<&ScheduleRow>, hosts: Vec<String>, host: Option<String>) -> Self {
         let mut form = CreateForm::new();
         form.field = Self::FOLDER;
-        if let Some(e) = entry {
-            form.dir = Field::from(e.folder.display().to_string());
-            form.name = Field::from(fmt_hhmm(e.at_sod));
-            form.goal = Field::from(e.task.clone());
+        form.hosts = hosts;
+        form.host = host;
+        if let Some(row) = row {
+            form.dir = Field::from(row.entry.folder.display().to_string());
+            form.name = Field::from(fmt_hhmm(row.entry.at_sod));
+            form.goal = Field::from(row.entry.task.clone());
         }
         form.refresh_dir_completion();
         Self {
-            editing: entry.map(|e| e.id.clone()),
-            opened_with: entry.cloned(),
+            editing: row.map(|r| r.owner.clone()),
+            opened_with: row.map(|r| r.entry.clone()),
+            op_id: format!(
+                "{:x}",
+                std::time::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_nanos()
+            ),
             form,
         }
     }
 
-    /// Tab / Shift+Tab over the three rows, in the order they are drawn.
+    /// Tab / Shift+Tab over the rows, in the order they are drawn. Host leads, because the folder
+    /// and the time below it are interpreted on that machine.
     pub(crate) fn step_field(&mut self, forward: bool) {
-        const ORDER: [usize; 3] = [ScheduleForm::FOLDER, ScheduleForm::TIME, ScheduleForm::TASK];
-        let at = ORDER
+        const ORDER: [usize; 4] = [
+            CreateForm::HOST,
+            ScheduleForm::FOLDER,
+            ScheduleForm::TIME,
+            ScheduleForm::TASK,
+        ];
+        let order = &ORDER[usize::from(!self.form.shows_field(CreateForm::HOST))..];
+        let at = order
             .iter()
             .position(|f| *f == self.form.field)
             .unwrap_or(0);
-        self.form.field = ORDER[(at + if forward { 1 } else { 2 }) % ORDER.len()];
+        self.form.field = order[(at + if forward { 1 } else { order.len() - 1 }) % order.len()];
+    }
+
+    /// The entry id a create would write, on whichever machine it is aimed at.
+    fn created_id(&self) -> String {
+        format!("sched-{}", self.op_id)
     }
 }
 
 /// Everything the Scheduler view holds between frames.
 #[derive(Debug, Default)]
 pub(crate) struct ScheduleView {
-    /// Cached in time order, so no frame reads the disk.
+    /// THIS MACHINE's tasks, cached in time order so no frame reads the disk.
     // shortcut: reloaded on open and on every write here; poll it if a second writer ever appears.
     pub(crate) entries: Vec<ScheduleEntry>,
-    /// Why the file could not be read. Drawn instead of an empty list that would be a lie.
+    /// Why THIS machine's file could not be read. Drawn beside the rows, never instead of them.
     pub(crate) error: Option<String>,
     /// `$HOME` with its links resolved, as a saved folder is, so the list can write `~`.
     pub(crate) home: Option<PathBuf>,
-    /// The selected entry BY ID, so a reload cannot move the cursor onto a neighbour.
-    pub(crate) selected: Option<String>,
+    /// The selected entry BY OWNER, so a reload cannot move the cursor onto a neighbour — and an
+    /// id another machine happens to share cannot move it onto that machine's row.
+    pub(crate) selected: Option<Owner>,
     pub(crate) form: Option<ScheduleForm>,
-    /// The entry `d` is asking about.
-    pub(crate) confirm: Option<String>,
+    /// The entry `d` is asking about, WITH THE VALUES THE PERSON SAW: a delegated delete sends
+    /// them as `--expect`, so the far host refuses a stale removal under its own lease.
+    pub(crate) confirm: Option<(Owner, ScheduleEntry)>,
+    /// Each configured host's answer, by ssh target, shared with the ask threads.
+    ///
+    /// A MAP THE FRAME READS, exactly as `HostSnapshot` is: `fetch_schedules` blocks on ssh, so it
+    /// runs on its own thread and leaves its answer here, and there is no collection step for a
+    /// caller to forget.
+    pub(crate) far: Arc<Mutex<BTreeMap<String, FarSchedules>>>,
 }
 
 impl ScheduleView {
-    /// Where the selection is drawn. An id that left the list reads as the first row.
-    pub(crate) fn selected_index(&self) -> usize {
-        self.entries
-            .iter()
-            .position(|e| Some(&e.id) == self.selected.as_ref())
-            .unwrap_or(0)
+    /// What `ssh` last said. An unasked host reads as the default: nothing listed, no trouble.
+    pub(crate) fn far(&self, ssh: &str) -> FarSchedules {
+        self.far
+            .lock()
+            .ok()
+            .and_then(|map| map.get(ssh).cloned())
+            .unwrap_or_default()
     }
+}
 
-    pub(crate) fn selected_entry(&self) -> Option<&ScheduleEntry> {
-        self.entries.get(self.selected_index())
-    }
+/// Fold one host's answer into the shared map, and clear its in-flight mark.
+///
+/// THE ASK THREAD'S ONLY WAY BACK, and a free function over the map rather than a method so the
+/// rule it keeps can be stated without ssh: `Listed` is the ONLY answer that touches the rows, and
+/// the other three each say a different thing — none of them means "this host has no tasks".
+/// → `docs/DESIGN.md`, "Silence is not death".
+pub(crate) fn record_far(
+    far: &Mutex<BTreeMap<String, FarSchedules>>,
+    ssh: &str,
+    host: &str,
+    answer: RemoteSchedules,
+) {
+    let Ok(mut map) = far.lock() else {
+        return;
+    };
+    let slot = map.entry(ssh.to_string()).or_default();
+    slot.asking = false;
+    slot.trouble = match answer {
+        RemoteSchedules::Listed { registry, entries } => {
+            slot.listed = Some((registry, entries));
+            None
+        }
+        RemoteSchedules::Unreachable(why) => Some(format!(
+            "{host} could not be reached ({why}) — its tasks are unknown"
+        )),
+        RemoteSchedules::Unsupported => Some(format!(
+            "{host} needs a pmtui update (Settings \u{2192} Host updates) — its tasks are unknown"
+        )),
+        RemoteSchedules::Refused(why) => Some(format!("{host} refused to list its tasks: {why}")),
+    };
 }
 
 /// Read the schedules; an absent file is no entries.
@@ -110,10 +235,10 @@ pub(crate) fn update_schedules(registry: &Path, f: impl FnOnce(&mut Schedules)) 
 }
 
 /// `~` and `~/…`, which `canonicalize` does not know.
-/// `~` and `~/…`, which `canonicalize` does not know.
 ///
 /// SHARED WITH `pmtui schedule`, deliberately: a folder typed into `3` and the same folder sent to
-/// the CLI must resolve alike, and two copies of this rule is how they would drift.
+/// the CLI must resolve alike, and two copies of this rule is how they would drift. A folder aimed
+/// at ANOTHER host is not expanded here at all — `~` is that machine's own.
 pub(crate) fn expand_home(raw: &str) -> PathBuf {
     let rest = match raw {
         "~" => Some(""),
@@ -125,6 +250,58 @@ pub(crate) fn expand_home(raw: &str) -> PathBuf {
     }
 }
 
+/// One `pmtui schedule` command line for `host`.
+///
+/// BUILT FROM THE SHAPE `schedules_argv` ALREADY CARRIES: its last word is the remote command, so
+/// every ssh option — the shared connection, `BatchMode`, the connect timeout — is reused rather
+/// than restated here.
+///
+/// `--registry` IS THE ONE THE ROW WAS READ FROM, never whatever that host would resolve now, and
+/// `--start-pmd` because pmd is the only thing that fires a task and this is a human's keypress.
+fn schedule_argv(host: &RemoteHost, registry: &str, verb: &[&str]) -> Vec<String> {
+    let mut words: Vec<&str> = vec![
+        &host.bin,
+        "schedule",
+        "--registry",
+        registry,
+        "--socket",
+        &host.socket,
+    ];
+    words.extend_from_slice(verb);
+    words.extend_from_slice(&["--start-pmd", "--json"]);
+    let mut argv = host.schedules_argv();
+    if let Some(last) = argv.last_mut() {
+        *last = agent_manager::remote::host::remote_command(&words);
+    }
+    argv
+}
+
+/// A far `schedule` document, as far as the dashboard reads it.
+struct FarResult {
+    detail: String,
+    /// WHETHER A SUPERVISOR WILL FIRE IT, which is a different fact from the write landing: a task
+    /// saved on a host with no pmd never runs.
+    pmd_ready: bool,
+}
+
+/// The `schedule` document a far host answered with. `None` when the output is not one, which is
+/// how a pmtui that predates this surface is recognised — told by the CONTRACT, never the wording,
+/// because a new build's own usage error exits 2 as well.
+fn parse_schedule_result(stdout: &str) -> Option<FarResult> {
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        command: String,
+        detail: String,
+        #[serde(default)]
+        pmd_ready: bool,
+    }
+    let doc: Doc = serde_json::from_str(stdout.trim()).ok()?;
+    (doc.command == "schedule").then_some(FarResult {
+        detail: doc.detail,
+        pmd_ready: doc.pmd_ready,
+    })
+}
+
 impl App {
     pub(crate) fn open_schedule(&mut self) {
         self.board_detail_open = false;
@@ -132,6 +309,38 @@ impl App {
         self.schedule.form = None;
         self.schedule.confirm = None;
         self.reload_schedules();
+        self.ask_far_schedules();
+    }
+
+    /// Ask every configured host for its scheduled tasks.
+    pub(crate) fn ask_far_schedules(&self) {
+        for host in self.remote.hosts() {
+            self.ask_far_host(host);
+        }
+    }
+
+    /// Ask ONE host, on its own thread.
+    ///
+    /// OFF THE RENDER PATH AND OFF THE KEYPRESS, because `fetch_schedules` runs ssh and waits up to
+    /// `fleet::READ_DEADLINE` — the rule `remote::fleet` states for every poll. One ask per host at
+    /// a time, so re-opening the tab cannot pile threads up against a host that is not answering.
+    fn ask_far_host(&self, host: &RemoteHost) {
+        let far = Arc::clone(&self.schedule.far);
+        match far.lock() {
+            Err(_) => return,
+            Ok(mut map) => {
+                let slot = map.entry(host.ssh.clone()).or_default();
+                if slot.asking {
+                    return;
+                }
+                slot.asking = true;
+            }
+        }
+        let host = host.clone();
+        std::thread::spawn(move || {
+            let answer = agent_manager::remote::fetch_schedules(&host);
+            record_far(&far, &host.ssh, host.display(), answer);
+        });
     }
 
     fn reload_schedules(&mut self) {
@@ -150,10 +359,54 @@ impl App {
                 self.schedule.error = Some(format!("could not read schedules: {error:#}"));
             }
         }
-        self.schedule.selected = self.schedule.selected_entry().map(|e| e.id.clone());
+        self.schedule.selected = self.schedule_selection().map(|row| row.owner);
     }
 
-    /// Write, then show what the file now holds. Returns whether the write happened.
+    /// Every scheduled task this dashboard knows, in one list: this machine first, then each
+    /// configured host in the order `pmtui.json` names them.
+    ///
+    /// NOT ONE TIME ORDER ACROSS MACHINES. `at_sod` is each machine's OWN local time, so sorting
+    /// the fleet by it would put two different clocks in one column.
+    pub(crate) fn schedule_rows(&self) -> Vec<ScheduleRow> {
+        let mut rows: Vec<ScheduleRow> = Vec::new();
+        let mut push =
+            |ssh: Option<&str>, host: Option<&str>, registry: &str, entries: &[ScheduleEntry]| {
+                let mut sorted: Vec<&ScheduleEntry> = entries.iter().collect();
+                sorted.sort_by(|a, b| (a.at_sod, &a.id).cmp(&(b.at_sod, &b.id)));
+                rows.extend(sorted.into_iter().map(|entry| ScheduleRow {
+                    owner: Owner {
+                        ssh: ssh.map(str::to_string),
+                        registry: registry.to_string(),
+                        id: entry.id.clone(),
+                    },
+                    host: host.map(str::to_string),
+                    entry: entry.clone(),
+                }));
+            };
+        let here = self.registry_path.display().to_string();
+        push(None, None, &here, &self.schedule.entries);
+        for host in self.remote.hosts() {
+            if let Some((registry, entries)) = self.schedule.far(&host.ssh).listed {
+                push(Some(&host.ssh), Some(host.display()), &registry, &entries);
+            }
+        }
+        rows
+    }
+
+    /// Where the selection is drawn. An owner that left the list reads as the first row.
+    pub(crate) fn schedule_index(&self, rows: &[ScheduleRow]) -> usize {
+        rows.iter()
+            .position(|row| Some(&row.owner) == self.schedule.selected.as_ref())
+            .unwrap_or(0)
+    }
+
+    /// The row every acting key works on.
+    pub(crate) fn schedule_selection(&self) -> Option<ScheduleRow> {
+        let rows = self.schedule_rows();
+        rows.get(self.schedule_index(&rows)).cloned()
+    }
+
+    /// Write THIS machine's file, then show what it now holds. Returns whether the write happened.
     fn write_schedules(&mut self, f: impl FnOnce(&mut Schedules)) -> bool {
         let written = update_schedules(&self.registry_path, f);
         if let Err(error) = &written {
@@ -164,7 +417,7 @@ impl App {
         // first task a human writes waits for the NEXT dashboard, and a human who writes one and
         // walks away gets nothing at all today. Silent: `ensure_daemon` is idempotent, and the
         // header already reports `pmd UP` or `pmd DOWN`, so a status line here would only compete
-        // with the caller's own.
+        // with the caller's own. A far host does the same for itself, on `--start-pmd`.
         // → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no
         // session".
         if written.is_ok() && self.schedule.entries.iter().any(|entry| entry.enabled) {
@@ -173,23 +426,115 @@ impl App {
         written.is_ok()
     }
 
+    /// Run one `pmtui schedule` verb on the machine that owns `owner`. `true` only when that host
+    /// APPLIED it.
+    ///
+    /// INLINE, like every other delegated keypress (`send_session_verb`): one round trip answers
+    /// one keypress, and the status carries the far side's own words.
+    ///
+    /// WHATEVER IT ANSWERS, THE HOST IS ASKED TO LIST AGAIN. A lost reply leaves this side unable
+    /// to say whether the write landed, and reading is the only answer that cannot double it —
+    /// never a blind retry of a create or a toggle.
+    fn delegate_schedule(&mut self, owner: &Owner, verb: &[&str]) -> bool {
+        let Some(ssh) = owner.ssh.clone() else {
+            return false;
+        };
+        // BY SSH TARGET, not by label: a label two hosts share would make this a guess, and a
+        // delegated delete on the wrong machine is the mistake that cannot be taken back.
+        let Some(host) = self
+            .remote
+            .hosts()
+            .iter()
+            .find(|host| host.ssh == ssh)
+            .cloned()
+        else {
+            self.status = format!("{ssh} is no longer configured — nothing was changed there");
+            return false;
+        };
+        let label = host.display().to_string();
+        let answer = agent_manager::remote::fleet::run_delegated(&schedule_argv(
+            &host,
+            &owner.registry,
+            verb,
+        ));
+        self.ask_far_host(&host);
+        let Ok(out) = answer else {
+            self.status = format!(
+                "{label}: could not be reached — read the list again before trying once more"
+            );
+            return false;
+        };
+        // THE EXIT CODE DECIDES, as it does for every delegated write: exit 3 is "the far lease was
+        // contended, NOTHING was written" and 2 is a usage error, and neither did the verb.
+        let done = out.code == Some(0);
+        self.status = match parse_schedule_result(&String::from_utf8_lossy(&out.stdout)) {
+            Some(far) if done && !far.pmd_ready => format!(
+                "{label}: {} — no pmd runs there, so nothing will fire it",
+                far.detail
+            ),
+            Some(far) => format!("{label}: {}", far.detail),
+            None => format!(
+                "{label} needs a pmtui update (Settings \u{2192} Host updates), \
+                 or could not be reached"
+            ),
+        };
+        done
+    }
+
     pub(crate) fn schedule_move(&mut self, delta: isize) {
-        let last = self.schedule.entries.len().saturating_sub(1);
+        let rows = self.schedule_rows();
+        let last = rows.len().saturating_sub(1);
         let next = self
-            .schedule
-            .selected_index()
+            .schedule_index(&rows)
             .saturating_add_signed(delta)
             .min(last);
-        self.schedule.selected = self.schedule.entries.get(next).map(|e| e.id.clone());
+        self.schedule.selected = rows.get(next).map(|row| row.owner.clone());
+    }
+
+    /// The destinations `n` may aim a new task at, and the one it starts on: the selected row's
+    /// machine, so `n` on a far row schedules there.
+    ///
+    /// EVERY CONFIGURED HOST IS OFFERED, including one with no task yet — the list of destinations
+    /// is the fleet, not the set of machines that happen to have a row.
+    fn schedule_destinations(&self) -> (Vec<String>, Option<String>) {
+        let hosts: Vec<String> = self
+            .remote
+            .hosts()
+            .iter()
+            .map(|host| host.display().to_string())
+            .collect();
+        let here = self
+            .schedule_selection()
+            .and_then(|row| row.host)
+            .filter(|host| hosts.contains(host));
+        (hosts, here)
     }
 
     pub(crate) fn begin_schedule_create(&mut self) {
-        self.schedule.form = Some(ScheduleForm::new(None));
+        let (hosts, host) = self.schedule_destinations();
+        // A FAR DESTINATION SEEDS A FAR PATH. `CreateForm::new` fills the folder with THIS
+        // machine's working directory, which names nothing over there — and nothing here completes
+        // a far path, so the human would have to clear it by hand. The selected row's own folder
+        // is the one path this dashboard knows exists on that machine.
+        let far_dir = host
+            .is_some()
+            .then(|| self.schedule_selection())
+            .flatten()
+            .map(|row| row.entry.folder.display().to_string());
+        let mut open = ScheduleForm::new(None, hosts, host);
+        if let Some(dir) = far_dir {
+            open.form.dir = Field::from(dir);
+            open.form.refresh_dir_completion();
+        }
+        self.schedule.form = Some(open);
     }
 
+    /// `e` keeps the task where it is: a far task's fields are changed on its own machine, so the
+    /// form offers no Host row and the overlay names the machine in its title instead.
     pub(crate) fn begin_schedule_edit(&mut self) {
-        if let Some(entry) = self.schedule.selected_entry() {
-            self.schedule.form = Some(ScheduleForm::new(Some(entry)));
+        if let Some(row) = self.schedule_selection() {
+            let host = row.host.clone();
+            self.schedule.form = Some(ScheduleForm::new(Some(&row), Vec::new(), host));
         }
     }
 
@@ -199,12 +544,15 @@ impl App {
             return;
         };
         let refuse = |why: String| format!("could not save: {why}");
-        let raw = open.form.dir.trim();
+        let raw = open.form.dir.trim().to_string();
         if raw.is_empty() {
             self.status = refuse("name a folder".into());
             return;
         }
-        let at_sod = match parse_hhmm(&open.form.name) {
+        // PARSED HERE ONLY TO REFUSE "9am" AND TO SEE WHETHER THE TIME CHANGED. A far save sends
+        // the text, because `HH:MM` is the OWNING machine's local time.
+        let typed_time = open.form.name.trim().to_string();
+        let at_sod = match parse_hhmm(&typed_time) {
             Ok(at_sod) => at_sod,
             Err(why) => {
                 self.status = refuse(why);
@@ -216,19 +564,32 @@ impl App {
             self.status = refuse("describe the task".into());
             return;
         }
-        let folder = match std::fs::canonicalize(expand_home(raw)) {
+        let base = open.opened_with.clone();
+        let created = open.created_id();
+        let op_id = open.op_id.clone();
+        let owner = match open.editing.clone() {
+            // AN EDIT ACTS WHERE THE PERSON SAW THE ROW, never on the current selection.
+            Some(owner) => owner,
+            None => match self.create_destination(&created) {
+                Some(owner) => owner,
+                None => return,
+            },
+        };
+        if owner.ssh.is_some() {
+            self.submit_far_schedule(owner, base, &raw, &typed_time, &task, &op_id);
+            return;
+        }
+        // VALIDATED AND COMPLETED ON THE MACHINE THAT WILL RUN IT. For a far task that is the far
+        // host's job (`pmtui schedule` canonicalizes there), so this runs on the local arm alone.
+        let folder = match std::fs::canonicalize(expand_home(&raw)) {
             Ok(folder) if folder.is_dir() => folder,
             _ => {
                 self.status = refuse(format!("{raw} is not a folder"));
                 return;
             }
         };
-        let editing = open.editing.clone();
-        let base = open.opened_with.clone();
-        let id = editing.clone().unwrap_or_else(|| {
-            let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
-            format!("sched-{:x}", now.as_nanos())
-        });
+        let editing = base.is_some();
+        let id = owner.id.clone();
         let mut gone = false;
         let written = self.write_schedules(|schedules| {
             match schedules.entries.iter_mut().find(|e| e.id == id) {
@@ -246,7 +607,7 @@ impl App {
                         e.task = task;
                     }
                 }
-                None if editing.is_none() => schedules.entries.push(ScheduleEntry {
+                None if !editing => schedules.entries.push(ScheduleEntry {
                     id: id.clone(),
                     folder,
                     at_sod,
@@ -264,29 +625,127 @@ impl App {
             self.status = "could not save: that task was deleted".into();
             return;
         }
-        self.schedule.selected = Some(id);
+        self.schedule.selected = Some(owner);
         self.status = format!("scheduled daily at {}", fmt_hhmm(at_sod));
     }
 
+    /// Which machine a NEW task is for, and the file it will be written in. `None` refuses, with
+    /// the form left open and the status saying why.
+    fn create_destination(&mut self, created: &str) -> Option<Owner> {
+        let Some(label) = self.schedule.form.as_ref()?.form.host.clone() else {
+            return Some(Owner {
+                ssh: None,
+                registry: self.registry_path.display().to_string(),
+                id: created.to_string(),
+            });
+        };
+        // ONE LABEL, ONE MACHINE, OR NOTHING IS SENT — the rule every delegated verb keeps, told
+        // apart in the status because the two need different fixes from the human.
+        let Some(host) = self.remote.host_by_label(&label).cloned() else {
+            self.status = match self.remote.hosts_labelled(&label) {
+                0 => format!("could not save: {label} is no longer configured"),
+                n => format!(
+                    "could not save: {n} hosts are labelled {label:?} — give each a distinct \
+                     label in pmtui.json"
+                ),
+            };
+            return None;
+        };
+        // THE REGISTRY IS THE ONE THAT HOST NAMED. A host with no task yet still names it, which
+        // is what makes an empty host offerable as a destination.
+        let Some((registry, _)) = self.schedule.far(&host.ssh).listed else {
+            self.status = format!("could not save: {label} has not answered yet — try again");
+            return None;
+        };
+        Some(Owner {
+            ssh: Some(host.ssh.clone()),
+            registry,
+            id: created.to_string(),
+        })
+    }
+
+    /// Hand the open form to the machine that owns it. The form stays open on any refusal, as a
+    /// local one does, so a far path is one edit from fixed.
+    fn submit_far_schedule(
+        &mut self,
+        owner: Owner,
+        base: Option<ScheduleEntry>,
+        folder: &str,
+        time: &str,
+        task: &str,
+        op_id: &str,
+    ) {
+        let applied = match &base {
+            // A CREATE CARRIES ITS OPERATION ID, so a retry after a lost reply finds its own first
+            // attempt instead of minting a second task.
+            None => self.delegate_schedule(
+                &owner,
+                &[
+                    "--create", "--folder", folder, "--at", time, "--task", task, "--op-id", op_id,
+                ],
+            ),
+            Some(base) => {
+                // ONLY THE FIELDS THIS HUMAN TOUCHED, against what the form was opened with, and
+                // `--expect` so the far host refuses the write if the entry moved under it.
+                let mut verb: Vec<&str> = vec!["--edit", &owner.id];
+                if base.folder.to_string_lossy() != folder {
+                    verb.extend_from_slice(&["--folder", folder]);
+                }
+                if fmt_hhmm(base.at_sod) != time {
+                    verb.extend_from_slice(&["--at", time]);
+                }
+                if base.task != task {
+                    verb.extend_from_slice(&["--task", task]);
+                }
+                if verb.len() == 2 {
+                    self.schedule.form = None;
+                    self.status = "nothing changed".into();
+                    return;
+                }
+                let json = serde_json::to_string(base).expect("a ScheduleEntry always serialises");
+                verb.extend_from_slice(&["--expect", &json]);
+                self.delegate_schedule(&owner, &verb)
+            }
+        };
+        if applied {
+            self.schedule.form = None;
+            self.schedule.selected = Some(owner);
+        }
+    }
+
     pub(crate) fn begin_schedule_delete(&mut self) {
-        self.schedule.confirm = self.schedule.selected_entry().map(|e| e.id.clone());
+        self.schedule.confirm = self.schedule_selection().map(|row| (row.owner, row.entry));
     }
 
     pub(crate) fn confirm_schedule_delete(&mut self) {
-        let Some(id) = self.schedule.confirm.take() else {
+        let Some((owner, expect)) = self.schedule.confirm.take() else {
             return;
         };
         // The neighbour the cursor lands on, chosen before the row leaves.
-        let entries = &self.schedule.entries;
-        let next = entries.iter().position(|e| e.id == id).and_then(|at| {
-            entries
-                .get(at + 1)
-                .or_else(|| entries.get(at.checked_sub(1)?))
-                .map(|e| e.id.clone())
-        });
-        self.schedule.selected = next;
-        if self.write_schedules(|s| s.entries.retain(|e| e.id != id)) {
-            self.status = "scheduled task deleted".into();
+        let rows = self.schedule_rows();
+        let next = rows
+            .iter()
+            .position(|row| row.owner == owner)
+            .and_then(|at| {
+                rows.get(at + 1)
+                    .or_else(|| rows.get(at.checked_sub(1)?))
+                    .map(|row| row.owner.clone())
+            });
+        let applied = if owner.ssh.is_some() {
+            // WHAT THE PERSON SAW, as `--expect`: the far host compares it field by field under
+            // its own lease, so deleting a task somebody else has changed is refused rather than
+            // done.
+            let json = serde_json::to_string(&expect).expect("a ScheduleEntry always serialises");
+            self.delegate_schedule(&owner, &["--delete", &owner.id, "--expect", &json])
+        } else {
+            let written = self.write_schedules(|s| s.entries.retain(|e| e.id != owner.id));
+            if written {
+                self.status = "scheduled task deleted".into();
+            }
+            written
+        };
+        if applied {
+            self.schedule.selected = next;
         }
     }
 
@@ -295,18 +754,24 @@ impl App {
         self.status = "removal cancelled".into();
     }
 
+    /// `Space` sends an ABSOLUTE enable or disable, never a toggle: a toggle is not safe to retry,
+    /// and the state it writes is the one the person was looking at.
     pub(crate) fn toggle_schedule(&mut self) {
-        let Some(id) = self.schedule.selected_entry().map(|e| e.id.clone()) else {
+        let Some(row) = self.schedule_selection() else {
             return;
         };
-        let mut now_on = None;
-        let written = self.write_schedules(|s| {
+        let on = !row.entry.enabled;
+        if row.owner.ssh.is_some() {
+            let verb = if on { "--enable" } else { "--disable" };
+            self.delegate_schedule(&row.owner, &[verb, &row.owner.id]);
+            return;
+        }
+        let id = row.owner.id.clone();
+        if self.write_schedules(|s| {
             if let Some(e) = s.entries.iter_mut().find(|e| e.id == id) {
-                e.enabled = !e.enabled;
-                now_on = Some(e.enabled);
+                e.enabled = on;
             }
-        });
-        if written && let Some(on) = now_on {
+        }) {
             self.status = format!("scheduled task {}", if on { "on" } else { "off" });
         }
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::schedule::{ScheduleForm, load_schedules, update_schedules};
+use crate::app::schedule::{ScheduleForm, load_schedules, record_far, update_schedules};
 use agent_manager::scheduler::{ScheduleEntry, schedules_path};
 use ratatui::{Terminal, backend::TestBackend};
 
@@ -48,8 +48,8 @@ impl App {
     }
 }
 
-fn selected_task(app: &App) -> &str {
-    &app.schedule.selected_entry().unwrap().task
+fn selected_task(app: &App) -> String {
+    app.schedule_selection().unwrap().entry.task
 }
 
 fn frame(app: &App, width: u16, height: u16) -> String {
@@ -243,7 +243,7 @@ fn e_edits_the_selected_task_in_place() {
     press(&mut app, KeyCode::Home);
     press(&mut app, KeyCode::Char(' '));
     let before = on_disk(&app);
-    let id = app.schedule.selected.clone().unwrap();
+    let id = app.schedule.selected.clone().unwrap().id;
     press(&mut app, KeyCode::Char('e'));
     let form = &app.schedule.form.as_ref().unwrap().form;
     assert_eq!(form.name.as_str(), "09:00");
@@ -261,7 +261,10 @@ fn e_edits_the_selected_task_in_place() {
     assert_eq!(edited.at_sod, 23 * 3600);
     assert!(!edited.enabled, "an edit keeps it off");
     assert_eq!(
-        app.schedule.selected.as_deref(),
+        app.schedule
+            .selected
+            .as_ref()
+            .map(|owner| owner.id.as_str()),
         Some(id.as_str()),
         "cursor follows"
     );
@@ -576,5 +579,654 @@ fn a_lock_that_cannot_be_opened_refuses_the_write() {
     assert!(
         on_disk(&app)[0].enabled,
         "and the task is untouched, not half-written"
+    );
+}
+
+// ── The fleet: this machine's tasks, and every configured host's ────────────────────────────────
+//
+// The defect these pin was measured from the far side: a dashboard pointed at a host that HELD one
+// scheduled entry showed `@devbox (11) · 1 need you` on tab 1 and `no scheduled tasks` on tab 3,
+// with no host named anywhere — one screen mixing a fleet-wide count with a single-machine list.
+// → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
+
+use agent_manager::remote::{RemoteHost, RemoteSchedules, fleet::RemoteFleet};
+
+/// A far entry as `schedule --list` prints one.
+fn far_entry(id: &str, at_sod: u32, task: &str, enabled: bool) -> ScheduleEntry {
+    ScheduleEntry {
+        id: id.into(),
+        folder: PathBuf::from("/home/far/work/platform"),
+        at_sod,
+        task: task.into(),
+        enabled,
+    }
+}
+
+/// One host that answered with `entries`, read from the registry IT named.
+fn listed(entries: Vec<ScheduleEntry>) -> RemoteSchedules {
+    RemoteSchedules::Listed {
+        registry: "/home/far/.config/pmd/registry.json".into(),
+        entries,
+    }
+}
+
+/// A host whose `ssh` is a STUB SCRIPT: it logs every remote command line, answers `--list` from
+/// `list_doc`, and answers every write with `write_doc` and `code`. Nothing reaches a network.
+fn stub_host(dir: &Path, list_doc: &str, write_doc: &str, code: i32) -> RemoteHost {
+    let path = dir.join("ssh-schedule");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *\"'--list'\"*) printf '%s\\n' '{list_doc}'; exit 0 ;;\nesac\n\
+             printf '%s\\n' \"$*\" >> '{}'\nprintf '%s\\n' '{write_doc}'\nexit {code}\n",
+            dir.join("sent.log").display()
+        ),
+    )
+    .unwrap();
+    make_executable(&path);
+    RemoteHost {
+        ssh: "far.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: path.display().to_string(),
+    }
+}
+
+/// What crossed to the far host, one line per invocation.
+fn sent(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("sent.log")).unwrap_or_default()
+}
+
+/// A `schedule` document a far host answers a write with.
+fn write_doc(detail: &str, pmd_ready: bool) -> String {
+    format!(
+        r#"{{"command":"schedule","verb":"edit","id":"sched-far","state":"done","changed":true,"pmd_ready":{pmd_ready},"detail":"{detail}"}}"#
+    )
+}
+
+/// Give `app` one stubbed host that has already ANSWERED `entries` — the state one ask leaves
+/// behind, seeded rather than waited for.
+fn with_far(app: &mut App, dir: &Path, entries: Vec<ScheduleEntry>) {
+    let host = stub_host(
+        dir,
+        r#"{"command":"schedule","state":"done"}"#,
+        &write_doc("sched-far off", true),
+        0,
+    );
+    app.remote = RemoteFleet::idle_for_test(vec![host]);
+    record_far(&app.schedule.far, "far.invalid", "devbox", listed(entries));
+}
+
+/// The scheduler on a dashboard that knows one such host.
+fn fleet_app(entries: Vec<ScheduleEntry>) -> (tempfile::TempDir, App) {
+    let (dir, mut app) = scheduler_app();
+    with_far(&mut app, dir.path(), entries);
+    (dir, app)
+}
+
+/// THE LIST IS THE FLEET'S. One screen, every machine, each row naming its own.
+#[test]
+fn the_list_covers_this_machine_and_every_configured_host() {
+    let (dir, mut app) = scheduler_app();
+    create(
+        &mut app,
+        dir.path().to_str().unwrap(),
+        "09:05",
+        "triage the failures",
+    );
+    with_far(
+        &mut app,
+        dir.path(),
+        vec![far_entry(
+            "sched-far",
+            7 * 3600 + 30 * 60,
+            "nightly dependency sweep",
+            true,
+        )],
+    );
+    let rows = app.schedule_rows();
+    assert_eq!(rows.len(), 2, "both machines' tasks");
+    assert_eq!(rows[0].host, None, "this machine leads");
+    assert_eq!(rows[1].host.as_deref(), Some("devbox"));
+    assert_eq!(
+        rows[1].owner.registry, "/home/far/.config/pmd/registry.json",
+        "a far row carries the registry ITS host named"
+    );
+    let text = frame(&app, 100, 28);
+    assert!(
+        text.contains("SCHEDULER \u{b7} daily \u{b7} this machine and devbox"),
+        "the tab says what it covers: {text}"
+    );
+    // The chip, COUNTED: one row from that host, one chip naming it.
+    assert_eq!(text.matches("@devbox").count(), 1, "{text}");
+    assert!(text.contains("here"), "a local row says so too: {text}");
+    for want in ["nightly dependency sweep", "triage the failures", "HOST"] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+}
+
+/// UNKNOWN IS NOT EMPTY. A host that could not be read keeps every row it last listed, and the
+/// screen says the rows are not fresh — in words that differ per failure.
+#[test]
+fn a_failed_answer_keeps_the_rows_and_never_reads_as_no_tasks() {
+    let (_dir, app) = fleet_app(vec![far_entry("sched-far", 0, "sweep", true)]);
+    for (answer, want) in [
+        (
+            RemoteSchedules::Unreachable("connection refused".into()),
+            "could not be reached (connection refused)",
+        ),
+        (RemoteSchedules::Unsupported, "needs a pmtui update"),
+        (
+            RemoteSchedules::Refused("no such registry".into()),
+            "refused to list its tasks: no such registry",
+        ),
+    ] {
+        record_far(&app.schedule.far, "far.invalid", "devbox", answer);
+        assert_eq!(
+            app.schedule_rows().len(),
+            1,
+            "the row it last listed stays: {want}"
+        );
+        let text = frame(&app, 100, 28);
+        assert!(text.contains(want), "{want}: {text}");
+        assert!(
+            text.contains("sweep"),
+            "and the task is still drawn: {text}"
+        );
+    }
+    // And a host that genuinely has none says nothing of the kind.
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        listed(Vec::new()),
+    );
+    let text = frame(&app, 100, 28);
+    assert!(app.schedule_rows().is_empty(), "{text}");
+    for absent in ["could not be reached", "needs a pmtui update", "refused"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    assert!(
+        text.contains("no scheduled tasks on this machine and devbox"),
+        "{text}"
+    );
+}
+
+/// A HOST NOBODY HAS ASKED YET IS NOT A HOST WITH NOTHING. The first frame says it is asking,
+/// exactly as `HostSnapshot::trouble` says "connecting".
+#[test]
+fn a_host_that_has_not_answered_yet_says_so_instead_of_nothing() {
+    let (dir, mut app) = scheduler_app();
+    app.remote =
+        RemoteFleet::idle_for_test(vec![stub_host(dir.path(), "{}", &write_doc("x", true), 0)]);
+    let text = frame(&app, 100, 28);
+    assert!(text.contains("devbox: not asked yet"), "{text}");
+}
+
+/// TWO MACHINES MINT THE SAME ID, and that must not make one row answer for the other: the far
+/// `Space` is delegated and this machine's namesake is untouched.
+#[test]
+fn an_id_two_machines_share_is_two_rows_and_the_far_one_is_delegated() {
+    let (dir, mut app) = scheduler_app();
+    create(&mut app, dir.path().to_str().unwrap(), "09:00", "mine");
+    let shared = on_disk(&app)[0].id.clone();
+    app.remote = RemoteFleet::idle_for_test(vec![stub_host(
+        dir.path(),
+        r#"{"command":"schedule","state":"done"}"#,
+        &write_doc("sched-far off", true),
+        0,
+    )]);
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        listed(vec![far_entry(&shared, 7 * 3600, "theirs", true)]),
+    );
+    let rows = app.schedule_rows();
+    assert_eq!(rows.len(), 2, "one id, two owners, two rows");
+    assert_ne!(rows[0].owner, rows[1].owner);
+
+    press(&mut app, KeyCode::End);
+    assert_eq!(selected_task(&app), "theirs", "the far row is selected");
+    press(&mut app, KeyCode::Char(' '));
+
+    assert!(
+        on_disk(&app)[0].enabled,
+        "this machine's namesake was NOT written: {}",
+        app.status
+    );
+    assert!(
+        sent(dir.path()).contains("'--disable'"),
+        "the far host was asked instead: {}",
+        sent(dir.path())
+    );
+}
+
+/// EVERY FAR WRITE IS THAT HOST'S OWN `pmtui schedule`, under the registry the row was READ from,
+/// and `Space` sends an ABSOLUTE enable or disable rather than a toggle.
+#[test]
+fn a_far_toggle_is_an_absolute_verb_on_the_registry_the_row_was_read_from() {
+    let (dir, mut app) = fleet_app(vec![far_entry("sched-far", 0, "sweep", true)]);
+    press(&mut app, KeyCode::Char(' '));
+    let line = sent(dir.path());
+    for want in [
+        "'schedule'",
+        "'--registry' '/home/far/.config/pmd/registry.json'",
+        "'--socket' 'pmd'",
+        "'--disable' 'sched-far'",
+        "'--start-pmd'",
+        "'--json'",
+    ] {
+        assert!(line.contains(want), "{want}: {line}");
+    }
+    assert!(!line.contains("'--toggle'"), "{line}");
+    assert_eq!(app.status, "devbox: sched-far off", "its own words");
+
+    // And the opposite state sends the opposite verb, never the same one twice.
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        listed(vec![far_entry("sched-far", 0, "sweep", false)]),
+    );
+    press(&mut app, KeyCode::Char(' '));
+    assert!(
+        sent(dir.path()).contains("'--enable' 'sched-far'"),
+        "{}",
+        sent(dir.path())
+    );
+}
+
+/// A FAR DELETE CARRIES WHAT THE PERSON SAW. The far host compares it under its own lease, so
+/// removing a task somebody else has changed is refused rather than done.
+#[test]
+fn a_far_delete_sends_the_entry_as_it_was_shown_as_expect() {
+    let (dir, mut app) = fleet_app(vec![far_entry("sched-far", 9 * 3600, "sweep", true)]);
+    press(&mut app, KeyCode::Char('d'));
+    let text = frame(&app, 100, 28);
+    assert!(text.contains("daily task on devbox"), "{text}");
+    assert_eq!(
+        text.matches("@devbox").count(),
+        2,
+        "row and overlay: {text}"
+    );
+    // The row changes UNDER the open confirmation; the write still carries what was shown.
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        listed(vec![far_entry("sched-far", 9 * 3600, "changed", true)]),
+    );
+    press(&mut app, KeyCode::Char('y'));
+    let line = sent(dir.path());
+    assert!(line.contains("'--delete' 'sched-far'"), "{line}");
+    assert!(
+        line.contains(r#"\"task\":\"sweep\""#) || line.contains("\"task\":\"sweep\""),
+        "--expect is the entry as it was READ, not as it now reads: {line}"
+    );
+}
+
+/// A CREATE CARRIES A STABLE OPERATION ID, so a retry after a lost reply finds its own first
+/// attempt instead of minting a second task.
+#[test]
+fn a_far_create_retries_under_the_same_op_id() {
+    let (dir, mut app) = scheduler_app();
+    // EXIT 1: the far side refused, so the form stays open and the human presses Enter again.
+    app.remote = RemoteFleet::idle_for_test(vec![stub_host(
+        dir.path(),
+        r#"{"command":"schedule","state":"done"}"#,
+        r#"{"command":"schedule","verb":"create","id":"sched-x","state":"failed","changed":false,"pmd_ready":false,"detail":"/nope is not a folder on this host"}"#,
+        1,
+    )]);
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        listed(Vec::new()),
+    );
+    press(&mut app, KeyCode::Char('n'));
+    // Aim it at the host: the Host row is drawn first, so Shift+Tab reaches it and `→` steps it.
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
+    set_folder(&mut app, "/home/far/work/platform");
+    press(&mut app, KeyCode::Tab);
+    type_in(&mut app, "07:30");
+    press(&mut app, KeyCode::Tab);
+    type_in(&mut app, "sweep");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.schedule.form.is_some(), "a refusal keeps the form");
+    assert!(
+        app.status.contains("is not a folder on this host"),
+        "{}",
+        app.status
+    );
+    press(&mut app, KeyCode::Enter);
+
+    let log = sent(dir.path());
+    let ops: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split("'--op-id' '").nth(1))
+        .filter_map(|rest| rest.split('\'').next())
+        .collect();
+    assert_eq!(ops.len(), 2, "two attempts: {log}");
+    assert_eq!(ops[0], ops[1], "one operation id, so one task");
+    // The folder and the time crossed as TYPED: the far host interprets both.
+    let line = &log;
+    assert!(
+        line.contains("'--folder' '/home/far/work/platform'"),
+        "{line}"
+    );
+    assert!(line.contains("'--at' '07:30'"), "{line}");
+    assert!(
+        !line.contains("--expect"),
+        "a create has nothing to expect: {line}"
+    );
+}
+
+/// AN EDIT SENDS ONLY THE FIELDS THIS HUMAN TOUCHED, with `--expect` beside them — the same rule
+/// the local save keeps, so a second dashboard's change to another field is not put back.
+#[test]
+fn a_far_edit_sends_only_what_changed_and_binds_it_to_what_was_read() {
+    let (dir, mut app) = fleet_app(vec![far_entry("sched-far", 7 * 3600, "sweep", true)]);
+    press(&mut app, KeyCode::Char('e'));
+    assert!(
+        frame(&app, 100, 28).contains("Edit scheduled task @devbox"),
+        "the overlay names its machine"
+    );
+    press(&mut app, KeyCode::Tab);
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    type_in(&mut app, "23:00");
+    press(&mut app, KeyCode::Enter);
+    let line = sent(dir.path());
+    assert!(line.contains("'--edit' 'sched-far'"), "{line}");
+    assert!(line.contains("'--at' '23:00'"), "{line}");
+    assert!(
+        !line.contains("'--task'"),
+        "the task was not touched: {line}"
+    );
+    assert!(!line.contains("'--folder'"), "nor the folder: {line}");
+    assert!(line.contains("'--expect'"), "{line}");
+    assert!(app.schedule.form.is_none(), "the form closed");
+}
+
+/// SAVED IS NOT RUNNING. pmd is the only thing that fires a task, and a far host reports the two
+/// apart — so a write that landed on a machine with no supervisor says so.
+#[test]
+fn a_far_write_with_no_pmd_there_says_nothing_will_fire_it() {
+    let (dir, mut app) = scheduler_app();
+    app.remote = RemoteFleet::idle_for_test(vec![stub_host(
+        dir.path(),
+        r#"{"command":"schedule","state":"done"}"#,
+        &write_doc("sched-far scheduled daily at 07:30", false),
+        0,
+    )]);
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        listed(vec![far_entry("sched-far", 0, "sweep", false)]),
+    );
+    press(&mut app, KeyCode::Char(' '));
+    assert!(
+        app.status
+            .contains("no pmd runs there, so nothing will fire it"),
+        "{}",
+        app.status
+    );
+}
+
+/// THE TWO ANSWERS A FAILED WRITE CAN HAVE ARE TOLD APART BY THE CONTRACT, never by the wording:
+/// a pmtui too old to know `schedule` cannot print the discriminator, and ssh itself answers
+/// nothing at all.
+#[test]
+fn an_older_far_pmtui_and_an_unreachable_one_are_both_reported_and_neither_is_a_success() {
+    let (dir, mut app) = fleet_app(vec![far_entry("sched-far", 0, "sweep", true)]);
+    // An older build: exit 2 and a document this surface is not in.
+    app.remote = RemoteFleet::idle_for_test(vec![stub_host(
+        dir.path(),
+        r#"{"command":"schedule","state":"done"}"#,
+        r#"{"command":"session","state":"usage_error","detail":"unknown argument \"schedule\""}"#,
+        2,
+    )]);
+    press(&mut app, KeyCode::Char(' '));
+    assert!(
+        app.status.contains("needs a pmtui update"),
+        "{}",
+        app.status
+    );
+
+    // AND A HOST REPOINTED UNDER AN OPEN CONFIRMATION REFUSES BY NAME. The confirmation captured
+    // its owner, so there is a key to press for a machine this dashboard can no longer address —
+    // and nothing local may be written for it.
+    press(&mut app, KeyCode::Char('d'));
+    app.remote = RemoteFleet::idle_for_test(Vec::new());
+    assert!(
+        frame(&app, 100, 28).contains("daily task on far"),
+        "the confirmation still names the machine it would act on"
+    );
+    press(&mut app, KeyCode::Char('y'));
+    assert!(
+        app.status.contains("far.invalid is no longer configured"),
+        "{}",
+        app.status
+    );
+    assert!(on_disk(&app).is_empty(), "and nothing was written here");
+}
+
+/// EVERY CONFIGURED HOST IS A DESTINATION, including one that holds no task: the create form
+/// offers the fleet, not the machines that happen to have a row.
+#[test]
+fn a_host_with_no_tasks_is_still_offered_as_a_destination() {
+    let (_dir, mut app) = fleet_app(Vec::new());
+    assert!(app.schedule_rows().is_empty(), "nothing scheduled anywhere");
+    press(&mut app, KeyCode::Char('n'));
+    let form = &app.schedule.form.as_ref().unwrap().form;
+    assert_eq!(form.hosts, vec!["devbox".to_string()]);
+    assert_eq!(form.host, None, "this machine, until the human steps it");
+    // ←/→ step the machine; the Host row is drawn first, so Shift+Tab reaches it.
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Right);
+    let text = frame(&app, 100, 28);
+    assert!(
+        text.contains("< devbox >"),
+        "the Host row says where: {text}"
+    );
+    assert_eq!(
+        app.schedule.form.as_ref().unwrap().form.host.as_deref(),
+        Some("devbox")
+    );
+    // ←  steps back to this machine, and Space steps it on — the create form's own three keys.
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.schedule.form.as_ref().unwrap().form.host, None);
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(
+        app.schedule.form.as_ref().unwrap().form.host.as_deref(),
+        Some("devbox"),
+        "and Space is a step, not a typed space"
+    );
+}
+
+/// THE ACTING KEYS ARE OFFERED FOR A FAR ROW TOO. The chips used to be gated on THIS machine's
+/// cache, so a dashboard whose only tasks live elsewhere offered none of them.
+#[test]
+fn the_keybar_offers_edit_delete_and_on_off_when_only_a_host_has_tasks() {
+    let (_dir, app) = fleet_app(vec![far_entry("sched-far", 0, "sweep", true)]);
+    let text = frame(&app, 100, 28);
+    for want in ["Edit", "Delete", "On/off"] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+}
+
+/// A FAR FOLDER IS INTERPRETED OVER THERE. `n` aimed at a host seeds that machine's own path and
+/// offers no completion from this machine's disk, because `~` and every directory here are this
+/// machine's.
+#[test]
+fn a_far_create_takes_that_machines_folder_and_completes_nothing_from_this_disk() {
+    let (dir, mut app) = fleet_app(vec![far_entry("sched-far", 0, "sweep", true)]);
+    std::fs::create_dir(dir.path().join("alpha")).unwrap();
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Char('n'));
+    let form = &app.schedule.form.as_ref().unwrap().form;
+    assert_eq!(
+        form.host.as_deref(),
+        Some("devbox"),
+        "aimed at the far row's machine"
+    );
+    assert_eq!(
+        form.dir.as_str(),
+        "/home/far/work/platform",
+        "its own folder, not this machine's working directory"
+    );
+    set_folder(&mut app, &format!("{}/al", dir.path().display()));
+    let form = &app.schedule.form.as_ref().unwrap().form;
+    assert!(
+        form.dir_ghost().is_none() && form.dir_option_paths().is_empty(),
+        "nothing here completes a path over there"
+    );
+    assert!(
+        !frame(&app, 100, 28).contains("complete"),
+        "and no key is offered for it"
+    );
+}
+
+/// THE ASK IS OFF THE RENDER PATH AND THE ANSWER LANDS WITHOUT A COLLECTION STEP — the one leg a
+/// seeded map cannot cover, driven through a real process on a stub `ssh`.
+#[test]
+fn opening_the_tab_asks_each_host_on_its_own_thread() {
+    let (dir, mut app) = scheduler_app();
+    app.remote = RemoteFleet::idle_for_test(vec![stub_host(
+        dir.path(),
+        r#"{"command": "schedule", "verb": "list", "id": "", "state": "done", "changed": false, "pmd_ready": true, "detail": "1 scheduled task", "registry": "/far/registry.json", "entries": [{"id": "sched-far", "folder": "/home/far/work", "at_sod": 27000, "task": "nightly sweep", "enabled": true}]}"#,
+        &write_doc("x", true),
+        0,
+    )]);
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Char('3'));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while app.schedule.far("far.invalid").listed.is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let far = app.schedule.far("far.invalid");
+    assert!(!far.asking, "the ask finished");
+    let (registry, entries) = far.listed.expect("the host answered");
+    assert_eq!(registry, "/far/registry.json");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(app.schedule_rows()[0].owner.registry, "/far/registry.json");
+    assert!(frame(&app, 100, 28).contains("nightly sweep"));
+}
+
+/// A FAR EDIT CARRIES EVERY FIELD THAT MOVED, and none when nothing did — the far `--edit` refuses
+/// a verb with no field, so an unchanged save must never cross at all.
+#[test]
+fn a_far_edit_sends_every_field_that_moved_and_nothing_when_none_did() {
+    let (dir, mut app) = fleet_app(vec![far_entry("sched-far", 7 * 3600, "sweep", true)]);
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.status, "nothing changed", "and nothing crossed");
+    assert!(sent(dir.path()).is_empty(), "{}", sent(dir.path()));
+
+    press(&mut app, KeyCode::Char('e'));
+    set_folder(&mut app, "/home/far/work/relay");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    type_in(&mut app, " harder");
+    press(&mut app, KeyCode::Enter);
+    let line = sent(dir.path());
+    assert!(line.contains("'--folder' '/home/far/work/relay'"), "{line}");
+    assert!(line.contains("'--task' 'sweep harder'"), "{line}");
+    assert!(!line.contains("'--at'"), "the time did not move: {line}");
+}
+
+/// AN EDIT THAT MOVES THE FOLDER WRITES THE NEW ONE — on this machine, where the path is resolved
+/// here.
+#[test]
+fn a_local_edit_that_moves_the_folder_writes_the_new_one() {
+    let (dir, mut app) = scheduler_app();
+    let moved = dir.path().join("moved");
+    std::fs::create_dir(&moved).unwrap();
+    create(&mut app, dir.path().to_str().unwrap(), "09:00", "x");
+    press(&mut app, KeyCode::Char('e'));
+    set_folder(&mut app, moved.to_str().unwrap());
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        on_disk(&app)[0].folder,
+        moved.canonicalize().unwrap(),
+        "{}",
+        app.status
+    );
+}
+
+/// A CREATE AIMED AT A MACHINE THIS DASHBOARD CANNOT ADDRESS KEEPS THE FORM AND SAYS WHICH: a
+/// label two hosts share is a guess, a label nothing carries is gone, and a host that has not
+/// answered has not named the file to write in.
+#[test]
+fn a_create_aimed_at_an_unaddressable_host_keeps_the_form_and_names_it() {
+    let (dir, mut app) = scheduler_app();
+    let aim = |app: &mut App| {
+        press(app, KeyCode::Char('n'));
+        press(app, KeyCode::BackTab);
+        press(app, KeyCode::Right);
+        press(app, KeyCode::Tab);
+        set_folder(app, "/home/far/work/platform");
+        press(app, KeyCode::Tab);
+        type_in(app, "07:30");
+        press(app, KeyCode::Tab);
+        type_in(app, "sweep");
+    };
+    // THE HOST HAS NOT ANSWERED: no registry was named, so there is no file to write in.
+    let host = stub_host(dir.path(), "{}", &write_doc("x", true), 0);
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
+    aim(&mut app);
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        app.status.contains("devbox has not answered yet"),
+        "{}",
+        app.status
+    );
+    assert!(app.schedule.form.is_some(), "the form stays");
+
+    // TWO HOSTS, ONE LABEL: picking would be picking a machine for the human.
+    let mut twin = host.clone();
+    twin.ssh = "other.invalid".into();
+    app.remote = RemoteFleet::idle_for_test(vec![host, twin]);
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        app.status.contains("2 hosts are labelled \"devbox\""),
+        "{}",
+        app.status
+    );
+
+    // AND NO HOST AT ALL CARRIES IT.
+    app.remote = RemoteFleet::idle_for_test(Vec::new());
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        app.status.contains("devbox is no longer configured"),
+        "{}",
+        app.status
+    );
+    assert!(
+        !schedules_path(&app.registry_path).exists(),
+        "and nothing was written here"
+    );
+}
+
+/// AN SSH THAT CANNOT EVEN START IS NOT A WRITE THAT FAILED. Nothing is known about the far file,
+/// so the status sends the human back to the list rather than inviting another attempt.
+#[test]
+fn a_far_write_whose_ssh_cannot_run_says_to_read_the_list_again() {
+    let (dir, mut app) = fleet_app(vec![far_entry("sched-far", 0, "sweep", true)]);
+    let mut host = stub_host(dir.path(), "{}", &write_doc("x", true), 0);
+    host.ssh_bin = dir.path().join("no-such-ssh").display().to_string();
+    app.remote = RemoteFleet::idle_for_test(vec![host]);
+    press(&mut app, KeyCode::Char(' '));
+    assert!(
+        app.status
+            .contains("devbox: could not be reached — read the list again"),
+        "{}",
+        app.status
     );
 }

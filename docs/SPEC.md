@@ -1643,6 +1643,15 @@ child. A process that does not hold that role advances nothing, and says so one 
   read one session list. It MUST record the day before it publishes. If the supervisor finds the task more
   than one hour late, it MUST record the day and publish nothing. That limit bounds publication only. A
   published request waits for a broker with no time limit, so its job can start hours later.
+- **The Scheduler view MUST name the machines it covers.** It lists this machine and every
+  configured host, each row naming its owner. A task is addressed by its machine, its session list
+  and its id together, never by its id alone, because two machines name tasks independently.
+- **A write to a task on another machine MUST happen on that machine.** The dashboard delegates it to
+  that machine's own `pmtui schedule`, with the task as it was SHOWN, so the far machine refuses a
+  write that no longer matches. The folder and the time are sent as typed, and the far machine
+  resolves them.
+- **A machine that cannot answer MUST NOT read as a machine with no tasks.** The view keeps the tasks
+  it last read and says they are not fresh.
 - **A scheduled job MUST run only for the task that asked for it.** The broker reads the task list of
   the person and matches the request against the ONE task its id names, not against the set of folders.
   It refuses a task that is absent, off, or names another folder, and it refuses a request that is not a
