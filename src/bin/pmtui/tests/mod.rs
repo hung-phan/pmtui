@@ -139,6 +139,7 @@ mod needy_notify;
 mod overlays;
 pub(crate) mod pending;
 pub(crate) use pending::*;
+mod broker_headless;
 mod create_core;
 mod far_dir_complete;
 mod naming;
@@ -954,6 +955,7 @@ pub(crate) fn app_with_driver(
         status_seen: std::cell::RefCell::new((String::new(), std::time::Instant::now())),
         should_quit: false,
         dashboard_owner_nonce: None,
+        brokers_without_ui: false,
         status_log: test_log_path(),
         last_logged: None,
         // Preferences beside the throwaway log, for the same reason: a fixture must never read or
@@ -1410,6 +1412,7 @@ fn creating_loop_app(
         status_seen: std::cell::RefCell::new((String::new(), std::time::Instant::now())),
         should_quit: false,
         dashboard_owner_nonce: None,
+        brokers_without_ui: false,
         status_log: test_log_path(),
         last_logged: None,
         // Preferences beside the throwaway log, for the same reason: a fixture must never read or

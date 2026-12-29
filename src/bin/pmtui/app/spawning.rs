@@ -45,7 +45,7 @@ use crate::*;
 /// How long a started child has to show a live, dialog-free terminal.
 pub(super) const READINESS_WINDOW_MS: u128 = 3_000;
 /// The least spacing between the two live observations that prove readiness.
-pub(super) const READINESS_GAP_MS: u128 = 100;
+pub(crate) const READINESS_GAP_MS: u128 = 100;
 /// How long after its first live observation a child still has for the second one, however late
 /// that first one came: a frame that stalled past the window must not turn a live child unknown.
 pub(super) const READINESS_AFTER_FIRST_MS: u128 = 1_000;
@@ -752,10 +752,12 @@ impl App {
         }
     }
 
-    /// Whether this dashboard is the spawn broker: it holds the dashboard singleton and the
-    /// registry's spawn-broker lease. Only then does `refresh` discover requests.
+    /// Whether this process is the spawn broker: it holds the registry's spawn-broker lease, as a
+    /// `pmtui broker` or as a dashboard that also holds its singleton. Only then does `refresh`
+    /// discover requests.
     pub(crate) fn is_spawn_broker(&self) -> bool {
-        self.dashboard_owner_nonce.is_some() && self.spawn.lease.is_some()
+        (self.dashboard_owner_nonce.is_some() || self.brokers_without_ui)
+            && self.spawn.lease.is_some()
     }
 
     /// Become the spawn broker if this dashboard may: it must hold the dashboard singleton, which
@@ -763,11 +765,12 @@ impl App {
     /// dashboards on one session list never both turn a request into a child. The lease is tried
     /// on every frame until it is taken, then held for the dashboard's life. Until then the broker
     /// stays idle, and the status log says why once.
-    fn take_broker_role(&mut self) -> bool {
+    pub(super) fn take_broker_role(&mut self) -> bool {
         if self.is_spawn_broker() {
             return true;
         }
-        if self.dashboard_owner_nonce.is_none() {
+        // A dashboard with no nonce FAILED its singleton probe; a headless broker never makes one.
+        if self.dashboard_owner_nonce.is_none() && !self.brokers_without_ui {
             self.note_once(
                 "broker-idle:singleton".into(),
                 "spawn: this dashboard does not hold its single-instance lock, so it leaves spawn \
@@ -785,8 +788,8 @@ impl App {
             Ok(None) => {
                 self.note_once(
                     "broker-idle:held".into(),
-                    "spawn: another dashboard is brokering spawn requests for this session list; \
-                     this one leaves them to it"
+                    "spawn: another pmtui (a dashboard or `pmtui broker`) is brokering spawn \
+                     requests for this session list; this one leaves them to it"
                         .into(),
                 );
                 false

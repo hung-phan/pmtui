@@ -1602,12 +1602,16 @@ the procedure MUST NOT restart the conversation, and MUST NOT discard it.
 
 ### Guarantees for a Spawn Request
 
-A worker asks for another session only when it publishes a request in the state of its own session. The
-running dashboard is the only process that turns a request into a row, and it answers in a receipt beside
-the request.
+A worker asks for another session only when it publishes a request in the state of its own session. Only
+the broker turns a request into a row, and it answers in a receipt beside the request. The broker is a
+running dashboard, or `pmtui broker`, which has no dashboard and no terminal. Where this section says
+"dashboard", it means the broker.
 
-Exactly one dashboard brokers one session list, so two dashboards MUST NOT both turn one request into a
-child. A dashboard that does not hold that role advances nothing, and says so one time in its status log.
+Exactly one process brokers one session list, so two of them MUST NOT both turn one request into a
+child. A process that does not hold that role advances nothing, and says so one time in its status log.
+
+- `pmtui broker` MUST NOT claim the dashboard, start the supervisor, or replace itself with an update.
+- Only the process that holds the role removes a job. Another dashboard MUST refuse and say why.
 
 - The dashboard advances each request by at most one step for each frame, so a request MUST NOT block the
   dashboard.

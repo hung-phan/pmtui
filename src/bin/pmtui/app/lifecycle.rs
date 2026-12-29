@@ -6,6 +6,7 @@
 use crate::*;
 
 use crate::app::naming::lead_with_name;
+use agent_manager::registry::LaunchKind;
 
 impl App {
     /// `p` — PAUSE: clear `registry.enabled` (what actually stops pmd) and kill the agent.
@@ -521,6 +522,26 @@ impl App {
             crate::app::Delegation::Local => {}
         }
         let name = self.shown_name(None, id);
+        // The harvest writes a job's answer and files too, and `harvesting` serializes the two only
+        // inside one process, so the lease holder alone removes a job.
+        let is_job = Registry::load(&self.registry_path).is_ok_and(|reg| {
+            reg.projects.iter().any(|row| {
+                row.id == id
+                    && row
+                        .launch
+                        .as_ref()
+                        .is_some_and(|launch| launch.kind == LaunchKind::Job)
+            })
+        });
+        if is_job && !self.take_broker_role() {
+            self.status = format!(
+                "could not remove {name}: this pmtui does not hold the spawn-broker lock, so the \
+                 one that does (`pmtui broker` or another dashboard) may be finishing it \u{2014} \
+                 stop that one, then remove again"
+            );
+            self.mode = UiMode::Normal;
+            return;
+        }
         // NO VOUCH FROM A KEYPRESS. `--launched-on` asserts which tmux server a row with no record
         // of one ran on, and `d` is a confirmation that the human wants the row gone, not a claim
         // about where its child is. That row's refusal names the command that can say so.

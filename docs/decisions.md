@@ -98,6 +98,21 @@ An unreachable-host warning is reserved before the top-right controls.
 
 ---
 
+## 2026-12-29 — the spawn broker gets a second host, not a port
+
+`pmtui broker` runs the broker with no dashboard, so a request is launched and harvested while no
+dashboard is open. **Rejected:** moving the broker machine into `pmd` (several pull requests of pure
+move before anything works). The machine already needs no terminal.
+
+- The singleton-nonce test stays for dashboards. No nonce there means the singleton probe FAILED;
+  a headless broker never probes, so it is marked explicitly (`brokers_without_ui`).
+- No `--once`: a claim precedes every side effect, so a one-turn broker could claim and exit
+  before it launches.
+- `d` on a job row now needs the broker lock. `spawn.harvesting` serializes harvest and removal
+  only inside one process. `pmtui session --remove` is NOT gated; that race is older than this.
+- The headless host polls no remote host: each process has its own delivered-set, so a second
+  one beside a dashboard would type a cross-host reply twice.
+
 ## 2026-12-26 — a child's evidence channel existed, and nothing told anyone it was there
 
 A receipt's `result.detail` holds up to `DETAIL_MAX`, 16 KiB. `pmtui-spawn/SKILL.md` mentioned it
@@ -4363,7 +4378,6 @@ Nothing is added here any more. New decisions go at the top of the journal above
 
 ## Registry and leases
 
-
 ### Every registry mutation takes a write lease
 
 - **Decision** — all mutation goes through `Registry::update` (`src/registry.rs:303`), which
@@ -4507,7 +4521,6 @@ Nothing is added here any more. New decisions go at the top of the journal above
 - **Consequence** — a resumed session is Standard until a human says otherwise.
 
 ---
-
 
 ### Resume flips the switch AND starts the agent — one implementation, like pause
 
@@ -4689,7 +4702,6 @@ Nothing is added here any more. New decisions go at the top of the journal above
   reporting success.
 
 ---
-
 
 ### Pane input holds one lock; only codex needs a submit proof
 
@@ -5689,7 +5701,6 @@ Supersedes the "read-only except attach" entry above for `s` and `c`.
   and tmux rejects it after the subcommand, and a bare `contains("-u")` also matches the
   `set-option` half of the script, so it would pass with the flag in a place that does not work.
 
-
 ### A stop id carries a uuid, because every other component can match across machines
 
 - **Decision** — `marker.rs` mints `stop-{project_id}-{i}-{report_generation}-{now}-{uuid}`.
@@ -6177,7 +6188,6 @@ which stands as written — this entry bounds WHEN the keeping applies.
 
 ---
 
-
 ### A row budget is columns, and a chip is reserved first (2026-12-09)
 
 - **Decision** — `render::stops::wrap_clamped` measures its row budget in COLUMNS, accumulated over
@@ -6204,8 +6214,6 @@ which stands as written — this entry bounds WHEN the keeping applies.
   2-column budget`, the stall one by reproducing `["", "", "", "…"]`, and the switcher one is
   located by the label's head so that a revert fails for the right reason — it COUNTS the chip,
   as `AGENTS.md` requires of every host-chip site.
-
-
 
 ### The reader's bound keeps the NEWEST end (2026-12-08)
 
@@ -6310,7 +6318,6 @@ which stands as written — this entry bounds WHEN the keeping applies.
   whose document is SERIALIZED FROM THE PUBLISHED TYPE; the first cut of that fixture was
   hand-written JSON whose enums did not match, the whole document failed to parse, and the test
   read that as "the far host has no audit verb". Plus six projection tests and three CLI tests.
-
 
 ### A reply no ack can clear is never collected (2026-12-08)
 
@@ -6802,7 +6809,6 @@ which stands as written — this entry bounds WHEN the keeping applies.
 
 ---
 
-
 ### `install.sh` is the sole authority on versions
 
 - **Decision** — the `Updates` row runs `install.sh --check` and `--update --if-newer -y` and
@@ -6953,7 +6959,6 @@ which stands as written — this entry bounds WHEN the keeping applies.
   not worth having.
 
 ---
-
 
 ### One persistent agent per session, nudged by a metronome
 

@@ -801,6 +801,7 @@ fn dispatch_session(line: &[&str]) -> (i32, String) {
     let code = crate::dispatch(
         crate::parse_action(&argv),
         &mut |_| panic!("a session command must never open the dashboard"),
+        &mut |_| panic!("a session command must never start a broker"),
         &mut spawn,
         &message,
         &mut out,

@@ -16,16 +16,21 @@ use crate::app::spawning::CANCEL_GRACE_MS;
 const REQUEST: &str = "550e8400-e29b-41d4-a716-446655440000";
 
 /// A parent row and the job row it spawned, with the child's state directory in place.
-struct Fixture {
+pub(crate) struct Fixture {
     _dir: tempfile::TempDir,
-    registry: PathBuf,
+    pub(crate) registry: PathBuf,
     child_paths: ProjectPaths,
     parent_requests: PathBuf,
-    child_session: String,
+    pub(crate) child_session: String,
 }
 
 /// `kind` is what the child's `launch` records; `log`/`last`/`code` are what its run left behind.
-fn fixture(kind: LaunchKind, log: &str, last: Option<&str>, code: Option<&str>) -> Fixture {
+pub(crate) fn fixture(
+    kind: LaunchKind,
+    log: &str,
+    last: Option<&str>,
+    code: Option<&str>,
+) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     let registry = dir.path().join("registry.json");
     let parent_root = dir.path().join("parent");
@@ -301,9 +306,10 @@ fn records_of(fx: Fixture, kind: LaunchKind, socket: &str, on_the_row: bool) -> 
     fx
 }
 
-fn app_for(fx: &Fixture, driver: FakePane) -> App {
+pub(crate) fn app_for(fx: &Fixture, driver: FakePane) -> App {
     let mut app = app_with_driver(vec![], UiMode::Normal, Box::new(driver));
     app.registry_path = fx.registry.clone();
+    app.dashboard_owner_nonce = Some("test-owner".into());
     app
 }
 
@@ -318,7 +324,7 @@ fn receipt(fx: &Fixture) -> Option<spawn::SpawnReceipt> {
         .flatten()
 }
 
-fn rows(fx: &Fixture) -> Vec<String> {
+pub(crate) fn rows(fx: &Fixture) -> Vec<String> {
     Registry::load(&fx.registry)
         .expect("load")
         .projects

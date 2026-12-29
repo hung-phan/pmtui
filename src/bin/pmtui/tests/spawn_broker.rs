@@ -22,7 +22,7 @@ fn req_id(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012x}")
 }
 
-fn args(message: &str) -> SpawnArgs {
+pub(crate) fn args(message: &str) -> SpawnArgs {
     SpawnArgs {
         message: message.into(),
         title: None,
@@ -56,12 +56,12 @@ const CODEX_TRUST_DIALOG: &str = concat!(
     "  Press enter to continue\n",
 );
 
-struct Broker {
+pub(crate) struct Broker {
     _dir: tempfile::TempDir,
     base: PathBuf,
-    app: App,
-    pane: FakePane,
-    registry: PathBuf,
+    pub(crate) app: App,
+    pub(crate) pane: FakePane,
+    pub(crate) registry: PathBuf,
     /// The parent `service`'s root, canonical, and the child `service-2`'s too.
     root: PathBuf,
     clock: Rc<Cell<u128>>,
@@ -95,7 +95,7 @@ fn init_repo(root: &Path) {
     run_git(root, &["commit", "--quiet", "-m", "start"]);
 }
 
-fn broker() -> Broker {
+pub(crate) fn broker() -> Broker {
     broker_with(|_, _| {})
 }
 
@@ -136,7 +136,7 @@ impl Broker {
         spawn::requests_dir(&ProjectPaths::for_session(&self.root, "service").state_dir())
     }
 
-    fn publish(&self, id: &str, args: SpawnArgs) {
+    pub(crate) fn publish(&self, id: &str, args: SpawnArgs) {
         let published =
             spawn::publish_request(&self.requests(), &request("service", id, args)).unwrap();
         assert_eq!(published, spawn::Publish::Published);
@@ -146,7 +146,7 @@ impl Broker {
         spawn::read_receipt(&self.requests(), id).unwrap()
     }
 
-    fn state(&self, id: &str) -> Option<ReceiptState> {
+    pub(crate) fn state(&self, id: &str) -> Option<ReceiptState> {
         self.receipt(id).map(|receipt| receipt.state)
     }
 
@@ -2136,7 +2136,11 @@ fn two_dashboards_on_one_registry_only_the_spawn_broker_lease_holder_steps() {
     assert!(second.spawn.jobs.is_empty());
     let noted = log_lines(&second)
         .into_iter()
-        .filter(|line| line.contains("another dashboard is brokering spawn requests"))
+        .filter(|line| {
+            line.contains(
+                "another pmtui (a dashboard or `pmtui broker`) is brokering spawn requests",
+            )
+        })
         .count();
     assert_eq!(noted, 1, "noted once: {:?}", log_lines(&second));
 
