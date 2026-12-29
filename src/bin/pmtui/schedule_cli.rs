@@ -472,23 +472,10 @@ fn pmd_holds_lease(reg: &Path, socket: &str) -> bool {
     )
 }
 
-/// `~` and `~/…`, which `canonicalize` does not know. The twin of the form's own expansion in
-/// `src/bin/pmtui/app/schedule.rs`, so a folder typed into `3` and one sent here resolve alike.
-fn expand_home(raw: &str) -> PathBuf {
-    let rest = match raw {
-        "~" => Some(""),
-        _ => raw.strip_prefix("~/"),
-    };
-    match (rest, std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => PathBuf::from(raw),
-    }
-}
-
 /// VALIDATED AND COMPLETED HERE, on the machine that will run the task. A caller cannot confirm
 /// that a path exists on this host, and `~` is this host's own.
 fn resolve_folder(raw: &str) -> Result<PathBuf, String> {
-    match std::fs::canonicalize(expand_home(raw)) {
+    match std::fs::canonicalize(crate::app::schedule::expand_home(raw)) {
         Ok(folder) if folder.is_dir() => Ok(folder),
         _ => Err(format!("{raw} is not a folder on this host")),
     }

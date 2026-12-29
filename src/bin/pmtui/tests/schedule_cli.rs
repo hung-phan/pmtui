@@ -788,12 +788,15 @@ fn a_running_pmd_is_reported_to_the_caller() {
 #[test]
 fn a_tilde_folder_is_this_hosts_own_home() {
     let home = std::env::var_os("HOME").expect("the suite runs with a HOME");
-    assert_eq!(super::expand_home("~"), PathBuf::from(&home));
+    assert_eq!(crate::app::schedule::expand_home("~"), PathBuf::from(&home));
     assert_eq!(
-        super::expand_home("~/work"),
+        crate::app::schedule::expand_home("~/work"),
         PathBuf::from(&home).join("work")
     );
-    assert_eq!(super::expand_home("/absolute"), PathBuf::from("/absolute"));
+    assert_eq!(
+        crate::app::schedule::expand_home("/absolute"),
+        PathBuf::from("/absolute")
+    );
 }
 
 /// A DOCUMENT THAT CANNOT BE SERIALIZED STILL NAMES THE COMMAND, because a caller that asked for

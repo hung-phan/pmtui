@@ -110,7 +110,11 @@ pub(crate) fn update_schedules(registry: &Path, f: impl FnOnce(&mut Schedules)) 
 }
 
 /// `~` and `~/…`, which `canonicalize` does not know.
-fn expand_home(raw: &str) -> PathBuf {
+/// `~` and `~/…`, which `canonicalize` does not know.
+///
+/// SHARED WITH `pmtui schedule`, deliberately: a folder typed into `3` and the same folder sent to
+/// the CLI must resolve alike, and two copies of this rule is how they would drift.
+pub(crate) fn expand_home(raw: &str) -> PathBuf {
     let rest = match raw {
         "~" => Some(""),
         _ => raw.strip_prefix("~/"),
