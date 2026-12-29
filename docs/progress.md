@@ -49,6 +49,15 @@ session with a real agent under `pmtui broker`.
 
 **Follow-ups** — nothing starts the broker yet; `pmd` could.
 
+## 2026-12-29 — pmd publishes a session's scheduled run
+
+**What changed** — `src/job_engine/appointment.rs` is new: each tick of an Autopilot row checks
+`Config::schedule`, stamps the day, and publishes one spawn request. `docs/SPEC.md` "Guarantees for
+a Spawn Request" now allows that. See `docs/decisions.md`, "pmd publishes a scheduled run as a
+spawn request" (2026-12-29).
+
+**Why** — the schedule record existed and nothing fired it.
+
 ## 2026-12-26 — the guide teaches the coordinator report a reader now sees
 
 **What changed** — `docs/GUIDE.md` gains what a coordinator's report means, since that report changed

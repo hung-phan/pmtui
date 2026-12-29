@@ -29,6 +29,7 @@ use super::session::*;
 use super::stops::*;
 use super::supervisor::*;
 
+mod appointment;
 mod awaiting_report_exit;
 mod budget;
 mod dialog_advice;

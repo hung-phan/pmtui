@@ -92,7 +92,8 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 ## 3. Children and messaging
 
 - An agent requests a session only through `spawn-requests/`; the dashboard is the only process that
-  turns a request into a registry row.
+  turns a request into a registry row. pmd publishes a request there too, for a session's due schedule,
+  and does nothing more with it.
 - An agent reaches ANOTHER agent only through the same pane gate a human's `s` uses. The message
   arrives as one ordinary user turn wearing an ENVELOPE naming the sender and the command that
   replies; a peer carries no authority. Six sends to one peer in ten minutes is the bound, enforced

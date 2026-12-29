@@ -1,6 +1,7 @@
 //! The spawn protocol: an agent inside a managed session publishes one request file into its own
 //! state directory, which every sandbox can write; the dashboard is the only process that turns a
-//! request into a registry row, and answers in a receipt beside it.
+//! request into a registry row, and answers in a receipt beside it. pmd publishes one too, for a
+//! session's due schedule.
 //!
 //! `request` is the agent-owned schema plus the normalized argument hash that makes a replay
 //! recognizable, `receipt` the dashboard-owned answer, `result` the job report the HARNESS writes,
