@@ -43,6 +43,7 @@ fn agent_loop_state_round_trips_full_and_minimal() {
     // Full: round-trips a Monitoring run + conversation id + cadence + status +
     // a pending auto-flow context to inject on the next wake + the marker watermark.
     let full = AgentLoopState {
+        schedule_fired_day_v0_4_12: None,
         created_at: 1,
         conversation_id: Some("uuid-1".into()),
         // An adopted-but-unproven seed: the round-trip must preserve the fallback gate
@@ -126,7 +127,6 @@ fn agent_loop_state_round_trips_full_and_minimal() {
         updated_at: 42,
         human_held_for: 0,
         credited_nudge: None,
-        schedule_fired_day: Some(20_450),
     };
     let round: AgentLoopState =
         serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
@@ -596,4 +596,38 @@ fn wake_report_rejects_unknown_fields() {
         !legacy.stops[0].effect.requires_human(),
         "a legacy stop without effect metadata remains eligible for goal-aware review"
     );
+}
+
+/// A v0.4.12 LEDGER STILL LOADS. `AgentLoopState` is `deny_unknown_fields`, so DELETING the
+/// per-session `schedule_fired_day` made every ledger that build wrote fail with "unknown field
+/// schedule_fired_day". `pmtui-codex` measured exactly that against the compiled library on the
+/// commit before this one, with the real stamp 20816. Removing a behaviour still has to read the
+/// files the behaviour wrote.
+/// -> `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+#[test]
+fn a_ledger_written_by_the_session_scheduler_still_loads() {
+    // THIS BUILD'S OWN SHAPE PLUS THE ONE FIELD v0.4.12 ADDED, which is exactly what that build
+    // wrote. Hand-writing a minimal literal would test serde's defaults instead.
+    let mut doc: serde_json::Value =
+        serde_json::to_value(AgentLoopState::fresh(Engine::Claude, None, 1)).unwrap();
+    doc.as_object_mut()
+        .unwrap()
+        .insert("schedule_fired_day".into(), serde_json::json!(20_816));
+
+    let parsed: AgentLoopState =
+        serde_json::from_value(doc).expect("a v0.4.12 ledger must still load");
+
+    assert_eq!(
+        parsed.schedule_fired_day_v0_4_12,
+        Some(20_816),
+        "the stamp is read, so the field is not merely tolerated"
+    );
+    // AND IT LEAVES ON THE NEXT WRITE, so the tombstone clears itself.
+    let rewritten = serde_json::to_string(&parsed).unwrap();
+    assert!(
+        !rewritten.contains("schedule_fired_day"),
+        "a rewritten ledger drops it: {rewritten}"
+    );
+    let round_trip: AgentLoopState = serde_json::from_str(&rewritten).expect("the rewrite loads");
+    assert_eq!(round_trip.schedule_fired_day_v0_4_12, None);
 }

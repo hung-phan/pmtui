@@ -26,6 +26,7 @@ pub mod policy;
 pub mod registry;
 pub mod remote;
 pub mod schedule;
+pub mod scheduler;
 pub mod selfexec;
 pub mod skills;
 pub mod spawn;

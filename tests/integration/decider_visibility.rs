@@ -55,7 +55,6 @@ fn primary_view_distinguishes_pending_debt_from_a_live_decider() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();

@@ -38,9 +38,9 @@ pub use guarded_read::{open_unblocking, read_bounded};
 pub use paths::{ProjectPaths, STATE_DIR};
 pub use purge::purge_session_state;
 pub use records::{
-    ANSWERS_MAX, Answer, Config, Control, DriverState, ExitReason, RiskClass, Schedule,
-    SessionInfo, Stop, Tier, append_answer, read_control, stop_product_text, synthesized_stop_text,
-    try_append_answer, write_control, write_driver,
+    ANSWERS_MAX, Answer, Config, Control, DriverState, ExitReason, RiskClass, SessionInfo, Stop,
+    Tier, append_answer, read_control, stop_product_text, synthesized_stop_text, try_append_answer,
+    write_control, write_driver,
 };
 pub use turn_signal::{TURN_SIGNAL_LAG_MAX, TurnSignalHealth, turn_signal_health};
 

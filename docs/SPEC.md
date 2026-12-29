@@ -803,10 +803,15 @@ background, but only while the body text on it stays readable. Otherwise it keep
 the theme gives for a selection. The product MUST NOT make the selection stronger at the cost of
 reading the row.
 
-The Scheduler view shows one line for each session: the time, the first line of the task, and the state.
-The person creates a daily appointment there as `HH:MM task`. An empty submission removes it. The product
-MUST refuse a job row, and MUST refuse a row on another host and name that host. The dashboard writes only
-the appointment. It does not record that an appointment fired.
+The Scheduler view shows one line for each scheduled task: the time, whether the task is on, the task,
+and the folder. It does not list sessions. With no task, the view says so. The person creates, edits and
+deletes a task there, and switches it on or off. A delete asks first.
+
+- A scheduled task belongs to a folder. It has a folder, a local time of day, a task and an on or off
+  state. It needs no session, and to run it makes no session.
+- The product MUST refuse a task with no folder that exists, no `HH:MM` time, or no task text.
+- The dashboard writes only the tasks. It does not record that a task ran.
+- The product MUST NOT show a task list that it cannot read as an empty one, and MUST NOT write over it.
 
 The Settings view is a table of settings. Each row has the name of the setting, the value in force, and one
 phrase that says what the setting controls. The product offers only the values that it can apply.
@@ -1602,9 +1607,10 @@ the procedure MUST NOT restart the conversation, and MUST NOT discard it.
 
 ### Guarantees for a Spawn Request
 
-A request in the state of a session asks for another session. The worker of that session publishes it,
-or the supervisor publishes it for the schedule of that session. Only the broker turns a request into a
-row, and it answers in a receipt beside the request. The broker is a running dashboard, or
+A request in the state of a session asks for another session. The worker of that session publishes it.
+The supervisor publishes a request for a scheduled task in a directory beside the session list, which no
+session owns. Only the broker turns a request into a row, and it answers in a receipt beside the
+request. The broker is a running dashboard, or
 `pmtui broker`, which has no dashboard and no terminal. Where this section says "dashboard", it means
 the broker.
 
@@ -1623,7 +1629,7 @@ child. A process that does not hold that role advances nothing, and says so one 
   MUST NOT start the request again.
 - The directory of a child stays inside the project of the parent, or inside a directory that a session in
   the list owns. The product resolves the path before it trusts it, so a symlink cannot lead outside. Any
-  other directory is a refusal.
+  other directory is a refusal. A scheduled task has no parent, and its own rule is below.
 - The defaults come from the parent: its directory, its engine, its worker model if the engines match, and
   the first line of the Message as the title.
 - The product removes a request whose receipt has been final for more than one week. It keeps a small
@@ -1632,11 +1638,24 @@ child. A process that does not hold that role advances nothing, and says so one 
 - The product answers a request that is malformed or too large as invalid. It MUST NOT guess.
 - The dashboard writes the registry, the configuration of the child, and the receipts. It MUST NOT write a
   request, and MUST NOT write state that the worker owns.
-- When the daily schedule of a session on Autopilot is due, the supervisor publishes one request for a child
-  job with the task of the schedule. It MUST publish at most one for each session and local day. It MUST
-  record the day before it publishes. If the supervisor finds the schedule more than one hour late, it MUST
-  record the day and publish nothing. That limit bounds publication only. A published request waits for a
-  broker with no time limit, so its job can start hours later.
+- When a scheduled task that is on is due, the supervisor publishes one request for a child job in the
+  folder of the task. It MUST publish at most one for each task and local day, also when two supervisors
+  read one session list. It MUST record the day before it publishes. If the supervisor finds the task more
+  than one hour late, it MUST record the day and publish nothing. That limit bounds publication only. A
+  published request waits for a broker with no time limit, so its job can start hours later.
+- **A scheduled job MUST run only for the task that asked for it.** The broker reads the task list of
+  the person and matches the request against the ONE task its id names, not against the set of folders.
+  It refuses a task that is absent, off, or names another folder, and it refuses a request that is not a
+  job, each as `invalid_argument`. The request is not the authority for its own folder. To switch a task
+  off or to delete it withdraws the permission for its folder.
+- **The broker MUST check the task again just before it launches.** Staging and launching happen in
+  separate turns, and a task switched off, deleted or moved between them MUST NOT start. The receipt
+  then names what changed.
+- A lookup error is NOT an answer. When the broker cannot read where a result goes, it MUST keep the
+  row and the result, and try again. It MUST NOT retire a row whose destination it could not read.
+- The row of a scheduled job has no parent. The product MUST NOT invent one. With no parent to give a
+  default, the engine is Claude. The job counts toward the limit on live children like each other child.
+- Each session list has its own scheduled tasks. They stay in files beside that list.
 - The supervisor MUST NOT claim or launch a request, and MUST NOT write a receipt. It reads a spawn file
   only when a request with the same id is already there, so that it does not write over that request.
 

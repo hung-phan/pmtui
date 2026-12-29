@@ -1473,7 +1473,7 @@ fn a_request_directory_needs_a_parent_that_is_still_listed() {
     let orphan = row("alpha", &root);
     reg.projects.push(orphan.clone());
     assert_eq!(
-        super::parent_requests_dir(&reg, &orphan),
+        super::parent_requests_dir(&_reg, &reg, &orphan),
         None,
         "nobody spawned it"
     );
@@ -1481,14 +1481,14 @@ fn a_request_directory_needs_a_parent_that_is_still_listed() {
     let mut kid = row("kid", &root);
     kid.spawned_by = Some("mum".into());
     assert_eq!(
-        super::parent_requests_dir(&reg, &kid),
+        super::parent_requests_dir(&_reg, &reg, &kid),
         None,
         "its parent is not in the list"
     );
 
     reg.projects.push(row("mum", &root));
     assert!(
-        super::parent_requests_dir(&reg, &kid).is_some(),
+        super::parent_requests_dir(&_reg, &reg, &kid).is_some(),
         "with the parent listed, the directory resolves"
     );
 }
@@ -2568,4 +2568,54 @@ fn an_ordinary_row_is_removed_while_another_process_brokers() {
     remove(&reg, "alpha", &session, &FakePane::live(&session, "> idle")).expect("removed");
 
     assert!(Registry::load(&reg).unwrap().projects.is_empty());
+}
+
+/// THREE ANSWERS, NOT TWO, for a scheduled row: there, not there, and could not tell.
+#[test]
+fn an_unreadable_scheduler_directory_is_not_the_absence_of_a_parent() {
+    let (_d, reg_path, root) = fixture();
+    let reg = Registry::default();
+    let mut job = row("sched", &root);
+    job.launch = Some(agent_manager::registry::LaunchRecord {
+        request_id: "0b6f4a52-3c1d-4f7e-9a80-5e2d7c91b3a4".into(),
+        args_hash: "hash".into(),
+        state: agent_manager::registry::LaunchState::Started,
+        kind: agent_manager::registry::LaunchKind::Job,
+        outcome: None,
+        branch: None,
+        base_commit: None,
+        land_target: None,
+        socket: None,
+        server: None,
+    });
+    let dir =
+        agent_manager::spawn::requests_dir(&agent_manager::scheduler::request_root(&reg_path));
+    let unreadable = || {
+        super::find_requests_dir(&reg_path, &reg, &job).is_err_and(|why| why.is_retryable())
+            && super::write_cancel_receipt(&reg_path, &reg, &job, "why", "am").is_err()
+    };
+
+    assert!(unreadable(), "no directory");
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, "").unwrap();
+    assert!(unreadable(), "a file where the directory belongs");
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    assert_eq!(
+        super::find_requests_dir(&reg_path, &reg, &job).unwrap(),
+        None,
+        "a readable directory holding neither file"
+    );
+
+    // Listable but not searchable: the directory check passes and each file's `stat` is refused.
+    use std::os::unix::fs::PermissionsExt;
+    let mode =
+        |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o600);
+    let refused = unreadable();
+    mode(0o700);
+    assert!(
+        refused,
+        "a file that cannot be stat'ed is not an absent one"
+    );
 }

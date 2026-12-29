@@ -164,10 +164,6 @@ pub struct ProjectView {
     /// Configured decider selection. `None` only when config is absent or unreadable.
     pub decider_engine: Option<Engine>,
     pub decider_model: Option<String>,
-    /// The daily appointment from `config.json`; `None` on a remote row, whose listing carries none.
-    pub schedule: Option<state::Schedule>,
-    /// pmd's latch for [`Self::schedule`], read only.
-    pub schedule_fired_day: Option<i64>,
 }
 
 impl ProjectView {

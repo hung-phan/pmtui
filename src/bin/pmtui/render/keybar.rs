@@ -57,6 +57,7 @@ fn click_binding(key: &str) -> Option<(KeyCode, KeyModifiers)> {
         "Enter" | "y/enter" => plain(KeyCode::Enter),
         "Esc" | "Esc/q" => plain(KeyCode::Esc),
         "Tab" => plain(KeyCode::Tab),
+        "Space" => plain(KeyCode::Char(' ')),
         "End" => plain(KeyCode::End),
         "^E" => Some((KeyCode::Char('e'), KeyModifiers::CONTROL)),
         "^X" => Some((KeyCode::Char('x'), KeyModifiers::CONTROL)),
@@ -126,6 +127,7 @@ fn binding_applies(app: &App, binding: &Binding) -> bool {
     match binding.applies {
         Applies::Always => true,
         Applies::StopStillOpen => app.answering_stop().is_some(),
+        Applies::ScheduledTask => !app.schedule.entries.is_empty(),
         Applies::AnyRow => !app.projects.is_empty(),
         Applies::NotNative => sel.is_some(),
         Applies::Driven => sel.is_some_and(|v| pmd_drives(v.mode)),
@@ -206,7 +208,10 @@ pub(crate) fn scope_chips(
         // key that can only refuse is a lie AND IS CLICKABLE. `Answer` joined it on the same rule:
         // once a tick retires the captured stop, `Submit` can only report that nothing was sent.
         .filter(|b| {
-            !matches!(scope, Scope::Board | Scope::Goal | Scope::Answer) || binding_applies(app, b)
+            !matches!(
+                scope,
+                Scope::Board | Scope::Goal | Scope::Answer | Scope::Schedule
+            ) || binding_applies(app, b)
         })
         .map(|b| Chip {
             key: b.key,
@@ -282,9 +287,9 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
                 UiMode::Sending { .. } => Scope::Send,
                 // The same one-line-field scope as Rename: Enter saves, Esc cancels. A scope of
                 // its own would publish the identical two chips under a second name.
-                UiMode::Renaming { .. }
-                | UiMode::EditingHost { .. }
-                | UiMode::Scheduling { .. } => Scope::Rename,
+                UiMode::Renaming { .. } | UiMode::EditingHost { .. } => Scope::Rename,
+                UiMode::Schedule if app.schedule.form.is_some() => Scope::ScheduleForm,
+                UiMode::Schedule if app.schedule.confirm.is_some() => Scope::Confirm,
                 UiMode::Schedule => Scope::Schedule,
                 UiMode::Hosts { .. } => Scope::Hosts,
                 UiMode::Switching { .. } => Scope::Switcher,
@@ -305,6 +310,7 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
                 scope,
                 match &app.mode {
                     UiMode::Confirming { what, .. } => Some(*what),
+                    UiMode::Schedule => app.schedule.confirm.as_ref().map(|_| Confirmable::Remove),
                     _ => None,
                 },
                 matches!(

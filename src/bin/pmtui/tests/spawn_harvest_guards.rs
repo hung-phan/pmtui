@@ -167,3 +167,24 @@ fn disabling_a_finished_row_flips_only_its_own_switch() {
     // A row that is not there is not an error: the outcome is already in the receipt.
     app.disable_row("ghost");
 }
+
+/// A scheduled row whose directory cannot be read still knows a RECORDED endpoint; without one the
+/// question is unanswered, never `Unknown`, which a writer would record as an empty socket.
+#[test]
+fn an_endpoint_lookup_fails_when_only_an_unreadable_directory_could_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = crate::tests::app_with(vec![], UiMode::Normal);
+    app.registry_path = dir.path().join("registry.json");
+    let reg = Registry::default();
+    let mut row = child(dir.path(), Engine::Claude);
+    row.spawned_by = None;
+    row.launch.as_mut().unwrap().socket = None;
+
+    assert!(app.try_launch_endpoint(&reg, &row).is_err());
+
+    row.launch.as_mut().unwrap().socket = Some("am-other".into());
+    assert_eq!(
+        app.try_launch_endpoint(&reg, &row).unwrap().socket(),
+        Some("am-other")
+    );
+}

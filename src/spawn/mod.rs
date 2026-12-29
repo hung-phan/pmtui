@@ -1,7 +1,6 @@
 //! The spawn protocol: an agent inside a managed session publishes one request file into its own
 //! state directory, which every sandbox can write; the dashboard is the only process that turns a
-//! request into a registry row, and answers in a receipt beside it. pmd publishes one too, for a
-//! session's due schedule.
+//! request into a registry row, and answers in a receipt beside it.
 //!
 //! `request` is the agent-owned schema plus the normalized argument hash that makes a replay
 //! recognizable, `receipt` the dashboard-owned answer, `result` the job report the HARNESS writes,
@@ -65,9 +64,9 @@ pub fn default_kind() -> crate::registry::LaunchKind {
 
 pub use files::{
     Listed, Publish, ReceiptRead, ScanEntry, cancel_path, cancel_requested, is_valid_request_id,
-    list_receipt_ids, list_requests, load_request_entry, publish_cancel, publish_request,
-    read_receipt, read_receipt_disposition, receipt_path, remove_cancel, remove_request,
-    request_path, requests_dir, scan_requests, write_receipt,
+    list_receipt_ids, list_requests, load_request_entry, load_unowned_request, publish_cancel,
+    publish_request, read_receipt, read_receipt_disposition, receipt_path, remove_cancel,
+    remove_request, request_path, requests_dir, scan_requests, write_receipt,
 };
 pub use prompt::{Landing, job_prompt};
 pub use receipt::{

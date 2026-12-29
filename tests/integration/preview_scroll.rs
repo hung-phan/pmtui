@@ -86,7 +86,6 @@ fn autopilot_preview_scrolls_an_alternate_screen_pane() {
             coordinator_lease_s: 1_860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();

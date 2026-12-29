@@ -106,7 +106,6 @@ fn audit_tabs_show_decisions_then_correlated_turns() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();

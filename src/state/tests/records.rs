@@ -155,7 +155,6 @@ fn config_validate_requires_lease_over_timeout() {
         coordinator_lease_s: 1800,
         decider_engine: crate::registry::Engine::Claude,
         decider_model: None,
-        schedule: None,
     };
 
     assert!(config.validate().is_err(), "lease must be >= timeout + 60");
@@ -171,7 +170,6 @@ fn config_validate_rejects_timeout_margin_overflow() {
         coordinator_lease_s: u64::MAX,
         decider_engine: crate::registry::Engine::Claude,
         decider_model: None,
-        schedule: None,
     };
 
     assert_eq!(

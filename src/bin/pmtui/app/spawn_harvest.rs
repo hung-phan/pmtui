@@ -210,8 +210,7 @@ impl App {
         }
         self.spawn.orphans_swept_ms = Some(now_ms);
         let now = SystemClock.now();
-        for owner in &reg.projects {
-            let dir = spawn::requests_dir(&entry_state_paths(owner).state_dir());
+        for (owner, dir) in self.request_dirs(reg) {
             for id in spawn::list_receipt_ids(&dir) {
                 let Ok(Some(receipt)) = spawn::read_receipt(&dir, &id) else {
                     continue;
@@ -254,7 +253,7 @@ impl App {
                 // log "whose row is gone" about a row that is plainly still listed. Caught by
                 // `pmtui-codex` reading the reordered code.
                 if reg.projects.iter().any(|row| row.id == session.id)
-                    || self.has_job(&owner.id, &id)
+                    || self.has_job(&owner, &id)
                     || claimed_by_another_live_process(receipt.claimed_by.as_deref())
                     || now.saturating_sub(receipt.updated_at) < super::spawning::ORPHAN_GRACE_SECS
                 {
@@ -725,13 +724,14 @@ impl App {
     /// → `docs/superpowers/specs/2026-12-22-unreadable-receipt-disposition.md`.
     fn job_terminal_answer(
         &self,
+        dir: Option<&Path>,
         row: &ProjectEntry,
         launch: &LaunchRecord,
     ) -> Result<Option<ReceiptState>, String> {
-        let Some(dir) = self.parent_requests_dir(row) else {
+        let Some(dir) = dir else {
             return Ok(None);
         };
-        let disposition = spawn::read_receipt_disposition(&dir, &launch.request_id);
+        let disposition = spawn::read_receipt_disposition(dir, &launch.request_id);
         if let Some(reason) = disposition.hold_reason() {
             return Err(reason.to_string());
         }
@@ -769,7 +769,25 @@ impl App {
         let Some(launch) = row.launch.as_ref() else {
             return;
         };
-        let answered = match self.job_terminal_answer(row, launch) {
+        // ONE LOOKUP, BEFORE ANYTHING IS DECIDED: it answers both "was this answered already" and
+        // "who is waiting", so a fault that clears between two reads cannot split them.
+        let parent = match self.parent_to_answer(row) {
+            Ok(parent) => parent,
+            // UNKNOWN, so keep the row, the log and the worktree, and try again next frame. NOT
+            // disabled: unlike a held receipt, this is expected to clear.
+            Err(why) => {
+                self.note_once(
+                    format!("parent-unreadable:{}", row.id),
+                    format!(
+                        "spawn: {}, so {}'s result is kept until it can be",
+                        why.message(),
+                        row.id
+                    ),
+                );
+                return;
+            }
+        };
+        let answered = match self.job_terminal_answer(parent.as_deref(), row, launch) {
             Ok(answered) => answered,
             // THE SAME "UNKNOWN, SO KEEP EVERYTHING" ARM the unreadable session list takes below.
             // Writing a fresh answer here would replace a receipt this build could not read, and
@@ -896,19 +914,6 @@ impl App {
         // while a parent was waiting used to lose the result outright, with the receipt left reading
         // `ready` for ever. Measured by `pmtui-codex`, by making the parent's directory unwritable
         // for the length of one job. Keeping the row is what makes the next frame try again.
-        let Ok(parent) = self.parent_to_answer(row) else {
-            // THE LIST COULD NOT BE READ, so whether a parent is waiting is UNKNOWN. Keep the row,
-            // the log and the worktree, and try the whole thing again next frame.
-            self.note_once(
-                format!("parent-unreadable:{}", row.id),
-                format!(
-                    "spawn: the session list could not be read, so {}'s result is kept until it \
-                     can be",
-                    row.id
-                ),
-            );
-            return;
-        };
         if let Some(dir) = parent
             && let Err(error) = spawn::write_receipt(&dir, &receipt)
         {
@@ -1065,6 +1070,7 @@ impl App {
         // must not erase the endpoint it could not read"; raised here by `pmtui-codex`, which noted
         // the cancel path resolves an endpoint once and then looks it up twice more.
         match crate::session_ops::write_cancel_receipt(
+            &self.registry_path,
             &reg,
             row,
             reason,
@@ -1106,7 +1112,10 @@ impl App {
     /// `ended_without_result` naming B over a child still working on A.
     /// → `docs/superpowers/specs/2026-12-21-broker-host-port.md`, "Which endpoint wins".
     pub(crate) fn launch_endpoint(&self, reg: &Registry, row: &ProjectEntry) -> Endpoint {
-        super::spawning::endpoint_of(row, crate::session_ops::parent_requests_dir(reg, row))
+        super::spawning::endpoint_of(
+            row,
+            crate::session_ops::parent_requests_dir(&self.registry_path, reg, row),
+        )
     }
 
     /// [`Self::launch_endpoint`] with the receipt read's own FAILURE preserved, for a caller that
@@ -1122,7 +1131,14 @@ impl App {
         reg: &Registry,
         row: &ProjectEntry,
     ) -> anyhow::Result<Endpoint> {
-        super::spawning::try_endpoint_of(row, crate::session_ops::parent_requests_dir(reg, row))
+        match crate::session_ops::find_requests_dir(&self.registry_path, reg, row) {
+            Ok(dir) => super::spawning::try_endpoint_of(row, dir),
+            // The row's own record needs no directory; only the receipt fallback does.
+            Err(why) => match super::spawning::try_endpoint_of(row, None)? {
+                at @ Endpoint::At(_) => Ok(at),
+                Endpoint::Unknown => Err(anyhow::anyhow!("{}", why.message())),
+            },
+        }
     }
 
     /// The `spawn-requests/` directory of `row`'s parent, or `None` when that parent is no longer in
@@ -1133,15 +1149,20 @@ impl App {
     }
 
     /// Where this row's parent is answered. `Err` means THE QUESTION COULD NOT BE ASKED — an
-    /// unreadable session list — which is not `Ok(None)`, "there is no parent to answer". Collapsing
-    /// the two let a retirement delete the only copy of a result on the grounds that nobody was
-    /// waiting for it, when nobody had been looked up.
+    /// unreadable session list or scheduler directory — which is not `Ok(None)`, "there is no
+    /// parent to answer". Collapsing the two let a retirement delete the only copy of a result on
+    /// the grounds that nobody was waiting for it, when nobody had been looked up.
     /// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
-    fn parent_to_answer(&self, row: &ProjectEntry) -> Result<Option<PathBuf>, ()> {
+    fn parent_to_answer(
+        &self,
+        row: &ProjectEntry,
+    ) -> Result<Option<PathBuf>, crate::session_ops::Refusal> {
         // DELEGATED to `session_ops`, which the removal core also uses, so the dashboard and
         // `pmtui session --remove` resolve a parent's request directory the same way.
-        let reg = Registry::load(&self.registry_path).map_err(|_| ())?;
-        Ok(crate::session_ops::parent_requests_dir(&reg, row))
+        let reg = Registry::load(&self.registry_path).map_err(|_| {
+            crate::session_ops::Refusal::Retryable("the session list could not be read".into())
+        })?;
+        crate::session_ops::find_requests_dir(&self.registry_path, &reg, row)
     }
 
     /// Mark a finished job's row paused, so nothing tries to drive what is already over. Best effort:

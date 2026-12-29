@@ -16,6 +16,27 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
+## scheduled tasks: what a job is NOT checked against (3)
+
+Found while closing `pmtui-codex`'s review of the folder scheduler, 2026-12-29. A scheduled job is
+checked against the one entry that asked for it, by id, when it is staged and again before launch
+(`src/bin/pmtui/app/spawning.rs`, `schedule_refusal`). Three things are still outside that check.
+None is a security boundary: a same-user job can write `schedules.json`, so this is defence in depth.
+→ `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+
+- [ ] **A retimed entry still launches.** The request does not carry the time it was fired for, so
+  changing an entry's time after staging does not stop the staged job. **Fix:** record the fired-for
+  `at_sod` on the request and compare it. Weigh first: a human who retimes a task mid-flight may well
+  want today's already-started run to finish.
+- [ ] **The task text is not compared.** Neither are agent, model and title. A forged request for an
+  authorised folder chooses them freely. **Fix:** compare the Message with the entry's `task`. The
+  cost is real: editing the task between firing and launch would then lose that day's run, and
+  "a save is not live revocation" is the settled rule for exactly that window.
+- [ ] **A destination directory replaced by an empty readable one still retires the row.** The
+  unreadable case is fixed and keeps the row; a directory recreated after a move, or an empty mount
+  point, still reads as "nobody to answer". **Fix:** a provenance marker on the row, which reaches
+  `spawn_phases.rs` and `registry.rs`.
+
 ## found by inspection, not reproduced (2) — the spawn-broker lock's edges
 
 Both found by `pmtui-codex` on 2026-12-29, reviewing "a job is removed under the broker lease,

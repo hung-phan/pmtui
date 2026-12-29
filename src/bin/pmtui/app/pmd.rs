@@ -83,10 +83,20 @@ impl App {
             })
             .map(|p| p.id.as_str())
             .collect();
-        let label = match on_autopilot.as_slice() {
-            [] => return,
-            [one] => format!("{} is on Autopilot", self.shown_name(None, one)),
-            many => format!("{} sessions on Autopilot", many.len()),
+        // A SCHEDULED TASK NEEDS pmd TOO, AND HAS NO ROW TO BE COUNTED BY. pmd is the only thing
+        // that fires an entry, so a human whose fleet is scheduled tasks and nothing else got
+        // `pmd DOWN` and silence: no row was on Autopilot, so nothing here started a daemon. Found
+        // by the agent that rebuilt the tab, before the owner could hit it a second time.
+        // → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no
+        // session".
+        let scheduled = agent_manager::scheduler::allowed_folders(&self.registry_path).len();
+        let label = match (on_autopilot.as_slice(), scheduled) {
+            ([], 0) => return,
+            ([], 1) => "1 scheduled task".to_string(),
+            ([], many) => format!("{many} scheduled tasks"),
+            ([one], 0) => format!("{} is on Autopilot", self.shown_name(None, one)),
+            (many, 0) => format!("{} sessions on Autopilot", many.len()),
+            (rows, tasks) => format!("{} on Autopilot, {tasks} scheduled", rows.len()),
         };
         self.status = format!("{label}; {}", self.ensure_daemon());
     }

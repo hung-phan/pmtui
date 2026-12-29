@@ -21,7 +21,7 @@ use super::spawning::{
     ChildPlace, ChildTerminal, Endpoint, PlanRefusal, READINESS_AFTER_FIRST_MS,
     READINESS_CAPTURE_LINES, READINESS_GAP_MS, READINESS_WINDOW_MS, SpawnChild, SpawnJob,
     SpawnPhase, job_worktree, launch_state, plan_child, proves_staged, receipt_session,
-    set_launch_state, tmux_program, worktree_path, write_job_receipt,
+    schedule_refusal, set_launch_state, tmux_program, worktree_path, write_job_receipt,
 };
 use crate::*;
 
@@ -243,7 +243,7 @@ impl App {
                 );
             }
         };
-        let plan = match plan_child(&reg, &job.request) {
+        let plan = match plan_child(&reg, &job.parent, &job.request, &self.registry_path) {
             Ok(plan) => plan,
             Err(PlanRefusal::Refused(refusal)) => {
                 return self.fail(job, refusal.code, refusal.message);
@@ -278,7 +278,7 @@ impl App {
             initial_prompt: Some(plan.message),
             task_title: Some(plan.title),
             forked_from: None,
-            spawned_by: Some(job.parent.clone()),
+            spawned_by: (!job.parent.is_empty()).then(|| job.parent.clone()),
             launch: Some(LaunchRecord {
                 request_id: job.request.request_id.clone(),
                 args_hash: job.hash.clone(),
@@ -551,6 +551,17 @@ impl App {
     /// persisted first, then map the typed outcome: `Started` is promoted, a proven pre-start
     /// failure is discarded, and anything ambiguous is reported and never launched again.
     fn launch_child(&mut self, job: &SpawnJob, child: SpawnChild, row: ProjectEntry) -> SpawnPhase {
+        // Checked again: the entry can be disabled, deleted or moved after the row was staged.
+        if job.parent.is_empty()
+            && let Some(reason) = schedule_refusal(
+                &self.registry_path,
+                &job.request.parent_session,
+                &row.root,
+                row.launch.as_ref().map(|l| l.kind).unwrap_or_default(),
+            )
+        {
+            return self.discard_unstarted(job, child, &row, LaunchState::Pending, reason);
+        }
         let paths = entry_state_paths(&row);
         let lease = match lease::try_acquire(&paths.daemon_dir().join("driver.lock")) {
             Ok(Some(lease)) => lease,

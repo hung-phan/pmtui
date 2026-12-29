@@ -2307,7 +2307,13 @@ fn a_row_without_a_launch_record_is_left_entirely_alone() {
     // receipt write is reached directly here: `remove_project` would also DROP the row, and what
     // this asserts is that the row survives a sweep that has no record of it.
     let reg = Registry::load(&fx.registry).expect("load");
-    let _ = crate::session_ops::write_cancel_receipt(&reg, &row, "cancelled in a test", "");
+    let _ = crate::session_ops::write_cancel_receipt(
+        &fx.registry,
+        &reg,
+        &row,
+        "cancelled in a test",
+        "",
+    );
 
     assert!(
         rows(&fx).contains(&"kid".to_string()),

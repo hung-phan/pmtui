@@ -47,7 +47,6 @@ Press `?` in the dashboard to see the full key reference.
 | `1` / `2` / `3` / `0` | show the Sessions, Tasks, Scheduler or Settings view |
 | `/` | find a session and select it |
 | `n` | make a new session |
-| `t` | set a daily task as `HH:MM task` (empty removes it) |
 | `enter` | attach, or resume a paused session |
 | `ctrl+q` | detach from an attached session (the agent continues to run) |
 | `s` | send a message, or answer an open decision |
@@ -190,14 +189,33 @@ terminal of 105 columns shows three, and 72 columns shows two. The lanes scroll 
 
 ### The Scheduler view (`3`)
 
-A session can hold one daily task. Press `t` and type `HH:MM task`. The time is the local time of the
-machine. An empty entry removes the task.
+A scheduled task runs once a day in a folder. It has a folder, a time, and a task. The time is the local
+time of the machine. You do not need a session in the folder, and a run makes no session. It starts a
+child job, which does the task, reports and exits.
 
-**A scheduled task needs two processes: `pmd` and a broker.** Saving a task starts neither of them.
-They do NOT have to run at the same time. `pmd` can publish the request and exit, and a broker
-started later still runs the job.
+The view lists your scheduled tasks, in time order.
 
-- `pmd` watches the time. When the task is due, it publishes a request for a child job.
+| Key | Does |
+|---|---|
+| `n` | new task: a folder, then a time as `HH:MM`, then the task |
+| `e` | edit the selected task |
+| `d` | delete it. Only `y` removes it, and any other key cancels |
+| `Space` | switch it on or off |
+| `j` `k`, the arrows, PgUp/PgDn, Home/End | move the selection |
+
+In the form, `Tab` changes field, the arrows pick a folder the completer offers, `Enter` saves and
+`Esc` cancels. A save needs a folder that exists.
+
+A scheduled job runs only in the folder of a task that is on. If you switch a task off or delete it, a
+request that already waits for that folder is refused, unless another task that is on names the folder.
+
+**A scheduled task needs two processes: `pmd` and a broker.** With the dashboard open you have both,
+and nothing else to do: saving a task starts `pmd`, and the dashboard is itself a broker. They do
+NOT have to run at the same time. `pmd` can publish the request and exit, and a broker started later
+still runs the job.
+
+- `pmd` watches the time. When the task is due, it publishes a request for a child job. Saving a
+  task starts `pmd` when any task is on, and opening the dashboard starts it too.
 - The broker starts the child job. The broker is an open dashboard, or `pmtui broker`, which needs no
   dashboard and no terminal.
 
@@ -208,14 +226,14 @@ started later still runs the job.
 | a broker only | nothing is published, so there is nothing to run |
 | neither | nothing happens |
 
-Saving a task does not warn you that a process is missing. When you close the dashboard, its broker
-stops. To run tasks with no dashboard, keep `pmd` running and also run `pmtui broker`. It runs in the
+When you close the dashboard, its broker stops, and the header says `pmd UP` or `pmd DOWN` so you
+can see whether the other half is there. To run tasks with no dashboard, keep `pmd` running and also
+run `pmtui broker`. It runs in the
 foreground and does not start `pmd`. Give both the same `--registry` and `--socket` as your
 dashboard. One broker at a time holds the lock, and while a headless broker HOLDS it a dashboard
 cannot delete a job row. A second broker that is only standing by takes nothing, so it blocks
 nothing.
 
-- `pmd` acts only on an Autopilot session.
 - `pmd` publishes at most once for each scheduled day. That is a limit on PUBLICATION, not on when
   the job runs and not on how many jobs run at once. After a broker outage, several days' requests
   can start together.

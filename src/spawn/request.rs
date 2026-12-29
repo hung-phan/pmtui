@@ -107,7 +107,8 @@ pub struct SpawnRequest {
     pub schema_version: u32,
     /// A lowercase UUID; also the file stem.
     pub request_id: String,
-    /// The session whose state directory holds the request.
+    /// The session whose state directory holds the request. In the scheduler's directory, which no
+    /// session owns, the schedule entry's id.
     pub parent_session: String,
     pub created_at: Epoch,
     pub args: SpawnArgs,

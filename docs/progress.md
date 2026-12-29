@@ -24,6 +24,100 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-29 — six defects in the folder scheduler, four of them found by running it
+
+**What changed** — `pmtui-codex` reviewed the rebuilt scheduler live, with real processes and its own
+clocks, and found six defects. All six are fixed.
+
+1. **A scheduled-only fleet exited and never fired again.** pmd decides whether to keep running from
+   session ROWS, and an entry is not a row. Codex ran real pmd instances with zero rows and private
+   registries and advanced only their test clock by 301s: enabled, last-disabled and last-deleted all
+   exited 0 with "nothing to drive for 300s". `keep_schedules` now reports how many entries are ON,
+   counted BEFORE the lock so a sweep that loses the race keeps the same reason to stay, and that
+   outranks both exits.
+2. **A finished job's result was lost.** With the receipt at `Ready`, codex made the receipt
+   directory unavailable and let the child finish: the broker removed the row and left the receipt
+   falsely `Ready`. A lookup error now keeps the row and the result and retries. Fixing it turned up
+   a SECOND path to the same loss that the trace had not named: `job_terminal_answer` read a lookup
+   error as "not answered yet" and a second lookup then chose the destination, so a fault clearing
+   between the two could overwrite a final receipt. One lookup up front closes both.
+3. **Every v0.4.12 ledger failed to load.** `AgentLoopState` is `deny_unknown_fields`, so deleting
+   the per-session `schedule_fired_day` made the shipped build's own files fail with "unknown field".
+   The field is back as a tombstone: read, never written, gone on the first rewrite.
+4. **Folder authorisation was a union checked at staging.** The reader erased the entry id, so a
+   request could borrow the folder of a DIFFERENT enabled entry, nothing confirmed the kind was a
+   job, and the launch happened later with no re-check. A scheduled request is now matched against
+   the ONE entry its id names, at staging and again before launch, with the id taken from the
+   directory that owns the request rather than the request body.
+5. **A second dashboard's edit was overwritten.** Two `App` instances on one file: A saved new task
+   text and B's TIME-ONLY save put the old text back. The write lease serialises writes and cannot
+   stop a stale form assigning all three fields, so a save now writes only the fields that differ
+   from what the form opened with. Found alongside it: a lock that could not be OPENED proceeded
+   unlocked, which is the one outcome that loses an edit silently. It now fails closed.
+6. **The mid-sweep edit window had no stated rule.** pmd reads the task list, then takes the state
+   lock, and an edit saved in between still publishes the old text. The read is the commit point, and
+   a save is not live revocation. A re-read under pmd's lock would only NARROW the window, because
+   pmtui saves under the schedules file's own lock and not pmd's. The folder IS live, because the
+   broker re-checks it.
+
+**Why** — the first pass shipped with two data-loss bugs and an upgrade break. A unit suite cannot
+find any of them: each needed real processes, a clock, or an induced storage fault.
+
+**Evidence** — `cargo build --locked`, `cargo fmt --all -- --check`,
+`cargo clippy --all-targets -- -D warnings` (no issues), `cargo test` (3349 passed, 0 failed),
+`cargo audit`, `tests/repo_contract_test.sh`, `tests/install_sh_test.sh`, `tests/coverage_test.sh`
+and the ignored real-tmux leg. Every fix is mutation-checked. Two mutation checks had to be re-run in
+an ISOLATED worktree, because concurrent edits in the shared tree broke the build mid-check and a
+compile error is not a failing test.
+
+**Follow-ups** — three gaps are recorded in `docs/review-backlog.md` under "scheduled tasks: what a
+job is NOT checked against": a retimed entry still launches, the task text is not compared, and a
+destination directory replaced by an EMPTY READABLE one still retires the row. None is a security
+boundary; a same-user job can write `schedules.json`, so the whole check is defence in depth.
+
+## 2026-12-29 — the scheduler is rebuilt around folders, because the owner rejected the first one
+
+**What changed** — a scheduled task is `ScheduleEntry { id, folder, at_sod, task, enabled }` and
+needs no session. `src/scheduler.rs` holds the record and the paths, `src/scheduler/fire.rs` is
+pmd's sweep, the broker claims from a directory no row owns, and the `3 Scheduler` tab is a task
+list with create, edit, delete and on/off. The per-session schedule is removed, not kept beside it.
+
+**Why** — the owner installed the merged build and tested tab `3`: *"i try the tap 3, but it looks
+ugly. also why do it starts with other session directly? I shouldn't see those info since i haven't
+do any scheduling. i should go there and see a scene where i can create new scheduling task in a
+folder."* They saw three rows of em-dashes, an empty Task column, every row reading
+`needs Autopilot (m)`, and 22 blank lines. The model was the defect: a schedule could exist only on
+a session that already existed and was on Autopilot, so the tab had to list every session to have
+anything to hang a time on. `SpawnArgs.dir` already named a child's directory, which is why the
+rewrite cost one new module rather than a second system.
+→ `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+
+**Evidence** — `cargo build --locked`, `cargo fmt --all -- --check`,
+`cargo clippy --all-targets -- -D warnings` (no issues) and `cargo test` (3319 passed, 0 failed).
+Every new test was mutation-checked by reverting its guard and recording the failing assertion; the
+tab's 15 checks were each run on a copy of the tree. The tab was rendered under real tmux at 80, 100
+and 120 columns, empty and with three entries, and the captures are in the branch's review.
+
+Three defects were caught by the agents' own reports rather than by a test, and all three are fixed
+here:
+
+- **A folder authorised itself.** A scheduled request is confined by its own `dir`, because it has
+  no parent row to sit inside, and the broker never checked it against the human's file. A job runs
+  as the same user and can write the request directory, so one dropped file would have started an
+  agent in ANY existing directory. `scheduler::allowed_folders` is now the authority and a folder
+  nobody enabled is refused with `invalid_argument`.
+- **pmd never started.** It is started only for rows on Autopilot, and an entry has no row, so a
+  fleet of scheduled tasks and nothing else opened on `pmd DOWN` and stayed silent for ever.
+- **Two of my own mutations survived the first test round**, both the test's fault: an early return
+  hid the sweep's `enabled` filter, and the lease test stamped the day first so the latch answered
+  `Idle` and a sweep with no lock looked just as quiet.
+
+NOT run yet at the time of writing: `tests/coverage_test.sh` and the ignored real-tmux leg.
+
+**Follow-ups** — nothing starts a broker, so a task publishes and waits. The owner chose a draining
+broker that exits when there is nothing left to broker, which is not built yet. The tab reloads on
+open and after its own writes, so a second dashboard's edits appear when the tab is reopened.
+
 ## 2026-12-29 — the scheduler's review round: two holes closed, one claim withdrawn
 
 **What changed** — seven findings from `pmtui-codex`'s live review of the scheduler branch.

@@ -10,6 +10,10 @@ impl App {
     /// The name the screen shows for `(host, id)`: its label, else its id. A row no longer in the
     /// list has nothing on screen to match, so the id is the only name left.
     pub(crate) fn shown_name(&self, host: Option<&str>, id: &str) -> String {
+        // The empty id is the parent of a scheduled task's job: no session.
+        if id.is_empty() {
+            return "the scheduler".into();
+        }
         self.projects
             .iter()
             .find(|v| v.host.as_deref() == host && v.id == id)

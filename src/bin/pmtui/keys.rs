@@ -16,7 +16,6 @@ fn active_field(mode: &mut UiMode) -> Option<&mut Field> {
         | UiMode::EditingCadence { input, .. }
         | UiMode::Renaming { input, .. }
         | UiMode::EditingHost { input, .. }
-        | UiMode::Scheduling { input, .. }
         | UiMode::Switching { query: input, .. } => Some(input),
         _ => None,
     }
@@ -176,39 +175,8 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         return;
     }
-    if matches!(app.mode, UiMode::Scheduling { .. }) {
-        if edit_active_field(app, code) {
-            return;
-        }
-        match code {
-            KeyCode::Enter => app.submit_schedule(),
-            KeyCode::Esc => app.mode = UiMode::Schedule,
-            _ => {}
-        }
-        return;
-    }
     if matches!(app.mode, UiMode::Schedule) {
-        if swallow_chord(app, code, mods) {
-            return;
-        }
-        match code {
-            KeyCode::Char('1') | KeyCode::Char('q') | KeyCode::Esc => app.mode = UiMode::Normal,
-            KeyCode::Char('2') => app.open_board(),
-            KeyCode::Char('0') => app.open_settings(),
-            KeyCode::Char('j') | KeyCode::Down => app.move_sel(1),
-            KeyCode::Char('k') | KeyCode::Up => app.move_sel(-1),
-            KeyCode::PageDown => app.move_sel(app::scroll::PAGE_LINES as isize),
-            KeyCode::PageUp => app.move_sel(-(app::scroll::PAGE_LINES as isize)),
-            KeyCode::Home => app.move_sel(-(app.projects.len() as isize)),
-            KeyCode::End => app.move_sel(app.projects.len() as isize),
-            KeyCode::Char('t') => app.begin_schedule(),
-            // The state column says `needs Autopilot (m)`, so `m` has to work here.
-            KeyCode::Char('m') => {
-                app.return_to_board_after_action = false;
-                app.cycle_tier();
-            }
-            _ => {}
-        }
+        handle_schedule_key(app, code, mods);
         return;
     }
     // A host field: the same two keys as a rename, because it is the same shape of overlay. Esc
@@ -761,7 +729,6 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('2') => app.open_board(),
         KeyCode::Char('0') => app.open_settings(),
         KeyCode::Char('3') => app.open_schedule(),
-        KeyCode::Char('t') => app.begin_schedule(),
         KeyCode::Char('j') | KeyCode::Down => app.move_sel(1),
         KeyCode::Char('k') | KeyCode::Up => app.move_sel(-1),
         KeyCode::PageDown => app.move_sel(crate::app::scroll::PAGE_LINES as isize),
@@ -835,6 +802,94 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         _ => {}
     }
+}
+
+/// The `3 Scheduler` view and its two overlays, the form and the delete confirmation.
+fn handle_schedule_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    if handle_schedule_form_key(app, code, mods) {
+        return;
+    }
+    if swallow_chord(app, code, mods) {
+        return;
+    }
+    if app.schedule.confirm.is_some() {
+        // The same promise the session confirm makes: only `y` deletes.
+        match code {
+            KeyCode::Char('y' | 'Y') => app.confirm_schedule_delete(),
+            _ => app.cancel_schedule_delete(),
+        }
+        return;
+    }
+    let page = app::scroll::PAGE_LINES as isize;
+    match code {
+        KeyCode::Char('1') | KeyCode::Char('q') | KeyCode::Esc => app.mode = UiMode::Normal,
+        KeyCode::Char('2') => app.open_board(),
+        KeyCode::Char('0') => app.open_settings(),
+        KeyCode::Char('j') | KeyCode::Down => app.schedule_move(1),
+        KeyCode::Char('k') | KeyCode::Up => app.schedule_move(-1),
+        KeyCode::PageDown => app.schedule_move(page),
+        KeyCode::PageUp => app.schedule_move(-page),
+        KeyCode::Home => app.schedule_move(isize::MIN),
+        KeyCode::End => app.schedule_move(isize::MAX),
+        KeyCode::Char('n') => app.begin_schedule_create(),
+        KeyCode::Char('e') => app.begin_schedule_edit(),
+        KeyCode::Char('d') => app.begin_schedule_delete(),
+        KeyCode::Char(' ') => app.toggle_schedule(),
+        _ => {}
+    }
+}
+
+/// [`handle_create_key`]'s directory rules over the schedule form's three text rows. Returns
+/// whether a form was open to take the key.
+fn handle_schedule_form_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    let Some(open) = &mut app.schedule.form else {
+        return false;
+    };
+    if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        return true;
+    }
+    match code {
+        KeyCode::Esc => {
+            if !open.form.clear_dir_pick() {
+                app.schedule.form = None;
+                // A refusal about the closed form must not stand over the list.
+                app.status.clear();
+            }
+            return true;
+        }
+        KeyCode::Enter => {
+            if !open.form.accept_dir_pick() {
+                app.submit_schedule();
+            }
+            return true;
+        }
+        KeyCode::Tab => open.step_field(true),
+        KeyCode::BackTab => open.step_field(false),
+        KeyCode::Down => {
+            if !open.form.move_dir_pick(true) {
+                open.step_field(true);
+            }
+        }
+        KeyCode::Up => {
+            if !open.form.move_dir_pick(false) {
+                open.step_field(false);
+            }
+        }
+        KeyCode::Left => open.form.caret_left(),
+        KeyCode::Right => {
+            if !open.form.accept_dir_ghost() {
+                open.form.caret_right();
+            }
+        }
+        KeyCode::Home => open.form.caret_home(),
+        KeyCode::End => open.form.caret_end(),
+        KeyCode::Delete => open.form.delete_forward(),
+        KeyCode::Backspace => open.form.backspace(),
+        KeyCode::Char(c) => open.form.type_char(c),
+        _ => {}
+    }
+    open.form.refresh_dir_completion();
+    true
 }
 
 pub(crate) fn handle_create_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
@@ -993,6 +1048,14 @@ pub(crate) fn handle_paste(app: &mut App, raw: &str) {
     if text.is_empty() {
         return;
     }
+    // The schedule form lives beside the mode, not in it, so it is asked first.
+    if matches!(app.mode, UiMode::Schedule)
+        && let Some(open) = &mut app.schedule.form
+    {
+        open.form.paste(&text);
+        open.form.refresh_dir_completion();
+        return;
+    }
     match &mut app.mode {
         UiMode::Answering { input, .. } => input.insert_str(&text),
         UiMode::EditingGoal { input, .. } => input.insert_str(&text),
@@ -1002,7 +1065,6 @@ pub(crate) fn handle_paste(app: &mut App, raw: &str) {
         // to the catch-all and tells the human to "open a field first" while their field is open —
         // which is what both of these did until a human tried to paste an ssh target.
         UiMode::EditingHost { input, .. } => input.insert_str(&text),
-        UiMode::Scheduling { input, .. } => input.insert_str(&text),
         UiMode::EditingCadence { input, .. } => input.insert_str(&text),
         UiMode::Sending { input, .. } => input.insert_str(&text),
         UiMode::Switching { query, cursor, .. } => {

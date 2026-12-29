@@ -140,6 +140,7 @@ mod overlays;
 pub(crate) mod pending;
 pub(crate) use pending::*;
 mod broker_headless;
+mod broker_scheduled;
 mod create_core;
 mod far_dir_complete;
 mod naming;
@@ -863,8 +864,6 @@ pub(crate) fn wait_until_free(lock: &std::path::Path) {
 
 fn view(id: &str, posture: Posture, stops: Vec<Stop>) -> ProjectView {
     ProjectView {
-        schedule: None,
-        schedule_fired_day: None,
         id: id.into(),
         host: None,
         display_name: None,
@@ -975,6 +974,7 @@ pub(crate) fn app_with_driver(
         remote_audit: None,
         far_dir_completion: None,
         select_when_listed: None,
+        schedule: Default::default(),
         row_hits: std::cell::RefCell::new(Vec::new()),
         settings_hits: std::cell::RefCell::new(Vec::new()),
         create_hits: std::cell::RefCell::new(Vec::new()),
@@ -1432,6 +1432,7 @@ fn creating_loop_app(
         remote_audit: None,
         far_dir_completion: None,
         select_when_listed: None,
+        schedule: Default::default(),
         row_hits: std::cell::RefCell::new(Vec::new()),
         settings_hits: std::cell::RefCell::new(Vec::new()),
         create_hits: std::cell::RefCell::new(Vec::new()),
@@ -1509,7 +1510,6 @@ fn config_at(tier: Tier) -> Config {
         coordinator_lease_s: 1860,
         decider_engine: Engine::Claude,
         decider_model: None,
-        schedule: None,
     }
 }
 

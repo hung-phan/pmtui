@@ -204,15 +204,32 @@ pub fn load_request_entry(
     id: &str,
     owner_session: &str,
 ) -> std::result::Result<Box<SpawnRequest>, String> {
+    let req = load_named_request(dir, id)?;
+    if req.parent_session != owner_session {
+        return Err(format!(
+            "parent_session {:?} is not {owner_session:?}, the session that owns this directory",
+            req.parent_session
+        ));
+    }
+    Ok(req)
+}
+
+/// [`load_request_entry`] for a directory NO session owns, the scheduler's. Its `parent_session`
+/// is the schedule entry's id, not a session: the broker takes a request's parent from the
+/// directory's owner and checks this id against the human's schedule file.
+pub fn load_unowned_request(
+    dir: &Path,
+    id: &str,
+) -> std::result::Result<Box<SpawnRequest>, String> {
+    load_named_request(dir, id)
+}
+
+fn load_named_request(dir: &Path, id: &str) -> std::result::Result<Box<SpawnRequest>, String> {
     match load_request(&request_path(dir, id)) {
         Err(error) => Err(format!("{error:#}")),
         Ok(req) if req.request_id != id => Err(format!(
             "request_id {:?} does not match the file name",
             req.request_id
-        )),
-        Ok(req) if req.parent_session != owner_session => Err(format!(
-            "parent_session {:?} is not {owner_session:?}, the session that owns this directory",
-            req.parent_session
         )),
         Ok(req) => Ok(Box::new(req)),
     }

@@ -167,7 +167,6 @@ fn autopilot_off_blocked_marker_reads_needs_you_with_no_answerable_stop() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();
@@ -224,7 +223,6 @@ fn autopilot_off_marker_does_not_override_a_working_ledger_or_autopilot_row() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();
@@ -271,7 +269,6 @@ fn autopilot_off_marker_does_not_override_a_working_ledger_or_autopilot_row() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();
@@ -515,7 +512,6 @@ fn a_standard_row_shows_no_pmd_cadence_hint_and_no_working_substate() {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
-            schedule: None,
         },
     )
     .unwrap();

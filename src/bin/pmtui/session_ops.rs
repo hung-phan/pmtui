@@ -914,6 +914,7 @@ enum Reach {
 /// and killed a namesake on the wrong server with no human asking for anything.
 /// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
 fn reach_for_removal(
+    reg_path: &Path,
     row: &agent_manager::registry::ProjectEntry,
     reg: &Registry,
     driver: &dyn agent_manager::tmux::Driver,
@@ -959,7 +960,10 @@ fn reach_for_removal(
     // one and an I/O error on read two answer "the read was fine" then "nothing names a server",
     // which is the exact pair that admits a local vouch over a record naming somewhere else. A
     // fallible resolver answers both questions from one read, so they cannot disagree.
-    let placed = match crate::app::spawning::try_endpoint_of(row, parent_requests_dir(reg, row)) {
+    let placed = match crate::app::spawning::try_endpoint_of(
+        row,
+        parent_requests_dir(reg_path, reg, row),
+    ) {
         Err(error) => {
             return Reach::Refuse(Refusal::Terminal(format!(
                 "{} was not changed: its launch receipt could not be read ({}), so nothing here \
@@ -1190,7 +1194,7 @@ pub(crate) fn remove(
         // A row that is GONE leaves nothing to compare against, the caller's own server is all
         // there is, and reaping that pane is the only thing `d` would ever do for it.
         None => Reach::EndIt { bound: None },
-        Some(row) => reach_for_removal(row, &reg, driver, launched_on),
+        Some(row) => reach_for_removal(reg_path, row, &reg, driver, launched_on),
     };
     let kill = match reach {
         Reach::Refuse(refusal) => return Err(refusal),
@@ -1349,6 +1353,7 @@ fn drop_row(
     // agent polls `ready` for a child that no longer exists.
     if let Some(socket) = answer
         && let Err(e) = write_cancel_receipt(
+            reg_path,
             reg,
             row,
             &format!("{} was stopped and removed by a human", row.id),
@@ -1423,6 +1428,7 @@ fn drop_row(
 /// A spawned child's `cancelled` receipt, for a job or a session alike. `Ok(())` when there was
 /// nothing to write.
 pub(crate) fn write_cancel_receipt(
+    reg_path: &Path,
     reg: &Registry,
     row: &agent_manager::registry::ProjectEntry,
     reason: &str,
@@ -1434,9 +1440,10 @@ pub(crate) fn write_cancel_receipt(
     let Some(launch) = row.launch.as_ref() else {
         return Ok(());
     };
-    // `parent_requests_dir` answers None for a row with no parent, or a parent no longer in the
-    // registry: both mean there is nobody to tell.
-    let Some(dir) = parent_requests_dir(reg, row) else {
+    // `None` is a row with no parent, or a parent no longer in the registry: nobody to tell.
+    // An `Err` keeps the cancel pending, as an unreadable receipt below does.
+    let found = find_requests_dir(reg_path, reg, row).map_err(|why| why.message().to_string())?;
+    let Some(dir) = found else {
         return Ok(());
     };
     // A job's RECORDED outcome is never overwritten: it is the durable answer the parent already
@@ -1557,17 +1564,55 @@ pub(crate) fn send_message(
     Ok(Done::Changed)
 }
 
-/// The row's PARENT's `spawn-requests/`, derived from the registry alone so the dashboard and
-/// this core resolve it identically.
+/// [`find_requests_dir`] for a caller that only skips or holds on `None`; anything that answers a
+/// parent or deletes something asks that one.
 pub(crate) fn parent_requests_dir(
+    reg_path: &Path,
     reg: &Registry,
     row: &agent_manager::registry::ProjectEntry,
 ) -> Option<std::path::PathBuf> {
-    let parent = row.spawned_by.as_deref()?;
-    let entry = reg.projects.iter().find(|p| p.id == parent)?;
-    Some(agent_manager::spawn::requests_dir(
+    find_requests_dir(reg_path, reg, row).unwrap_or_default()
+}
+
+/// The `spawn-requests/` that holds this row's request and receipt: its parent's, or the
+/// scheduler's for a parentless row whose request or receipt is there. Derived from the registry
+/// and its path alone so the dashboard and this core resolve it identically.
+///
+/// FAILS CLOSED. `Ok(None)` is "nobody to answer"; `Err` is "that could not be read", and is never
+/// grounds to retire a row.
+pub(crate) fn find_requests_dir(
+    reg_path: &Path,
+    reg: &Registry,
+    row: &agent_manager::registry::ProjectEntry,
+) -> Result<Option<std::path::PathBuf>, Refusal> {
+    use agent_manager::spawn;
+    let Some(parent) = row.spawned_by.as_deref() else {
+        // EVIDENCE, not the missing parent: a hand-edited row lacks one too.
+        let Some(launch) = row.launch.as_ref() else {
+            return Ok(None);
+        };
+        let id = &launch.request_id;
+        let dir = spawn::requests_dir(&agent_manager::scheduler::request_root(reg_path));
+        let unreadable = |why: std::io::Error| {
+            Refusal::Retryable(format!("{} could not be read ({why})", dir.display()))
+        };
+        // THE DIRECTORY FIRST: one that is missing or not a directory says nothing about its files.
+        std::fs::read_dir(&dir).map_err(unreadable)?;
+        for file in [spawn::receipt_path(&dir, id), spawn::request_path(&dir, id)] {
+            match std::fs::symlink_metadata(file) {
+                Ok(_) => return Ok(Some(dir)),
+                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+                Err(why) => return Err(unreadable(why)),
+            }
+        }
+        return Ok(None);
+    };
+    let Some(entry) = reg.projects.iter().find(|p| p.id == parent) else {
+        return Ok(None);
+    };
+    Ok(Some(spawn::requests_dir(
         &crate::seed::entry_state_paths(entry).state_dir(),
-    ))
+    )))
 }
 
 /// What [`create`] asks for: the spec, and how a Standard row is started on this host.

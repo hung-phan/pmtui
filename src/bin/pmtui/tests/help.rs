@@ -141,7 +141,7 @@ fn every_bound_normal_key_is_documented_in_the_help() {
     // Every absence here is a deliberate removal's guard:
     //   no 'G' — the shifted goal twin went in m29 (`g` opens the field, and `^E`
     //            inside it reaches $EDITOR);
-    //   't' — schedule a daily task (the autonomy dial is `m`, Mode);
+    //   no 't' — the autonomy dial is `m`, Mode;
     //   no 'o' — Send moved to `s`, after the word on its own chip.
     // ('p' was in that list until m36. It went in m15 for want of an undo, and came back
     // once `Enter` on a paused row was the undo.)
@@ -162,7 +162,7 @@ fn every_bound_normal_key_is_documented_in_the_help() {
     //         the create form documents its own Tab in `Scope::Create`.
     let mut expected = vec![
         '/', '0', '2', '3', '?', 'R', 'a', 'c', 'd', 'e', 'f', 'g', 'i', 'j', 'k', 'm', 'n', 'p',
-        'q', 'r', 's', 't', 'v', 'w',
+        'q', 'r', 's', 'v', 'w',
     ];
     expected.sort_unstable();
     bound.sort_unstable();

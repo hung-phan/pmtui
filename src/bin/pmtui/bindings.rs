@@ -57,6 +57,8 @@ pub(crate) enum Scope {
     Board,
     /// The `3 Scheduler` view.
     Schedule,
+    /// Its `n` / `e` form. Not [`Scope::Create`]: that bar offers `^E`, which this form has not.
+    ScheduleForm,
     /// The dashboard's own preferences (`0`), with every dropdown closed.
     Settings,
     /// The remote-host list, reached from `Settings → Remote hosts`.
@@ -122,6 +124,8 @@ pub(crate) enum Applies {
     /// to apply from a chat row, from a job that ran outside a repository, or from one that committed
     /// nothing, and a chip offering it there would be a promise the handler could only refuse).
     JobCommit,
+    /// Needs a scheduled task to act on (`e`, `d`, Space on the Scheduler).
+    ScheduledTask,
     /// Needs a selected row where `s` leads somewhere ([`message_route`]). An open stop on a
     /// row nothing drives routes `s` to an Answer gate that can only refuse, and the ordinary
     /// composer stays closed until the stop clears. A row a failed fork left behind has no
@@ -189,15 +193,6 @@ pub(crate) const BINDINGS: &[Binding] = &[
         scope: Scope::HelpOnly,
         applies: Applies::Always,
         rank: 10,
-    },
-    Binding {
-        key: "t",
-        label: "Schedule",
-        help: "Schedule a daily task for the selected session (`HH:MM task`; empty removes it)",
-        group: KeyGroup::Session,
-        scope: Scope::HelpOnly,
-        applies: Applies::AnyRow,
-        rank: 6,
     },
     Binding {
         key: "n",
@@ -603,21 +598,39 @@ pub(crate) const BINDINGS: &[Binding] = &[
         rank: 0,
     },
     Binding {
-        key: "t",
-        label: "Schedule",
-        help: "",
+        key: "n",
+        label: "New",
+        help: "Scheduler: n new daily task, e edit, d delete (confirms), Space on/off",
         group: KeyGroup::Overlays,
         scope: Scope::Schedule,
         applies: Applies::Always,
         rank: 1,
     },
     Binding {
-        key: "m",
-        label: "Mode",
+        key: "e",
+        label: "Edit",
         help: "",
         group: KeyGroup::Overlays,
         scope: Scope::Schedule,
-        applies: Applies::Always,
+        applies: Applies::ScheduledTask,
+        rank: 2,
+    },
+    Binding {
+        key: "d",
+        label: "Delete",
+        help: "",
+        group: KeyGroup::Overlays,
+        scope: Scope::Schedule,
+        applies: Applies::ScheduledTask,
+        rank: 3,
+    },
+    Binding {
+        key: "Space",
+        label: "On/off",
+        help: "",
+        group: KeyGroup::Overlays,
+        scope: Scope::Schedule,
+        applies: Applies::ScheduledTask,
         rank: 2,
     },
     Binding {
@@ -628,6 +641,42 @@ pub(crate) const BINDINGS: &[Binding] = &[
         scope: Scope::Schedule,
         applies: Applies::Always,
         rank: 0,
+    },
+    Binding {
+        key: "Tab",
+        label: "Field",
+        help: "",
+        group: KeyGroup::Overlays,
+        scope: Scope::ScheduleForm,
+        applies: Applies::Always,
+        rank: 3,
+    },
+    Binding {
+        key: "↑/↓",
+        label: "Pick",
+        help: "",
+        group: KeyGroup::Overlays,
+        scope: Scope::ScheduleForm,
+        applies: Applies::Always,
+        rank: 4,
+    },
+    Binding {
+        key: "Enter",
+        label: "Save",
+        help: "",
+        group: KeyGroup::Overlays,
+        scope: Scope::ScheduleForm,
+        applies: Applies::Always,
+        rank: 1,
+    },
+    Binding {
+        key: "Esc",
+        label: "Cancel",
+        help: "",
+        group: KeyGroup::Overlays,
+        scope: Scope::ScheduleForm,
+        applies: Applies::Always,
+        rank: 2,
     },
     // ── The other modes' bars. Their `help` is filled in once per KEY, so the
     //    overlay lists `Esc` (say) a single time rather than once per overlay.

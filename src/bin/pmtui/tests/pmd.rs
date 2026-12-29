@@ -806,3 +806,74 @@ fn start_pmd_here_leaves_a_running_pmd_alone() {
         DaemonEnsure::AlreadyRunning
     );
 }
+
+/// A SCHEDULED TASK STARTS pmd, WITH NO ROW ON AUTOPILOT AT ALL.
+///
+/// pmd is the only thing that fires an entry, and an entry has no row to be counted by, so a fleet
+/// of scheduled tasks and nothing else used to open on `pmd DOWN` and stay silent for ever. Found by
+/// the agent that rebuilt the Scheduler tab.
+/// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+#[test]
+fn a_scheduled_task_alone_starts_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, _root) = reg_with_agent_loop(dir.path(), "bot");
+    let mut app = loop_app(&reg_path);
+    app.status = "unchanged".into();
+
+    // Nothing is on Autopilot, so only the entry can be what starts it.
+    state::write_json_atomic(
+        &agent_manager::scheduler::schedules_path(&reg_path),
+        &agent_manager::scheduler::Schedules {
+            entries: vec![agent_manager::scheduler::ScheduleEntry {
+                id: "e1".into(),
+                folder: dir.path().to_path_buf(),
+                at_sod: 9 * 3_600,
+                task: "sweep the logs".into(),
+                enabled: true,
+            }],
+        },
+    )
+    .unwrap();
+    let _held = lease::try_acquire(&lease::daemon_lock_path(&reg_path, "pm-test"))
+        .unwrap()
+        .expect("the daemon lock is free to pre-acquire");
+
+    app.ensure_daemon_for_enabled_autopilot();
+
+    assert_eq!(
+        app.status, "1 scheduled task; daemon already running",
+        "the entry alone is reason enough to start pmd"
+    );
+}
+
+/// AND A DISABLED ENTRY IS NOT A REASON. Turning every task off must go back to the silent no-op,
+/// or a dashboard starts a daemon with nothing for it to do.
+#[test]
+fn a_disabled_scheduled_task_leaves_the_daemon_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, _root) = reg_with_agent_loop(dir.path(), "bot");
+    let mut app = loop_app(&reg_path);
+    app.status = "unchanged".into();
+
+    state::write_json_atomic(
+        &agent_manager::scheduler::schedules_path(&reg_path),
+        &agent_manager::scheduler::Schedules {
+            entries: vec![agent_manager::scheduler::ScheduleEntry {
+                id: "e1".into(),
+                folder: dir.path().to_path_buf(),
+                at_sod: 9 * 3_600,
+                task: "sweep the logs".into(),
+                enabled: false,
+            }],
+        },
+    )
+    .unwrap();
+
+    app.ensure_daemon_for_enabled_autopilot();
+
+    assert_eq!(app.status, "unchanged", "a task that is off starts nothing");
+    assert!(
+        !lease::daemon_lock_path(&reg_path, &app.socket).exists(),
+        "and it must not probe through the creating lock API"
+    );
+}
