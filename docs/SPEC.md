@@ -803,6 +803,11 @@ background, but only while the body text on it stays readable. Otherwise it keep
 the theme gives for a selection. The product MUST NOT make the selection stronger at the cost of
 reading the row.
 
+The Scheduler view shows one line for each session: the time, the first line of the task, and the state.
+The person creates a daily appointment there as `HH:MM task`. An empty submission removes it. The product
+MUST refuse a job row, and MUST refuse a row on another host and name that host. The dashboard writes only
+the appointment. It does not record that an appointment fired.
+
 The Settings view is a table of settings. Each row has the name of the setting, the value in force, and one
 phrase that says what the setting controls. The product offers only the values that it can apply.
 
@@ -1597,12 +1602,19 @@ the procedure MUST NOT restart the conversation, and MUST NOT discard it.
 
 ### Guarantees for a Spawn Request
 
-A worker asks for another session only when it publishes a request in the state of its own session. The
-running dashboard is the only process that turns a request into a row, and it answers in a receipt beside
-the request.
+A request in the state of a session asks for another session. The worker of that session publishes it,
+or the supervisor publishes it for the schedule of that session. Only the broker turns a request into a
+row, and it answers in a receipt beside the request. The broker is a running dashboard, or
+`pmtui broker`, which has no dashboard and no terminal. Where this section says "dashboard", it means
+the broker.
 
-Exactly one dashboard brokers one session list, so two dashboards MUST NOT both turn one request into a
-child. A dashboard that does not hold that role advances nothing, and says so one time in its status log.
+Exactly one process brokers one session list, so two of them MUST NOT both turn one request into a
+child. A process that does not hold that role advances nothing, and says so one time in its status log.
+
+- `pmtui broker` MUST NOT claim the dashboard, start the supervisor, or replace itself with an update.
+- Only the process that holds the role removes a job. The lease of that role enforces this, not the kind
+  of process. `pmtui session --remove` MUST take the lease too. A process that cannot take it MUST refuse
+  and say why.
 
 - The dashboard advances each request by at most one step for each frame, so a request MUST NOT block the
   dashboard.
@@ -1619,7 +1631,14 @@ child. A dashboard that does not hold that role advances nothing, and says so on
 - The product MUST NOT process a request from a session that is no longer in the list.
 - The product answers a request that is malformed or too large as invalid. It MUST NOT guess.
 - The dashboard writes the registry, the configuration of the child, and the receipts. It MUST NOT write a
-  request, and MUST NOT write state that the worker owns. The supervisor MUST NOT read the spawn files.
+  request, and MUST NOT write state that the worker owns.
+- When the daily schedule of a session on Autopilot is due, the supervisor publishes one request for a child
+  job with the task of the schedule. It MUST publish at most one for each session and local day. It MUST
+  record the day before it publishes. If the supervisor finds the schedule more than one hour late, it MUST
+  record the day and publish nothing. That limit bounds publication only. A published request waits for a
+  broker with no time limit, so its job can start hours later.
+- The supervisor MUST NOT claim or launch a request, and MUST NOT write a receipt. It reads a spawn file
+  only when a request with the same id is already there, so that it does not write over that request.
 
 ### Failure Outcomes
 

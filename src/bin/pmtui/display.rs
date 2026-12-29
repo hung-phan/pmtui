@@ -366,40 +366,10 @@ pub(crate) fn age_label(last: Option<Epoch>, now: Epoch) -> String {
     }
 }
 
-/// The machine's local UTC offset in SECONDS, read ONCE per process and cached.
-///
-/// Dependency-free (`date +%z`), so a DST change mid-session is NOT tracked. Falls back to UTC.
-fn local_utc_offset_secs() -> i64 {
-    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *OFFSET.get_or_init(|| {
-        std::process::Command::new("date")
-            .arg("+%z")
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| parse_utc_offset(s.trim()))
-            .unwrap_or(0)
-    })
-}
-
-/// Parse a `date +%z` offset (`"+HHMM"` / `"-HHMM"`, e.g. `"-0700"`) into seconds. `None` on
-/// any shape it does not recognise, so the caller can fall back to UTC.
-fn parse_utc_offset(z: &str) -> Option<i64> {
-    let sign = match z.as_bytes().first()? {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
-    };
-    let hh: i64 = z.get(1..3)?.parse().ok()?;
-    let mm: i64 = z.get(3..5)?.parse().ok()?;
-    Some(sign * (hh * 3600 + mm * 60))
-}
-
 /// Format an [`Epoch`] as a FIXED local `HH:MM:SS` — WHEN it happened, not how long ago, so a feed
 /// of past decisions reads as a log rather than counters ticking upward.
 pub(crate) fn clock_label(at: Epoch) -> String {
-    fmt_clock(at, local_utc_offset_secs())
+    fmt_clock(at, agent_manager::clock::local_utc_offset_secs())
 }
 
 /// [`clock_label`] with the offset passed in — the testable core.

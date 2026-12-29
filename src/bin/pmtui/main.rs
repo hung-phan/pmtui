@@ -67,6 +67,7 @@ use agent_manager::view::{Posture, ProjectView, next_tier, prev_tier};
 // exactly where it did when all of this lived in one file.
 mod app;
 mod bindings;
+mod broker_loop;
 mod collect;
 mod composer;
 mod create_core;
@@ -168,6 +169,8 @@ fn parse_args_from(argv: &[String]) -> Result<Args> {
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
     Dashboard(Args),
+    Broker(Args),
+    BrokerHelp,
     Spawn(spawn_cli::SpawnCli),
     Message(message_cli::MessageCli),
     Serve(serve_cli::ServeCli),
@@ -250,8 +253,11 @@ fn parse_action(argv: &[String]) -> std::result::Result<Action, spawn_cli::Usage
             Err(doc) => Ok(Action::SessionUsage(doc, spawn_cli::wants_json(argv))),
         };
     }
-    match parse_args_from(argv) {
+    let broker = argv.first().is_some_and(|arg| arg == "broker");
+    match parse_args_from(&argv[usize::from(broker)..]) {
+        Ok(args) if args.help && broker => Ok(Action::BrokerHelp),
         Ok(args) if args.help => Ok(Action::Help),
+        Ok(args) if broker => Ok(Action::Broker(args)),
         Ok(args) => Ok(Action::Dashboard(args)),
         Err(error) => Err(spawn_cli::UsageError {
             message: error.to_string(),
@@ -266,6 +272,7 @@ const HELP: &str = concat!(
     "       pmtui spawn --message <text> [options]\n",
     "       pmtui message --to <session-id> --message <text>\n",
     "       pmtui session --id <session-id> <verb>\n",
+    "       pmtui broker [--registry <path>] [--socket <name>]\n",
     "       pmtui --version\n\n",
     "--registry <path>  registry JSON (default: ~/.config/pmd/registry.json)\n",
     "--socket <name>    private tmux server socket (default: pmd)\n",
@@ -275,6 +282,16 @@ const HELP: &str = concat!(
     "message            from inside a managed session, send one message to another session's\n",
     "                   agent (see `pmtui message --help`)\n",
     "session            act on one session, or list or create sessions (see `pmtui session --help`)\n",
+    "broker             start and harvest child jobs with no dashboard (see `pmtui broker --help`)\n",
+);
+
+const BROKER_HELP: &str = concat!(
+    "pmtui broker \u{2014} run the spawn broker with no dashboard and no terminal\n\n",
+    "Usage: pmtui broker [--registry <path>] [--socket <name>]\n\n",
+    "Starts each requested child and records its result until it is stopped. One process at a\n",
+    "time brokers a registry: it waits while a dashboard or another broker does it.\n\n",
+    "--registry <path>  registry JSON (default: ~/.config/pmd/registry.json)\n",
+    "--socket <name>    private tmux server socket (default: pmd)\n",
 );
 
 fn print_help(out: &mut dyn Write) {
@@ -293,6 +310,7 @@ fn emit(out: &mut dyn Write, text: &str) {
 fn dispatch(
     parsed: std::result::Result<Action, spawn_cli::UsageError>,
     dashboard: &mut dyn FnMut(Args) -> Result<()>,
+    pause: &mut dyn FnMut(Duration) -> bool,
     spawn: &mut spawn_cli::SpawnDeps<'_>,
     message: &message_cli::MessageDeps<'_>,
     out: &mut dyn Write,
@@ -301,6 +319,14 @@ fn dispatch(
     match parsed {
         Ok(Action::Dashboard(args)) => {
             dashboard(args)?;
+            Ok(0)
+        }
+        Ok(Action::Broker(args)) => {
+            start_broker(args, pause);
+            Ok(0)
+        }
+        Ok(Action::BrokerHelp) => {
+            emit(err, BROKER_HELP);
             Ok(0)
         }
         // A LISTING, not an outcome: it exits 0 whenever it could read the session's own directory, and
@@ -803,6 +829,14 @@ fn start_app(args: Args, dashboard: &mut dyn FnMut(&mut App) -> Result<()>) -> R
     )
 }
 
+/// No singleton claim and no `pmd`: a broker drives no dashboard, and the spawn-broker lease is
+/// what keeps two of them off one registry.
+fn start_broker(args: Args, pause: &mut dyn FnMut(Duration) -> bool) {
+    let mut app = App::headless(args.registry, args.socket);
+    let origin = std::time::Instant::now();
+    broker_loop::run(&mut app, &|| origin.elapsed().as_millis(), pause);
+}
+
 fn start_app_with_takeover(
     args: Args,
     dashboard: &mut dyn FnMut(&mut App) -> Result<()>,
@@ -865,6 +899,7 @@ fn main() -> Result<()> {
     let code = dispatch(
         parse_action(&argv),
         &mut |args| start_app(args, &mut run_dashboard),
+        &mut broker_loop::sleep,
         &mut spawn,
         &message,
         &mut std::io::stdout(),

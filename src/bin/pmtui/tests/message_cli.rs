@@ -708,6 +708,7 @@ fn dispatch_message(
     let code = crate::dispatch(
         crate::parse_action(&argv(line)),
         &mut |_| panic!("a message command must never open the dashboard"),
+        &mut |_| panic!("a message command must never start a broker"),
         &mut spawn,
         &deps,
         &mut out,

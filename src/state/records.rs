@@ -80,6 +80,28 @@ pub struct Config {
     /// the only writer. Defaulting to `None` keeps every legacy config loading.
     #[serde(default)]
     pub decider_model: Option<String>,
+    /// The appointment a human set for this session, or `None`. `pmtui` is the only writer, as for
+    /// every field here; the SUPERVISOR READS IT, which is why it lives on the config a human edits
+    /// rather than on state the supervisor owns. The fired-day latch is the other half and lives on
+    /// [`crate::job::AgentLoopState`], written by pmd: intent and runtime state stay on opposite
+    /// sides of the ownership line even though one appointment spans both.
+    /// → `docs/decisions.md`, "a schedule is intent, and the day it fired is runtime state".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
+}
+
+/// One daily appointment: a local time of day, and what to do when it arrives.
+///
+/// THE TIME IS SECONDS OF DAY, not an instant. An instant would drift by an hour across a DST
+/// change and keep firing at the wrong clock time until a human retyped it; seconds-of-day is one
+/// representation of "when" rather than two, and the occurrence is derived at read time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    /// Seconds after local midnight, `0..86_400`.
+    pub at_sod: u32,
+    /// What the session is asked to do. Delivered as a child job's task, so it is a complete
+    /// instruction and not a reminder: nobody is at that terminal to interpret it.
+    pub task: String,
 }
 
 /// `control.json` — pmtui-owned requests that pmd applies to its ledger.

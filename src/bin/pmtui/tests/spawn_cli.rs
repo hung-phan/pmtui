@@ -179,6 +179,7 @@ impl Session {
         let code = dispatch(
             parse_action(&argv(line)),
             &mut |_| panic!("a spawn command must never open the dashboard"),
+            &mut |_| panic!("a spawn command must never start a broker"),
             &mut deps,
             &dead_end_message_deps(),
             &mut out,
@@ -1669,6 +1670,7 @@ fn the_dashboard_action_runs_the_dashboard_and_reports_its_result() {
             seen = Some(args.socket);
             Ok(())
         },
+        &mut |_| panic!("not a broker"),
         &mut deps,
         &dead_end_message_deps(),
         &mut out,
@@ -1685,6 +1687,7 @@ fn the_dashboard_action_runs_the_dashboard_and_reports_its_result() {
     let error = dispatch(
         Ok(Action::Dashboard(args)),
         &mut |_| anyhow::bail!("dashboard failed"),
+        &mut |_| panic!("not a broker"),
         &mut deps,
         &dead_end_message_deps(),
         &mut out,

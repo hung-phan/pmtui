@@ -737,6 +737,7 @@ fn save_session(root: &Path, id: &str, autonomy: Tier, ledger: AgentLoopState) {
             coordinator_lease_s: 1860,
             decider_engine: Engine::Claude,
             decider_model: None,
+            schedule: None,
         },
     )
     .expect("write gallery config");

@@ -16,6 +16,7 @@ fn active_field(mode: &mut UiMode) -> Option<&mut Field> {
         | UiMode::EditingCadence { input, .. }
         | UiMode::Renaming { input, .. }
         | UiMode::EditingHost { input, .. }
+        | UiMode::Scheduling { input, .. }
         | UiMode::Switching { query: input, .. } => Some(input),
         _ => None,
     }
@@ -171,6 +172,41 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         match code {
             KeyCode::Enter => app.submit_rename(),
             KeyCode::Esc => app.cancel_rename(),
+            _ => {}
+        }
+        return;
+    }
+    if matches!(app.mode, UiMode::Scheduling { .. }) {
+        if edit_active_field(app, code) {
+            return;
+        }
+        match code {
+            KeyCode::Enter => app.submit_schedule(),
+            KeyCode::Esc => app.mode = UiMode::Schedule,
+            _ => {}
+        }
+        return;
+    }
+    if matches!(app.mode, UiMode::Schedule) {
+        if swallow_chord(app, code, mods) {
+            return;
+        }
+        match code {
+            KeyCode::Char('1') | KeyCode::Char('q') | KeyCode::Esc => app.mode = UiMode::Normal,
+            KeyCode::Char('2') => app.open_board(),
+            KeyCode::Char('0') => app.open_settings(),
+            KeyCode::Char('j') | KeyCode::Down => app.move_sel(1),
+            KeyCode::Char('k') | KeyCode::Up => app.move_sel(-1),
+            KeyCode::PageDown => app.move_sel(app::scroll::PAGE_LINES as isize),
+            KeyCode::PageUp => app.move_sel(-(app::scroll::PAGE_LINES as isize)),
+            KeyCode::Home => app.move_sel(-(app.projects.len() as isize)),
+            KeyCode::End => app.move_sel(app.projects.len() as isize),
+            KeyCode::Char('t') => app.begin_schedule(),
+            // The state column says `needs Autopilot (m)`, so `m` has to work here.
+            KeyCode::Char('m') => {
+                app.return_to_board_after_action = false;
+                app.cycle_tier();
+            }
             _ => {}
         }
         return;
@@ -390,6 +426,7 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
             KeyCode::Esc | KeyCode::Char('q') if picking => app.settings_close(),
             KeyCode::Char('1') | KeyCode::Esc | KeyCode::Char('q') => app.close_settings(),
             KeyCode::Char('2') if !picking => app.open_board(),
+            KeyCode::Char('3') if !picking => app.open_schedule(),
             _ => {}
         }
         return;
@@ -405,6 +442,7 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
             KeyCode::Char('1') => app.close_board(),
             KeyCode::Char('2') => {}
             KeyCode::Char('0') => app.open_settings(),
+            KeyCode::Char('3') => app.open_schedule(),
             KeyCode::Char('q') => app.close_board(),
             KeyCode::Esc if app.board_detail_open => app.close_board_detail(),
             KeyCode::Esc => app.close_board(),
@@ -722,6 +760,8 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('1') => {}
         KeyCode::Char('2') => app.open_board(),
         KeyCode::Char('0') => app.open_settings(),
+        KeyCode::Char('3') => app.open_schedule(),
+        KeyCode::Char('t') => app.begin_schedule(),
         KeyCode::Char('j') | KeyCode::Down => app.move_sel(1),
         KeyCode::Char('k') | KeyCode::Up => app.move_sel(-1),
         KeyCode::PageDown => app.move_sel(crate::app::scroll::PAGE_LINES as isize),
@@ -962,6 +1002,7 @@ pub(crate) fn handle_paste(app: &mut App, raw: &str) {
         // to the catch-all and tells the human to "open a field first" while their field is open —
         // which is what both of these did until a human tried to paste an ssh target.
         UiMode::EditingHost { input, .. } => input.insert_str(&text),
+        UiMode::Scheduling { input, .. } => input.insert_str(&text),
         UiMode::EditingCadence { input, .. } => input.insert_str(&text),
         UiMode::Sending { input, .. } => input.insert_str(&text),
         UiMode::Switching { query, cursor, .. } => {

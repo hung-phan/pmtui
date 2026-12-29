@@ -350,7 +350,7 @@ impl App {
         // old id means the selected SESSION changed even if its numeric index did not.
         // ONLY ON A BARE LIST: an open prompt reads the selection (`submit_answer` does), so a jump
         // under it would answer or draw another row. The wait goes on until the prompt closes.
-        let bare = matches!(self.mode, UiMode::Normal | UiMode::Board);
+        let bare = matches!(self.mode, UiMode::Normal | UiMode::Board | UiMode::Schedule);
         let listed = self
             .select_when_listed
             .as_ref()
@@ -383,7 +383,10 @@ impl App {
         }
         // LAST, on the rows the next frame will draw: tell the human about a session that
         // newly needs them. Edge-triggered, so a second `refresh` in the same tick is silent.
-        self.notify_newly_needy();
+        // A broker has no UI; a dashboard beside it already notifies.
+        if !self.brokers_without_ui {
+            self.notify_newly_needy();
+        }
         // AND AFTER THAT, a cross-host reply that is waiting. It types into a pane, so it belongs
         // on a tick rather than a frame — and it must come after the rows are current, because it
         // asks the same pane gate `s` does and that gate reads this frame's view of the session.

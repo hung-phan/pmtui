@@ -282,7 +282,10 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
                 UiMode::Sending { .. } => Scope::Send,
                 // The same one-line-field scope as Rename: Enter saves, Esc cancels. A scope of
                 // its own would publish the identical two chips under a second name.
-                UiMode::Renaming { .. } | UiMode::EditingHost { .. } => Scope::Rename,
+                UiMode::Renaming { .. }
+                | UiMode::EditingHost { .. }
+                | UiMode::Scheduling { .. } => Scope::Rename,
+                UiMode::Schedule => Scope::Schedule,
                 UiMode::Hosts { .. } => Scope::Hosts,
                 UiMode::Switching { .. } => Scope::Switcher,
                 UiMode::Board => Scope::Board,

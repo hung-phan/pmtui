@@ -18,6 +18,7 @@ pub(crate) mod refresh;
 pub(crate) mod remote_ops;
 mod rename;
 mod replies;
+mod schedule;
 pub(crate) mod scroll;
 mod sending;
 mod spawn_harvest;
@@ -185,6 +186,8 @@ pub(crate) struct App {
     /// Nonce recorded beside the held pmtui singleton lock. A matching takeover request asks this
     /// exact dashboard instance to exit cleanly; stale requests for prior owners are ignored.
     pub(crate) dashboard_owner_nonce: Option<String>,
+    /// Set only by [`App::headless`]: the spawn broker needs no dashboard singleton here.
+    pub(crate) brokers_without_ui: bool,
     /// Set by the Ctrl+E handler on the Goal field; performed by `run()` (it
     /// suspends/restores the terminal around the editor).
     pub(crate) pending_brief_edit: Option<BriefEdit>,
@@ -482,6 +485,18 @@ impl PaneRects {
 
 impl App {
     pub(crate) fn new(registry_path: PathBuf, socket: String) -> Self {
+        Self::build(registry_path, socket, true)
+    }
+
+    /// The `pmtui broker` host. It polls no remote host: a second process delivering cross-host
+    /// replies beside a dashboard would type each one twice.
+    pub(crate) fn headless(registry_path: PathBuf, socket: String) -> Self {
+        let mut app = Self::build(registry_path, socket, false);
+        app.brokers_without_ui = true;
+        app
+    }
+
+    fn build(registry_path: PathBuf, socket: String, poll_remotes: bool) -> Self {
         let agent_tmux = Box::new(TmuxDriver::with_socket(&socket));
         // Derived ONCE, here, from the registry this dashboard owns: the log and the preferences
         // belong to the same directory as the state they describe, and a scratch registry therefore
@@ -532,12 +547,17 @@ impl App {
             settings_path,
             pending_remote_attach: None,
             pending_remote_update: None,
-            remote: agent_manager::remote::RemoteFleet::spawn(settings.hosts.clone()),
+            remote: agent_manager::remote::RemoteFleet::spawn(if poll_remotes {
+                settings.hosts.clone()
+            } else {
+                Vec::new()
+            }),
             settings,
             themes: agent_manager::theme::available(),
             detail_scroll: 0,
             should_quit: false,
             dashboard_owner_nonce: None,
+            brokers_without_ui: false,
             pending_brief_edit: None,
             pending_directive_edit: None,
             pending_send: None,

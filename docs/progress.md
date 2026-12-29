@@ -24,6 +24,89 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-29 — the scheduler's review round: two holes closed, one claim withdrawn
+
+**What changed** — seven findings from `pmtui-codex`'s live review of the scheduler branch.
+
+- `src/schedule.rs`: `due` is a high-water mark (`today <= fired_day`), not an equality test.
+- `src/job_engine/appointment.rs`: `keep_appointment` refuses before stamping unless the config it
+  just read says `Tier::Autopilot`.
+- `src/bin/pmtui/session_ops.rs`: `remove` takes the spawn-broker lease itself for a job row and
+  holds it across the removal. New `Broker::Held` / `Broker::Take` says whether the caller already
+  holds it. `session_cli.rs` and `app/lifecycle.rs` pass it.
+- `src/bin/pmtui/render/schedule.rs`: a disabled row reads `paused`, a staged spawn reads
+  `starting…`, and a stamped day reads `day processed` in the muted colour instead of
+  `fired today` in the live one. The spent-day test is `<=`, matching `schedule::due` — a second
+  review pass measured `==` here reading `next 09:00` for a day `due` had already suppressed.
+- `src/bin/pmtui/app/refresh.rs`: a host that brokers without a UI sends no terminal notification.
+- `src/clock.rs`: the DST shortcut note said an hour out "for one day". The offset is cached for the
+  process's life, so it is an hour out until restart.
+- `docs/DESIGN.md`, `docs/INTERFACES.md`, `docs/SPEC.md`, `docs/GUIDE.md`: "the dashboard claims a
+  request" is now "the broker claims a request", and GUIDE's new `3 Scheduler` section says in bold
+  that a task runs only while BOTH `pmd` and a broker run.
+
+**Why** — the review drove the branch over private sockets rather than reading it, and two of its
+findings were reproductions, not opinions. It fired days 1 and 2, moved the clock back to day 1 and
+got a second request for a spent day. It drove a tick whose freshly read config said Standard and
+got a published request for a row the human had taken off Autopilot.
+
+**Evidence** — `cargo build --locked`, `cargo fmt --all -- --check`,
+`cargo clippy --all-targets -- -D warnings` (no issues), `cargo test` (3294 passed, 0 failed),
+`cargo test` again with the decider hidden from `PATH` (0 failed), `cargo audit` (5 allowed
+warnings, all pre-existing), `tests/repo_contract_test.sh` ok, `tests/install_sh_test.sh` ok,
+`tests/coverage_test.sh` (every production file at or above 95% for regions, functions and lines),
+and the ignored real-tmux suite. Every new test was mutation-checked by reverting its fix and
+recording which assertion failed; the three removal tests each fail for their own arm and no other.
+
+`pmtui-codex` then ran a SECOND live pass over the fixes, with its own scratch control, separate
+real `pmtui broker` and `pmtui session --remove` processes, and a clock it moved. It could not break
+the latch (days 1/2/1/2 republished nothing), the tier guard, the removal gate (exit 1 on a held
+lock, exit 3 on an unopenable one, the job row intact both times), the notifier guard or the clock
+note. It found the view's `==`, which is fixed here, and three overstatements in the new GUIDE
+section, also fixed: the two processes need not overlap, the daily limit bounds publication rather
+than execution, and a standby broker blocks no removal because it holds no lock. Its two remaining
+findings are by inspection only and are recorded in `docs/review-backlog.md` under "found by
+inspection, not reproduced".
+
+**Follow-ups** — nothing starts a broker, so a schedule set from the dashboard and then closed still
+publishes and waits. The obvious fix, pmd running `pmtui broker` as a child, costs the dashboard's
+`d` on a job row: a broker holds the lock for its whole life, and that key is refused while another
+process holds it. It needs a decision, not an implementation. This closes the `fired today`
+follow-up recorded under "the dashboard creates and shows daily appointments" (2026-12-29).
+
+## 2026-12-29 — the dashboard creates and shows daily appointments
+
+**What changed** — a `3 Scheduler` view and the `t` field write `config.json`'s `schedule`.
+
+**Why** — an appointment has to be created and seen from the dashboard.
+
+**Evidence** — `cargo test`, `clippy -D warnings`, `tests/coverage_test.sh`, and the ignored real-tmux suite (79 passed).
+
+**Follow-ups** — pmd stamps a missed day too, so the view reads `fired today` for it. A paused row still
+reads `next HH:MM`.
+
+## 2026-12-29 — `pmtui broker`, the spawn broker with no dashboard
+
+**What changed** — new `pmtui broker [--registry] [--socket]` (`src/bin/pmtui/broker_loop.rs`).
+`d` on a job row refuses in a process that does not hold the spawn-broker lock. Also repaired the
+base commit: a dangling doc comment in `display.rs` failed clippy, and `src/schedule.rs` had not
+been committed.
+
+**Why** — a spawn request waited for a dashboard to be open.
+
+**Evidence** — `cargo test`, clippy and the new `tests/broker_headless.rs`. NOT run: a real tmux
+session with a real agent under `pmtui broker`.
+
+**Follow-ups** — nothing starts the broker yet; `pmd` could.
+
+## 2026-12-29 — pmd publishes a session's scheduled run
+
+**What changed** — `src/job_engine/appointment.rs` is new: each tick of an Autopilot row checks
+`Config::schedule`, stamps the day, and publishes one spawn request. `docs/SPEC.md` "Guarantees for
+a Spawn Request" now allows that. See `docs/decisions.md`, "pmd publishes a scheduled run as a
+spawn request" (2026-12-29).
+
+**Why** — the schedule record existed and nothing fired it.
 
 ## 2026-12-26 — the guide teaches the coordinator report a reader now sees
 
@@ -1429,7 +1512,6 @@ memory, so a discovery-only hold cannot stop an item already in it.
 have written: a future NON-terminal state, and the discovery-to-launch gap with a byte-identical
 receipt assertion.
 
-
 ## 2026-12-22 — the server behind the address
 
 **What changed** — `Driver::observe_server` (additive, conservative default), `LaunchRecord.server`,
@@ -1465,7 +1547,6 @@ artifact-preserving forget verb does not exist; chat children record no identity
 and restart reach their terminals; and binding a destructive step to the answering connection is
 unbuilt. All four are `docs/review-backlog.md` rows, and none of them is claimed as done.
 
-
 ## 2026-12-22 — Release v0.4.8
 
 **What changed** — v0.4.8 goes out with #206, which took four review rounds and fixed four real
@@ -1486,7 +1567,6 @@ than fakes. CI green on the merged head including its own real-tmux and verify j
 **Follow-ups** — the server-incarnation change, now measured and designed: `#{pid}:#{start_time}` is
 a complete identity reported by tmux itself in the same response as the listing, which is better than
 the `/proc` route the backlog row records.
-
 
 ## 2026-12-22 — the kept row, seen in a real dashboard
 
@@ -1509,7 +1589,6 @@ fail, and the harvest reported it and kept the row and log rather than losing th
 **Follow-ups** — the server-incarnation change, with `pmtui-codex`'s remedy and its warning that
 `list-sessions` emits zero lines on a live EMPTY server, so the identity cannot ride on a per-row
 format.
-
 
 ## 2026-12-22 — the answer and the cleanup stop being one decision
 
@@ -1542,7 +1621,6 @@ one write it themselves.
 **Follow-ups** — a second way to attest an ended server (the subagent's F6: without one, a job that
 was the only thing on its server keeps a disabled row until a human presses `d`), and the done-signal
 being writable by the job's own agent (its F4). Both are `docs/review-backlog.md` rows.
-
 
 ## 2026-12-22 — the test flake was ETXTBSY, not load
 
@@ -1592,7 +1670,6 @@ true.
 **Follow-ups** — `has_clients` still reads a failed list as `false`, which is the same
 collapsed-silence shape in a cheaper guard; it is in `docs/review-backlog.md`. #206 is open and the
 reviewer's hold is not yet lifted.
-
 
 ## 2026-12-21 — two more blockers from the same reviewer, and the split that answers both
 
@@ -2314,7 +2391,6 @@ again, then the Tasks board and `?` help. No recording test or script is kept.
 `bash tests/repo_contract_test.sh` and `cargo test --lib` pass.
 
 **Follow-ups** — `docs/Sessions.png` has no README link now. A UI change can make the GIF stale.
-
 
 ## 2026-12-18 — README keeps install and getting started only, in plain English
 

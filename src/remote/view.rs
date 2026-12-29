@@ -27,6 +27,8 @@ pub const UNKNOWN_POSTURE: Posture = Posture::Running;
 /// One remote session as a dashboard row. `host` is the label drawn, not the ssh target.
 pub fn remote_view(host: &str, s: &SessionSummary) -> ProjectView {
     ProjectView {
+        schedule: None,
+        schedule_fired_day: None,
         id: s.id.clone(),
         host: Some(host.to_string()),
         display_name: s.name.clone(),

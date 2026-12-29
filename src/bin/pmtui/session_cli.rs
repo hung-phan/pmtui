@@ -853,6 +853,8 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 &session,
                 driver.as_ref(),
                 args.launched_on.as_deref(),
+                // The CLI brokers nothing, so a job row's removal takes the lease here or refuses.
+                session_ops::Broker::Take,
             )
             .map(|done| {
                 removal_warnings = done.warnings.clone();

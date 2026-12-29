@@ -6,6 +6,7 @@
 use crate::*;
 
 use crate::app::naming::lead_with_name;
+use agent_manager::registry::LaunchKind;
 
 impl App {
     /// `p` — PAUSE: clear `registry.enabled` (what actually stops pmd) and kill the agent.
@@ -521,6 +522,30 @@ impl App {
             crate::app::Delegation::Local => {}
         }
         let name = self.shown_name(None, id);
+        // AN EARLY-OUT, NOT THE GATE. `session_ops::remove` holds the lease across the removal and
+        // fails closed on its OWN read, so this read may be stale or unreadable without opening a
+        // hole: the worst it can do is let a job reach `remove`, which then takes the lease or
+        // refuses. What it buys is this row's name in the refusal and, above all, the human's
+        // un-sent draft, which the `Err` arm below would clear for a removal that changed nothing.
+        // It also takes the broker role, so a dashboard that removes a job keeps brokering.
+        let is_job = Registry::load(&self.registry_path).is_ok_and(|reg| {
+            reg.projects.iter().any(|row| {
+                row.id == id
+                    && row
+                        .launch
+                        .as_ref()
+                        .is_some_and(|launch| launch.kind == LaunchKind::Job)
+            })
+        });
+        if is_job && !self.take_broker_role() {
+            self.status = format!(
+                "could not remove {name}: this pmtui does not hold the spawn-broker lock, so the \
+                 one that does (`pmtui broker` or another dashboard) may be finishing it \u{2014} \
+                 stop that one, then remove again"
+            );
+            self.mode = UiMode::Normal;
+            return;
+        }
         // NO VOUCH FROM A KEYPRESS. `--launched-on` asserts which tmux server a row with no record
         // of one ran on, and `d` is a confirmation that the human wants the row gone, not a claim
         // about where its child is. That row's refusal names the command that can say so.
@@ -530,6 +555,14 @@ impl App {
             session,
             self.agent_tmux.as_ref(),
             None,
+            // WHETHER THE LEASE IS ACTUALLY HELD, not whether the read above called this a job: a
+            // dashboard that already brokers holds it for every row, and asking `remove` to take
+            // it again would make this process refuse itself.
+            if self.is_spawn_broker() {
+                crate::session_ops::Broker::Held
+            } else {
+                crate::session_ops::Broker::Take
+            },
         ) {
             Ok(done) => {
                 for warning in &done.warnings {

@@ -470,7 +470,8 @@ fn task_board_and_new_are_discoverable_on_the_laptop_workbench() {
         screen.contains(" pmtui    1  Sessions   2  Tasks "),
         "{screen}"
     );
-    assert!(screen.contains("/  Switch ·  n  New"), "{screen}");
+    // Four tabs and the need-you chip leave no room for `Switch` here, which sheds first.
+    assert!(screen.contains("/  ·  n  New"), "{screen}");
     assert!(
         screen.contains("pmd DOWN"),
         "daemon state was hidden: {screen}"

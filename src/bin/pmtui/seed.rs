@@ -88,6 +88,9 @@ pub(crate) fn seed_agent_loop(
         coordinator_lease_s: 1860,
         decider_engine,
         decider_model,
+        // A new session carries no appointment. `t` on its row is how one arrives, so creation and
+        // scheduling stay separate decisions.
+        schedule: None,
     };
     state::write_json_atomic(&paths.config(), &cfg)?;
     state::write_control(

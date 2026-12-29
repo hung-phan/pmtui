@@ -139,6 +139,7 @@ mod needy_notify;
 mod overlays;
 pub(crate) mod pending;
 pub(crate) use pending::*;
+mod broker_headless;
 mod create_core;
 mod far_dir_complete;
 mod naming;
@@ -154,6 +155,7 @@ mod remote_create;
 mod remote_gates;
 mod rename;
 mod rows;
+mod schedule;
 mod seed;
 mod send;
 mod session;
@@ -861,6 +863,8 @@ pub(crate) fn wait_until_free(lock: &std::path::Path) {
 
 fn view(id: &str, posture: Posture, stops: Vec<Stop>) -> ProjectView {
     ProjectView {
+        schedule: None,
+        schedule_fired_day: None,
         id: id.into(),
         host: None,
         display_name: None,
@@ -951,6 +955,7 @@ pub(crate) fn app_with_driver(
         status_seen: std::cell::RefCell::new((String::new(), std::time::Instant::now())),
         should_quit: false,
         dashboard_owner_nonce: None,
+        brokers_without_ui: false,
         status_log: test_log_path(),
         last_logged: None,
         // Preferences beside the throwaway log, for the same reason: a fixture must never read or
@@ -1407,6 +1412,7 @@ fn creating_loop_app(
         status_seen: std::cell::RefCell::new((String::new(), std::time::Instant::now())),
         should_quit: false,
         dashboard_owner_nonce: None,
+        brokers_without_ui: false,
         status_log: test_log_path(),
         last_logged: None,
         // Preferences beside the throwaway log, for the same reason: a fixture must never read or
@@ -1503,6 +1509,7 @@ fn config_at(tier: Tier) -> Config {
         coordinator_lease_s: 1860,
         decider_engine: Engine::Claude,
         decider_model: None,
+        schedule: None,
     }
 }
 

@@ -273,6 +273,14 @@ pub(crate) enum UiMode {
         /// What has been typed. Empty save keeps the current value, like the goal field.
         input: Field,
     },
+    /// The `3 Scheduler` view: every row's daily appointment.
+    Schedule,
+    /// `t`: one line, `HH:MM task`; empty removes. The row travels here because `refresh` moves
+    /// the selection while the field is open.
+    Scheduling {
+        key: RowKey,
+        input: Field,
+    },
     /// SEND ONE MESSAGE to the row's already-running agent (`s`), without taking over the terminal.
     /// Enter sends, Esc cancels.
     ///
