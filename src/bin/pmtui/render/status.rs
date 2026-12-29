@@ -20,6 +20,13 @@ pub(crate) fn counts(app: &App) -> (usize, usize, usize, usize) {
     (needs, running, idle, stuck)
 }
 
+const WARN_SEP: &str = "  · ";
+// Below this there is no room to name a host at all, and what got drawn instead was a bare `…`
+// — measured at 100 columns with a need-you chip present, where the reservation left two
+// columns, spent the whole tally on them, and said nothing with the result. A warning that
+// names nobody is not worth a count, so under this it is not drawn.
+const WARN_MIN_COLS: usize = 14;
+
 /// The bar's lead through the daemon chip: the brand, the VIEW TABS, the need-you call to action,
 /// and daemon health. The top controls may never clip it.
 fn lead_spans(app: &App, width: u16) -> Vec<Span<'static>> {
@@ -56,7 +63,12 @@ fn lead_spans(app: &App, width: u16) -> Vec<Span<'static>> {
         let spent: usize = spans.iter().map(Span::width).sum();
         let (daemon, _) = app.daemon_live().chip();
         let words = format!(" {chip_glyph} {wants_you} need you ");
-        let chip = if spent + text_cols(&words) + 2 + text_cols(daemon) <= usize::from(width) {
+        // Labelled tabs leave less room, so the words also yield before `n` loses its label.
+        let end = spent + text_cols(&words) + 2 + text_cols(daemon);
+        let keeps_n = width < TAB_LABELS_W
+            || !matches!(app.mode, UiMode::Normal | UiMode::Board)
+            || top_controls(app, width, end).is_some_and(|c| !c[1].1.is_empty());
+        let chip = if end <= usize::from(width) && keeps_n {
             words
         } else {
             format!(" {chip_glyph} {wants_you} ")
@@ -101,10 +113,35 @@ pub(crate) fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let mut spans = lead_spans(app, area.width);
     // Columns through the daemon chip: the part of this line the top controls may never clip.
     let daemon_end: usize = spans.iter().map(Span::width).sum();
+    // A HOST THAT CANNOT BE SEEN MUST SAY SO: an unreachable host keeps showing the rows it last saw,
+    // so without this a human acts on a stale row believing it current. ONLY the troubled ones are
+    // named — the `@host` tag on a working host's rows already says where they live.
+    //
+    // RESERVED, NOT RANKED: this is the one thing here whose absence can make a person trust
+    // something false, so it spends its columns BEFORE any tally is offered any, and the tallies
+    // get what is left. Ordering it first would not have saved it — it is also the longest entry,
+    // so wherever the tail is tighter than it is, it loses a race it is first in.
+    let troubled: Vec<String> = app
+        .remote
+        .hosts()
+        .iter()
+        .filter_map(|host| {
+            app.remote
+                .snapshot(&host.ssh)
+                .trouble(std::time::Instant::now())
+                .map(|trouble| format!("{} {}", host.display(), trouble))
+        })
+        .collect();
     // Decided BEFORE the tail is admitted, because the controls own a fixed slice of the right edge
     // (see the `Layout` below) and the tail may only spend what is left after it. `top_controls` is
     // a pure function of the app, the width and `daemon_end`, so asking here changes nothing.
-    let controls = top_controls(app, area.width, daemon_end);
+    // Four labelled tabs can leave no room for both: the actions yield to an unreachable host.
+    let warn_cols = if troubled.is_empty() || area.width < TAB_LABELS_W {
+        0
+    } else {
+        text_cols(WARN_SEP) + WARN_MIN_COLS
+    };
+    let controls = top_controls(app, area.width, daemon_end + warn_cols);
     let mut room = usize::from(area.width)
         .saturating_sub(daemon_end)
         .saturating_sub(controls.as_ref().map_or(0, |c| controls_cols(c)));
@@ -158,32 +195,7 @@ pub(crate) fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         // twice rather than as a daemon state plus the tmux socket it drives.
         tail.push(("  · ", format!("sock {}", app.socket), dim));
     }
-    // A HOST THAT CANNOT BE SEEN MUST SAY SO: an unreachable host keeps showing the rows it last saw,
-    // so without this a human acts on a stale row believing it current. ONLY the troubled ones are
-    // named — the `@host` tag on a working host's rows already says where they live.
-    //
-    // RESERVED, NOT RANKED: this is the one thing here whose absence can make a person trust
-    // something false, so it spends its columns BEFORE any tally is offered any, and the tallies
-    // get what is left. Ordering it first would not have saved it — it is also the longest entry,
-    // so wherever the tail is tighter than it is, it loses a race it is first in.
-    let troubled: Vec<String> = app
-        .remote
-        .hosts()
-        .iter()
-        .filter_map(|host| {
-            app.remote
-                .snapshot(&host.ssh)
-                .trouble(std::time::Instant::now())
-                .map(|trouble| format!("{} {}", host.display(), trouble))
-        })
-        .collect();
     let warn_style = Style::default().fg(sc).add_modifier(Modifier::BOLD);
-    const WARN_SEP: &str = "  · ";
-    // Below this there is no room to name a host at all, and what got drawn instead was a bare `…`
-    // — measured at 100 columns with a need-you chip present, where the reservation left two
-    // columns, spent the whole tally on them, and said nothing with the result. A warning that
-    // names nobody is not worth a count, so under this it is not drawn.
-    const WARN_MIN_COLS: usize = 14;
     let sep_cols = text_cols(WARN_SEP);
     let whole: usize = troubled.iter().map(|t| sep_cols + text_cols(t)).sum();
     let warnings: Vec<(&'static str, String)> = if troubled.is_empty() {
@@ -289,14 +301,16 @@ pub(crate) fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
 /// because the tabs sit BEFORE the need-you chip, which must not slide a click target as it appears.
 const TAB_X: u16 = 9;
 
-/// Tab labels from this width; below it the tabs keep their `1`/`2`/`0` badges, which still carry the
-/// underline. Raised with the third tab — ` Settings ` plus its badge is eleven more columns.
-const TAB_LABELS_W: u16 = 84;
+/// Tab labels from this width; below it the tabs keep their `1`/`2`/`3`/`0` badges, which still carry
+/// the underline. 88 = the brand chip and its gap (9) + four labelled tabs, three gaps and the rule
+/// (55) + the need-you chip and its gap (16) + a whole `pmd DOWN` (8). The top-right controls are not
+/// counted: they already yield on their own.
+const TAB_LABELS_W: u16 = 88;
 
 /// Below this the tabs yield: even the bare badges and their rule would push `pmd DOWN` off the end,
-/// and an ambiguous daemon fragment is worse than no tab strip. 33 = the brand chip and its gap (9)
-/// + three badges, two gaps and the rule (16) + a whole `pmd DOWN` (8).
-const TAB_MIN_W: u16 = 33;
+/// and an ambiguous daemon fragment is worse than no tab strip. 35 = the brand chip and its gap (9)
+/// + four badges, three one-column gaps and the rule (18) + a whole `pmd DOWN` (8).
+const TAB_MIN_W: u16 = 35;
 
 /// The dim vertical rule that separates the tabs from the state readout.
 const TAB_RULE: &str = " │ ";
@@ -305,8 +319,8 @@ const TAB_RULE: &str = " │ ";
 /// view with, and whether it is the view on screen.
 type ViewTab = (&'static str, &'static str, KeyCode, bool);
 
-/// How many view tabs there are: `1 Sessions`, `2 Tasks`, `0 Settings`.
-const TABS: usize = 3;
+/// How many view tabs there are: `1 Sessions`, `2 Tasks`, `3 Scheduler`, `0 Settings`.
+const TABS: usize = 4;
 
 /// The style that says WHERE YOU ARE: bold, cyan and underlined.
 fn active_tab_style() -> Style {
@@ -315,16 +329,17 @@ fn active_tab_style() -> Style {
         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
 }
 
-/// The two view tabs at `width`, or `None` outside the two projections (an overlay's `1`/`2` type
+/// The view tabs at `width`, or `None` outside the views (an overlay's `1`/`2` type
 /// into its field, so publishing a clickable tab there would not route to the same key) or where
 /// they yield.
 fn view_tabs(app: &App, width: u16) -> Option<[ViewTab; TABS]> {
-    // `0 Settings` sits AFTER the two working views and is numbered last on purpose: the views a human
+    // `0 Settings` sits AFTER the working views and is numbered last on purpose: the views a human
     // spends the day in keep `1` and `2`, and a preference is somewhere you visit.
     let here = match &app.mode {
         UiMode::Normal => 0,
         UiMode::Board => 1,
-        UiMode::Settings { .. } => 2,
+        UiMode::Schedule => 2,
+        UiMode::Settings { .. } => 3,
         _ => return None,
     };
     if width < TAB_MIN_W {
@@ -335,6 +350,7 @@ fn view_tabs(app: &App, width: u16) -> Option<[ViewTab; TABS]> {
         [
             (" 1 ", "Sessions", KeyCode::Char('1')),
             (" 2 ", "Tasks", KeyCode::Char('2')),
+            (" 3 ", "Scheduler", KeyCode::Char('3')),
             (" 0 ", "Settings", KeyCode::Char('0')),
         ]
         .into_iter()
@@ -348,16 +364,22 @@ fn view_tabs(app: &App, width: u16) -> Option<[ViewTab; TABS]> {
     )
 }
 
+/// One column between bare badges, two between labelled tabs: the fourth badge has to cost the
+/// narrow bar as little as it can.
+fn tab_gap(label: &str) -> &'static str {
+    if label.is_empty() { " " } else { "  " }
+}
+
 /// The tab strip's spans, including its trailing rule. Empty where the tabs yield, so the lead then
 /// reads exactly as it did before they existed.
 fn tab_spans(app: &App, width: u16) -> Vec<Span<'static>> {
     let Some(tabs) = view_tabs(app, width) else {
         return Vec::new();
     };
-    let mut spans = Vec::with_capacity(6);
+    let mut spans = Vec::with_capacity(TABS * 3);
     for (index, (key, label, _, active)) in tabs.iter().enumerate() {
         if index > 0 {
-            spans.push(Span::raw("  "));
+            spans.push(Span::raw(tab_gap(label)));
         }
         // The badge carries the underline ONLY on the badge-only tier, where there is no label to carry
         // it — the location cue must not be the thing narrowness removes.
@@ -395,7 +417,7 @@ fn tab_hits(app: &App, area: Rect) -> Vec<KeyHit> {
     let mut x = area.x.saturating_add(TAB_X);
     for (index, (key, label, code, _)) in tabs.iter().enumerate() {
         if index > 0 {
-            x = x.saturating_add(2);
+            x = x.saturating_add(tab_gap(label).len() as u16);
         }
         let width = u16::try_from(control_cols(key, label)).unwrap_or(u16::MAX);
         hits.push(KeyHit {

@@ -803,6 +803,11 @@ background, but only while the body text on it stays readable. Otherwise it keep
 the theme gives for a selection. The product MUST NOT make the selection stronger at the cost of
 reading the row.
 
+The Scheduler view shows one line for each session: the time, the first line of the task, and the state.
+The person creates a daily appointment there as `HH:MM task`. An empty submission removes it. The product
+MUST refuse a job row, and MUST refuse a row on another host and name that host. The dashboard writes only
+the appointment. It does not record that an appointment fired.
+
 The Settings view is a table of settings. Each row has the name of the setting, the value in force, and one
 phrase that says what the setting controls. The product offers only the values that it can apply.
 

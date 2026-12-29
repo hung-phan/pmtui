@@ -25,6 +25,17 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ```
 
 
+## 2026-12-29 — the dashboard creates and shows daily appointments
+
+**What changed** — a `3 Scheduler` view and the `t` field write `config.json`'s `schedule`.
+
+**Why** — an appointment has to be created and seen from the dashboard.
+
+**Evidence** — `cargo test`, `clippy -D warnings`, `tests/coverage_test.sh`, and the ignored real-tmux suite (79 passed).
+
+**Follow-ups** — pmd stamps a missed day too, so the view reads `fired today` for it. A paused row still
+reads `next HH:MM`.
+
 ## 2026-12-26 — the guide teaches the coordinator report a reader now sees
 
 **What changed** — `docs/GUIDE.md` gains what a coordinator's report means, since that report changed

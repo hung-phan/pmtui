@@ -130,7 +130,7 @@ In the dashboard:
 6. Press **`s`** to send one message without attaching, or to answer an open decision.
 7. Press **`?`** to see all keys.
 
-**`1`**, **`2`** and **`0`** select the Sessions, Tasks and Settings views. The mouse works where
+**`1`**, **`2`**, **`3`** and **`0`** select the Sessions, Tasks, Scheduler and Settings views. The mouse works where
 the keyboard works.
 
 ## Learn more

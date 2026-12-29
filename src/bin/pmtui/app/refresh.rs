@@ -350,7 +350,7 @@ impl App {
         // old id means the selected SESSION changed even if its numeric index did not.
         // ONLY ON A BARE LIST: an open prompt reads the selection (`submit_answer` does), so a jump
         // under it would answer or draw another row. The wait goes on until the prompt closes.
-        let bare = matches!(self.mode, UiMode::Normal | UiMode::Board);
+        let bare = matches!(self.mode, UiMode::Normal | UiMode::Board | UiMode::Schedule);
         let listed = self
             .select_when_listed
             .as_ref()

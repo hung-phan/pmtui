@@ -55,6 +55,8 @@ pub(crate) enum Scope {
     Switcher,
     /// The derived session-status board.
     Board,
+    /// The `3 Scheduler` view.
+    Schedule,
     /// The dashboard's own preferences (`0`), with every dropdown closed.
     Settings,
     /// The remote-host list, reached from `Settings → Remote hosts`.
@@ -176,17 +178,26 @@ pub(crate) const BINDINGS: &[Binding] = &[
         applies: Applies::AnyRow,
         rank: 2,
     },
-    // ONE KEY PER VIEW. The status bar leads with the `1 Sessions` / `2 Tasks` TABS, so the keys
+    // ONE KEY PER VIEW. The status bar leads with the `1 Sessions` / `2 Tasks` / `3 Scheduler` TABS, so the keys
     // that switch views are exactly the numbers on screen. `Tab` is not among them: it used to
     // toggle the first two, which only duplicated `2` and `1`.
     Binding {
-        key: "1/2/0",
+        key: "1/2/3/0",
         label: "Views",
-        help: "Select a view: 1 Sessions, 2 Tasks, 0 Settings",
+        help: "Select a view: 1 Sessions, 2 Tasks, 3 Scheduler, 0 Settings",
         group: KeyGroup::Navigation,
         scope: Scope::HelpOnly,
         applies: Applies::Always,
         rank: 10,
+    },
+    Binding {
+        key: "t",
+        label: "Schedule",
+        help: "Schedule a daily task for the selected session (`HH:MM task`; empty removes it)",
+        group: KeyGroup::Session,
+        scope: Scope::HelpOnly,
+        applies: Applies::AnyRow,
+        rank: 6,
     },
     Binding {
         key: "n",
@@ -588,6 +599,33 @@ pub(crate) const BINDINGS: &[Binding] = &[
         help: "",
         group: KeyGroup::Overlays,
         scope: Scope::Board,
+        applies: Applies::Always,
+        rank: 0,
+    },
+    Binding {
+        key: "t",
+        label: "Schedule",
+        help: "",
+        group: KeyGroup::Overlays,
+        scope: Scope::Schedule,
+        applies: Applies::Always,
+        rank: 1,
+    },
+    Binding {
+        key: "m",
+        label: "Mode",
+        help: "",
+        group: KeyGroup::Overlays,
+        scope: Scope::Schedule,
+        applies: Applies::Always,
+        rank: 2,
+    },
+    Binding {
+        key: "Esc",
+        label: "Back",
+        help: "",
+        group: KeyGroup::Overlays,
+        scope: Scope::Schedule,
         applies: Applies::Always,
         rank: 0,
     },

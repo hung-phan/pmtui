@@ -154,6 +154,7 @@ mod remote_create;
 mod remote_gates;
 mod rename;
 mod rows;
+mod schedule;
 mod seed;
 mod send;
 mod session;
@@ -861,6 +862,8 @@ pub(crate) fn wait_until_free(lock: &std::path::Path) {
 
 fn view(id: &str, posture: Posture, stops: Vec<Stop>) -> ProjectView {
     ProjectView {
+        schedule: None,
+        schedule_fired_day: None,
         id: id.into(),
         host: None,
         display_name: None,

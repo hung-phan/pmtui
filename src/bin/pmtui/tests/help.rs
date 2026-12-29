@@ -16,7 +16,7 @@ fn question_mark_opens_the_help_overlay() {
     );
     // Tall enough for every row: the overlay scrolls by design, and the point of this test is that each
     // of these keys is DOCUMENTED, not that the table happens to fit a particular terminal.
-    let mut terminal = Terminal::new(TestBackend::new(100, 48)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(100, 49)).unwrap();
     terminal.draw(|f| render(f, &app)).expect("render help");
     let screen = screen_text(&terminal);
     assert!(screen.contains("Keys"), "overlay title missing: {screen}");
@@ -141,7 +141,7 @@ fn every_bound_normal_key_is_documented_in_the_help() {
     // Every absence here is a deliberate removal's guard:
     //   no 'G' — the shifted goal twin went in m29 (`g` opens the field, and `^E`
     //            inside it reaches $EDITOR);
-    //   no 't' — the autonomy dial moved to `m` (Mode);
+    //   't' — schedule a daily task (the autonomy dial is `m`, Mode);
     //   no 'o' — Send moved to `s`, after the word on its own chip.
     // ('p' was in that list until m36. It went in m15 for want of an undo, and came back
     // once `Enter` on a paused row was the undo.)
@@ -158,11 +158,11 @@ fn every_bound_normal_key_is_documented_in_the_help() {
     //   '2' — SELECT the Task view (the numbered view controls the status bar draws). '1' selects
     //         the Session view, which is where the probe already is, so pressing it there changes
     //         nothing by design and the probe cannot see it; both are documented by the same
-    //         `1/2/0` row. Tab is NOT checked here: it is no longer a Normal-mode key, and
+    //         `1/2/3/0` row. Tab is NOT checked here: it is no longer a Normal-mode key, and
     //         the create form documents its own Tab in `Scope::Create`.
     let mut expected = vec![
-        '/', '0', '2', '?', 'R', 'a', 'c', 'd', 'e', 'f', 'g', 'i', 'j', 'k', 'm', 'n', 'p', 'q',
-        'r', 's', 'v', 'w',
+        '/', '0', '2', '3', '?', 'R', 'a', 'c', 'd', 'e', 'f', 'g', 'i', 'j', 'k', 'm', 'n', 'p',
+        'q', 'r', 's', 't', 'v', 'w',
     ];
     expected.sort_unstable();
     bound.sort_unstable();

@@ -380,6 +380,7 @@ fn responsive_and_expanded_controls_publish_only_current_hit_regions() {
         vec![
             KeyCode::Char('1'),
             KeyCode::Char('2'),
+            KeyCode::Char('3'),
             KeyCode::Char('0'),
             KeyCode::Char('/'),
             KeyCode::Char('n')

@@ -18,6 +18,7 @@ pub(crate) mod refresh;
 pub(crate) mod remote_ops;
 mod rename;
 mod replies;
+mod schedule;
 pub(crate) mod scroll;
 mod sending;
 mod spawn_harvest;

@@ -60,12 +60,9 @@ pub fn parse_hhmm(text: &str) -> Result<u32, String> {
     if hh.len() != 2 || mm.len() != 2 || !hh.bytes().chain(mm.bytes()).all(|b| b.is_ascii_digit()) {
         return Err(bad("a part that is not two digits"));
     }
-    let hours: u32 = hh
-        .parse()
-        .map_err(|_| bad("an hour that is not a number"))?;
-    let minutes: u32 = mm
-        .parse()
-        .map_err(|_| bad("a minute that is not a number"))?;
+    // Both parts are two ASCII digits by now, so this cannot fail.
+    let number = |part: &str| part.bytes().fold(0, |n, b| n * 10 + u32::from(b - b'0'));
+    let (hours, minutes) = (number(hh), number(mm));
     if hours > 23 {
         return Err(bad("an hour past 23"));
     }

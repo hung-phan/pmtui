@@ -197,11 +197,11 @@ fn header_counts_and_row_glyphs_partition_every_row_exactly_once() {
     // flagged. So the CTA carries the count, `stuck` breaks out the wedged subset, and the tally
     // proper is running · stuck · idle.
     //
-    // Read at 140 columns: the four top-right view/action controls claim ~50 columns of the right
+    // Read at 160 columns: the four top-right view/action controls claim ~50 columns of the right
     // edge, and this line is a clipped `Paragraph` whose documented sacrifice order is the socket
     // hint, then the tally, never the daemon chip. The whole tally therefore needs a wide terminal
     // once the fleet is this busy; what is under test here is the partition, not the clip boundary.
-    let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(160, 20)).unwrap();
     terminal.draw(|f| render(f, &app)).expect("render");
     let screen = screen_text(&terminal);
     for want in ["✕ 3 need you", "● 2 running", "✕ 2 stuck", "○ 1 idle"] {
@@ -921,7 +921,10 @@ fn the_header_sheds_tab_labels_before_the_tally_and_never_the_daemon_chip() {
                     .filter(|code| {
                         matches!(
                             code,
-                            KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('0')
+                            KeyCode::Char('1')
+                                | KeyCode::Char('2')
+                                | KeyCode::Char('3')
+                                | KeyCode::Char('0')
                         )
                     })
                     .collect();
@@ -933,20 +936,25 @@ fn the_header_sheds_tab_labels_before_the_tally_and_never_the_daemon_chip() {
                 // draw a label into the padding.
                 assert_eq!(
                     top.contains("Sessions"),
-                    bar_width(width) >= 84,
+                    bar_width(width) >= 88,
                     "{case}: wrong label tier: {top}"
                 );
                 assert_eq!(
                     tabs,
-                    if bar_width(width) >= 33 {
-                        vec![KeyCode::Char('1'), KeyCode::Char('2'), KeyCode::Char('0')]
+                    if bar_width(width) >= 35 {
+                        vec![
+                            KeyCode::Char('1'),
+                            KeyCode::Char('2'),
+                            KeyCode::Char('3'),
+                            KeyCode::Char('0'),
+                        ]
                     } else {
                         Vec::new()
                     },
                     "{case}: wrong tab tier: {top}"
                 );
                 // Badge-only tabs still say which view you are in.
-                if (33..84).contains(&bar_width(width)) {
+                if (35..88).contains(&bar_width(width)) {
                     let badge =
                         styles_under_row(&terminal, "pmtui", if on_board { " 2 " } else { " 1 " })
                             .unwrap_or_else(|| panic!("{case}: no active badge: {top}"));
@@ -996,6 +1004,7 @@ fn narrow_dashboards_keep_new_switch_and_tasks_discoverable() {
             vec![
                 KeyCode::Char('1'),
                 KeyCode::Char('2'),
+                KeyCode::Char('3'),
                 KeyCode::Char('0'),
                 KeyCode::Char('/'),
                 KeyCode::Char('n')
@@ -1021,7 +1030,12 @@ fn narrow_dashboards_keep_new_switch_and_tasks_discoverable() {
     let screen = screen_text(&terminal);
     assert_eq!(
         top_codes(&empty),
-        vec![KeyCode::Char('1'), KeyCode::Char('2'), KeyCode::Char('0')],
+        vec![
+            KeyCode::Char('1'),
+            KeyCode::Char('2'),
+            KeyCode::Char('3'),
+            KeyCode::Char('0')
+        ],
         "{screen}"
     );
     assert!(screen.contains("press n to create a session"), "{screen}");
@@ -1077,11 +1091,18 @@ fn narrow_dashboards_keep_new_switch_and_tasks_discoverable() {
         assert!(top.contains("pmd DOWN"), "{width}: {top}");
         let codes = top_codes(&needy);
         assert!(
-            codes == vec![KeyCode::Char('1'), KeyCode::Char('2'), KeyCode::Char('0')]
+            codes
+                == vec![
+                    KeyCode::Char('1'),
+                    KeyCode::Char('2'),
+                    KeyCode::Char('3'),
+                    KeyCode::Char('0')
+                ]
                 || codes
                     == vec![
                         KeyCode::Char('1'),
                         KeyCode::Char('2'),
+                        KeyCode::Char('3'),
                         KeyCode::Char('0'),
                         KeyCode::Char('/'),
                         KeyCode::Char('n')
@@ -1426,7 +1447,7 @@ fn the_top_bar_keeps_an_unreachable_host_and_sheds_the_socket_hint_for_it() {
 
     // WIDE: nothing is sacrificed and the warning is whole, so the narrow case above is a budget
     // decision rather than the warning always arriving cut.
-    let mut wide = Terminal::new(TestBackend::new(160, 24)).unwrap();
+    let mut wide = Terminal::new(TestBackend::new(176, 24)).unwrap();
     wide.draw(|f| render(f, &app)).expect("render wide");
     let bar = screen_rows_styled(&wide)[0].0.clone();
     for want in [
@@ -1480,12 +1501,12 @@ fn the_top_bars_tail_is_always_a_prefix_of_running_stuck_idle_sock() {
 
     for stuck in [0usize, 2] {
         for hosts in 0usize..=2 {
-            // THE BOUNDARIES, not a dense sweep: every tier edge this line has (`TAB_MIN_W` 33,
-            // the controls' 72, `TAB_LABELS_W` 84) plus the widths the defect was measured at.
+            // THE BOUNDARIES, not a dense sweep: every tier edge this line has (`TAB_MIN_W` 35,
+            // the controls' 72, `TAB_LABELS_W` 88) plus the widths the defect was measured at.
             // A 2-column sweep of 24..240 cost this suite 40 seconds for the same verdict.
             for width in [
-                24u16, 30, 33, 34, 40, 50, 60, 70, 71, 72, 73, 80, 84, 85, 90, 100, 104, 110, 116,
-                120, 130, 140, 160, 180, 200, 240,
+                24u16, 30, 33, 34, 36, 37, 40, 50, 60, 70, 71, 72, 73, 80, 84, 85, 89, 90, 100,
+                104, 110, 116, 120, 130, 140, 160, 180, 200, 240,
             ] {
                 let mut rows = vec![
                     view("r1", Posture::Working, vec![]),
@@ -1669,15 +1690,15 @@ fn the_tasks_tab_keeps_the_label_on_n_when_switch_has_to_go() {
             view("ask-two", Posture::NeedsYou, vec![]),
         ]
     };
-    let top_of = |mode: UiMode| {
+    let top_of = |mode: UiMode, width: u16| {
         let app = app_with(needy(), mode);
-        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
         terminal.draw(|frame| render(frame, &app)).unwrap();
         let top = screen_rows(&terminal)[0].0.clone();
         let hits: Vec<KeyCode> = app.top_hits.borrow().iter().map(|h| h.code).collect();
         (top, hits)
     };
-    let (board, hits) = top_of(UiMode::Board);
+    let (board, hits) = top_of(UiMode::Board, 100);
     let actions = &board[board.rfind('│').expect("actions rule")..];
     assert!(actions.contains("n  + Task"), "n keeps its label: {board}");
     assert!(!actions.contains("Switch"), "Switch is what sheds: {board}");
@@ -1686,7 +1707,7 @@ fn the_tasks_tab_keeps_the_label_on_n_when_switch_has_to_go() {
         hits.contains(&KeyCode::Char('/')) && hits.contains(&KeyCode::Char('n')),
         "both are still clickable: {hits:?}"
     );
-    let (sessions, _) = top_of(UiMode::Normal);
+    let (sessions, _) = top_of(UiMode::Normal, 104);
     assert!(
         sessions.contains("Switch") && sessions.contains("New"),
         "where both fit, both stay: {sessions}"

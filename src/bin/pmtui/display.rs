@@ -366,10 +366,6 @@ pub(crate) fn age_label(last: Option<Epoch>, now: Epoch) -> String {
     }
 }
 
-/// The machine's local UTC offset in SECONDS, read ONCE per process and cached.
-///
-/// Dependency-free (`date +%z`), so a DST change mid-session is NOT tracked. Falls back to UTC.
-
 /// Format an [`Epoch`] as a FIXED local `HH:MM:SS` — WHEN it happened, not how long ago, so a feed
 /// of past decisions reads as a log rather than counters ticking upward.
 pub(crate) fn clock_label(at: Epoch) -> String {

@@ -79,3 +79,5 @@ pub fn local_seconds_of_day(at: Epoch, offset_secs: i64) -> u32 {
 
 #[cfg(test)]
 pub mod test_support;
+#[cfg(test)]
+mod tests;

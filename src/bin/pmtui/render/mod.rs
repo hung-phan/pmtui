@@ -24,6 +24,7 @@ mod keybar;
 mod model_picker;
 pub(crate) mod preview;
 mod rows;
+mod schedule;
 mod sending;
 mod settings;
 mod status;
@@ -45,6 +46,7 @@ pub(crate) use keybar::*;
 pub(crate) use model_picker::*;
 pub(crate) use preview::*;
 pub(crate) use rows::*;
+pub(crate) use schedule::*;
 pub(crate) use sending::*;
 pub(crate) use settings::*;
 pub(crate) use status::*;
@@ -242,6 +244,10 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
         render_settings(f, app, f.area(), *cursor, *open);
         return;
     }
+    if matches!(app.mode, UiMode::Schedule | UiMode::Scheduling { .. }) {
+        render_schedule(f, app, f.area());
+        return;
+    }
     let area = f.area();
     // Honest too-small state: one centred line instead of a scrambled frame.
     if area.width < MIN_W || area.height < MIN_H {
@@ -374,7 +380,9 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
         // `Normal` is the dashboard with nothing over it.
         UiMode::Normal
         | UiMode::Board
-        // `Settings` returned above with the other whole-screen views.
+        // `Settings` and the Scheduler returned above with the other whole-screen views.
+        | UiMode::Schedule
+        | UiMode::Scheduling { .. }
         | UiMode::Settings { .. }
         | UiMode::Sending { .. }
         | UiMode::WakeView { .. }

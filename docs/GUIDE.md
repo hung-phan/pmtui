@@ -44,9 +44,10 @@ Press `?` in the dashboard to see the full key reference.
 | Key | Action |
 |---|---|
 | `j` / `k`, `↑` / `↓` | move the selection (`PgUp`/`PgDn` a page, `Home`/`End` the ends) |
-| `1` / `2` / `0` | show the Sessions, Tasks or Settings view |
+| `1` / `2` / `3` / `0` | show the Sessions, Tasks, Scheduler or Settings view |
 | `/` | find a session and select it |
 | `n` | make a new session |
+| `t` | set a daily task as `HH:MM task` (empty removes it) |
 | `enter` | attach, or resume a paused session |
 | `ctrl+q` | detach from an attached session (the agent continues to run) |
 | `s` | send a message, or answer an open decision |
@@ -63,7 +64,7 @@ Press `?` in the dashboard to see the full key reference.
 | `p` | pause the session |
 | `r` | restart the agent |
 | `d` | delete the session |
-| `q` or `Esc` | quit (in the Tasks and Settings views, return to Sessions) |
+| `q` or `Esc` | quit (in the Tasks, Scheduler and Settings views, return to Sessions) |
 | `?` | show the key reference |
 
 `d`, `r` and `a` ask first. Press `y` to confirm. Any other key cancels.

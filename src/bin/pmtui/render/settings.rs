@@ -40,7 +40,7 @@ const DROP_W: u16 = 48;
 /// THE MOVING CURSOR, drawn rather than merely highlighted. A selection BACKGROUND cannot be trusted
 /// to show — `bg.selection` and `bg.elevated` are the same colour in Catppuccin Mocha, so inside an
 /// elevated dropdown the highlighted row looked like every other one.
-const CURSOR: &str = "▸ ";
+pub(crate) const CURSOR: &str = "▸ ";
 
 /// Draw the Settings view. `cursor` is the setting under the cursor; `open` is its dropdown's cursor
 /// while the dropdown is down.

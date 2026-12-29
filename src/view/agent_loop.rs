@@ -104,7 +104,11 @@ impl ProjectView {
             })
             .unwrap_or_default();
 
+        let schedule_fired_day = ledger.as_ref().and_then(|l| l.schedule_fired_day);
+
         ProjectView {
+            schedule: config.as_ref().and_then(|c| c.schedule.clone()),
+            schedule_fired_day,
             id: id.to_string(),
             // This reader walks the LOCAL state directory, so a row it builds is local by
             // construction. A remote row is built from a listing instead, never from here.
