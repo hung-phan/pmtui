@@ -34,6 +34,27 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   neighbouring evidence is real and is `pmtui-codex`'s, so it is being asked first. Rejected
   without evidence: widening `may_prune` outright.
 
+## the scheduler across hosts: what is not built, and what cannot be told apart (2)
+
+- [ ] **Tab `3` is local-only and does not say so.** `schedules.json` is a sibling of the LOCAL
+  registry and there is no host awareness anywhere in the scheduler. Confirmed from the far side on
+  2026-12-29 by the pmtui session on the owner's other machine: with this host holding one entry, its
+  tab 1 read `@devbox (11) · 1 need you` with this host's rows, while tab 3 read `no scheduled
+  tasks`, `press n to add one`, no host chip and no mention of this host. Worse than a missing
+  feature: the header ABOVE the task list still showed `1 need you` and `10 idle`, counts fetched
+  from this host over ssh, so one screen mixes a fleet-wide count with a single-machine list.
+  **Fix:** the fetch and the tab aggregation, which sit on `pmtui schedule` (landed). Until then the
+  empty state should not read as a statement about the fleet.
+- [ ] **Two builds cannot name themselves in a skew test.** `Cargo.toml` is 0.4.12 and the scheduler
+  did not bump it, so the merged scheduler and the released build both print `pmtui 0.4.12`. A far
+  host older than `pmtui schedule` answers that word with exit 2, which a bad argument also answers.
+  A caller can tell them apart today only by reading the `command` field in the `--json` document,
+  which every document carries for this reason. **Fix:** a release bumps it, which is this project's
+  convention (a bump is its own `Release vX.Y.Z` commit touching `Cargo.toml` and `Cargo.lock`
+  alone). Rejected: a `build.rs` stamping the commit, which adds a build-time git dependency to a
+  public project and would print differently from a tarball build. Asked for by the far machine,
+  which needs it before ssh-drop, slow-host and skew tests can name their two sides.
+
 ## scheduled tasks: what a job is NOT checked against (3)
 
 Found while closing `pmtui-codex`'s review of the folder scheduler, 2026-12-29. A scheduled job is

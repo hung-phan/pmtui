@@ -3,4 +3,5 @@
 
 mod fleet;
 mod host;
+mod schedules;
 mod view;

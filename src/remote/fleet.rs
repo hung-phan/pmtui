@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::remote::host::{CONNECT_TIMEOUT_S, RemoteHost};
+use crate::scheduler::ScheduleEntry;
 use crate::view::SessionSummary;
 
 /// How often each host is asked for its session list.
@@ -1425,6 +1426,129 @@ pub fn add_jobs(sessions: &mut Vec<SessionSummary>, jobs: Vec<SessionSummary>) {
             sessions.push(job);
         }
     }
+}
+
+/// The most scheduled tasks one host may list. Far above anything a human keeps, and a bound
+/// because the SIZE OF THE ANSWER IS THE FAR SIDE'S CHOICE — the same reason [`JOBS_MAX`] exists.
+pub const SCHEDULES_MAX: usize = 256;
+
+/// The largest `schedule --list` answer this will read at all. Derived from what a legitimate
+/// schedules file can hold, as [`OUTBOX_ANSWER_MAX`] is, rather than borrowed from
+/// [`SSH_ANSWER_MAX`]: [`SCHEDULES_MAX`] entries with generous room for each task's prose.
+pub const SCHEDULES_ANSWER_MAX: usize = SCHEDULES_MAX * 8 * 1024;
+
+/// What one host said about its scheduled tasks.
+///
+/// UNKNOWN IS NOT EMPTY, which is the whole reason this is an enum and not a `Vec`: only
+/// [`Self::Listed`] carries entries, so no failure can be read as "that host has no tasks". A
+/// caller keeps the rows it last saw by leaving its cache alone on every other variant — there is
+/// nothing else it could put there.
+/// → `docs/DESIGN.md`, "Silence is not death"; `docs/decisions.md`, "a scheduled task's host is
+/// its registry, not a field on the task".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteSchedules {
+    /// The far `schedule --list` answered. `entries` MAY BE EMPTY and the answer still names the
+    /// registry, because a host with no task yet must still be offerable as a destination.
+    ///
+    /// `registry` is part of the answer rather than something the caller derives: an entry's owner
+    /// is `(ssh target, registry, id)`, and two machines can mint the same id.
+    Listed {
+        registry: String,
+        entries: Vec<ScheduleEntry>,
+    },
+    /// NOTHING WAS ESTABLISHED, so this is not a verdict about the far host: ssh could not get
+    /// there, the answer ran past [`SCHEDULES_ANSWER_MAX`] or its deadline, or a zero exit printed
+    /// something this build cannot read.
+    Unreachable(String),
+    /// The far command RAN and could not print the discriminator: a pmtui that predates this
+    /// surface, or no `pmtui` on that `PATH` at all. Told from a bad argument by the `command`
+    /// field, because both exit 2.
+    Unsupported,
+    /// The far `schedule` ran, knew the verb, and said no — in its own words.
+    Refused(String),
+}
+
+/// Ask one host for its scheduled tasks. See [`RemoteSchedules`] for what each answer means.
+pub fn fetch_schedules(host: &RemoteHost) -> RemoteSchedules {
+    // BOUNDED AT THE READ, as `fetch_outbox` is and for the same reason: a far host is a machine
+    // this dashboard does not own, so a bound over there is not a control here.
+    match run_bounded(
+        &host.schedules_argv(),
+        SCHEDULES_ANSWER_MAX,
+        Stderr::Discard,
+    ) {
+        Err(e) => RemoteSchedules::Unreachable(e),
+        Ok(out) => parse_schedules(out.code, &String::from_utf8_lossy(&out.stdout)),
+    }
+}
+
+/// Which [`RemoteSchedules`] one answer means. Pure, because every distinction here is a rule a
+/// test must be able to state without a host — the same split [`classify_capture`] makes.
+pub fn parse_schedules(code: Option<i32>, stdout: &str) -> RemoteSchedules {
+    // `command` AND `state` IDENTIFY THE DOCUMENT; `registry` and `entries` are optional here
+    // because a usage error carries neither, and requiring them would report a new host's refusal
+    // as an old host's silence.
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        command: String,
+        state: String,
+        #[serde(default)]
+        detail: String,
+        #[serde(default)]
+        registry: Option<String>,
+        #[serde(default)]
+        entries: Option<Vec<ScheduleEntry>>,
+    }
+    let Some(doc) = serde_json::from_str::<Doc>(stdout.trim())
+        .ok()
+        .filter(|d| d.command == "schedule")
+    else {
+        // NO DISCRIMINATOR, SO THE EXIT CODE DECIDES, exactly as `classify_capture` reads one: 255
+        // is ssh's own failure and a signal killed our side, so neither concludes anything about
+        // the far host; any other non-zero code came back from over there.
+        return match code {
+            Some(0) => RemoteSchedules::Unreachable("unreadable answer".to_string()),
+            Some(255) | None => RemoteSchedules::Unreachable("unreachable".to_string()),
+            Some(_) => RemoteSchedules::Unsupported,
+        };
+    };
+    match (doc.state.as_str(), doc.registry, doc.entries) {
+        ("done", Some(registry), Some(entries)) => RemoteSchedules::Listed {
+            registry,
+            entries: bound_entries(entries),
+        },
+        // A refusal in the far side's own words, bounded to one line for a row like any other.
+        _ => RemoteSchedules::Refused(short_error(&doc.detail)),
+    }
+}
+
+/// Drop what cannot be one of this host's tasks, and keep at most [`SCHEDULES_MAX`].
+///
+/// DROPPED, NEVER REPAIRED. Every delegated write carries `--expect` with the entry as it was
+/// read, and the far host compares it field by field under its own lease — so an entry this side
+/// tidied up would be refused there for ever.
+///
+/// The FIRST claim on an id wins, because two rows answering to one `(ssh, registry, id)` is the
+/// trap this surface is built around, and the far side prints the day in order.
+fn bound_entries(entries: Vec<ScheduleEntry>) -> Vec<ScheduleEntry> {
+    let mut kept: Vec<ScheduleEntry> = Vec::new();
+    for entry in entries {
+        let usable = !entry.id.is_empty()
+            && entry.id.len() <= 128
+            && !entry.id.contains('/')
+            && !entry.id.chars().any(char::is_control)
+            // The type's own range. Past it the task has no hour, and `fmt_hhmm` would draw the
+            // clamp as if it were the time the far pmd will fire at.
+            && entry.at_sod < 86_400
+            && !kept.iter().any(|k| k.id == entry.id);
+        if usable {
+            kept.push(entry);
+        }
+        if kept.len() == SCHEDULES_MAX {
+            break;
+        }
+    }
+    kept
 }
 
 /// The sessions in a `pmtui message --list --json` document, or `None` when it is not one.

@@ -303,7 +303,7 @@ fn the_reported_registry_is_carried() {
 
 /// A stub `ssh` printing `stdout` and exiting `code`, so the fetch and capture paths are
 /// reachable without a host. Same seam `ScriptedTmux` gives the tmux driver.
-fn stub(dir: &std::path::Path, name: &str, stdout: &str, code: i32) -> RemoteHost {
+pub(super) fn stub(dir: &std::path::Path, name: &str, stdout: &str, code: i32) -> RemoteHost {
     let path = dir.join(name);
     std::fs::write(
         &path,
@@ -808,7 +808,7 @@ fn an_unparseable_outbox_answer_is_dropped() {
 
 /// A host whose stub is the SCRIPT BODY, for the cases that need it to do more than print.
 #[cfg(unix)]
-fn stub_script(dir: &std::path::Path, name: &str, body: &str) -> RemoteHost {
+pub(super) fn stub_script(dir: &std::path::Path, name: &str, body: &str) -> RemoteHost {
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     make_executable(&path);
