@@ -83,5 +83,7 @@ fn sibling(registry: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+pub mod fire;
+
 #[cfg(test)]
 mod tests;

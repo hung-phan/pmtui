@@ -342,7 +342,7 @@ pub fn mint_uuid_v4() -> String {
 }
 
 /// `bytes` as a lowercase version-4-shaped UUID.
-pub(super) fn format_uuid_v4(mut bytes: [u8; 16]) -> String {
+pub(crate) fn format_uuid_v4(mut bytes: [u8; 16]) -> String {
     bytes[6] = (bytes[6] & 0x0F) | 0x40; // version 4
     bytes[8] = (bytes[8] & 0x3F) | 0x80; // variant 10xx
     let mut s = String::with_capacity(36);

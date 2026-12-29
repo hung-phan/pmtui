@@ -78,3 +78,5 @@ fn both_files_round_trip_through_json() {
         serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
     assert_eq!(back, state);
 }
+
+mod fire;

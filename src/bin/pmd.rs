@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
+use agent_manager::clock::Clock as _;
 use agent_manager::clock::SystemClock;
 use agent_manager::daemon::Daemon;
 use agent_manager::escalation::{Composite, DEFAULT_TRANSPORTS, Severity, Transport};
@@ -302,6 +303,25 @@ fn choose_loop_action(report: &agent_manager::daemon::SweepReport) -> LoopAction
     }
 }
 
+/// Say what the scheduler did, once per sweep and only when it did something.
+///
+/// A sweep runs twice a second, so a quiet sweep must print nothing at all or the log becomes
+/// unreadable and the one line that matters is lost in it.
+fn report_fired(fired: agent_manager::scheduler::fire::Fired) {
+    if fired.is_quiet() {
+        return;
+    }
+    for id in &fired.published {
+        eprintln!("pmd: scheduled task {id} is due; its job is requested");
+    }
+    for id in &fired.missed {
+        eprintln!("pmd: scheduled task {id} missed its window; nothing was sent");
+    }
+    for problem in &fired.problems {
+        eprintln!("pmd: {problem}");
+    }
+}
+
 fn loop_exit_message(action: LoopAction) -> Option<String> {
     match action {
         LoopAction::Continue => None,
@@ -514,6 +534,14 @@ where
             LoopAction::StopRequested
         } else {
             let report = daemon.sweep(&reg, &driver, &clock, &notifier);
+            // THE FLEET'S SCHEDULED TASKS, which belong to no row, so they sit outside the sweep
+            // that walks rows. `--once` fires them too: that is the mode a test and a cron entry
+            // both use, and refusing there would make the feature untestable from outside.
+            report_fired(agent_manager::scheduler::fire::keep_schedules(
+                &args.registry,
+                clock.now(),
+                agent_manager::clock::local_utc_offset_secs(),
+            ));
             if args.once {
                 break;
             }

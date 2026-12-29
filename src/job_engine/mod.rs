@@ -37,7 +37,7 @@ mod fallback;
 mod marker;
 mod nudge;
 mod progress;
-mod session;
+pub(crate) mod session;
 mod stops;
 mod supervisor;
 
