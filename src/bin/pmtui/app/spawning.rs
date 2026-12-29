@@ -32,12 +32,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use agent_manager::registry::{LaunchRecord, LaunchState};
+use agent_manager::registry::{LaunchKind, LaunchRecord, LaunchState};
 use agent_manager::spawn::{
     self, ErrorCode, Listed, ReceiptSession, ReceiptState, SpawnArgs, SpawnError, SpawnReceipt,
     SpawnRequest,
 };
-use agent_manager::worktree;
+use agent_manager::{scheduler, worktree};
 
 use super::create::fresh_launch_bytes;
 use crate::*;
@@ -133,7 +133,8 @@ impl Default for SpawnBroker {
 
 /// One request in flight.
 pub(crate) struct SpawnJob {
-    /// The session whose requests directory holds the request: the would-be parent.
+    /// The session whose requests directory holds the request: the would-be parent. EMPTY for a
+    /// scheduled task, which has none; its row records `spawned_by: None`.
     pub(crate) parent: String,
     /// That session's `spawn-requests/` directory, where the receipt goes; `None` for an orphan
     /// whose parent is no longer in the session list, which has nowhere to answer.
@@ -369,7 +370,7 @@ impl SpawnJob {
     /// Whether `entry` was staged by a request with this job's parent and request id, whatever
     /// its arguments were.
     pub(super) fn names(&self, entry: &ProjectEntry) -> bool {
-        entry.spawned_by.as_deref() == Some(self.parent.as_str())
+        entry.spawned_by.as_deref().unwrap_or_default() == self.parent
             && entry
                 .launch
                 .as_ref()
@@ -458,7 +459,8 @@ impl SpawnChild {
 }
 
 impl App {
-    /// Called from `refresh` with the registry it just loaded: list each row's requests, queue
+    /// Called from `refresh` with the registry it just loaded: list each row's requests and the
+    /// scheduler's ([`scheduler::request_root`], whose owner is the empty parent), queue
     /// the new ones (at most [`spawn::MAX_UNFINISHED_PER_PARENT`] in flight per parent, requests
     /// with an unfinished receipt first), answer invalid entries with `invalid_request`, note
     /// entries with an untrustworthy name once in the log, and remove request files whose receipt
@@ -474,8 +476,7 @@ impl App {
         let mut budget = self.live_child_budget();
         let mut deferred = 0usize;
         let mut held = 0usize;
-        for owner in &reg.projects {
-            let dir = spawn::requests_dir(&entry_state_paths(owner).state_dir());
+        for (owner, dir) in self.request_dirs(reg) {
             let mut owner_resumed = Vec::new();
             let mut owner_fresh = Vec::new();
             let mut opened = 0;
@@ -485,12 +486,15 @@ impl App {
                     Listed::Skipped { name, reason } => {
                         self.note_once(
                             format!("{}/{name}", dir.display()),
-                            format!("spawn: skipped {name} in {}'s requests: {reason}", owner.id),
+                            format!(
+                                "spawn: skipped {name} in {}'s requests: {reason}",
+                                self.shown_name(None, &owner)
+                            ),
                         );
                         continue;
                     }
                 };
-                if self.has_job(&owner.id, &id) {
+                if self.has_job(&owner, &id) {
                     continue;
                 }
                 if let Some(&final_at) = self.spawn.settled.get(&(dir.clone(), id.clone())) {
@@ -503,7 +507,7 @@ impl App {
                         format!(
                             "spawn: {}'s requests hold more than {} unsettled entries; the rest \
                              wait for a later refresh",
-                            owner.id,
+                            self.shown_name(None, &owner),
                             spawn::MAX_OPENED_PER_PARENT
                         ),
                     );
@@ -542,17 +546,22 @@ impl App {
                     Ok(Some(_)) => true,
                     Ok(None) | Err(_) => false,
                 };
-                match spawn::load_request_entry(&dir, &id, &owner.id) {
+                let loaded = if owner.is_empty() {
+                    spawn::load_unowned_request(&dir, &id)
+                } else {
+                    spawn::load_request_entry(&dir, &id, &owner)
+                };
+                match loaded {
                     Ok(request) if unfinished => owner_resumed.push(*request),
                     Ok(request) => owner_fresh.push(*request),
-                    Err(reason) => self.answer_invalid(reg, &owner.id, &dir, &id, &reason, now),
+                    Err(reason) => self.answer_invalid(reg, &owner, &dir, &id, &reason, now),
                 }
             }
             let active = self
                 .spawn
                 .jobs
                 .iter()
-                .filter(|job| job.parent == owner.id)
+                .filter(|job| job.parent == owner)
                 .count();
             // TWO LIMITS, DIFFERENT JOBS. The per-parent window paces how many of one parent's
             // requests are in flight; the global budget bounds how many children RUN. A request
@@ -566,14 +575,14 @@ impl App {
             resumed.extend(
                 owner_resumed
                     .drain(..queued)
-                    .map(|request| (owner.id.clone(), dir.clone(), request)),
+                    .map(|request| (owner.clone(), dir.clone(), request)),
             );
             let taken = owner_fresh.len().min(room - queued);
             fresh.extend(
                 owner_fresh
                     .into_iter()
                     .take(taken)
-                    .map(|request| (owner.id.clone(), dir.clone(), request)),
+                    .map(|request| (owner.clone(), dir.clone(), request)),
             );
             budget = budget.saturating_sub(queued + taken);
         }
@@ -616,6 +625,23 @@ impl App {
         self.record_status();
     }
 
+    /// Every `spawn-requests/` the broker reads, with the parent that owns it: one per row, then
+    /// the scheduler's, which no row owns.
+    pub(super) fn request_dirs(&self, reg: &Registry) -> Vec<(String, PathBuf)> {
+        reg.projects
+            .iter()
+            .map(|row| {
+                let dir = spawn::requests_dir(&entry_state_paths(row).state_dir());
+                (row.id.clone(), dir)
+            })
+            .chain([(String::new(), self.scheduler_requests_dir())])
+            .collect()
+    }
+
+    fn scheduler_requests_dir(&self) -> PathBuf {
+        spawn::requests_dir(&scheduler::request_root(&self.registry_path))
+    }
+
     /// How many more children may start: [`spawn::MAX_LIVE_CHILDREN`] less the ones already running
     /// and the ones already on their way.
     ///
@@ -633,7 +659,9 @@ impl App {
             // own ceiling. A remote row's `session_live` is always false, which keeps it out of
             // this budget — the answer we want, so the flag is not consulted for a judgement
             // about the row itself.
-            .filter(|view| view.host.is_none() && view.spawned_by.is_some() && view.session_live)
+            .filter(|view| {
+                view.host.is_none() && (view.spawned_by.is_some() || view.job) && view.session_live
+            })
             .count();
         spawn::MAX_LIVE_CHILDREN.saturating_sub(live + self.spawn.jobs.len())
     }
@@ -724,18 +752,24 @@ impl App {
     fn adopt_orphaned_rows(&mut self, reg: &Registry) {
         let staged = reg.projects.iter().filter(|row| row.is_staged_spawn());
         for (row, parent, launch) in staged.filter_map(|row| {
-            let parent = row.spawned_by.clone()?;
+            let parent = match row.spawned_by.clone() {
+                Some(parent) => parent,
+                // Parentless is the broker's only when the scheduler holds its request.
+                None => {
+                    crate::session_ops::parent_requests_dir(&self.registry_path, reg, row)?;
+                    String::new()
+                }
+            };
             let launch = row.launch.clone()?;
             Some((row, parent, launch))
         }) {
             if self.has_job(&parent, &launch.request_id) {
                 continue;
             }
-            let dir = reg
-                .projects
-                .iter()
-                .find(|entry| entry.id == parent)
-                .map(|entry| spawn::requests_dir(&entry_state_paths(entry).state_dir()));
+            let dir = self
+                .request_dirs(reg)
+                .into_iter()
+                .find_map(|(owner, dir)| (owner == parent).then_some(dir));
             let awaits_discovery = dir.as_ref().is_some_and(|dir| {
                 std::fs::symlink_metadata(spawn::request_path(dir, &launch.request_id)).is_ok()
                     && !self
@@ -828,7 +862,7 @@ impl App {
         now: Epoch,
     ) {
         let claimed = reg.projects.iter().any(|entry| {
-            entry.spawned_by.as_deref() == Some(owner)
+            entry.spawned_by.as_deref().unwrap_or_default() == owner
                 && entry
                     .launch
                     .as_ref()
@@ -904,29 +938,96 @@ impl From<SpawnError> for PlanRefusal {
     }
 }
 
+/// Why schedule entry `id` does not authorise a `kind` in `folder`, if it does not. It reads the
+/// human's file on each call, so staging and launch each see the file as it is then. Folders compare
+/// canonically, and anything unreadable fails closed. Defence in depth, not a security boundary: a
+/// job runs as the same user and can write that file too.
+pub(super) fn schedule_refusal(
+    registry: &Path,
+    id: &str,
+    folder: &Path,
+    kind: LaunchKind,
+) -> Option<String> {
+    if kind != LaunchKind::Job {
+        return Some("a scheduled task runs only as a job".into());
+    }
+    let path = scheduler::schedules_path(registry);
+    let schedules = match state::read_json_opt::<scheduler::Schedules>(&path) {
+        Ok(schedules) => schedules.unwrap_or_default(),
+        Err(error) => return Some(format!("the schedule list could not be read ({error})")),
+    };
+    let Some(entry) = schedules.entries.iter().find(|entry| entry.id == id) else {
+        return Some(format!("schedule entry {id:?} is not in the schedule list"));
+    };
+    if !entry.enabled {
+        return Some(format!("schedule entry {id:?} is disabled"));
+    }
+    let canonical = |path: &Path| std::fs::canonicalize(path).ok();
+    if canonical(folder).is_none() || canonical(folder) != canonical(&entry.folder) {
+        return Some(format!(
+            "{} is not the folder of schedule entry {id:?}, which is {}",
+            folder.display(),
+            entry.folder.display()
+        ));
+    }
+    None
+}
+
 /// Validate a request against the registry and resolve its defaults from the parent row.
-pub(super) fn plan_child(reg: &Registry, request: &SpawnRequest) -> Result<ChildPlan, PlanRefusal> {
+///
+/// `owner` is the session whose directory held the request, empty for the scheduler's. A scheduled
+/// request is authorised by [`schedule_refusal`] alone.
+pub(super) fn plan_child(
+    reg: &Registry,
+    owner: &str,
+    request: &SpawnRequest,
+    registry: &Path,
+) -> Result<ChildPlan, PlanRefusal> {
     let args = request.args.normalized();
-    let parent = reg
-        .projects
-        .iter()
-        .find(|entry| entry.id == request.parent_session)
-        .ok_or_else(|| {
-            PlanRefusal::from(refusal(
-                ErrorCode::ParentNotFound,
-                format!(
-                    "parent session {} is not in the session list",
-                    request.parent_session
-                ),
-            ))
-        })?;
+    // An empty parent is a scheduled task: there is no row to inherit from.
+    let parent = match owner {
+        "" => None,
+        id => Some(
+            reg.projects
+                .iter()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| {
+                    PlanRefusal::from(refusal(
+                        ErrorCode::ParentNotFound,
+                        format!("parent session {id} is not in the session list"),
+                    ))
+                })?,
+        ),
+    };
     // NO DEPTH RULE and no breadth cap; see docs/decisions.md, "No per-parent child cap".
-    let dir = resolve_dir(args.dir.as_deref(), &parent.root, reg)?;
-    let parent_engine = parent.engine.unwrap_or(Engine::Claude);
+    // A scheduled task's folder is its OWN confinement root, because it has no parent row to sit
+    // inside. So the folder has to be authorised somewhere else, and the request cannot authorise
+    // itself: without the check, one dropped file would start an agent in any directory on disk.
+    let root = parent
+        .map(|parent| parent.root.as_path())
+        .or(args.dir.as_deref())
+        .ok_or_else(|| {
+            refusal(
+                ErrorCode::InvalidArgument,
+                "a scheduled task names no folder".into(),
+            )
+        })?;
+    if parent.is_none()
+        && let Some(reason) = schedule_refusal(registry, &request.parent_session, root, args.kind)
+    {
+        return Err(PlanRefusal::from(refusal(
+            ErrorCode::InvalidArgument,
+            format!("{reason}, so nothing was started"),
+        )));
+    }
+    let dir = resolve_dir(args.dir.as_deref(), root, reg)?;
+    let parent_engine = parent
+        .and_then(|parent| parent.engine)
+        .unwrap_or(Engine::Claude);
     let engine = args.agent.unwrap_or(parent_engine);
     let model = match args.model.clone() {
         Some(model) => Some(model),
-        None if engine == parent_engine => parent.worker_model.clone(),
+        None if engine == parent_engine => parent.and_then(|parent| parent.worker_model.clone()),
         None => None,
     };
     let title = child_title(&args)?;

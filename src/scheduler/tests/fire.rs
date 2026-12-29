@@ -235,3 +235,157 @@ fn a_sweep_that_cannot_take_the_lease_fires_nothing() {
         "once the lock is free the same day still fires"
     );
 }
+
+/// A LOCK THAT WILL NOT OPEN IS REPORTED, AND FIRES NOTHING. "I could not take the lock" must not
+/// read as "I have it": two pmd processes both firing is the one outcome that cannot be taken back.
+#[test]
+fn a_lock_that_cannot_be_opened_is_reported_and_fires_nothing() {
+    let work = tempfile::tempdir().unwrap();
+    let (_d, registry) = fixture(vec![entry("morning", work.path(), NINE)]);
+    // A DIRECTORY where the lock file belongs: `OpenOptions::open` cannot open it, which is the
+    // error arm rather than the contended arm.
+    std::fs::create_dir_all(crate::lease::write_lock_path(&state_path(&registry))).unwrap();
+
+    let fired = keep_schedules(&registry, at(1, NINE), 0);
+
+    assert!(fired.published.is_empty());
+    assert_eq!(fired.problems.len(), 1, "{:?}", fired.problems);
+    assert!(
+        fired.problems[0].contains("lock could not be opened"),
+        "{}",
+        fired.problems[0]
+    );
+    assert_eq!(spent(&registry).fired_day.get("morning"), None);
+}
+
+/// A CORRUPT LATCH FILE IS REPORTED, NOT TREATED AS AN UNSPENT DAY. Reading it as empty would
+/// republish every day the file ever recorded.
+#[test]
+fn a_corrupt_scheduler_state_is_reported_and_fires_nothing() {
+    let work = tempfile::tempdir().unwrap();
+    let (_d, registry) = fixture(vec![entry("morning", work.path(), NINE)]);
+    crate::state::write_text_atomic(&state_path(&registry), "{ not json").unwrap();
+
+    let fired = keep_schedules(&registry, at(1, NINE), 0);
+
+    assert!(fired.published.is_empty());
+    assert_eq!(fired.problems.len(), 1, "{:?}", fired.problems);
+    assert!(
+        fired.problems[0].contains("state could not be read"),
+        "{}",
+        fired.problems[0]
+    );
+}
+
+/// A DAY THAT CANNOT BE RECORDED STOPS THE SWEEP. The stamp is the only thing that prevents a
+/// republish, so publishing without it would send the same job on every 500ms sweep.
+#[test]
+fn a_day_that_cannot_be_recorded_publishes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = tempfile::tempdir().unwrap();
+    let (dir, registry) = fixture(vec![entry("morning", work.path(), NINE)]);
+    // Day 1 fires normally, which CREATES both the state file and the lock beside it.
+    keep_schedules(&registry, at(1, NINE), 0);
+    // Now the directory is read-only. Opening the existing lock still works, and reading the
+    // existing state still works, but the atomic replace cannot create its temporary file. A
+    // directory at the state path would not do: the READ fails first and takes the other arm.
+    let perms = std::fs::metadata(dir.path()).unwrap().permissions();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let fired = keep_schedules(&registry, at(2, NINE), 0);
+
+    std::fs::set_permissions(dir.path(), perms).expect("restore so the fixture can be cleaned up");
+    assert!(fired.published.is_empty(), "{fired:?}");
+    assert_eq!(fired.problems.len(), 1, "{:?}", fired.problems);
+    assert!(
+        fired.problems[0].contains("day could not be recorded"),
+        "{}",
+        fired.problems[0]
+    );
+    assert_eq!(
+        requests(&registry).len(),
+        1,
+        "only day 1's child exists, so day 2 sent nothing"
+    );
+}
+
+/// A PUBLISH THAT FAILS STILL SPENDS THE DAY. The alternative is a sweep that retries twice a
+/// second for the rest of the day against a fault that is not going away.
+#[test]
+fn a_publish_that_fails_is_reported_and_the_day_stays_spent() {
+    let work = tempfile::tempdir().unwrap();
+    let (_d, registry) = fixture(vec![entry("morning", work.path(), NINE)]);
+    // A FILE where the request directory's parent belongs, so `create_dir_all` under it fails.
+    crate::state::write_text_atomic(
+        &crate::scheduler::request_root(&registry),
+        "not a directory",
+    )
+    .unwrap();
+
+    let fired = keep_schedules(&registry, at(1, NINE), 0);
+
+    assert!(fired.published.is_empty());
+    assert_eq!(fired.problems.len(), 1, "{:?}", fired.problems);
+    assert!(
+        fired.problems[0].contains("could not be published"),
+        "{}",
+        fired.problems[0]
+    );
+    assert_eq!(
+        spent(&registry).fired_day.get("morning"),
+        Some(&1),
+        "the day is spent, so the next sweep does not retry it"
+    );
+}
+
+/// THE COUNT OF WATCHED ENTRIES IS pmd'S REASON TO STAY, and it survives every early return.
+///
+/// Residency is decided from session rows, and an entry is not a row, so a sweep that reported
+/// nothing let a scheduled-only fleet exit at the idle boundary. The count is taken BEFORE the lock
+/// and before the latch: a sweep that loses the race, or finds every day already spent, still has
+/// the same reason to keep the supervisor alive.
+#[test]
+fn watching_counts_the_enabled_entries_through_every_early_return() {
+    let work = tempfile::tempdir().unwrap();
+    let mut off = entry("asleep", work.path(), NINE);
+    off.enabled = false;
+    let (_d, registry) = fixture(vec![entry("awake", work.path(), NINE), off]);
+
+    let fired = keep_schedules(&registry, at(1, NINE), 0);
+    assert_eq!(
+        fired.watching, 1,
+        "only the enabled one is a reason to stay"
+    );
+    assert!(fired.keeps_the_daemon());
+
+    // The day is spent now, so this sweep returns with nothing to do — and the same reason to stay.
+    let quiet = keep_schedules(&registry, at(1, NINE + 60), 0);
+    assert!(quiet.is_quiet(), "{quiet:?}");
+    assert_eq!(quiet.watching, 1, "a quiet sweep still has to stay");
+
+    // And a contended sweep, which returns before the latch is even read.
+    let held = crate::lease::try_acquire(&crate::lease::write_lock_path(&state_path(&registry)))
+        .unwrap()
+        .unwrap();
+    let blocked = keep_schedules(&registry, at(2, NINE), 0);
+    drop(held);
+    assert_eq!(
+        blocked.watching, 1,
+        "losing the lock race is not a reason to stop supervising"
+    );
+}
+
+/// AND AN EMPTY OR ALL-OFF LIST IS NO REASON AT ALL, so residency goes back to the rows.
+#[test]
+fn nothing_enabled_is_no_reason_to_keep_the_daemon() {
+    let work = tempfile::tempdir().unwrap();
+    let mut off = entry("asleep", work.path(), NINE);
+    off.enabled = false;
+    let (_d, registry) = fixture(vec![off]);
+    assert!(!keep_schedules(&registry, at(1, NINE), 0).keeps_the_daemon());
+
+    let empty = tempfile::tempdir().unwrap();
+    let fired = keep_schedules(&empty.path().join("registry.json"), at(1, NINE), 0);
+    assert_eq!(fired.watching, 0);
+    assert!(!fired.keeps_the_daemon());
+}

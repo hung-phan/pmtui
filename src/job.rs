@@ -348,6 +348,15 @@ pub struct AgentLoopState {
     /// A snapshot of the last disposed report — the "situation" Milestone C projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub situation: Option<LedgerSituation>,
+    /// A TOMBSTONE, READ AND NEVER WRITTEN. v0.4.12 shipped a schedule as an attribute of a session
+    /// and stamped the spent day here. The folder-based scheduler replaced it, and this struct is
+    /// `deny_unknown_fields`, so DELETING the field made every ledger that build wrote fail to load
+    /// with "unknown field schedule_fired_day" — measured against the compiled library by
+    /// `pmtui-codex`. `skip_serializing` means it leaves the file on the first rewrite, so the
+    /// tombstone is self-clearing and can be dropped once no v0.4.12 ledger can remain.
+    /// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+    #[serde(default, skip_serializing, rename = "schedule_fired_day")]
+    pub schedule_fired_day_v0_4_12: Option<i64>,
     pub updated_at: Epoch,
 }
 
@@ -593,6 +602,7 @@ impl AgentLoopState {
             digest: DecisionCounters::default(),
             decisions: Vec::new(),
             situation: None,
+            schedule_fired_day_v0_4_12: None,
             updated_at: now,
             human_held_for: 0,
             credited_nudge: None,

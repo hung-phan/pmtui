@@ -83,6 +83,31 @@ fn sibling(registry: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The folders of every entry that is ON.
+///
+/// THE SUPERVISOR'S REASON TO RUN, which is all this is used for now: `App::ensure_daemon_for_
+/// enabled_autopilot` counts it, because pmd is the only thing that fires an entry and an entry has
+/// no registry row to be counted by. The broker does NOT use this: a scheduled request is checked
+/// against the ONE entry that asked for it, by id, in `app/spawning.rs`'s `schedule_refusal`. A
+/// union of folders let a request borrow the folder of a different enabled entry.
+/// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+pub fn allowed_folders(registry: &Path) -> Vec<PathBuf> {
+    crate::state::read_json_opt::<Schedules>(&schedules_path(registry))
+        .ok()
+        .flatten()
+        .map(|schedules| {
+            schedules
+                .entries
+                .into_iter()
+                // A DISABLED ENTRY AUTHORISES NOTHING. Turning one off is how a human withdraws
+                // permission for that folder, and a request already on disk must not outlive it.
+                .filter(|entry| entry.enabled)
+                .map(|entry| entry.folder)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub mod fire;
 
 #[cfg(test)]

@@ -21,11 +21,24 @@ pub struct Fired {
     pub missed: Vec<String>,
     /// One line per entry that could not be published. The day is spent either way.
     pub problems: Vec<String>,
+    /// How many entries are ON, counted before any lock or latch.
+    ///
+    /// THE SUPERVISOR'S REASON TO STAY. pmd decides whether to keep running from session ROWS
+    /// (`daemon::row::entry_needs_pmd`), and an entry is not a row, so a fleet of scheduled tasks
+    /// and nothing else exited at the idle boundary and never fired again. Measured by
+    /// `pmtui-codex` across three real pmd instances through the 300s boundary.
+    /// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+    pub watching: usize,
 }
 
 impl Fired {
     pub fn is_quiet(&self) -> bool {
         self.published.is_empty() && self.missed.is_empty() && self.problems.is_empty()
+    }
+
+    /// Whether the supervisor must stay running for these entries.
+    pub fn keeps_the_daemon(&self) -> bool {
+        self.watching > 0
     }
 }
 
@@ -35,6 +48,13 @@ impl Fired {
 /// a clock, the same way [`crate::schedule::due`] does.
 pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
     let mut fired = Fired::default();
+    // THIS READ IS THE COMMIT POINT. An edit saved after it still publishes the task text this sweep
+    // read, deliberately: a save is not live revocation of a sweep already in flight. Re-reading
+    // under the state lock below would only NARROW the window, never close it, because pmtui saves
+    // under the schedules file's own write lock and not this one. `pmtui-codex` measured the window
+    // by saving new text between this read and the lock, and got one publication of the old text.
+    // What IS live is the folder: the broker re-checks that an enabled entry names it.
+    // → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
     let schedules: Schedules =
         match crate::state::read_json_opt::<Schedules>(&schedules_path(registry)) {
             Ok(Some(schedules)) => schedules,
@@ -47,6 +67,15 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
                 return fired;
             }
         };
+    // COUNTED BEFORE THE LOCK, because the count is pmd's reason to stay running and a sweep that
+    // loses the race still has that reason. Exiting because another pmd held the lock is how a
+    // fleet loses its supervisor.
+    fired.watching = schedules
+        .entries
+        .iter()
+        .filter(|entry| entry.enabled)
+        .count();
+
     // THE LEASE MAKES THE LATCH HOLD ACROSS PROCESSES. One pmd owns one socket, so two can run on
     // one registry, and both would read the same unspent day and publish. Under this lock the
     // second reads the day the first already spent, and `schedule::due`'s high-water mark then
@@ -110,8 +139,10 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
             schema_version: spawn::SCHEMA_VERSION,
             request_id: occurrence_id(&entry.id, today),
             // THE ENTRY IS THE PARENT, and it is not a session. Nothing resolves this id to a row,
-            // which is the honest answer: a scheduled task has no agent waiting for its receipt, and
-            // the broker's orphan path already answers a receipt whose parent is absent.
+            // which is the honest answer: a scheduled task has no agent waiting for its receipt. The
+            // broker reads an EMPTY parent as "scheduled" and answers the receipt in the scheduler's
+            // own directory; it did not cover that case until this arm was built, so do not read the
+            // orphan sweep as having handled it all along.
             parent_session: entry.id.clone(),
             created_at: now,
             args: SpawnArgs {

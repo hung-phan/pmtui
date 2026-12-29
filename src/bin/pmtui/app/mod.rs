@@ -18,6 +18,7 @@ pub(crate) mod refresh;
 pub(crate) mod remote_ops;
 mod rename;
 mod replies;
+pub(crate) mod schedule;
 pub(crate) mod scroll;
 mod sending;
 mod spawn_harvest;
@@ -394,6 +395,8 @@ pub(crate) struct App {
     /// A row `n` created on ANOTHER host, selected by `refresh` once a poll lists it. Dropped when
     /// the human selects a row first, so a slow poll never pulls the cursor away from their pick.
     pub(crate) select_when_listed: Option<RowKey>,
+    /// The `3 Scheduler` view: its cached entries, cursor and open overlay.
+    pub(crate) schedule: schedule::ScheduleView,
     /// CLICK-to-select map for the SESSIONS list: each entry is `(absolute terminal row, index into
     /// projects)` for a row the LAST frame drew. Rebuilt by [`render_sessions`] every frame from the
     /// list's own scroll offset (so it survives scrolling), and interior-mutable for the same reason
@@ -588,6 +591,7 @@ impl App {
             remote_audit: None,
             far_dir_completion: None,
             select_when_listed: None,
+            schedule: Default::default(),
             row_hits: std::cell::RefCell::new(Vec::new()),
             settings_hits: std::cell::RefCell::new(Vec::new()),
             create_hits: std::cell::RefCell::new(Vec::new()),
@@ -674,11 +678,6 @@ impl App {
             cursor: 0,
             open: None,
         };
-    }
-
-    pub(crate) fn open_schedule(&mut self) {
-        self.board_detail_open = false;
-        self.mode = UiMode::Schedule;
     }
 
     /// Leave Settings for the session list, applying nothing.

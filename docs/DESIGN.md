@@ -40,6 +40,12 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   optional bounded `checkpoint.json`. pmtui writes the human-owned files: `registry.json`,
   `config.json`, `control.json`, `answers.json`, `brief.md`, `directive.md`, and its own
   `pmtui.json` preferences.
+- The scheduled tasks have one writer for each file. pmtui is the only writer of
+  `<registry>.schedules.json`, the tasks. pmd is the only writer of `<registry>.scheduler-state.json`,
+  the day each task last spent, and takes its write lease before it reads that file. Every scheduler
+  path is a sibling of the registry, so a second registry is a second scheduler.
+  → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session"
+  (2026-12-29).
 - `control.json` carries human cadence and immediate-wake requests. pmd consumes those requests and
   updates its ledger.
 - Every registry mutation goes through `Registry::update`, which holds the `lease::write_lock_path`
@@ -93,8 +99,20 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 
 - An agent requests a session only through `spawn-requests/`; only the broker turns a request into a
   registry row. The broker is a running dashboard or `pmtui broker`, and where this section says the
-  dashboard brokers a child, it means the broker. pmd publishes a request there too, for a session's
-  due schedule, and does nothing more with it.
+  dashboard brokers a child, it means the broker.
+- The broker also claims from `<registry>.scheduler/`, a directory no row owns. pmd publishes a due
+  scheduled task there and does nothing more with it. The parent of such a request is empty, its job row
+  has `spawned_by: None`, and no parent id is invented.
+- A scheduled request MUST NOT authorise its own folder, its own kind, or itself. The broker matches it
+  against the ONE entry its id names in `<registry>.schedules.json`, which the human writes
+  (`app/spawning.rs`, `schedule_refusal`), at staging AND again before launch. A union of folders let a
+  request borrow the folder of a DIFFERENT enabled entry. The entry id comes from the directory that
+  owns the request, never from the request body, so a forged id cannot borrow a session row. This is
+  DEFENCE IN DEPTH and not a security boundary: a job runs as the same user and can write
+  `schedules.json` itself. → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one
+  makes no session" (2026-12-29).
+- A destination the broker cannot READ is not a destination it may treat as absent. It keeps the row and
+  the result and retries, because retiring the row loses a finished job's answer for good.
 - An agent reaches ANOTHER agent only through the same pane gate a human's `s` uses. The message
   arrives as one ordinary user turn wearing an ENVELOPE naming the sender and the command that
   replies; a peer carries no authority. Six sends to one peer in ten minutes is the bound, enforced

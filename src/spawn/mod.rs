@@ -64,9 +64,9 @@ pub fn default_kind() -> crate::registry::LaunchKind {
 
 pub use files::{
     Listed, Publish, ReceiptRead, ScanEntry, cancel_path, cancel_requested, is_valid_request_id,
-    list_receipt_ids, list_requests, load_request_entry, publish_cancel, publish_request,
-    read_receipt, read_receipt_disposition, receipt_path, remove_cancel, remove_request,
-    request_path, requests_dir, scan_requests, write_receipt,
+    list_receipt_ids, list_requests, load_request_entry, load_unowned_request, publish_cancel,
+    publish_request, read_receipt, read_receipt_disposition, receipt_path, remove_cancel,
+    remove_request, request_path, requests_dir, scan_requests, write_receipt,
 };
 pub use prompt::{Landing, job_prompt};
 pub use receipt::{

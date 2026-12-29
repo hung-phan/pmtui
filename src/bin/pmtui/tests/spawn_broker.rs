@@ -186,13 +186,13 @@ impl Broker {
     }
 
     /// One dashboard frame's broker step, 150 ms after the previous one.
-    fn step(&mut self) {
+    pub(crate) fn step(&mut self) {
         self.clock.set(self.clock.get() + 150);
         self.app.step_spawns();
     }
 
     /// Step until no request is in flight.
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         for _ in 0..60 {
             self.step();
             if self.app.spawn.jobs.is_empty() {

@@ -140,6 +140,7 @@ mod overlays;
 pub(crate) mod pending;
 pub(crate) use pending::*;
 mod broker_headless;
+mod broker_scheduled;
 mod create_core;
 mod far_dir_complete;
 mod naming;
@@ -973,6 +974,7 @@ pub(crate) fn app_with_driver(
         remote_audit: None,
         far_dir_completion: None,
         select_when_listed: None,
+        schedule: Default::default(),
         row_hits: std::cell::RefCell::new(Vec::new()),
         settings_hits: std::cell::RefCell::new(Vec::new()),
         create_hits: std::cell::RefCell::new(Vec::new()),
@@ -1430,6 +1432,7 @@ fn creating_loop_app(
         remote_audit: None,
         far_dir_completion: None,
         select_when_listed: None,
+        schedule: Default::default(),
         row_hits: std::cell::RefCell::new(Vec::new()),
         settings_hits: std::cell::RefCell::new(Vec::new()),
         create_hits: std::cell::RefCell::new(Vec::new()),

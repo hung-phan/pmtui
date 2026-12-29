@@ -293,8 +293,18 @@ fn main() -> Result<ExitCode> {
     entrypoint(std::env::args().skip(1)).map(ExitCode::from)
 }
 
-fn choose_loop_action(report: &agent_manager::daemon::SweepReport) -> LoopAction {
-    if report.all_enabled_done {
+/// `scheduled` is whether the fleet has a scheduled task that is ON.
+///
+/// IT OVERRIDES BOTH EXITS. Residency is otherwise decided from session ROWS alone
+/// (`daemon::row::entry_needs_pmd`), and an entry is not a row, so a fleet of scheduled tasks and
+/// nothing else reached the idle boundary and exited — then never fired again, because pmd is the
+/// only thing that fires an entry. `pmtui-codex` measured this across three real pmd instances
+/// through the unchanged 300s boundary.
+/// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+fn choose_loop_action(report: &agent_manager::daemon::SweepReport, scheduled: bool) -> LoopAction {
+    if scheduled {
+        LoopAction::Continue
+    } else if report.all_enabled_done {
         LoopAction::AllEnabledDone
     } else if report.idle_expired {
         LoopAction::IdleExpired
@@ -537,15 +547,17 @@ where
             // THE FLEET'S SCHEDULED TASKS, which belong to no row, so they sit outside the sweep
             // that walks rows. `--once` fires them too: that is the mode a test and a cron entry
             // both use, and refusing there would make the feature untestable from outside.
-            report_fired(agent_manager::scheduler::fire::keep_schedules(
+            let fired = agent_manager::scheduler::fire::keep_schedules(
                 &args.registry,
                 clock.now(),
                 agent_manager::clock::local_utc_offset_secs(),
-            ));
+            );
+            let scheduled = fired.keeps_the_daemon();
+            report_fired(fired);
             if args.once {
                 break;
             }
-            choose_loop_action(&report)
+            choose_loop_action(&report, scheduled)
         };
         if let Some(message) = loop_exit_message(action) {
             eprintln!("{message}");
