@@ -906,6 +906,32 @@ impl Driver for TmuxDriver {
         Ok(status.success())
     }
 
+    /// ONE COMMAND SEQUENCE, so the option is in force the moment the server exists.
+    ///
+    /// `start-server` creates it when nothing is there; on a default server that would exit again at
+    /// once with no sessions, which is why `set-option` rides the same connection rather than a
+    /// second one. Idempotent: on a server that is already up it only re-sets the option.
+    /// Measured on 3.6a: the pair leaves a live server that answers `display-message -p`.
+    fn keep_server_answering(&self) -> Result<()> {
+        let out = self
+            .base()
+            .arg("start-server")
+            .arg(";")
+            .arg("set-option")
+            .arg("-s")
+            .arg("exit-empty")
+            .arg("off")
+            .output()
+            .context("run tmux start-server and set-option exit-empty")?;
+        if !out.status.success() {
+            bail!(
+                "tmux could not keep the server answering: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+
     /// ONE CONNECTION, carrying the answering server's identity AND the listing.
     ///
     /// `display-message -p` first because it answers on a live but EMPTY server, where

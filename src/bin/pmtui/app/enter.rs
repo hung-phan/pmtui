@@ -162,7 +162,17 @@ impl App {
             // A live unified terminal always wins over ledger routing. Enter only
             // attaches; tmux client detection makes pmd defer while the human is there.
             let loop_session = session_name(&id, &root);
-            let loop_alive = self.agent_tmux.is_alive(&loop_session).unwrap_or(false);
+            // ASKED OF THE SERVER THIS ROW IS ON. A scheduled job's terminal is on the server pmtui
+            // owns for jobs, where `agent_tmux` reports every session absent — and this key reads
+            // that absence as permission to START an interactive agent in the job's own checkout.
+            // → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done
+            // signal is not evidence".
+            let own_server = self.scheduled_job_server(e);
+            let loop_alive = own_server
+                .as_deref()
+                .unwrap_or(self.agent_tmux.as_ref())
+                .is_alive(&loop_session)
+                .unwrap_or(false);
             if loop_alive {
                 self.status = format!("attached {name} — Ctrl+q to detach (it keeps running)");
                 self.pending_attach_loop = Some((id.clone(), loop_session)); // drained in run()

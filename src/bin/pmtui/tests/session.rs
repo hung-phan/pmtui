@@ -314,8 +314,8 @@ fn build_chat_create_rejects_codex_without_a_caller_chosen_id() {
 }
 
 #[derive(Default)]
-struct RecordingHandoff {
-    events: Vec<&'static str>,
+pub(crate) struct RecordingHandoff {
+    pub(crate) events: Vec<&'static str>,
     event_log: Option<PathBuf>,
     fail_suspend: bool,
     fail_restore: bool,

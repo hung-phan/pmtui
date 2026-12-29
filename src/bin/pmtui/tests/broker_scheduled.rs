@@ -1,7 +1,7 @@
 //! A scheduled task's request lives under [`scheduler::request_root`], which no row owns. The broker
 //! claims, starts, harvests and answers it like an agent's, and its job row has no parent.
 
-use super::spawn_broker::{Broker, args, broker};
+use super::spawn_broker::{Broker, args};
 use super::*;
 use agent_manager::registry::LaunchKind;
 use agent_manager::scheduler;
@@ -11,6 +11,18 @@ const REQ: &str = "0b6f4a52-3c1d-4f7e-9a80-5e2d7c91b3a4";
 
 fn requests(b: &Broker) -> PathBuf {
     spawn::requests_dir(&scheduler::request_root(&b.registry))
+}
+
+/// The shared fixture, with the SCHEDULER'S OWN SERVER played by the same fake terminal.
+///
+/// A scheduled job launches on [`scheduler::job_socket`] rather than the dashboard's own socket, so
+/// the broker reaches its pane through `driver_for_socket`; pointing that at this fixture's one
+/// pane keeps a single terminal for the whole lifecycle to be asserted against.
+fn broker() -> Broker {
+    let mut b = super::spawn_broker::broker();
+    let pane = b.pane.clone();
+    b.app.driver_for_socket = Box::new(move |_| Box::new(pane.clone()));
+    b
 }
 
 /// A folder outside every session's root, which an agent's request could not name.
@@ -89,6 +101,89 @@ fn a_scheduled_request_starts_a_job_with_no_parent_in_its_folder() {
         "{}",
         b.app.status
     );
+}
+
+/// THE SERVER THE JOB LANDS ON IS THE SCHEDULER'S OWN, AND IT IS KEPT ANSWERING FIRST.
+///
+/// A scheduled task has no parent terminal, so on a shared server its pane is the only thing there
+/// and the server exits with it — nothing then answers `observe_server`, the verdict never reaches
+/// `ThisLaunchIsGone` and the finished row cannot be retired. `exit-empty off` is what keeps the
+/// witness alive, it is SERVER-WIDE (so it cannot be set on the server a human attaches to), and the
+/// ORDER matters: a job that exits before the option is in force takes the server with it.
+/// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal is
+/// not evidence".
+#[test]
+fn a_scheduled_job_lands_on_the_scheduler_server_kept_answering_before_the_launch() {
+    let mut b = broker();
+    let folder = folder();
+    authorise(&b, folder.path());
+    publish(&b, Some(folder.path()));
+
+    b.settle();
+
+    let socket = scheduler::job_socket(&b.registry);
+    assert_ne!(socket, b.app.socket, "never the agent server");
+    assert_eq!(
+        scheduled_rows(&b)[0]
+            .launch
+            .as_ref()
+            .and_then(|launch| launch.socket.clone()),
+        Some(socket.clone()),
+        "the row records where it ran, so every later reader probes that server"
+    );
+    assert_eq!(
+        receipt(&b).and_then(|r| r.session).map(|s| s.socket),
+        Some(socket),
+        "and so does the receipt the parent would attach through"
+    );
+    assert_eq!(
+        b.pane.keeps(),
+        ["keep", "step"],
+        "the option is in force before the job can exit"
+    );
+}
+
+/// A SERVER THAT COULD NOT BE KEPT ANSWERING IS NOT A REFUSED LAUNCH. The job still runs; what is at
+/// risk is only the attestation that retires its row afterwards, which is where this started — so
+/// the line goes in the log rather than stopping the work.
+#[test]
+fn a_server_that_cannot_be_kept_answering_still_runs_the_job_and_says_so() {
+    let mut b = broker();
+    let server = FakePane::default().failing_keep_alive();
+    let handle = server.clone();
+    b.app.driver_for_socket = Box::new(move |_| Box::new(handle.clone()));
+    let folder = folder();
+    authorise(&b, folder.path());
+    publish(&b, Some(folder.path()));
+
+    b.settle();
+
+    assert_eq!(scheduled_rows(&b).len(), 1, "{}", b.app.status);
+    assert_eq!(server.keeps(), ["keep", "step"], "it launched anyway");
+    let log = std::fs::read_to_string(&b.app.status_log).unwrap();
+    assert!(log.contains("may not outlive this job"), "{log}");
+}
+
+/// AN AGENT'S CHILD IS UNCHANGED: it has a parent terminal on the agent server, so that server
+/// outlives it and already answers — and no server-wide option is touched for it.
+#[test]
+fn an_agents_child_stays_on_the_agent_server_with_nothing_kept_answering() {
+    let mut b = broker();
+    b.publish(REQ, args("do it"));
+
+    b.settle();
+
+    let child = Registry::load(&b.registry)
+        .unwrap()
+        .projects
+        .into_iter()
+        .find(|row| row.spawned_by.is_some())
+        .expect("the agent's child");
+    assert_eq!(
+        child.launch.and_then(|launch| launch.socket),
+        Some(b.app.socket.clone())
+    );
+    assert_eq!(b.pane.keeps(), ["step"], "no `exit-empty off` anywhere");
 }
 
 /// The one scheduled child reports `done`, and its terminal is gone.
