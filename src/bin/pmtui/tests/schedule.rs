@@ -1216,6 +1216,31 @@ fn an_older_far_pmtui_and_an_unreachable_one_are_both_reported_and_neither_is_a_
         app.status
     );
 
+    // AND SSH'S OWN FAILURE SAYS SOMETHING ELSE ENTIRELY. This half was named in the doc comment
+    // above and never asserted, which is how it came to share the older-build wording: a dropped
+    // link is exit 255 with empty stdout, so it parsed as no document too. A far host cut the link
+    // on 8 creates and found the entry already there on 7 of them, so "could not be reached" alone
+    // invites a duplicate — the text has to send the reader back to the list.
+    app.remote = RemoteFleet::idle_for_test(vec![stub_host(
+        dir.path(),
+        r#"{"command":"schedule","state":"done"}"#,
+        "",
+        255,
+    )]);
+    press(&mut app, KeyCode::Char(' '));
+    assert!(
+        app.status.contains("the connection failed")
+            && app.status.contains("may or may not have landed")
+            && app.status.contains("read the list again"),
+        "{}",
+        app.status
+    );
+    assert!(
+        !app.status.contains("needs a pmtui update"),
+        "and it never sends a human to Settings for a network fault: {}",
+        app.status
+    );
+
     // AND A HOST REPOINTED UNDER AN OPEN CONFIRMATION REFUSES BY NAME. The confirmation captured
     // its owner, so there is a key to press for a machine this dashboard can no longer address —
     // and nothing local may be written for it.

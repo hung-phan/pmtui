@@ -473,6 +473,17 @@ impl App {
                 far.detail
             ),
             Some(far) => format!("{label}: {}", far.detail),
+            // A DROPPED LINK IS NOT AN OLD BUILD, and it is not a write that did not happen. ssh
+            // reports its own failure as 255 (or a signal kills our side and the code is `None`),
+            // with empty stdout — which parses as no document and used to land in the arm below,
+            // advising an update that cannot help and implying nothing was written. A far host cut
+            // the link on 8 creates and found the entry ALREADY THERE on 7 of them before it
+            // retried. `run_delegated_read`'s own doc names this hazard: "could not reach" for a
+            // write that happened invites a duplicate.
+            None if out.ssh_itself_failed() => format!(
+                "{label}: the connection failed, so the change may or may not have landed — \
+                 read the list again before trying once more"
+            ),
             None => format!(
                 "{label} needs a pmtui update (Settings \u{2192} Host updates), \
                  or could not be reached"
