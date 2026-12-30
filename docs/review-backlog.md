@@ -29,6 +29,19 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   is a new dependency. Whichever is chosen applies to brief, goal, directive, send and the
   scheduled task together. Pre-existing — it is not a regression from the scheduled-task hand-off.
 
+## the remove confirmation warns about a live agent on every row (1)
+
+- [ ] **Found 2026-12-30** while fixing the scheduled job's `offline` row. `render/confirm.rs:56`
+  draws "The agent is still live — this kills its tmux session." for EVERY `Confirmable::Remove`,
+  and `begin_remove` (`app/lifecycle.rs:362-388`) gates on a row existing, never on its liveness.
+  So `d` on an offline row warns about killing a session that is not there. The far host read the
+  opposite pair — an `offline` row whose `d` said live — and that half is fixed: the row now asks
+  its own server. → `docs/decisions.md`, "a row's liveness is asked of the server the row names".
+  **Fix:** the overlay renders from `Confirmable` and an id with no view, so the liveness has to be
+  threaded in — either on the `Confirming` mode or by looking the row up at render. Small, but it
+  touches a destructive path's only warning, so the wording for each case wants deciding first: an
+  offline row still deletes state, which is the part the second line already names.
+
 ## the scheduler across hosts: what is not built, and what cannot be told apart (2)
 
 - [x] **Tab `3` is local-only and does not say so.** FIXED: the list now covers this machine and

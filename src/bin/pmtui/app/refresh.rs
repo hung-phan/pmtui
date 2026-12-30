@@ -127,6 +127,9 @@ impl App {
             self.answer_orphan_receipts(&reg);
         }
         let driver = TmuxDriver::with_socket(&self.socket);
+        // Borrowed out of `self` for the row closure, which holds no borrow of `self` by design.
+        let self_socket = self.socket.as_str();
+        let driver_for_socket = &self.driver_for_socket;
         let now = SystemClock.now();
         // The working-vs-idle gate carries state across ticks. TAKE it out (leaving self.idle_gate
         // empty) so the row-building closure can read `prev_gate` and fill a fresh `new_gate` with
@@ -191,6 +194,16 @@ impl App {
                 v.engine = p.engine;
                 {
                     let session = session_name(&p.id, &p.root);
+                    // THE ROW'S OWN SERVER ANSWERS FOR IT. A scheduled job's terminal is on the
+                    // server pmtui owns for jobs (`scheduler::job_socket`), so asking the agent
+                    // server about it gets a calm "no such session" — and the row rendered
+                    // `offline` under a header counting it idle while its work ran. Measured on a
+                    // laptop against a job in `sleep 300`, 37 seconds of it.
+                    let own_server = super::spawn_harvest::scheduled_job_socket(p)
+                        .filter(|socket| !socket.is_empty() && *socket != self_socket)
+                        .map(driver_for_socket);
+                    let driver: &dyn agent_manager::tmux::Driver =
+                        own_server.as_deref().unwrap_or(&driver);
                     let session_exists = driver.is_alive(&session).unwrap_or(false);
                     let alive = session_exists && !driver.pane_dead(&session).unwrap_or(false);
                     let attach_intent = chat_lock::is_active(&paths, SystemClock.now());

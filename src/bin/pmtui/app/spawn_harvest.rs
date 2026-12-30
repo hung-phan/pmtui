@@ -35,6 +35,26 @@ fn recorded_server(row: &ProjectEntry) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
+/// THE SERVER A SCHEDULED JOB'S TERMINAL IS ON, as the ROW ITSELF attests it — `None` for every
+/// other row, which the agent server answers for.
+///
+/// Free, and the ONE definition of the row class, because three surfaces ask it now: `d`, Enter and
+/// the refresh that decides whether the row is live. A second copy of the guard is how one of them
+/// comes to ask the wrong server.
+///
+/// THE ROW'S OWN RECORD, never a re-derivation: `launch.socket` is committed with the attempt, and a
+/// scheduled row staged before this existed still names the agent server, where the socket equals
+/// this dashboard's and nothing changes for it.
+pub(crate) fn scheduled_job_socket(row: &ProjectEntry) -> Option<&str> {
+    let launch = row.launch.as_ref()?;
+    // A SCHEDULED TASK IS THE JOB WITH NO PARENT (`stage` records `spawned_by` only for an
+    // agent's child), which is also why nothing else shares its server.
+    if row.spawned_by.is_some() || launch.kind != LaunchKind::Job {
+        return None;
+    }
+    launch.socket.as_deref()
+}
+
 impl App {
     /// RETIRE EVERY FINISHED JOB, from the registry `refresh` just loaded and after the request
     /// scan: a row outlives its receipt going final (`Ready` while the work runs).
@@ -1138,22 +1158,15 @@ impl App {
     /// and refuses, and Enter reads a live pane as absent and offers to start a second agent in the
     /// job's checkout.
     ///
-    /// THE ROW'S OWN RECORD, never a re-derivation: `launch.socket` is committed with the attempt,
-    /// and a scheduled row staged before this existed still names the agent server, where
-    /// [`Self::foreign_driver`] answers `None` and nothing changes for it.
+    /// The row class is [`scheduled_job_socket`]'s; a row staged before this existed names the
+    /// agent server, where [`Self::foreign_driver`] answers `None` and nothing changes for it.
     /// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal
     /// is not evidence".
     pub(crate) fn scheduled_job_server(
         &self,
         row: &ProjectEntry,
     ) -> Option<Box<dyn agent_manager::tmux::Driver>> {
-        let launch = row.launch.as_ref()?;
-        // A SCHEDULED TASK IS THE JOB WITH NO PARENT (`stage` records `spawned_by` only for an
-        // agent's child), which is also why nothing else shares its server.
-        if row.spawned_by.is_some() || launch.kind != LaunchKind::Job {
-            return None;
-        }
-        self.foreign_driver(launch.socket.as_deref()?)
+        self.foreign_driver(scheduled_job_socket(row)?)
     }
 
     /// WHERE THIS ROW'S CHILD RUNS. THE ONE PROVENANCE RULE: every reader and every writer asks

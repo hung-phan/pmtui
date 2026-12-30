@@ -675,6 +675,7 @@ pub(crate) fn run(args: &Args, deps: &ScheduleDeps<'_>) -> Output {
     // that fires a task and a far caller needs both facts: `changed` says the file holds what was
     // asked, `pmd_ready` says something will act on it. The ensure mirrors the dashboard's own,
     // which starts pmd when a write leaves a task ON (`App::write_schedules`).
+    let mut said_why = false;
     out.pmd_ready = if out.state == "done" && args.start_pmd && any_enabled(&reg) {
         let ensure = (deps.start_pmd)(&reg, &args.socket);
         // A FAILED START NEVER FAILS A COMMITTED EDIT: the task is saved either way, and hiding
@@ -682,12 +683,31 @@ pub(crate) fn run(args: &Args, deps: &ScheduleDeps<'_>) -> Output {
         if let crate::daemonctl::DaemonEnsure::Failed(why) = &ensure {
             out.detail
                 .push_str(&format!(" (pmd could not be started: {why})"));
+            said_why = true;
         }
         ensure.is_up()
     } else {
         pmd_holds_lease(&reg, &args.socket)
     };
+    // AND THE PLAIN TEXT SAYS IT TOO. `render` prints `detail` ALONE without `--json`, so a caller
+    // who saved a task on a host with no pmd read "scheduled daily at 23:59" and nothing else,
+    // while the document beside it said `pmd_ready: false`. A far host lost a test run to exactly
+    // that. Not repeated when the failed start above already named the reason.
+    //
+    // ABOUT THE TASK THIS VERB WROTE, not about the file: a delete or a disable leaves nothing of
+    // its own to fire, and "nothing fires it" about a task just removed reads as a failure.
+    if out.state == "done" && !out.pmd_ready && !said_why && wrote_a_live_task(&reg, &out.id) {
+        out.detail
+            .push_str(" (no pmd runs here, so nothing fires it)");
+    }
     out
+}
+
+/// Whether the task this verb wrote is still there and ON — the one a human just arranged to run.
+fn wrote_a_live_task(reg: &Path, id: &str) -> bool {
+    load_schedules(reg)
+        .map(|s| s.entries.iter().any(|e| e.id == id && e.enabled))
+        .unwrap_or(false)
 }
 
 /// Whether any task is ON after the write — the dashboard's own condition for ensuring a pmd.
