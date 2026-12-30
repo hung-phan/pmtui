@@ -198,8 +198,17 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     - `d` DOES NOT CLEAR IT EITHER, which this row implied it did: a silent identity-bearing launch
       is refused (`session_ops.rs:1023-1042`), and `--launched-on` supplies only a missing ADDRESS,
       never a missing server ANSWER (`:974`).
+  - **NARROWED (2026-12-30) by the scheduler's own server.** A SCHEDULED job no longer reaches this
+    strand: `scheduler::job_socket` gives those jobs a server of their own and `keep_server_answering`
+    sets `exit-empty off` on it BEFORE the launch, precisely so the server outlives its last pane and
+    can still answer. → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and
+    the done signal is not evidence". What is left is an agent's CHILD job on a server holding
+    nothing else, which in ordinary use is not the agent server — it hosts the human's terminals.
   - **Fix** — independent evidence that a server ENDED, which is not a reread of its socket; or an
-    explicitly CHOSEN retention policy for a row nothing can place. Keep the two authorities.
+    explicitly CHOSEN retention policy for a row nothing can place. Keep the two authorities. NOT
+    `exit-empty off` on the agent server: that is server-wide, so it would silently change the
+    lifetime of a server a human attaches panes to, which is the reason the scheduled jobs got a
+    server of their own instead.
     → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
 
 - [ ] **tests/integration/job_scheduler.rs** · `flake observed under the full serial suite, WITH its
