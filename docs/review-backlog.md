@@ -16,19 +16,6 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## `$EDITOR` with arguments launches nothing, in all five hand-offs (1)
-
-- [ ] **Measured on the real dashboard 2026-12-30** by `pmtui-codex`, reviewing `6b19287`. All
-  three physical launchers call `Command::new(editor).arg(tmp)` (`src/bin/pmtui/session.rs` around
-  618, 665 and 713), so the whole variable is the PROGRAM NAME. `VISUAL="true --wait"` returned
-  `task editor failed: could not launch editor "true --wait"` and kept the seed — the same for a
-  bare directory and a missing program, which are correct outcomes. `EDITOR="code --wait"` and
-  `EDITOR="subl -w"` are ordinary settings, and both are dead here.
-  **Fix:** needs a decision, not a patch. Splitting on spaces breaks a path with a space in it;
-  `sh -c` hands the human's variable to a shell, which is a different trust question; `shell-words`
-  is a new dependency. Whichever is chosen applies to brief, goal, directive, send and the
-  scheduled task together. Pre-existing — it is not a regression from the scheduled-task hand-off.
-
 ## the scheduler across hosts: what is not built, and what cannot be told apart (4)
 
 - [ ] **A delegated write blocks the dashboard, and the freeze is LOAD-BEARING.** It runs inline, so
@@ -155,6 +142,21 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     this as a release availability RISK, not as a procedure with known odds.
     #235's artifact pins do not touch this: they change steps that run AFTER allocation
     (`release.yml:155,219,227`), and a leg that never receives a runner never reaches them.
+  - **THE ONE IN-REPO FIX, AND WHAT IT COSTS (read 2026-12-30, not applied).** Nothing in this repo
+    can retry GitHub's allocator, so the only lever is to stop needing the scarce runner: build
+    `aarch64-apple-darwin` ON the Intel leg, which the Xcode toolchain cross-compiles without a
+    second allocation. THE PRICE IS THE ONLY ARTIFACT CHECK THERE IS. `release.yml:199-212` states
+    it plainly — "Every matrix entry builds natively, so what ships can be run where it was made"
+    — and the smoke test extracts the tarball as a human would, asks `pmd --version` to match the
+    tag and `pmtui --help` to start. The comment also says "nothing else in either workflow looks at
+    the artifact at all", so cross-compiling would ship the arm64 binary with NOTHING having run it.
+    That trades a guarantee for queue luck, so it is the owner's call and not a quiet workflow edit.
+    A variant that keeps both — cross-compile, then smoke-test on an arm64 runner — still needs that
+    runner, so it buys nothing unless that check is allowed to be non-blocking.
+  - Also recorded by the annotations above and not to be conflated: on at least one attempt
+    `release` itself failed with an Internal server error rather than skipping. Recovery for the
+    SKIP case is already written down — re-run CI for the tagged SHA, then re-run the release
+    workflow (`AGENTS.md`, "AFTER TAGGING A RELEASE").
   - **The asymmetry is the lead** — `macos-15-intel` allocated and built in under five minutes on the
     same run where `macos-15` arm64 got nothing, twice. So this is arm64 capacity for that image
     generation, not the workflow's own configuration. The pairing is deliberate and documented: both
@@ -211,8 +213,17 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     - `d` DOES NOT CLEAR IT EITHER, which this row implied it did: a silent identity-bearing launch
       is refused (`session_ops.rs:1023-1042`), and `--launched-on` supplies only a missing ADDRESS,
       never a missing server ANSWER (`:974`).
+  - **NARROWED (2026-12-30) by the scheduler's own server.** A SCHEDULED job no longer reaches this
+    strand: `scheduler::job_socket` gives those jobs a server of their own and `keep_server_answering`
+    sets `exit-empty off` on it BEFORE the launch, precisely so the server outlives its last pane and
+    can still answer. → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and
+    the done signal is not evidence". What is left is an agent's CHILD job on a server holding
+    nothing else, which in ordinary use is not the agent server — it hosts the human's terminals.
   - **Fix** — independent evidence that a server ENDED, which is not a reread of its socket; or an
-    explicitly CHOSEN retention policy for a row nothing can place. Keep the two authorities.
+    explicitly CHOSEN retention policy for a row nothing can place. Keep the two authorities. NOT
+    `exit-empty off` on the agent server: that is server-wide, so it would silently change the
+    lifetime of a server a human attaches panes to, which is the reason the scheduled jobs got a
+    server of their own instead.
     → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
 
 - [ ] **tests/integration/job_scheduler.rs** · `flake observed under the full serial suite, WITH its

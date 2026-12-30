@@ -656,6 +656,84 @@ fn create_chat_preserves_launch_and_terminal_restore_failures() {
     assert!(!restore_paths.chat_lock().exists());
 }
 
+/// AN EDITOR SETTING MAY CARRY ARGUMENTS. `EDITOR="code --wait"` and `EDITOR="subl -w"` are
+/// ordinary settings and every hand-off was dead for them, because the whole variable went to
+/// `Command::new` as a program name.
+///
+/// The cases are the ones `pmtui-codex` named when it chose this over a shell: exact argv for a
+/// flag, quoting on both the program and an argument, a temp path with a space, malformed quotes,
+/// an empty program, and the bare path with spaces that WORKED before this existed.
+#[test]
+fn an_editor_setting_may_carry_arguments_and_is_parsed_without_a_shell() {
+    let tmp = Path::new("/tmp/pmtui-brief-1.md");
+    let argv = |editor: &str| super::editor_argv_for(editor, tmp).map_err(|e| e.to_string());
+
+    assert_eq!(
+        argv("code --wait").unwrap(),
+        ["code", "--wait", "/tmp/pmtui-brief-1.md"],
+        "the flag is its own word and the program is just `code`"
+    );
+    assert_eq!(argv("vi").unwrap(), ["vi", "/tmp/pmtui-brief-1.md"]);
+    assert_eq!(
+        argv(r#""/opt/my editor/code" --wait"#).unwrap(),
+        ["/opt/my editor/code", "--wait", "/tmp/pmtui-brief-1.md"],
+        "a QUOTED program keeps its spaces"
+    );
+    assert_eq!(
+        argv(r#"code --locale "en GB""#).unwrap(),
+        ["code", "--locale", "en GB", "/tmp/pmtui-brief-1.md"],
+        "and so does a quoted argument"
+    );
+
+    // THE TEMP PATH IS ONE LITERAL WORD, appended after the parse, so a space in it is never
+    // re-split — this is the argument the editor must actually open.
+    let spaced = Path::new("/tmp/pm tui/brief 1.md");
+    assert_eq!(
+        super::editor_argv_for("code --wait", spaced).unwrap(),
+        ["code", "--wait", "/tmp/pm tui/brief 1.md"]
+    );
+
+    // MALFORMED AND EMPTY ARE REFUSED, with the form left intact for the caller to try again.
+    assert!(
+        argv(r#"code --wait "unclosed"#)
+            .unwrap_err()
+            .contains("unbalanced quote"),
+        "{:?}",
+        argv(r#"code --wait "unclosed"#)
+    );
+    assert!(
+        argv(r#""""#).unwrap_err().contains("names no program"),
+        "{:?}",
+        argv(r#""""#)
+    );
+}
+
+/// AND A BARE PATH WITH SPACES STILL WORKS. Before this parse the WHOLE variable was the program,
+/// so `EDITOR=/opt/my editor/code` ran — with no quotes anywhere. Splitting it would break a
+/// setting that works today, so an unquoted value that names a real file is kept whole.
+#[test]
+fn an_unquoted_editor_path_with_spaces_keeps_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let spaced = dir.path().join("my editor");
+    std::fs::write(&spaced, "#!/bin/sh\nexit 0\n").unwrap();
+    let tmp = Path::new("/tmp/pmtui-brief-1.md");
+
+    assert_eq!(
+        super::editor_argv_for(&spaced.display().to_string(), tmp).unwrap(),
+        [
+            spaced.display().to_string(),
+            "/tmp/pmtui-brief-1.md".to_string()
+        ],
+        "an existing file is one program, however many spaces it holds"
+    );
+    // A path that does NOT exist is still split, or a typo would become an unlaunchable program
+    // name instead of the words the human typed.
+    assert_eq!(
+        super::editor_argv_for("/nonexistent/my editor", tmp).unwrap(),
+        ["/nonexistent/my", "editor", "/tmp/pmtui-brief-1.md"]
+    );
+}
+
 #[test]
 fn production_editor_wrappers_spawn_the_selected_editor() {
     assert_eq!(

@@ -559,6 +559,58 @@ pub(crate) fn editor_command_from(visual: Option<String>, editor: Option<String>
         .unwrap_or_else(|| "vi".to_string())
 }
 
+/// THE WHOLE ARGV ONE EDITOR HAND-OFF RUNS, `tmp` included — the only place the variable is read as
+/// anything but a program name.
+///
+/// `EDITOR="code --wait"` and `EDITOR="subl -w"` are ordinary settings and every hand-off was dead
+/// for them: the whole variable went to `Command::new`, so the program was literally
+/// `code --wait`. Split with POSIX quoting rather than on whitespace, so a quoted path keeps its
+/// spaces.
+///
+/// NO SHELL, AND NO METACHARACTER HEURISTIC. `sh -c` was the obvious alternative and it does not
+/// even work: `pmtui-codex` ran `sh -c '"$EDITOR" "$1"'` with `EDITOR="true --wait"` and got exit
+/// 127, because a quoted expansion is ONE argv word and shell syntax inside it is not reparsed.
+/// Unquoting it would make a value with `;` a command, which is a far wider contract than
+/// supporting editor arguments and is not what git's `GIT_EDITOR` promises either. So the parse
+/// prevents text being read as shell syntax; it cannot protect against whoever sets the environment
+/// choosing which executable runs, and is not meant to.
+/// → `docs/decisions.md`, "an editor setting may carry arguments, and is parsed without a shell".
+///
+/// `tmp` is appended as ONE literal word after the parse, so a temp path containing a space is
+/// never re-split.
+pub(crate) fn editor_argv_for(editor: &str, tmp: &Path) -> Result<Vec<String>> {
+    let mut argv = shell_words::split(editor).map_err(|_| {
+        anyhow::anyhow!(
+            "the editor setting {editor:?} has an unbalanced quote, so nothing was opened"
+        )
+    })?;
+    // A BARE PATH WITH SPACES AND NO QUOTES IS ONE PROGRAM, because that is what it was before this
+    // existed and a setting that works must keep working. Checked only when the split produced
+    // several words, so the ordinary case stats nothing.
+    if argv.len() > 1 && Path::new(editor).is_file() {
+        argv = vec![editor.to_string()];
+    }
+    if argv.first().is_none_or(String::is_empty) {
+        anyhow::bail!("the editor setting {editor:?} names no program, so nothing was opened");
+    }
+    argv.push(tmp.to_string_lossy().into_owned());
+    Ok(argv)
+}
+
+/// THE ONE PLACE AN EDITOR IS SPAWNED. Three hand-offs built their own `Command` and each would
+/// have needed the parse above; one launcher is what stops the next one being written without it.
+///
+/// Takes an argv [`editor_argv_for`] already built, because each caller parses BEFORE handing the
+/// terminal over: a setting that cannot launch then refuses without a pointless suspend/restore,
+/// and its refusal is not wrapped in "could not launch editor" by the spawn arm, which would send a
+/// reader looking for a missing program instead of an unbalanced quote. Seen on a real dashboard.
+fn spawn_argv(argv: &[String]) -> Result<std::process::ExitStatus> {
+    let (program, rest) = argv
+        .split_first()
+        .expect("editor_argv_for refuses an empty program");
+    Ok(std::process::Command::new(program).args(rest).status()?)
+}
+
 struct EditorTemp<'a>(&'a Path);
 
 impl Drop for EditorTemp<'_> {
@@ -612,12 +664,14 @@ pub(crate) fn edit_send_message(
     seed: &str,
     editor: &str,
 ) -> Result<Option<String>> {
+    let tmp = editor_temp("send");
+    let argv = editor_argv_for(editor, &tmp)?;
     edit_send_message_with_handoff(
         handoff,
         seed,
-        &editor_temp("send"),
+        &tmp,
         editor,
-        Box::new(|tmp| Ok(std::process::Command::new(editor).arg(tmp).status()?)),
+        Box::new(move |_| spawn_argv(&argv)),
     )
 }
 
@@ -659,12 +713,14 @@ pub(crate) fn edit_directive(
     current_directive: &str,
     editor: &str,
 ) -> Result<Option<String>> {
+    let tmp = editor_temp("directive");
+    let argv = editor_argv_for(editor, &tmp)?;
     edit_directive_with_handoff(
         handoff,
         current_directive,
-        &editor_temp("directive"),
+        &tmp,
         editor,
-        Box::new(|tmp| Ok(std::process::Command::new(editor).arg(tmp).status()?)),
+        Box::new(move |_| spawn_argv(&argv)),
     )
 }
 
@@ -707,12 +763,14 @@ pub(crate) fn edit_brief(
     current_goal: &str,
     editor: &str,
 ) -> Result<Option<String>> {
+    let tmp = editor_temp("brief");
+    let argv = editor_argv_for(editor, &tmp)?;
     edit_brief_with_handoff(
         handoff,
         current_goal,
-        &editor_temp("brief"),
+        &tmp,
         editor,
-        Box::new(|tmp| Ok(std::process::Command::new(editor).arg(tmp).status()?)),
+        Box::new(move |_| spawn_argv(&argv)),
     )
 }
 
