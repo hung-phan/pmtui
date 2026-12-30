@@ -296,6 +296,31 @@ impl App {
         self.send_session_verb(&host, &registry, &id, &label, &host_label, verb)
     }
 
+    /// IS A WRITE TO THIS SESSION ALREADY OUT? One gate for the whole far session, asked by the
+    /// dispatching path AND by the inline one.
+    ///
+    /// AN INLINE VERB CAN OVERTAKE A DISPATCHED ONE, and that is not a theoretical ordering worry:
+    /// `pmtui-codex` held a dispatched `--directive`, pressed `f`, and recorded the wire order as
+    /// `--fork` then `--directive` — so `fork_core` read the OLD directive and gave it to the child,
+    /// which keeps it permanently. Before any verb dispatched, the keypress order was the wire order
+    /// and nothing could overtake anything.
+    ///
+    /// So the resource is THE SESSION, not one verb family within it. A gate per verb would reopen
+    /// exactly this, which is why a converted verb must keep `kind: "session"` rather than take one
+    /// of its own; `kind` tells the DRAIN which tail to run and nothing more.
+    /// → `docs/decisions.md`, "an inline verb must not overtake a dispatched one".
+    fn session_write_in_flight(&self, ssh: &str, registry: &str, id: &str) -> bool {
+        let key = crate::app::schedule::WriteKey {
+            ssh: ssh.to_string(),
+            registry: registry.to_string(),
+            kind: "session",
+            id: id.to_string(),
+        };
+        self.sending_writes
+            .lock()
+            .is_ok_and(|map| map.contains_key(&key))
+    }
+
     /// DISPATCH one `pmtui session` verb to its owning host, off the render thread.
     ///
     /// Same registry, gate and drain as the Scheduler's writes, under `kind: "session"` — see
@@ -336,6 +361,7 @@ impl App {
                 );
                 return Delegation::Refused;
             }
+            debug_assert_eq!(key.kind, "session", "one gate per session, never per verb");
             self.next_send_tag = self.next_send_tag.wrapping_add(1);
             map.insert(
                 key.clone(),
@@ -375,7 +401,13 @@ impl App {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     let detail = match parse_remote_result(&stdout) {
-                        Some(detail) => with_row_named(&detail, &id, &label),
+                        // THE HOST IS IN IT TOO. Two hosts can each hold an `alpha` labelled the
+                        // same way, and `record_status` drops a repeat of the newest line — so two
+                        // identical details collapsed into one. The same miss `pmtui-codex` found
+                        // on `--message`'s success arm, repeated here.
+                        Some(detail) => {
+                            with_row_named(&detail, &id, &format!("{label} on {host_label}"))
+                        }
                         // No `command: "session"` means that pmtui predates this surface. Told apart
                         // by the CONTRACT, never the wording: a new build's usage error also exits 2.
                         None => format!("{label}: {host_label} {}", out.no_document_reason()),
@@ -429,6 +461,15 @@ impl App {
         host_label: &str,
         verb: &[&str],
     ) -> Delegation {
+        // THE SAME GATE THE DISPATCHING PATH TAKES. An inline verb that ran while a dispatched one
+        // was still out would reach the far host FIRST, and `f` overtaking `--directive` hands the
+        // child the instruction the human had just replaced.
+        if self.session_write_in_flight(&host.ssh, registry, id) {
+            self.status = format!(
+                "already sending a change to {label} on {host_label}. This one was not sent"
+            );
+            return Delegation::Refused;
+        }
         let argv = host.session_argv(id, registry, verb);
         let mut run = agent_manager::remote::fleet::run_delegated(&argv);
         // AN OLDER FAR PMTUI DOES NOT KNOW `--start-pmd` and answers it as a usage error. Without

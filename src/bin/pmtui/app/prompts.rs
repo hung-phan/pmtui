@@ -808,11 +808,17 @@ impl App {
             directive.clone(),
             input.text().trim().to_string(),
         );
-        self.mode = UiMode::Normal;
         if let Some(host) = host {
-            self.submit_remote_directive(&id, &host, &typed);
+            // THE FIELD CLOSES ONLY IF SOMETHING WENT. A refusal is immediate — another write to
+            // this session is still out — and closing first threw away text the human had typed
+            // with nothing on the wire to show for it. Found by `pmtui-codex`, which submitted a
+            // second directive while the first was held and watched the words disappear.
+            if self.submit_remote_directive(&id, &host, &typed) {
+                self.mode = UiMode::Normal;
+            }
             return;
         }
+        self.mode = UiMode::Normal;
         self.status = if typed.is_empty() {
             let name = self.shown_name(None, &id);
             format!("{name} directive kept (empty save changes nothing — press ^X to rescind)")
@@ -881,18 +887,21 @@ impl App {
 
     /// Save a directive that belongs to another machine through `--directive`. An empty save sends
     /// nothing and keeps it, as locally; `--directive` refuses empty text for `--goal`'s reason.
-    pub(crate) fn submit_remote_directive(&mut self, id: &str, host: &str, typed: &str) {
+    ///
+    /// Answers whether the FIELD MAY CLOSE: `false` means nothing was sent and the text is still
+    /// the human's only copy.
+    pub(crate) fn submit_remote_directive(&mut self, id: &str, host: &str, typed: &str) -> bool {
         let name = self.shown_name(Some(host), id);
         if typed.is_empty() {
             self.status = format!(
                 "{name} directive kept on {host} (empty save changes nothing — press ^X to rescind)"
             );
-            return;
+            return true;
         }
         let key = (Some(host.to_string()), id.to_string());
         // DISPATCHED. A refusal and a receipt both arrive as the status this leaves behind, so
         // there is nothing to decorate here.
-        self.dispatch_for_id(&key, &["--directive", typed]);
+        self.dispatch_for_id(&key, &["--directive", typed]) != Delegation::Refused
     }
 
     /// The status line for an applied directive edit, shared by BOTH halves (`i` inline via

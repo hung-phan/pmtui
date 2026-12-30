@@ -40,8 +40,19 @@ first of those SURVIVED until a test was written for it — nothing branched on 
 which is the gap the test now closes. A fourth attempt, having the drain re-read the board, was
 reverted because a test caught it contradicting a measured decision on the inline path.
 
+**Reviewed by `pmtui-codex`, which found three defects this change introduced** — an inline `--fork`
+overtaking a dispatched `--directive`, so the child inherited the replaced instruction; an immediate
+refusal closing the directive and rename fields and discarding the typed text; and
+`report_sends_at_exit` reading only the message registry, so a dispatched verb in flight at `q`
+reported nothing. All three fixed with their own tests, plus the host added to a parsed session answer
+— the same miss it had already found on `--message`.
+
 **Follow-ups** — four verbs still inline because their callers branch on the answer: `remove`,
-`restart`, `fork`, and the goal-then-tier pair. Each needs its own sequencing decision.
+`restart`, `fork`, and the goal-then-tier pair. `pmtui-codex` specified the goal-then-tier shape:
+capture target, registry, socket and id ONCE, run both stages in one worker under one session slot
+through to the final answer, tier only after confirmed goal success for a non-empty goal, preserve the
+empty-goal and affirmative-compatibility paths, and report the goal saved separately if the tier write
+fails or is unknown. Also a new backlog row for a Linux flake this surfaced.
 
 ## 2026-12-30 — v0.5.0, and the silent downgrade installing it revealed
 

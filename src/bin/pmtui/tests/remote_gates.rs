@@ -187,9 +187,13 @@ pub(super) fn stub_ssh_refusing(dir: &std::path::Path) -> String {
 /// The status line the stub produces, so each delegation asserts it REACHED the host.
 const DELEGATED: &str = "alpha: done over there";
 
-/// A SEND'S receipt, which names the host as well as the row — two hosts can each hold an `alpha`
-/// labelled the same way, and a send's answer is sometimes the only record it leaves.
-const DELEGATED_SEND: &str = "alpha on devbox: done over there";
+/// A DISPATCHED verb's receipt, which names the host as well as the row.
+///
+/// Two hosts can each hold an `alpha` labelled the same way, and a dispatched answer is sometimes
+/// the only record it leaves — `record_status` drops a repeat of the newest line, so two identical
+/// details collapse into one. The INLINE verbs below still answer [`DELEGATED`], naming the row
+/// alone, because their status is composed on the keypress that a human is watching.
+const DELEGATED_WITH_HOST: &str = "alpha on devbox: done over there";
 
 /// The status a delegation leaves when the far host ran `verb`. The stub echoes its own argv into
 /// the detail, so this asserts WHICH verb crossed the wire.
@@ -250,7 +254,11 @@ fn a_dispatched_verb_says_dispatched_and_refuses_a_second_one() {
     // Once the first answers, the row is free again.
     super::schedule::let_writes_answer(&held);
     app.drain_sent_writes();
-    assert!(app.status.starts_with(DELEGATED), "{}", app.status);
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{}",
+        app.status
+    );
     app.spawn_write = Box::new(|job| job());
     assert_eq!(
         app.dispatch_for_id(&key, &["--rename", "third"]),
@@ -345,6 +353,136 @@ fn a_dispatched_verbs_failures_each_say_which_one_they_were() {
     );
 }
 
+/// AN INLINE VERB MUST NOT OVERTAKE A DISPATCHED ONE.
+///
+/// `pmtui-codex` held a dispatched `--directive`, pressed `f`, and recorded the wire order as
+/// `--fork` then `--directive`: `fork_core` reads the CURRENT directive and gives it to the child,
+/// which keeps it permanently — so the child inherited the instruction the human had just replaced.
+/// Before any verb dispatched, the keypress order WAS the wire order and nothing could overtake
+/// anything, so this is a hazard the dispatch created.
+///
+/// The gate is therefore per far SESSION, not per verb family, and the inline path asks it too.
+/// → `docs/decisions.md`, "an inline verb must not overtake a dispatched one".
+#[test]
+fn an_inline_verb_is_refused_while_a_dispatched_one_is_still_out() {
+    let (mut app, dir) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+
+    app.dispatch_for_id(&key, &["--directive", "never push to main"]);
+    assert_eq!(
+        sent_writes(dir.path()).lines().count(),
+        0,
+        "the dispatched write is held, not sent"
+    );
+
+    // `f` goes through the INLINE path. It must not reach the host first.
+    app.request_fork(false);
+    let sent = sent_writes(dir.path());
+    assert!(
+        !sent.contains("'--fork'"),
+        "a fork must not overtake the directive: {sent}"
+    );
+    assert!(
+        app.status.contains("already sending") && app.status.contains("not sent"),
+        "{}",
+        app.status
+    );
+
+    // Once the directive lands, the fork is allowed.
+    super::schedule::let_writes_answer(&held);
+    app.drain_sent_writes();
+    app.spawn_write = Box::new(|job| job());
+    app.request_fork(false);
+    let sent = sent_writes(dir.path());
+    let order: Vec<&str> = sent
+        .lines()
+        .filter_map(|l| {
+            l.contains("'--directive'")
+                .then_some("directive")
+                .or_else(|| l.contains("'--fork'").then_some("fork"))
+        })
+        .collect();
+    assert_eq!(
+        order,
+        ["directive", "fork"],
+        "the wire order is the keypress order: {sent}"
+    );
+}
+
+/// A REFUSAL KEEPS THE FIELD AND ITS TEXT. The refusal is IMMEDIATE — another write to this session
+/// is still out — and closing the field on it threw away words the human had typed with nothing on
+/// the wire to show for it. Both fields did it; `pmtui-codex` found the directive one.
+#[test]
+fn an_immediately_refused_edit_keeps_the_field_and_the_typed_text() {
+    let (mut app, _d) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+    app.dispatch_for_id(&key, &["--rename", "first"]);
+
+    // THE DIRECTIVE FIELD. `i` is offered only on an autopilot agent-loop row.
+    far_steering(_d.path(), "ship it", "never push to main");
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.begin_directive_edit();
+    if let UiMode::EditingDirective { input, .. } = &mut app.mode {
+        input.insert_str(" or tag releases");
+    } else {
+        panic!("the directive field opened: {:?}", app.mode);
+    }
+    app.submit_directive_edit();
+    assert!(
+        matches!(&app.mode, UiMode::EditingDirective { input, .. }
+            if input.text().contains("or tag releases")),
+        "the refusal kept the field and the text: {:?}",
+        app.mode
+    );
+
+    // THE RENAME FIELD.
+    app.mode = UiMode::Normal;
+    app.begin_rename();
+    if let UiMode::Renaming { input, .. } = &mut app.mode {
+        input.insert_str("a new name");
+    } else {
+        panic!("the rename field opened: {:?}", app.mode);
+    }
+    app.submit_rename();
+    assert!(
+        matches!(&app.mode, UiMode::Renaming { input, .. } if input.as_str().contains("a new name")),
+        "the refusal kept the field and the text: {:?}",
+        app.mode
+    );
+
+    super::schedule::let_writes_answer(&held);
+}
+
+/// QUITTING REPORTS A DISPATCHED VERB TOO. `report_sends_at_exit` read only the MESSAGE registry, so
+/// a `--rename` or `--directive` in flight at `q` reported nothing at all, answered or pending —
+/// the second registry was simply missed. Found by `pmtui-codex`.
+#[test]
+fn quitting_reports_a_dispatched_verb_as_well_as_a_message() {
+    let (mut app, _d) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+    app.dispatch_for_id(&key, &["--rename", "first"]);
+
+    let pending = app
+        .report_sends_at_exit()
+        .expect("a dispatched verb is outstanding");
+    assert!(pending.contains("alpha"), "{pending}");
+    assert!(pending.contains("may or may not have arrived"), "{pending}");
+
+    // And once it answers but before any drain, the ANSWER is reported rather than dropped.
+    super::schedule::let_writes_answer(&held);
+    let answered = app
+        .report_sends_at_exit()
+        .expect("its answer is still here");
+    assert!(
+        answered.contains("done over there"),
+        "the far host's own words: {answered}"
+    );
+}
+
 /// `p` — the pause switch is in the far registry, so the far pmtui flips it.
 #[test]
 fn pausing_is_delegated() {
@@ -420,7 +558,11 @@ fn renaming_is_delegated_after_a_local_prompt() {
     assert!(matches!(app.mode, UiMode::Normal), "the field closed");
     assert!(app.status.contains("sending to"), "{}", app.status);
     app.drain_sent_writes();
-    assert!(app.status.starts_with(DELEGATED), "{}", app.status);
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{}",
+        app.status
+    );
 }
 
 /// The cadence is PARSED HERE and WRITTEN THERE, so a mistyped unit behaves identically on both
@@ -445,7 +587,11 @@ fn the_cadence_is_parsed_locally_and_written_remotely() {
     assert!(matches!(app.mode, UiMode::Normal));
     assert!(app.status.contains("sending to"), "{}", app.status);
     app.drain_sent_writes();
-    assert!(app.status.starts_with(DELEGATED), "{}", app.status);
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{}",
+        app.status
+    );
 }
 
 // ---- the verbs that still refuse -------------------------------------------------------
@@ -1730,7 +1876,7 @@ fn a_message_typed_here_is_delivered_over_there() {
 
     app.drain_sent_messages();
     assert!(
-        app.status.starts_with(DELEGATED_SEND),
+        app.status.starts_with(DELEGATED_WITH_HOST),
         "the host reported the delivery: {}",
         app.status
     );
@@ -1763,7 +1909,11 @@ fn a_dispatched_sends_answer_is_collected_by_the_frame_itself() {
 
     // A FRAME THAT HANDLED A KEY. The refresh is skipped on one of those; the drain must not be.
     app.after_input(true);
-    assert!(app.status.starts_with(DELEGATED_SEND), "{}", app.status);
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{}",
+        app.status
+    );
 }
 
 /// TWO SENDS TO DIFFERENT SESSIONS CAN ANSWER IN ONE FRAME, and BOTH receipts are recorded.
@@ -1863,7 +2013,11 @@ fn a_second_send_is_refused_and_an_answer_closes_only_its_own_composer() {
     super::schedule::let_writes_answer(&held);
     assert_eq!(sent_argv(dir.path()).lines().count(), 1, "exactly one send");
     app.drain_sent_messages();
-    assert!(app.status.starts_with(DELEGATED_SEND), "{}", app.status);
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{}",
+        app.status
+    );
     assert!(
         matches!(&app.mode, UiMode::Sending { input, .. } if input.text() == "yes"),
         "the second composer still holds its text: {:?}",
@@ -1874,7 +2028,11 @@ fn a_second_send_is_refused_and_an_answer_closes_only_its_own_composer() {
     app.spawn_write = Box::new(|job| job());
     crate::keys::handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     app.drain_sent_messages();
-    assert!(app.status.starts_with(DELEGATED_SEND), "{}", app.status);
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{}",
+        app.status
+    );
     assert!(
         matches!(app.mode, UiMode::Normal),
         "and NOW it closes: {:?}",
@@ -1920,7 +2078,11 @@ fn words_added_after_a_dispatch_are_not_discarded_by_its_answer() {
         "the words that were never sent are still there: {:?}",
         app.mode
     );
-    assert!(app.status.starts_with(DELEGATED_SEND), "{}", app.status);
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{}",
+        app.status
+    );
 }
 
 /// AN ANSWER FROM A DIFFERENT REGISTRY CANNOT CLOSE THIS FORM. Two hosts may share a label while
@@ -3351,7 +3513,11 @@ fn i_on_a_remote_row_edits_the_directive_that_host_holds() {
     // same thing the far host says anyway.
     assert!(app.status.contains("sending to"), "{:?}", app.status);
     app.drain_sent_writes();
-    assert!(app.status.starts_with(DELEGATED), "{:?}", app.status);
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{:?}",
+        app.status
+    );
 
     app.begin_directive_edit();
     app.rescind_directive_from_field();
@@ -3361,7 +3527,11 @@ fn i_on_a_remote_row_edits_the_directive_that_host_holds() {
         sent_writes(dir.path())
     );
     app.drain_sent_writes();
-    assert!(app.status.starts_with(DELEGATED), "{:?}", app.status);
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{:?}",
+        app.status
+    );
 }
 
 /// AN EMPTY SAVE OF A FAR DIRECTIVE SENDS NOTHING, as locally: clearing is `^X^R`, never a blank
