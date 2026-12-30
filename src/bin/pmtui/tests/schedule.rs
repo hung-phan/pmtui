@@ -1662,40 +1662,26 @@ fn a_far_write_whose_ssh_cannot_run_says_to_read_the_list_again() {
     );
 }
 
-/// Every glyph drawn on the raised overlay background in the page's dim ink, which some themes make
-/// the overlay's own colour.
-fn invisible_ink(app: &App) -> String {
-    use agent_manager::theme;
-    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
-    terminal.draw(|f| render(f, app)).unwrap();
-    let cells = terminal.backend().buffer().content();
-    assert!(
-        cells.iter().any(|cell| cell.bg == theme::surface_bg()),
-        "no overlay is open"
-    );
-    cells
-        .iter()
-        .filter(|cell| cell.bg == theme::surface_bg() && cell.fg == theme::dim())
-        .map(|cell| cell.symbol())
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
 #[test]
-fn no_overlay_draws_its_labels_in_the_pages_dim_ink() {
+fn the_scheduler_overlays_draw_no_words_in_the_pages_quiet_ink() {
     let (dir, mut app) = scheduler_app();
     let folder = dir.path().to_string_lossy().into_owned();
+    let check = |app: &App, shows: &str| {
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        assert!(screen_text(&terminal).contains(shows), "{shows} is open");
+        assert_eq!(theming::ghost_words(&terminal), "", "{shows}");
+    };
     press(&mut app, KeyCode::Char('n'));
     set_folder(&mut app, &folder);
-    assert_eq!(invisible_ink(&app), "", "the new-task form");
+    check(&app, "New scheduled task");
+    press(&mut app, KeyCode::Tab);
+    check(&app, "HH:MM");
+    app.schedule.form.as_mut().unwrap().form.hosts = vec!["devbox".into()];
+    check(&app, "this machine >");
     press(&mut app, KeyCode::Esc);
 
     create(&mut app, &folder, "09:00", "triage");
     press(&mut app, KeyCode::Char('d'));
-    assert_eq!(invisible_ink(&app), "", "the delete confirmation");
-    press(&mut app, KeyCode::Esc);
-
-    app.mode = UiMode::Hosts { cursor: 0 };
-    assert_eq!(invisible_ink(&app), "", "the empty hosts list");
+    check(&app, "Confirm remove");
 }

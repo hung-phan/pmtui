@@ -27,14 +27,15 @@ This is a JOURNAL, not a specification. It records what happened and when.
 ## 2026-12-30 — the Scheduler form's labels are visible in every theme
 
 **What changed** — `src/attention.rs` gains `overlay_dim()`, used by the Scheduler's form and delete
-dialog, the one-line and multi-line prompts, the empty hosts list and the composer's placeholder.
+dialog, the one-line and multi-line prompts, the empty hosts list, the composer's placeholder, the
+theme picker's dark/light note, the switcher's match count and the Answer overlay's scroll hint.
 
 **Why** — in `tokyo-night-moon` the form's `Host`, `Folder`, `Time` and `Task` labels and its
 `HH:MM` hint were the same colour as the form. Reported by a person on 0.5.0.
 
 **Evidence** — contrast measured over all 39 themes (figures in the decision entry). A new test fails
-on the old styles. Clippy, fmt, audit and
-both script suites ok. `cargo test` on macOS: 2 failures, the same 2 as unmodified main, because
+on the old styles. An independent review found
+the last three. Clippy, fmt, audit and both script suites ok. `cargo test` on macOS: 2 failures, the same 2 as unmodified main, because
 the tests compare a `/var` temp path with its `/private/var` form or need it to fit the row. The
 real-tmux suite and coverage are CI's.
 

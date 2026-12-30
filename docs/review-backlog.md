@@ -185,7 +185,21 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
   different paths each take their own lock and both broker. **Fix:** canonicalise the registry path
   before deriving the lock, or refuse a registry argument that is a symlink. Weigh against the
   blast radius: every lock path in the product is derived this way, not only this one.
-## observed, not yet diagnosed (4)
+## observed, not yet diagnosed (6)
+
+- [ ] **src/bin/pmtui/tests/broker_headless.rs:262** · `a drain test races its own launch`
+  - **Claim** — `a_drain_keeps_running_until_the_request_it_found_is_answered` sometimes finds the
+    status "dashboard spawned service-2 from service" where it expects "draining: ". Seen on macOS in
+    2 of 3 full runs of a branch and 1 of 2 of unmodified `main` at ac2b6ea; 5/5 alone.
+  - **Fix** — not diagnosed. The last of the 12 frames can finish the launch, whose status replaces
+    the drain's. Decide which status a person should see before changing the test.
+
+- [ ] **src/bin/pmtui/tests/schedule.rs** · `two Scheduler tests fail on every macOS run`
+  - **Claim** — `an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it` compares a
+    `/var/…` temp path with its canonical `/private/var/…`;
+    `the_form_draws_the_ghost_the_candidates_and_the_focused_time_hint` looks for `/alpha/` in the
+    first 60 columns of a row that a long temp path fills. Tests only, and unmodified `main` too.
+  - **Fix** — canonicalize the temp directory in the first, and widen the frame in the second.
 
 - [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a
   release needs two or three manual reruns`

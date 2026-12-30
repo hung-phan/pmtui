@@ -84,7 +84,7 @@ pub(crate) fn render_answer(
                             "nothing was sent \u{b7} esc closes, s re-opens if one is waiting",
                             text_w,
                         ),
-                        Style::default().fg(agent_manager::theme::rule()),
+                        attention::overlay_dim(),
                     ),
                 ])),
                 inner,
@@ -144,7 +144,7 @@ pub(crate) fn render_answer(
         // The prediction above must equal what was granted, or the wrap that sized the frame
         // is not the wrap being drawn into it. Trust the frame.
         let text_w = usize::from(inner.width);
-        let dim = Style::default().fg(agent_manager::theme::rule());
+        let dim = attention::overlay_dim();
         let header = Line::styled(
             truncate(
                 &format!(

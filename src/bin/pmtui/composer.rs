@@ -157,6 +157,7 @@ impl Composer {
         // selection, and the caret already says where you are.
         self.area.set_cursor_line_style(Style::default());
         self.area.set_placeholder_text(self.placeholder);
+        // The overlay's style, though the Message band sits on the page: one buffer serves both.
         self.area.set_placeholder_style(attention::overlay_dim());
     }
 

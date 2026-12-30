@@ -55,7 +55,10 @@ Also rejected: labels at full body ink, which reads as well but no longer separa
 its value.
 
 **Consequence:** which quiet style to use depends on the background, so a new overlay takes
-`overlay_dim()`. A test looks for the page's dim ink on the raised background.
+`overlay_dim()`. The same review rule covers `border.unfocused` as TEXT on an overlay (1.4:1 even in
+the default theme), which hid the Answer overlay's scroll hint. The composer's placeholder takes the
+overlay style on the page as well, because one buffer serves both. A test walks every overlay for
+letters in either page ink.
 
 ---
 
