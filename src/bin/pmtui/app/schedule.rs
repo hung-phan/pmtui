@@ -174,7 +174,6 @@ pub(crate) struct ScheduleView {
     /// Measured before this existed: with ssh stalled 40 s, `Esc` took effect 40.2 s after `Enter`,
     /// because the write ran inline on the render thread.
     /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
-    pub(crate) sending: Arc<Mutex<BTreeMap<WriteKey, WriteSlot>>>,
     /// The next submission's tag. Render-thread only, so a plain counter is enough.
     ///
     /// WHY A TAG AT ALL: the write outlives the form that started it. Without one, a reply arriving
@@ -191,8 +190,10 @@ pub(crate) struct WriteKey {
     /// The ssh TARGET, as [`Owner`] carries it — never the label, which two hosts can share.
     pub(crate) ssh: String,
     pub(crate) registry: String,
-    /// What is being written. `"schedule"` is the only kind so far; the other delegated verbs still
-    /// run inline, and each gets its own kind as it moves.
+    /// WHAT IS BEING WRITTEN, so one registry serves every delegated verb and the drain can tell
+    /// a schedule's answer from a session verb's. `"schedule"` and `"session"` so far; the verbs
+    /// that BRANCH on their answer — remove, restart, fork, and the goal-then-tier pair — still run
+    /// inline and each gets its kind as it moves.
     pub(crate) kind: &'static str,
     pub(crate) id: String,
 }
@@ -526,7 +527,7 @@ impl App {
         };
         let tag = self.schedule.next_tag.wrapping_add(1);
         let argv = schedule_argv(&host, &owner.registry, verb);
-        let slot = Arc::clone(&self.schedule.sending);
+        let slot = Arc::clone(&self.sending_writes);
         {
             let Ok(mut map) = slot.lock() else {
                 self.status = "could not reach the sending list — nothing was dispatched".into();
@@ -611,7 +612,7 @@ impl App {
     /// A COMPLETION IS TAGGED, so an answer about an earlier submission cannot close the form a
     /// human has since opened or clear the draft in it.
     pub(crate) fn drain_sent_schedules(&mut self) {
-        let Ok(mut map) = self.schedule.sending.lock() else {
+        let Ok(mut map) = self.sending_writes.lock() else {
             return;
         };
         let finished: Vec<(WriteKey, WriteSlot)> = map
