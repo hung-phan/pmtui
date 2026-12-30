@@ -1,4 +1,4 @@
-//! agent-manager: an external, code-based supervisor ("pmd") that drives
+//! pmtui: an external, code-based supervisor ("pmd") that drives
 //! coordinator sessions to run projects end-to-end, escalating to the human
 //! only when a decision genuinely needs them — scaled to project scope.
 //!

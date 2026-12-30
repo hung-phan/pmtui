@@ -1,6 +1,6 @@
-# AGENTS.md - agent-manager
+# AGENTS.md - pmtui
 
-How to develop `agent-manager`, and what will bite you. This is not a decision log.
+How to develop `pmtui`, and what will bite you. This is not a decision log.
 
 ## Table of Contents
 
@@ -66,7 +66,7 @@ Link it from the comment when a reader needs the evidence.
 
 ## Product Model
 
-`agent-manager` is a Rust supervisor with two binaries:
+`pmtui` is a Rust supervisor with two binaries:
 
 - `pmd`: an optional headless driver.
 - `pmtui`: a ratatui dashboard and terminal controller.

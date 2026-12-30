@@ -1,9 +1,9 @@
 ---
 name: pmtui-worker
-description: The wake-loop protocol for an agent-manager worker session. Invoke on every wake, when the harness nudge says "Continue the goal per your /pmtui-worker skill". It reloads the machine-report (WakeReport) schema and the operating rules. You reach the human only through the harness, which means through your decision marker. You never decide when the project is done. You report on EVERY wake, with a fresh status and next_step, by overwriting your decision marker.
+description: The wake-loop protocol for a pmtui worker session. Invoke on every wake, when the harness nudge says "Continue the goal per your /pmtui-worker skill". It reloads the machine-report (WakeReport) schema and the operating rules. You reach the human only through the harness, which means through your decision marker. You never decide when the project is done. You report on EVERY wake, with a fresh status and next_step, by overwriting your decision marker.
 ---
 
-# agent-manager worker loop protocol
+# pmtui worker loop protocol
 
 You are a long-running agent working toward the session goal on a heartbeat. The harness (pmd)
 wakes your live session on a cadence. Then it reads your decision marker. It does not read your
