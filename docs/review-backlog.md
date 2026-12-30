@@ -16,21 +16,6 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## `d` still waits while a scheduled job runs, because the lease is held for a process life (1)
-
-- [ ] **Named by `pmtui-codex` 2026-12-30**, confirmed from `src/bin/pmtui/app/spawning.rs:94` and
-  `src/bin/pmtui/session_ops.rs:1169`. The spawn-broker lease is taken on the first frame it is
-  free and HELD FOR THE PROCESS LIFE, so a `--drain` broker harvesting an hour-long job blocks a
-  dashboard opened meanwhile: that dashboard is not the broker, and `d` on the job row is refused.
-  Draining frees the IDLE case only, which is half of what the owner asked for.
-  **Fix:** a cooperative hand-over, and codex named its constraints. It needs a REGISTRY-scoped
-  signal, because `src/bin/pmtui/takeover.rs:223,255` is socket-scoped. The drain must finish the
-  current synchronous frame or harvest and then exit to release; the dashboard must actually
-  ACQUIRE before it acts. It must never be signal-killed, and must never drop the lease inside a
-  harvest or between `Attempted` and the launch. Codex ran a live two-process control: a job
-  reached `Ready`, the holder was stopped between frames, the standby wrote `Done` and retired the
-  row with exactly one launch — which proves hand-over for a long-running job, not for every phase.
-
 ## `$EDITOR` with arguments launches nothing, in all five hand-offs (1)
 
 - [ ] **Measured on the real dashboard 2026-12-30** by `pmtui-codex`, reviewing `6b19287`. All
@@ -43,24 +28,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   `sh -c` hands the human's variable to a shell, which is a different trust question; `shell-words`
   is a new dependency. Whichever is chosen applies to brief, goal, directive, send and the
   scheduled task together. Pre-existing — it is not a regression from the scheduled-task hand-off.
-
-## a scheduled job's row never leaves, on a machine with nothing else on the agent server (1)
-
-- [ ] **BLOCKER, measured on a second machine 2026-12-29.** A finished scheduled job keeps its row
-  for ever. `finish_job_row` takes the keep-the-row branch when `Attested::may_prune()` is false
-  (`src/bin/pmtui/app/spawn_harvest.rs` around 962-997, `src/bin/pmtui/app/spawning.rs:218`), and
-  `d` refuses the same row. The far machine ran two jobs at the same moment, same task, separate
-  registries and private sockets, with ONE variable: whether another tmux session lived on the
-  agent server. Alone, receipt `done` at 09:34:18, server gone at the same moment, and the row
-  survived 240 seconds of one-second polling with the dashboard open. With one extra `sleep 900`
-  session, the row retired inside the same poll. A spawned child normally has its PARENT'S terminal
-  on that server, so the server outlives it and answers; a scheduled task has no parent, so on a
-  machine whose fleet is scheduled tasks alone the server exits with the job and nothing ever
-  answers. **Fix under review:** a proven process exit (`job.done`, which
-  `job_wrapper_finished` already accepts to finalize an outcome) authorises RETIREMENT, while
-  attestation stays required to KILL. `may_prune` carries no rationale of its own, but the
-  neighbouring evidence is real and is `pmtui-codex`'s, so it is being asked first. Rejected
-  without evidence: widening `may_prune` outright.
 
 ## the scheduler across hosts: what is not built, and what cannot be told apart (2)
 
@@ -88,25 +55,24 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   public project and would print differently from a tarball build. Asked for by the far machine,
   which needs it before ssh-drop, slow-host and skew tests can name their two sides.
 
-## scheduled tasks: what a job is NOT checked against (3)
+## scheduled tasks: what a job is NOT checked against (1)
 
 Found while closing `pmtui-codex`'s review of the folder scheduler, 2026-12-29. A scheduled job is
 checked against the one entry that asked for it, by id, when it is staged and again before launch
-(`src/bin/pmtui/app/spawning.rs`, `schedule_refusal`). Three things are still outside that check.
-None is a security boundary: a same-user job can write `schedules.json`, so this is defence in depth.
+(`src/bin/pmtui/app/spawning.rs`, `schedule_refusal`). None of this is a security boundary: a
+same-user job can write `schedules.json`, so it is defence in depth.
 → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
 
-- [ ] **A retimed entry still launches.** The request does not carry the time it was fired for, so
-  changing an entry's time after staging does not stop the staged job. **Fix:** record the fired-for
-  `at_sod` on the request and compare it. Weigh first: a human who retimes a task mid-flight may well
-  want today's already-started run to finish.
-- [ ] **The task text is not compared.** Neither are agent, model and title. A forged request for an
-  authorised folder chooses them freely. **Fix:** compare the Message with the entry's `task`. The
-  cost is real: editing the task between firing and launch would then lose that day's run, and
-  "a save is not live revocation" is the settled rule for exactly that window.
+TWO OF THE THREE ROWS THIS SECTION OPENED WITH ARE NOW ACCEPTED BOUNDS, below: a retimed entry and
+an edited task both describe a save that does not revoke a run already in flight, which is the
+SETTLED RULE rather than a gap. Reading them again against
+`docs/decisions.md`'s "the commit point is the sweep's READ of the entry list" (2026-12-29) makes
+that plain — "fixing" either would contradict a decision with its own evidence. One row remains.
+
 - [ ] **A destination directory replaced by an empty readable one still retires the row.** The
   unreadable case is fixed and keeps the row; a directory recreated after a move, or an empty mount
-  point, still reads as "nobody to answer". **Fix:** a provenance marker on the row, which reaches
+  point, still reads as "nobody to answer", so the row retires and the result is lost. This one has
+  no counter-argument: it is simply unfixed. **Fix:** a provenance marker on the row, which reaches
   `spawn_phases.rs` and `registry.rs`.
 
 ## found by inspection, not reproduced (2) — the spawn-broker lock's edges
@@ -363,10 +329,24 @@ nobody has fixed.
   Not a product defect. It is a gate that grades more leniently than its own comment once claimed,
   and the deterministic cover meanwhile is the unit test firing codex's captured title bytes.
 
-## accepted bounds (1) — recorded, not open defects
+## accepted bounds (3) — recorded, not open defects
 
 A finding whose blast radius was traced and journaled, kept so nobody re-derives it as a bug. It is
 NOT in the open list because there is nothing to decide: the bound is the answer.
+
+- **the scheduler** · `a retimed entry still launches, and an edited task still runs as read`
+  - **Claim** — the request carries neither the `at_sod` it was fired for nor the entry's task text,
+    so changing either after the sweep has staged a job does not stop or alter that job. Raised as
+    two open rows while closing codex's review of the folder scheduler.
+  - **Why it is a bound and not a defect** — `docs/decisions.md`, "a scheduled task belongs to a
+    folder, and firing one makes no session" (2026-12-29) settles it: THE COMMIT POINT IS THE
+    SWEEP'S READ of the entry list, and a save is not live revocation of a sweep in flight.
+    Comparing the time would stop a run a human may well want to finish after retiming it;
+    comparing the task would lose that day's run for an edit made between firing and launch. Both
+    "fixes" contradict a decision that has its own evidence.
+  - **What IS live** — the folder. The broker re-checks that an enabled entry names it, so
+    withdrawing a folder does stop a request already published. That is the revocation the product
+    offers, and it is deliberate.
 
 - **`src/tmux/real.rs`** · `the done-signal is written by the process whose death it attests`
   - **Claim** — `job.done` has been promoted from "the exit code, read after a server attested the
