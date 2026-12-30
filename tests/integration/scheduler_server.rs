@@ -582,8 +582,12 @@ fn a_due_task_runs_with_no_dashboard_because_pmd_starts_a_draining_broker() {
     );
     let receipt = answered().expect("a terminal receipt");
     assert_eq!(receipt.state, ReceiptState::Done, "{receipt:?}");
+    // WAITED FOR, not read once. The receipt goes terminal when the child's work ended; the
+    // harvest writes what it achieved AFTERWARDS. Reading the log the moment the receipt turned
+    // raced those two writes, and CI lost that race — the same mistake, in this same file, that
+    // `has_checkout` was added to fix one pull request earlier.
     assert!(
-        fleet.log().contains(SUMMARY),
+        wait_until(Duration::from_secs(60), || fleet.log().contains(SUMMARY)),
         "the job's own word is what was recorded; log: {}",
         fleet.log()
     );
