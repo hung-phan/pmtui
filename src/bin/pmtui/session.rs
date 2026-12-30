@@ -599,8 +599,12 @@ pub(crate) fn editor_argv_for(editor: &str, tmp: &Path) -> Result<Vec<String>> {
 
 /// THE ONE PLACE AN EDITOR IS SPAWNED. Three hand-offs built their own `Command` and each would
 /// have needed the parse above; one launcher is what stops the next one being written without it.
-fn spawn_editor(editor: &str, tmp: &Path) -> Result<std::process::ExitStatus> {
-    let argv = editor_argv_for(editor, tmp)?;
+///
+/// Takes an argv [`editor_argv_for`] already built, because each caller parses BEFORE handing the
+/// terminal over: a setting that cannot launch then refuses without a pointless suspend/restore,
+/// and its refusal is not wrapped in "could not launch editor" by the spawn arm, which would send a
+/// reader looking for a missing program instead of an unbalanced quote. Seen on a real dashboard.
+fn spawn_argv(argv: &[String]) -> Result<std::process::ExitStatus> {
     let (program, rest) = argv
         .split_first()
         .expect("editor_argv_for refuses an empty program");
@@ -660,12 +664,14 @@ pub(crate) fn edit_send_message(
     seed: &str,
     editor: &str,
 ) -> Result<Option<String>> {
+    let tmp = editor_temp("send");
+    let argv = editor_argv_for(editor, &tmp)?;
     edit_send_message_with_handoff(
         handoff,
         seed,
-        &editor_temp("send"),
+        &tmp,
         editor,
-        Box::new(|tmp| spawn_editor(editor, tmp)),
+        Box::new(move |_| spawn_argv(&argv)),
     )
 }
 
@@ -707,12 +713,14 @@ pub(crate) fn edit_directive(
     current_directive: &str,
     editor: &str,
 ) -> Result<Option<String>> {
+    let tmp = editor_temp("directive");
+    let argv = editor_argv_for(editor, &tmp)?;
     edit_directive_with_handoff(
         handoff,
         current_directive,
-        &editor_temp("directive"),
+        &tmp,
         editor,
-        Box::new(|tmp| spawn_editor(editor, tmp)),
+        Box::new(move |_| spawn_argv(&argv)),
     )
 }
 
@@ -755,12 +763,14 @@ pub(crate) fn edit_brief(
     current_goal: &str,
     editor: &str,
 ) -> Result<Option<String>> {
+    let tmp = editor_temp("brief");
+    let argv = editor_argv_for(editor, &tmp)?;
     edit_brief_with_handoff(
         handoff,
         current_goal,
-        &editor_temp("brief"),
+        &tmp,
         editor,
-        Box::new(|tmp| spawn_editor(editor, tmp)),
+        Box::new(move |_| spawn_argv(&argv)),
     )
 }
 
