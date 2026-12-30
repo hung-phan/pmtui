@@ -225,6 +225,23 @@ pub(crate) struct App {
     /// machine was loaded into a send aimed at the other: `s` on the devbox row popped the local
     /// namesake's text. Measured; see `docs/decisions.md`.
     pub(crate) message_drafts: std::collections::HashMap<RowKey, Composer>,
+    /// REMOTE SENDS DISPATCHED AND NOT YET ANSWERED, shared with the threads running them.
+    ///
+    /// `s` carries prose a human typed, so the composer and its draft are held until something says
+    /// the far host took it. → `docs/decisions.md`, "a remote send is dispatched, and only its own
+    /// answer spends it".
+    pub(crate) sending_messages: std::sync::Arc<
+        std::sync::Mutex<std::collections::BTreeMap<sending::SendKey, sending::SendSlot>>,
+    >,
+    /// The submission tag of the send the OPEN composer made, if it made one.
+    ///
+    /// The composer is closed by an answer ONLY when this matches. A row and the typed bytes
+    /// cannot identify a submission: `pmtui-codex` closed the wrong composer with both, by
+    /// retyping an identical message into a reopened one.
+    pub(crate) send_submission: Option<u64>,
+    /// Mints [`App::send_submission`]. Monotonic for the dashboard's life, so no answer can be
+    /// confused for a later submission.
+    pub(crate) next_send_tag: u64,
     /// Cross-host replies already typed into a pane, by `collect::delivery_key`.
     ///
     /// DASHBOARD-SIDE BY CONSTRUCTION: an ack only goes out once the text is in a pane, so only
@@ -585,6 +602,9 @@ impl App {
             pending_send: None,
             initial_message_retries: std::collections::HashMap::new(),
             message_drafts: std::collections::HashMap::new(),
+            sending_messages: Default::default(),
+            send_submission: None,
+            next_send_tag: 0,
             delivered_replies: std::collections::HashSet::new(),
             pending_chat: None,
             pending_create_chat: None,

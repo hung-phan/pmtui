@@ -800,7 +800,49 @@ impl Answer {
 /// Stderr is discarded because no caller reports the far side's text, only the spawn error;
 /// `Err` therefore also carries "answer too large".
 pub fn run_delegated(argv: &[String]) -> Result<Answer, String> {
+    run_within(argv, SSH_ANSWER_MAX, Stderr::Discard, None).map_err(|e| e.why)
+}
+
+/// WHY A DELEGATED COMMAND HAD NO ANSWER, and WHETHER IT EVER RAN.
+///
+/// Only [`Unreached::after_spawn`] separates "nothing was sent" from "the fate is unknown", and a
+/// WRITE needs that separation: `session --message` TYPES A TURN into a live agent, so telling a
+/// human a send failed when the far command already ran invites a second copy of their prose.
+/// Everything past `spawn` — an oversize answer, an IO error on the read, a failed `wait` — happens
+/// with the far command ALREADY RUNNING.
+/// → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+#[derive(Debug, Clone)]
+pub struct Unreached {
+    pub why: String,
+    pub after_spawn: bool,
+}
+
+impl std::fmt::Display for Unreached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+/// [`run_delegated`] for a WRITE, which must tell a command that never STARTED from one that ran
+/// and whose answer was then lost.
+pub fn run_delegated_write(argv: &[String]) -> Result<Answer, Unreached> {
     run_within(argv, SSH_ANSWER_MAX, Stderr::Discard, None)
+}
+
+/// The command never ran, so nothing it would have done happened.
+fn never_started(why: String) -> Unreached {
+    Unreached {
+        why,
+        after_spawn: false,
+    }
+}
+
+/// The command RAN and its answer was lost, so what it would have done may have happened.
+fn after_spawn(why: String) -> Unreached {
+    Unreached {
+        why,
+        after_spawn: true,
+    }
 }
 
 /// [`run_delegated`] for a delegated READ (`--audit`, `--complete-dir`), which gets
@@ -840,7 +882,7 @@ fn overdue() -> std::sync::MutexGuard<'static, BTreeSet<Vec<String>>> {
 
 /// A READ: [`run_within`] under [`READ_DEADLINE`].
 fn run_bounded(argv: &[String], max: usize, want: Stderr) -> Result<Answer, String> {
-    run_within(argv, max, want, Some(READ_DEADLINE))
+    run_within(argv, max, want, Some(READ_DEADLINE)).map_err(|e| e.why)
 }
 
 /// Run `argv` and read AT MOST `max` bytes of its stdout.
@@ -865,7 +907,7 @@ pub(crate) fn run_within(
     max: usize,
     want: Stderr,
     deadline: Option<Duration>,
-) -> Result<Answer, String> {
+) -> Result<Answer, Unreached> {
     run_keyed(argv, argv, max, want, deadline)
 }
 
@@ -876,9 +918,11 @@ pub(crate) fn run_keyed(
     max: usize,
     want: Stderr,
     deadline: Option<Duration>,
-) -> Result<Answer, String> {
+) -> Result<Answer, Unreached> {
     if deadline.is_some() && overdue().contains(key) {
-        return Err("still waiting on the last answer".to_string());
+        return Err(never_started(
+            "still waiting on the last answer".to_string(),
+        ));
     }
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
@@ -889,7 +933,7 @@ pub(crate) fn run_keyed(
             Stderr::Discard => std::process::Stdio::null(),
         })
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| never_started(e.to_string()))?;
     // A CAPTURED STDERR IS READ BY A THREAD, because a pipe nobody reads fills and then blocks the
     // child mid-stdout — and this thread would be waiting on a stdout that can no longer come.
     // `output()` reads both at once for the same reason.
@@ -909,7 +953,7 @@ pub(crate) fn run_keyed(
             if waiter.is_err() {
                 overdue().remove(key);
             }
-            return Err(format!("no answer within {deadline:?}"));
+            return Err(after_spawn(format!("no answer within {deadline:?}")));
         }
         over => {
             // KILLED, not waited on: it holds a pipe we stopped reading, and leaving it runs a
@@ -919,13 +963,13 @@ pub(crate) fn run_keyed(
             // AND ITS STDERR IS DROPPED UNREAD. The bound is the reason, and waiting on that
             // thread is the unbounded wait above.
             drop(errors);
-            return Err(match over {
+            return Err(after_spawn(match over {
                 Err(Unread::Io(e)) => e,
                 _ => ANSWER_TOO_LARGE.to_string(),
-            });
+            }));
         }
     };
-    let code = child.wait().map_err(|e| e.to_string())?.code();
+    let code = child.wait().map_err(|e| after_spawn(e.to_string()))?.code();
     let stderr = errors
         .and_then(|rx| rx.recv_timeout(STDERR_WAIT).ok())
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())

@@ -70,7 +70,15 @@ fn test_log_path() -> std::path::PathBuf {
 
 /// The status log's lines with their timestamps stripped — the assertion surface the in-memory
 /// `App::log` used to be.
-fn log_lines(app: &App) -> Vec<String> {
+/// Jobs a fixture HELD instead of running, so a dispatch can be inspected while it is in flight.
+pub(crate) type HeldJobs =
+    std::sync::Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send + 'static>>>>;
+
+pub(crate) fn held_jobs() -> HeldJobs {
+    Default::default()
+}
+
+pub(crate) fn log_lines(app: &App) -> Vec<String> {
     std::fs::read_to_string(&app.status_log)
         .unwrap_or_default()
         .lines()
@@ -1030,6 +1038,9 @@ pub(crate) fn app_with_driver(
         pending_send: None,
         initial_message_retries: std::collections::HashMap::new(),
         message_drafts: std::collections::HashMap::new(),
+        sending_messages: Default::default(),
+        send_submission: None,
+        next_send_tag: 0,
         delivered_replies: std::collections::HashSet::new(),
         pending_chat: None,
         pending_create_chat: None,
@@ -1494,6 +1505,9 @@ fn creating_loop_app(
         pending_send: None,
         initial_message_retries: std::collections::HashMap::new(),
         message_drafts: std::collections::HashMap::new(),
+        sending_messages: Default::default(),
+        send_submission: None,
+        next_send_tag: 0,
         delivered_replies: std::collections::HashSet::new(),
         pending_chat: None,
         pending_create_chat: None,

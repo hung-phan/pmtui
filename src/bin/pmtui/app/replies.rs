@@ -153,12 +153,21 @@ impl crate::app::App {
                 self.status = format!("a reply from {peer}@{label} is waiting: {why}");
             }
             SendPlan::Send(_) => match self.deliver(&target, &framed) {
-                Ok(_) => {
+                // ALWAYS LOCAL — the target above is built with `host: None`, so there is no far
+                // host to dispatch to. Matched EXPLICITLY rather than with `_`, because the ack
+                // below says DELIVERED: acking a send that had only been dispatched would tell the
+                // far side to stop offering a reply that nothing has received.
+                Ok(crate::app::sending::Delivered::Locally) => {
                     // RECORDED BEFORE THE ACK, because the ack can fail: the far side would then
                     // offer it again, and this is what stops a second delivery into the pane.
                     self.delivered_replies.insert(d.key.clone());
                     self.remote.queue_ack(ssh, token);
                     self.status = format!("reply from {peer}@{label} delivered to {to}");
+                }
+                // Unreachable for a local target, and unacked if it ever happens.
+                Ok(other) => {
+                    self.status =
+                        format!("a reply from {peer}@{label} did not land on {to}: {other:?}");
                 }
                 // Left unacked on purpose, so it is offered again rather than lost.
                 Err(e) => self.status = format!("a reply from {peer}@{label} could not land: {e}"),

@@ -380,11 +380,20 @@ fn a_remote_message_is_delivered_by_its_host() {
         in_chat: false,
         engine: None,
     };
-    let reply = app
+    // DISPATCHED, not delivered: the far host's words arrive through the drain. These fixtures run
+    // the job inline (`spawn_write`), so the answer is already in the slot by the next line.
+    let outcome = app
         .deliver_remote(&target, "hello")
         .expect("the stub answered")
         .expect("a remote target");
-    assert_eq!(reply, "alpha: sent");
+    assert!(
+        matches!(outcome, crate::app::sending::Delivered::Dispatched(_)),
+        "{outcome:?}"
+    );
+
+    app.drain_sent_messages();
+
+    assert_eq!(app.status, "alpha on devbox: sent");
 }
 
 /// A LOCAL target returns `None`, so the caller writes to the pane itself.
@@ -551,24 +560,239 @@ fn a_refused_remote_message_is_an_error() {
         r#"{"command":"session","verb":"message","id":"alpha","state":"busy","changed":false,"detail":"a human is attached"}"#,
         3,
     );
+    // A REFUSAL ARRIVES THROUGH THE DRAIN, like a success — the dispatch itself only says it went.
+    // Every one of these keeps a word `render::chrome::status_is_failure` matches, because a status
+    // it does not match is drawn GREEN, and a refused send that looks delivered is the one outcome
+    // this whole path exists to prevent.
     let (mut app, _k) = app_with_answering_host(&busy, "/r/registry.json");
-    let why = app.deliver_remote(&target, "hi").expect_err("refused");
-    assert!(
-        format!("{why:#}").contains("a human is attached"),
-        "{why:#}"
-    );
+    app.deliver_remote(&target, "hi").unwrap().unwrap();
+    app.drain_sent_messages();
+    assert!(app.status.contains("a human is attached"), "{}", app.status);
+    assert!(crate::status_is_failure(&app.status), "{}", app.status);
 
     let old = stub_ssh(d.path(), "ssh-send-old", "pmtui: unknown argument", 2);
     let (mut app, _k) = app_with_answering_host(&old, "/r/registry.json");
-    let why = app.deliver_remote(&target, "hi").expect_err("refused");
+    app.deliver_remote(&target, "hi").unwrap().unwrap();
+    app.drain_sent_messages();
     assert!(
-        format!("{why:#}").contains("needs a pmtui update"),
-        "{why:#}"
+        app.status.contains("needs a pmtui update"),
+        "{}",
+        app.status
+    );
+    assert!(crate::status_is_failure(&app.status), "{}", app.status);
+
+    // SSH ITSELF NEVER STARTED, so nothing was sent — said as a failure.
+    let (mut app, _k) = app_with_answering_host("/definitely/not/an/ssh", "/r/registry.json");
+    app.deliver_remote(&target, "hi").unwrap().unwrap();
+    app.drain_sent_messages();
+    assert!(app.status.contains("could not reach"), "{}", app.status);
+    assert!(crate::status_is_failure(&app.status), "{}", app.status);
+}
+
+/// A FAILURE AFTER THE COMMAND STARTED IS NOT A FAILED SEND EITHER, even when no exit code comes
+/// back at all.
+///
+/// `run_delegated_write` answers `Err` for an oversize read, an IO error and a failed `wait` — and
+/// every one of those happens with the far `session --message` ALREADY RUNNING. Reported by
+/// `pmtui-codex`, which built a stub that performed its side effect and then answered 4 MiB + 1: the
+/// side effect was there and the dashboard said the send had failed. The stub below does the same —
+/// it writes a marker, so the test can prove the far command ran.
+#[test]
+fn a_send_whose_answer_was_lost_after_it_ran_is_unknown_rather_than_failed() {
+    let d = tempfile::tempdir().unwrap();
+    let marker = d.path().join("it-ran");
+    let path = d.path().join("ssh-send-oversize");
+    // `yes` is bounded by `head` so the script cannot run away if the read bound ever changes.
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\n: > '{}'\nyes 0123456789abcdef | head -c 5000000\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    crate::tests::make_executable(&path);
+
+    let (mut app, _k) = app_with_answering_host(&path.display().to_string(), "/r/registry.json");
+    let target = crate::send::SendTarget {
+        id: "alpha".into(),
+        host: Some("devbox".into()),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    app.deliver_remote(&target, "hi").unwrap().unwrap();
+    app.drain_sent_messages();
+
+    assert!(marker.exists(), "the far command ran: {}", app.status);
+    assert!(
+        app.status.contains("may or may not have arrived"),
+        "{}",
+        app.status
+    );
+    assert!(
+        !app.status.contains("send failed"),
+        "nothing here knows that it failed: {}",
+        app.status
+    );
+    // It still names the row, and still reads as trouble.
+    assert!(app.status.contains("alpha"), "{}", app.status);
+    assert!(crate::status_is_failure(&app.status), "{}", app.status);
+}
+
+/// QUITTING REPORTS EVERYTHING A SEND STILL HAD TO SAY: the ones still out, AND the one that
+/// answered too late to be drawn.
+///
+/// `q` breaks the loop before the frame's drain, so a send that finished since the last one has its
+/// result sitting in the slot — a refusal, possibly. The first version of this reported only the
+/// PENDING ones, which dropped that with no screen and no log line; `pmtui-codex` measured it and
+/// pointed out that this very test asserted the wrong thing.
+#[test]
+fn quitting_reports_both_the_sends_still_out_and_the_one_that_just_answered() {
+    let d = tempfile::tempdir().unwrap();
+    let busy = stub_ssh(
+        d.path(),
+        "ssh-send-refused-late",
+        r#"{"command":"session","verb":"message","id":"alpha","state":"busy","changed":false,"detail":"attached there \u2014 type it in that pane"}"#,
+        3,
+    );
+    let (mut app, _k) = app_with_answering_host(&busy, "/r/registry.json");
+    assert!(app.report_sends_at_exit().is_none(), "nothing is out yet");
+
+    let held = crate::tests::held_jobs();
+    let sink = std::sync::Arc::clone(&held);
+    app.spawn_write = Box::new(move |job| {
+        if let Ok(mut jobs) = sink.lock() {
+            jobs.push(job);
+        }
+    });
+    let one = crate::send::SendTarget {
+        id: "alpha".into(),
+        host: Some("devbox".into()),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    let two = crate::send::SendTarget {
+        id: "beta".into(),
+        session: "pm-beta-1".into(),
+        ..one.clone()
+    };
+    app.deliver_remote(&one, "hi").unwrap().unwrap();
+    app.deliver_remote(&two, "hi too").unwrap().unwrap();
+
+    // BOTH ARE PENDING, and quitting names each destination without claiming anything was cancelled.
+    let warning = app.report_sends_at_exit().expect("two sends are out");
+    assert!(warning.contains("alpha on devbox"), "{warning}");
+    assert!(warning.contains("beta on devbox"), "{warning}");
+    assert!(warning.contains("may or may not have arrived"), "{warning}");
+    assert!(
+        !warning.contains("cancel"),
+        "quitting cancels nothing: {warning}"
     );
 
-    let (mut app, _k) = app_with_answering_host("/definitely/not/an/ssh", "/r/registry.json");
-    let why = app.deliver_remote(&target, "hi").expect_err("refused");
-    assert!(format!("{why:#}").contains("could not reach"), "{why:#}");
+    // ALPHA'S ANSWER LANDS, and `q` comes before the next drain would have shown it. The refusal
+    // must still be reported AND logged — it is the only record a person will have.
+    let first = held.lock().unwrap().remove(0);
+    first();
+    let report = app
+        .report_sends_at_exit()
+        .expect("one answered, one still out");
+    assert!(
+        report.contains("type it in that pane"),
+        "the far side's refusal: {report}"
+    );
+    let pending_line = report
+        .lines()
+        .find(|line| line.contains("still on their way"))
+        .expect("one is still pending: {report}");
+    assert!(
+        pending_line.contains("beta on devbox") && !pending_line.contains("alpha on devbox"),
+        "only beta is still out: {pending_line}"
+    );
+    let logged = crate::tests::log_lines(&app);
+    assert!(
+        logged
+            .iter()
+            .any(|line| line.contains("type it in that pane")),
+        "and it is in the log, because the status pane is gone: {logged:?}"
+    );
+}
+
+/// TWO ROWS LOSING THE SAME LINK GET TWO DIFFERENT SENTENCES. The unknown wording named only the
+/// host, so alpha and beta produced the SAME string — and `record_status` drops a repeat of the
+/// newest line, so the second answer vanished from the log as well as the screen. Reported by
+/// `pmtui-codex`.
+#[test]
+fn two_rows_losing_one_link_are_each_named() {
+    let d = tempfile::tempdir().unwrap();
+    let dropped = stub_ssh(d.path(), "ssh-send-dropped-two", "", 255);
+    let (mut app, _k) = app_with_answering_host(&dropped, "/r/registry.json");
+    let one = crate::send::SendTarget {
+        id: "alpha".into(),
+        host: Some("devbox".into()),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    let two = crate::send::SendTarget {
+        id: "beta".into(),
+        session: "pm-beta-1".into(),
+        ..one.clone()
+    };
+    app.deliver_remote(&one, "to alpha").unwrap().unwrap();
+    app.deliver_remote(&two, "to beta").unwrap().unwrap();
+    app.drain_sent_messages();
+
+    let logged = crate::tests::log_lines(&app);
+    assert!(
+        logged.iter().any(|line| line.contains("alpha")),
+        "alpha's unknown fate: {logged:?}"
+    );
+    assert!(
+        logged.iter().any(|line| line.contains("beta")),
+        "beta's unknown fate: {logged:?}"
+    );
+}
+
+/// A LINK THAT DIED AFTER DISPATCH IS NOT A FAILED SEND. 255 is ssh's own code, so the far
+/// `session --message` may already have typed the turn — the status says the fate is unknown and
+/// points at the far pane, rather than inviting a second copy of a human's prose.
+#[test]
+fn a_dropped_link_leaves_the_send_unknown_rather_than_failed() {
+    let d = tempfile::tempdir().unwrap();
+    let dropped = stub_ssh(d.path(), "ssh-send-dropped", "", 255);
+    let (mut app, _k) = app_with_answering_host(&dropped, "/r/registry.json");
+    let target = crate::send::SendTarget {
+        id: "alpha".into(),
+        host: Some("devbox".into()),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    app.deliver_remote(&target, "hi").unwrap().unwrap();
+    app.drain_sent_messages();
+    assert!(
+        app.status.contains("may or may not have arrived"),
+        "{}",
+        app.status
+    );
+    assert!(app.status.contains("check the far pane"), "{}", app.status);
+    // Still drawn as trouble, and NOT as "send failed" — nothing here knows that it failed.
+    assert!(crate::status_is_failure(&app.status), "{}", app.status);
+    assert!(!app.status.contains("send failed"), "{}", app.status);
 }
 
 /// A 0 EXIT WITH NO READABLE DOCUMENT still counts as delivered — the far pmtui took it — and
@@ -588,8 +812,15 @@ fn a_silent_but_successful_send_is_still_reported() {
         in_chat: false,
         engine: None,
     };
-    let reply = app.deliver_remote(&target, "hi").unwrap().unwrap();
-    assert!(reply.contains("delivered to alpha"), "{reply}");
+    let outcome = app.deliver_remote(&target, "hi").unwrap().unwrap();
+    assert!(
+        matches!(outcome, crate::app::sending::Delivered::Dispatched(_)),
+        "{outcome:?}"
+    );
+
+    app.drain_sent_messages();
+
+    assert!(app.status.contains("delivered to alpha"), "{}", app.status);
 }
 
 /// `a` ON A FAR JOB refuses naming its host: the commit lives in that host's worktree, and the

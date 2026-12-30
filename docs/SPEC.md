@@ -962,7 +962,18 @@ These controls work on a remote row:
   each performed by the host that owns the row. A restart and a removal are confirmed HERE,
   because the person decides, and performed THERE. A fork reads the terminal of the source, so
   only its own host can make one;
-- a message is typed into the pane by that host, through the same gate as a local message;
+- a message is typed into the pane by that host, through the same gate as a local message. The
+  dashboard does not wait for it. The composer stays open, and it keeps the message, until that
+  host answers. The dashboard says that the message is on its way. A send that works then clears
+  the message and closes the composer. A refusal or a failure keeps both. While one message to a
+  session is on its way, the product MUST refuse a second message to that session and say so,
+  because a message types a turn into a live agent. If the connection is lost after the dashboard
+  sends it, the product MUST say that it does not know if the message arrived, and MUST tell the
+  person to look at the terminal of that session. The same applies if the dashboard sent the
+  message and then could not read the answer. The person can continue to write a new message for a
+  different session while one is on its way. If the person stops the dashboard while a message is
+  on its way, the product MUST name each message that was on its way and MUST say that it does not
+  know if it arrived. Stopping the dashboard does not stop a message;
 - the goal and the directive are replaced by that host, and the directive is rescinded there. The
   composer opens on the text that host holds, read from it when the person opens it; a read that
   fails opens it empty and says why, and an empty save keeps what is there. `$EDITOR` composes

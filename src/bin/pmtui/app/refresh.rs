@@ -78,6 +78,7 @@ impl App {
         // out. Collecting it only on idle frames would hold a finished answer behind the next
         // keystroke. It touches one mutex and no subprocess, so it is not the storm the refresh is.
         self.drain_sent_schedules();
+        self.drain_sent_messages();
         if !handled_key
             && self.dashboard_owner_nonce.as_deref().is_some_and(|nonce| {
                 takeover::requested_for(&self.registry_path, &self.socket, nonce)

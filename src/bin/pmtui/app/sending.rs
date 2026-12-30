@@ -5,6 +5,52 @@
 
 use crate::*;
 
+/// WHICH REMOTE SEND IS IN FLIGHT. The ACTUAL ssh target and registry, not the label a row shows:
+/// two configured hosts can share a label, and typing a human's prose at the wrong machine is the
+/// mistake this whole path is built to avoid.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SendKey {
+    pub(crate) ssh: String,
+    pub(crate) registry: String,
+    pub(crate) id: String,
+}
+
+/// One dispatched send, and what it needs to finish itself later.
+#[derive(Debug, Clone)]
+pub(crate) struct SendSlot {
+    /// WHICH SUBMISSION THIS IS — half of what lets an answer close a composer.
+    ///
+    /// The ROW cannot do it: `pmtui-codex` dispatched "yes", pressed `Esc`, reopened the same row and
+    /// retyped an identical "yes", and the first answer closed the SECOND composer with the first
+    /// one's return route. Two hosts sharing a label but answering different registries are likewise
+    /// two legitimate sends under one `RowKey`.
+    pub(crate) tag: u64,
+    /// THE TEXT AS SUBMITTED — the other half, and the draft this answer may clear.
+    ///
+    /// The tag cannot do it alone either: the composer STAYS OPEN after a dispatch, so a person keeps
+    /// typing into it. Submitting "yes" and then adding words to that same composer let the first
+    /// answer close the form and discard words that were never sent. Also measured by `pmtui-codex`.
+    pub(crate) text: String,
+    /// The row, for the draft the answer may clear.
+    pub(crate) key: RowKey,
+    pub(crate) done: Option<std::result::Result<String, String>>,
+}
+
+/// WHAT BECAME OF ONE `s`.
+///
+/// "Dispatched to a far host" is neither delivered nor failed: nothing may be cleared on it, and
+/// nothing may be acked. The `Option<String>` this replaced could not hold that, because the state
+/// it would have borrowed — `None` — already means LOCAL.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Delivered {
+    /// Written into a pane on this machine, under the local gate's receipt.
+    Locally,
+    /// HANDED TO A FAR HOST AND NOT YET ANSWERED, under this submission tag. The draft stays, the
+    /// composer stays, and no ack is queued: a human's prose is not spent until something says it
+    /// arrived.
+    Dispatched(u64),
+}
+
 impl App {
     /// `s` — open the send field for the selected row.
     ///
@@ -12,6 +58,9 @@ impl App {
     /// and probes NOTHING: liveness is checked at submit time, because the human may
     /// spend a minute typing and a probe taken now would be stale by then.
     pub(crate) fn begin_send(&mut self) {
+        // A NEW COMPOSER HAS SUBMITTED NOTHING. Any send still in flight keeps running and still
+        // reports, but it may no longer close THIS form — which is the whole point of the tag.
+        self.send_submission = None;
         let Some(v) = self.selected_view() else {
             self.status = "s sends text to a session's agent (nothing is selected)".into();
             return;
@@ -205,29 +254,25 @@ impl App {
         match self.plan_send(&target, &text) {
             SendPlan::Refuse(why) => self.status = why,
             SendPlan::Send(receipt) => match self.deliver(&target, &text) {
-                Ok(reply) => {
-                    self.message_drafts
-                        .remove(&(target.host.clone(), target.id.clone()));
-                    self.mode = if self.return_to_board_after_send {
-                        UiMode::Board
-                    } else {
-                        UiMode::Normal
-                    };
-                    self.return_to_board_after_send = false;
-                    // The HOST'S OWN WORDS when it delivered it; `receipt` is the local gate's,
-                    // and a remote send never passed through that gate.
+                // THE SEND IS SPENT: clear the draft, close the composer, say so.
+                Ok(Delivered::Locally) => {
+                    // `receipt` is the LOCAL gate's wording; a remote send never passed that gate.
                     // Both are worded with the id where the CLI shares them; name the row instead.
-                    self.status = match reply {
-                        Some(reply) => super::naming::lead_with_name(&reply, &target.id, &name),
-                        None => match receipt.strip_prefix("sent → ") {
-                            Some(rest) => format!(
-                                "sent → {}",
-                                super::naming::lead_with_name(rest, &target.id, &name)
-                            ),
-                            None => receipt,
-                        },
+                    let said = match receipt.strip_prefix("sent → ") {
+                        Some(rest) => format!(
+                            "sent → {}",
+                            super::naming::lead_with_name(rest, &target.id, &name)
+                        ),
+                        None => receipt,
                     };
-                    self.refresh();
+                    self.finish_send(&target, said);
+                }
+                // NOT SPENT. The draft stays, the composer stays open holding what was typed, and
+                // only the answer decides. Clearing here is how a human loses prose to a far host
+                // that then refuses it.
+                Ok(Delivered::Dispatched(tag)) => {
+                    self.send_submission = Some(tag);
+                    self.status = format!("sending to {name}\u{2026}");
                 }
                 // Reported VERBATIM. Every keybar status is drawn green, which would
                 // paint a failure as a success, so `keybar_line` now colours a failure red.
@@ -241,24 +286,178 @@ impl App {
     /// Not a C1 ("one conversation, one writer") violation: this launches and resumes nothing, it
     /// writes to the pty of the one already-running process. `s` writes no ledger and no
     /// `answers.json`. The `input.lock` and the final pane recheck are `send::write_to_pane`'s.
-    /// `Some(reply)` when another host delivered it, in that host's own words.
+    /// WHAT BECAME OF IT, as a type rather than an `Option`.
     ///
-    /// `None` MEANS LOCAL, and that is a CONTRACT rather than a convenience: this function falls
-    /// through to `write_to_pane` on it. So a remote send that is DISPATCHED rather than finished
-    /// must never answer `None` — that would type a human's prose into the local pane and call it
-    /// delivered, which is the exact misdelivery the resolver note in `deliver_remote` exists to
-    /// prevent. Named here because moving the remote arm off the render thread is the change that
-    /// would reach for it.
-    /// → `docs/review-backlog.md`, "`session --message` off the render thread".
-    pub(crate) fn deliver(&mut self, t: &SendTarget, text: &str) -> Result<Option<String>> {
+    /// This used to answer `Option<String>`, where `None` MEANT LOCAL and fell through to
+    /// `write_to_pane` below. That is a contract no signature stated, and it is the trap waiting for
+    /// the change that moves the remote arm off the render thread: a DISPATCHED send answering
+    /// `None` would type a human's prose into the local pane and report it delivered — the exact
+    /// misdelivery the resolver note in `deliver_remote` exists to prevent. [`Delivered`] makes that
+    /// state unrepresentable instead of documented, and every caller must now say what it does
+    /// about a send that has not landed yet.
+    pub(crate) fn deliver(&mut self, t: &SendTarget, text: &str) -> Result<Delivered> {
         // A REMOTE TARGET IS DELIVERED BY ITS OWN HOST, through that host's `pmtui message --to`.
         // Not typed from here: the pane is on another machine, and the remote command takes that
         // host's `input.lock` and runs that host's own pane gate — so a message can still never
         // type over an attached human or interleave with a pmd nudge.
-        if let Some(reply) = self.deliver_remote(t, text)? {
-            return Ok(Some(reply));
+        // `None` from `deliver_remote` means NOT A REMOTE TARGET, which is the one place that
+        // reading survives — and it is contained here, where the next line is the local write.
+        if let Some(outcome) = self.deliver_remote(t, text)? {
+            return Ok(outcome);
         }
-        send::write_to_pane(&*self.agent_tmux, t, text).map(|()| None)
+        send::write_to_pane(&*self.agent_tmux, t, text).map(|()| Delivered::Locally)
+    }
+
+    /// EVERYTHING A DISPATCHED SEND STILL HAS TO SAY when the dashboard stops.
+    ///
+    /// QUITTING CANCELS NOTHING. The ssh may already have delivered, or may deliver after this
+    /// process is gone, and nothing is left here to collect the answer — so the only honest thing is
+    /// to name each destination and say the fate is unknown. Saying nothing reads as "cancelled",
+    /// which is how a person sends their prose a second time.
+    ///
+    /// AND AN ANSWER THAT LANDED TOO LATE TO BE DRAWN IS STILL AN ANSWER. `q` breaks the loop before
+    /// the frame's drain, so a send that finished since the last one has its result sitting in the
+    /// slot — a refusal, possibly. Reporting only the PENDING ones dropped it with no screen and no
+    /// log line. Both halves are snapshotted together here, and the finished ones are logged, because
+    /// the status pane is already gone. Both reported by `pmtui-codex`.
+    /// → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+    pub(crate) fn report_sends_at_exit(&self) -> Option<String> {
+        let (answered, pending): (Vec<String>, Vec<String>) = {
+            let map = self.sending_messages.lock().ok()?;
+            let answered = map
+                .values()
+                .filter_map(|slot| match &slot.done {
+                    Some(Ok(said)) => Some(said.clone()),
+                    Some(Err(why)) => Some(why.clone()),
+                    None => None,
+                })
+                .collect();
+            let pending = map
+                .values()
+                .filter(|slot| slot.done.is_none())
+                .map(|slot| match &slot.key {
+                    (Some(host), id) => format!("{id} on {host}"),
+                    (None, id) => id.clone(),
+                })
+                .collect();
+            (answered, pending)
+        };
+        let mut lines: Vec<String> = Vec::new();
+        for said in &answered {
+            // THE LOG IS THE ONLY PLACE LEFT. The dashboard that would have drawn this is gone.
+            self.log_line(said);
+            lines.push(said.clone());
+        }
+        if !pending.is_empty() {
+            lines.push(format!(
+                "pmtui exited with {} message(s) still on their way: {}. Each may or may not have \
+                 arrived — check the far pane before sending again.",
+                pending.len(),
+                pending.join(", ")
+            ));
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// COLLECT every dispatched remote send that has answered, once per frame.
+    ///
+    /// A SEND'S ANSWER SPENDS ONLY THAT SEND. The composer may have moved on — `Esc` puts the draft
+    /// back, a second `s` on the same row takes it out again, and the text may have been edited —
+    /// so the answer closes the composer ONLY when it still holds the very text that was submitted,
+    /// for the same row. Anything else gets the status and nothing more: closing a form this answer
+    /// is not about is how a human loses prose they are still writing.
+    ///
+    /// A FAILURE SPENDS NOTHING AT ALL. The draft and the composer stay exactly as they are, and an
+    /// ssh loss is reported as unknown rather than failed — the far pane is the only place that can
+    /// say whether it arrived.
+    /// → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+    pub(crate) fn drain_sent_messages(&mut self) {
+        let Ok(mut map) = self.sending_messages.lock() else {
+            return;
+        };
+        let finished: Vec<SendSlot> = map
+            .iter()
+            .filter(|(_, slot)| slot.done.is_some())
+            .map(|(_, slot)| slot.clone())
+            .collect();
+        map.retain(|_, slot| slot.done.is_none());
+        drop(map);
+        for slot in finished {
+            let Some(done) = slot.done.clone() else {
+                continue;
+            };
+            match done {
+                Ok(said) => {
+                    // STILL THE SAME SUBMISSION, AND STILL THE SAME TEXT? BOTH are needed, and
+                    // `pmtui-codex` measured the loss from each half alone.
+                    //
+                    // The TAG, because a reopened composer retyped to identical bytes is a
+                    // different submission: `send_submission` holds the tag of the send the OPEN
+                    // composer made, and `begin_send` clears it.
+                    //
+                    // The TEXT, because the same composer stays open after a dispatch and a person
+                    // KEEPS TYPING INTO IT. Submitting "yes", then adding words to that very
+                    // composer, then letting the first answer land, closed the form and discarded
+                    // words that had never been sent.
+                    let composing_this = self.send_submission == Some(slot.tag)
+                        && matches!(
+                            &self.mode,
+                            UiMode::Sending { input, .. } if input.text() == slot.text
+                        );
+                    if composing_this {
+                        let target = match &self.mode {
+                            UiMode::Sending { target, .. } => target.clone(),
+                            _ => continue,
+                        };
+                        // The return route is the LIVE composer's, never a captured copy: the
+                        // composer this closes is the one that made this submission.
+                        self.send_submission = None;
+                        self.finish_send(&target, said);
+                    } else {
+                        // The composer moved on, so only the DRAFT of this very text is spent.
+                        //
+                        // shortcut: a draft SAVED AGAIN with byte-identical text after this send
+                        // went out is cleared too, since only a generation counter on every draft
+                        // could tell the two apart. That is UNSENT INTENT lost, not merely
+                        // keystrokes — `pmtui-codex` was right to refuse the softer wording: an
+                        // identical draft can be a second turn a person meant to send. Upgrade this
+                        // when drafts gain a version for any reason.
+                        let spent = self
+                            .message_drafts
+                            .get(&slot.key)
+                            .is_some_and(|draft| draft.text() == slot.text);
+                        if spent {
+                            self.message_drafts.remove(&slot.key);
+                        }
+                        self.status = said;
+                    }
+                }
+                Err(why) => self.status = why,
+            }
+            // RECORDED PER ANSWER, not once per frame. Two sends to DIFFERENT rows can answer in
+            // the same frame, and the status line holds one line — so the frame's own
+            // `record_status` would log only the last of them, and a person who sent two messages
+            // could not learn that one was refused.
+            self.record_status();
+        }
+    }
+
+    /// EVERYTHING A SPENT SEND DOES, in one place: the draft goes, the composer closes, the status
+    /// reports, and the board re-reads.
+    ///
+    /// Named because a DISPATCHED remote send applies these later, from its answer, and doing them
+    /// in two places is how one send's success comes to close another send's form.
+    fn finish_send(&mut self, target: &SendTarget, said: String) {
+        self.message_drafts
+            .remove(&(target.host.clone(), target.id.clone()));
+        self.mode = if self.return_to_board_after_send {
+            UiMode::Board
+        } else {
+            UiMode::Normal
+        };
+        self.return_to_board_after_send = false;
+        self.status = said;
+        self.refresh();
     }
 
     /// Ctrl+E in the send field: hand off to `$EDITOR`, seeded with what has been typed.
