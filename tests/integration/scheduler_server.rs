@@ -189,6 +189,21 @@ impl Fleet {
                 .is_some_and(|launch| launch.socket.is_some())
     }
 
+    /// Launched AND its checkout recorded.
+    ///
+    /// `launched` is satisfied by the socket alone, which the staging pass writes BEFORE the
+    /// branch. A test that waits on `launched` and then reads the branch is racing one registry
+    /// write against the next: measured in CI, which answered
+    /// `state: Attempted, socket: Some(…), branch: None` with an empty job log — so nothing had
+    /// gone wrong, the row was simply read one write too early.
+    fn has_checkout(&self) -> bool {
+        self.rows().len() == 1
+            && self.rows()[0]
+                .launch
+                .as_ref()
+                .is_some_and(|launch| launch.branch.is_some())
+    }
+
     /// The one scheduled row, once the broker has staged it.
     fn row(&self) -> agent_manager::registry::ProjectEntry {
         let mut rows = self.rows();
@@ -361,18 +376,20 @@ fn a_finished_job_whose_server_cannot_be_reached_keeps_its_row_log_and_checkout(
     fleet.publish();
     fleet.start_broker();
 
+    // WAITS FOR THE CHECKOUT, not for the socket. The branch is a LATER registry write than the
+    // socket, so waiting on `launched` and reading `branch` raced them — which CI lost twice on
+    // `main` while the devbox passed 82 of 82. The panic below still prints the row and the job
+    // log, because `prepare_worktree` records its reason for falling back to the project directory
+    // and the first version of this assertion threw that away.
     assert!(
-        wait_until(Duration::from_secs(60), || fleet.launched()),
-        "the broker never launched the request; log: {}",
+        wait_until(Duration::from_secs(60), || fleet.has_checkout()),
+        "the broker never recorded a checkout for the request; rows {:?}; log: {}",
+        fleet.rows(),
         fleet.log()
     );
     let row = fleet.row();
     let session = agent_manager::tmux::session_name(&row.id, &row.root);
     let paths = ProjectPaths::for_session(&row.root, &row.id);
-    // THE LOG IS WHY, AND THIS USED TO THROW IT AWAY. `prepare_worktree` records its reason for
-    // falling back to the project directory — a `git worktree add` that failed, or a worktree it
-    // could not record — and a bare `expect` reported only `None`. CI failed here once on
-    // `6f2b88e` with nothing to go on, while the devbox passed 82 of 82.
     let worktree = row
         .launch
         .as_ref()
