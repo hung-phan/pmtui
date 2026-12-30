@@ -174,6 +174,82 @@ test_a_binary_that_cannot_run_falls_back_to_source() (
   [ ! -e "$LIBEXEC_DIR/pmtui" ]
 )
 
+# A SILENT DOWNGRADE NOTHING ON THE MACHINE CAN SEE.
+#
+# `scripts/link-release.sh --replace-installed` displaces the installed binaries as `<name>.release`
+# so the launchers run a working copy. The launchers also auto-update once a day, straight into
+# $LIBEXEC_DIR — so an update landing while a working copy is in place leaves a backup of the version
+# BEFORE it, and `--restore-installed` then puts that older pair back while `$STATE_DIR/version`
+# still names the newer tag. `--check` reports current=latest and `--update --if-newer` says
+# "Already up to date", so the machine cannot see that its commands went backwards.
+#
+# Reproduced by `pmtui-codex` with real release binaries and a real daily launcher update: both
+# binaries back at 0.4.12 with `current=latest=v0.5.0`. An install is the ONLY event that knows a
+# replacement happened, so it is the only place the backup can be invalidated — comparing versions
+# would refuse the ordinary restore, which goes backwards by design.
+test_an_install_invalidates_a_displaced_backup() (
+  OS=linux
+  ARCH=amd64
+  QUIET=1
+  local work src
+  work="$(mktemp -d)"
+  src="$(stage_fake_release "$work" 'exit 0' 'exit 0')"
+  LIBEXEC_DIR="$work/libexec"
+  mkdir -p "$LIBEXEC_DIR"
+  # The state a working copy leaves behind: a live pair, and the displaced release beside it.
+  printf 'live\n' >"$LIBEXEC_DIR/pmd"
+  printf 'live\n' >"$LIBEXEC_DIR/pmtui"
+  printf 'old\n' >"$LIBEXEC_DIR/pmd.release"
+  printf 'old\n' >"$LIBEXEC_DIR/pmtui.release"
+  download() {
+    case "$2" in
+      *checksums.txt) printf 'aa  agent-manager_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
+      *) cp "$src" "$2" ;;
+    esac
+  }
+  sha256_of() { printf 'aa\n'; }
+
+  install_prebuilt v1.0.0 >/dev/null 2>&1
+
+  # The pair was replaced, so neither backup may survive to be restored over it.
+  [ -x "$LIBEXEC_DIR/pmd" ]
+  [ -x "$LIBEXEC_DIR/pmtui" ]
+  [ ! -e "$LIBEXEC_DIR/pmd.release" ]
+  [ ! -e "$LIBEXEC_DIR/pmtui.release" ]
+)
+
+# AND AN INSTALL THAT DOES NOT HAPPEN LEAVES THE BACKUP ALONE. A release that cannot run here is
+# refused before anything is written, so the working copy a person is testing keeps its way back.
+test_a_refused_release_keeps_the_displaced_backup() (
+  OS=linux
+  ARCH=amd64
+  QUIET=1
+  local work src rc
+  work="$(mktemp -d)"
+  src="$(stage_fake_release "$work" \
+    'echo "pmd: /lib64/libc.so.6: version GLIBC_2.39 not found" >&2; exit 1' \
+    'exit 0')"
+  LIBEXEC_DIR="$work/libexec"
+  mkdir -p "$LIBEXEC_DIR"
+  printf 'old\n' >"$LIBEXEC_DIR/pmd.release"
+  printf 'old\n' >"$LIBEXEC_DIR/pmtui.release"
+  download() {
+    case "$2" in
+      *checksums.txt) printf 'aa  agent-manager_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
+      *) cp "$src" "$2" ;;
+    esac
+  }
+  sha256_of() { printf 'aa\n'; }
+
+  set +e
+  install_prebuilt v1.0.0 >/dev/null 2>&1
+  rc=$?
+  set -e
+  [ "$rc" -eq 10 ]
+  [ -e "$LIBEXEC_DIR/pmd.release" ]
+  [ -e "$LIBEXEC_DIR/pmtui.release" ]
+)
+
 # THE PROBE'S OWN FOOTGUN. `pmd` answers both `--help` and `--version`, but `pmtui` before 0.3.31
 # rejects `--version` with exit 2 — so probing with `--version` would reject every such release and
 # send those installs to a source build. This pins the real binaries' contract so the probe cannot regress to
@@ -525,6 +601,8 @@ test_check_reports_an_unknown_current_version
 test_check_distinguishes_unreachable_from_no_releases
 test_a_binary_that_cannot_run_falls_back_to_source
 test_a_binary_without_a_version_flag_still_installs
+test_an_install_invalidates_a_displaced_backup
+test_a_refused_release_keeps_the_displaced_backup
 test_latest_tag_separates_absent_from_unreachable
 test_the_release_lookup_cannot_wait_forever
 test_an_update_refreshes_the_stored_copy_of_the_installer

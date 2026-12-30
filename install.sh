@@ -381,7 +381,35 @@ install_prebuilt() { # install_prebuilt <tag>
   for b in $BINS; do
     install_binary "$(prebuilt_binary "$b" "$asset")" "$LIBEXEC_DIR/$b"
   done
+  drop_displaced_backups
   printf '%s\n' "$tag"
+}
+
+# A DISPLACED BACKUP IS STALE THE MOMENT THIS INSTALLER REPLACES THE PAIR.
+#
+# `scripts/link-release.sh --replace-installed` moves the installed binaries aside as
+# `<name>.release` so the launchers run a working copy, and `--restore-installed` puts them back.
+# Meanwhile the launchers auto-update once a day, straight into $LIBEXEC_DIR. So an update that lands
+# while a working copy is in place leaves a backup of the version BEFORE it, and restoring that
+# backup silently downgrades the commands while `$STATE_DIR/version` still names the newer tag:
+# `--check` then reports current=latest and `--update --if-newer` does nothing, so nothing on the
+# machine can see it. Reproduced by `pmtui-codex` with real release binaries and a real daily
+# launcher update: both binaries back at 0.4.12, `current=latest=v0.5.0`, "Already up to date".
+#
+# Dropping the backups HERE is the fix, because this is the only place that knows a replacement
+# actually happened. Comparing the live and backup versions instead would refuse the ORDINARY
+# restore, which goes backwards by design — from a newer working build to the older installed
+# release — and comparing bytes cannot help either: in that test the working copy and the updated
+# release were byte-identical 0.5.0 binaries, so nothing in the files says which install owns them.
+# A no-op `--check` or `--update --if-newer` installs nothing and so touches no backup.
+# → docs/decisions.md, "an install invalidates a displaced backup, because only the installer knows".
+drop_displaced_backups() {
+  local b
+  for b in $BINS; do
+    [ -e "$LIBEXEC_DIR/$b.release" ] || continue
+    rm -f "$LIBEXEC_DIR/$b.release" 2>/dev/null \
+      && info "dropped the stale $b.release a working copy had displaced" >&2
+  done
 }
 
 # Locate one binary inside the extracted release archive. Prefers an executable match, because an
@@ -438,6 +466,7 @@ build_from_source() { # build_from_source [tag]  -> echoes the installed version
     [ -f "$src/target/release/$b" ] || die "$b was not produced by the build"
     install_binary "$src/target/release/$b" "$LIBEXEC_DIR/$b"
   done
+  drop_displaced_backups
 
   local sha
   sha="$(git -C "$src" rev-parse --short HEAD 2>/dev/null || echo unknown)"

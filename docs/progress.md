@@ -24,6 +24,27 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-30 — v0.5.0, and the silent downgrade installing it revealed
+
+**What changed** — v0.5.0 released: the Scheduler tab, both render-thread freezes, editor arguments,
+the deleted-task fix, the removal fence, one definition of "which failure", and the prose rename.
+Then `install.sh` gained `drop_displaced_backups`, called after each path that installs the pair.
+
+**Why** — installing v0.5.0 on this devbox produced commands reporting 0.4.12 while
+`install.sh --check` said `current=v0.5.0`. `scripts/link-release.sh --restore-installed` had put
+back a backup the daily auto-update had already superseded.
+
+**Evidence** — `pmtui-codex` reproduced it with real release binaries and a real launcher update, and
+found the part that makes it dangerous: `--update --if-newer` reports "Already up to date" and leaves
+the old pair running. It also refuted the fix I preferred — comparing versions would refuse the
+ORDINARY restore, which goes backwards by design. Two new tests in `tests/install_sh_test.sh`, each
+mutation-checked: removing the invalidation fails the first, invalidating on a REFUSED release fails
+the second. The release itself: the tagged commit's CI concluded success before anything else merged,
+which is the failure that killed v0.3.11.
+
+**Follow-ups** — neither the installer nor `link-release.sh` takes the launcher's `update.lock`, so a
+background update can interleave with either. Recorded as a backlog row; `pmtui-codex` states it did
+not exercise simultaneous writes.
 ## 2026-12-30 — the Scheduler form's labels are visible in every theme
 
 **What changed** — `src/attention.rs` gains `overlay_dim()`, used by the Scheduler's form and delete

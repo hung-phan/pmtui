@@ -16,6 +16,24 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
+## an install and a working copy can interleave (1)
+
+- [ ] **Nothing serializes an install against the launcher's daily auto-update.** The generated
+  launcher takes `$CACHE/update.lock` around its own update, but `install.sh` run explicitly does
+  NOT, and neither does `scripts/link-release.sh --replace-installed` / `--restore-installed`. So a
+  background update can interleave with either, writing `$LIBEXEC_DIR` while one of them is moving
+  the same two files.
+
+  Raised by `pmtui-codex` alongside the silent downgrade, which IS fixed
+  (→ `docs/decisions.md`, "an install invalidates a displaced backup, because only the installer
+  knows"). It states plainly that it **did not exercise simultaneous writes**, so this is a reasoned
+  hazard and not a measured one.
+
+  **Fix:** have both take the launcher's `update.lock`, with its existing staleness protocol — a pid
+  file and an mtime check, so a dead owner cannot wedge it. Worth measuring first: the window is one
+  `install_binary` per file, and the auto-update is throttled to once a day, so a reproduction may
+  need the timer forced.
+
 ## the installed name is not the project name (1)
 
 - [ ] **`install.sh`'s `APP` is still `agent-manager`, and that is deliberate until a migration
