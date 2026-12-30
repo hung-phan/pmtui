@@ -746,6 +746,18 @@ impl Answer {
     pub fn success(&self) -> bool {
         self.code == Some(0)
     }
+
+    /// WHETHER SSH ITSELF FAILED, rather than the far command having answered. 255 is ssh's own
+    /// failure code and `None` is a signal killing our side; every other code came back from the far
+    /// shell, so it IS an answer.
+    ///
+    /// The reading `classify_capture` and the schedules listing already do, named once because a
+    /// caller that only checks `success()` cannot tell a dead link from a far refusal — and for a
+    /// WRITE those need different words, since a dropped link leaves the far write's fate unknown
+    /// rather than undone.
+    pub fn ssh_itself_failed(&self) -> bool {
+        matches!(self.code, Some(255) | None)
+    }
 }
 
 /// Run one DELEGATED ssh command for the dashboard, reading at most [`SSH_ANSWER_MAX`] bytes.

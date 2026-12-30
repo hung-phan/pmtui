@@ -29,6 +29,19 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   is a new dependency. Whichever is chosen applies to brief, goal, directive, send and the
   scheduled task together. Pre-existing — it is not a regression from the scheduled-task hand-off.
 
+## a lost reply to an edit is refused in words that blame somebody else (1)
+
+- [ ] **Measured 2026-12-30** by the far pmtui host, cutting ssh on a real fleet. An edit whose
+  reply was lost HAD landed; pressing Enter again was refused with "has changed since you read it;
+  read it again and repeat the change" — true, safe, and about the caller's OWN first attempt. The
+  form also stays open behind it. `apply`'s `Verb::Edit` arm compares the entry with `--expect` and
+  refuses before it ever compares it with the DESIRED next state.
+  **Fix:** when the entry already equals `next`, answer `Applied::Already` instead of the stale
+  refusal — the same idempotency `--create` gets from `--op-id`, and `--enable`/`--disable` get from
+  being absolute. Decide first what `--expect` is FOR: it exists to catch a lost update, and "the
+  change I wanted is already the change on disk" is not one. Everything else on this surface is
+  already safe to repeat, so this is the one verb where a lost reply reads as a conflict.
+
 ## the remove confirmation warns about a live agent on every row (1)
 
 - [ ] **Found 2026-12-30** while fixing the scheduled job's `offline` row. `render/confirm.rs:56`
@@ -51,9 +64,14 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   the list was the liar" (2026-12-29).
 - [ ] **A delegated schedule write blocks the dashboard.** It runs inline, so a keypress aimed at a
   slow host stalls the UI for up to ssh's `ConnectTimeout`. Every delegated verb already pays this;
-  `Space` on the Scheduler tab now pays it too, and `Space` feels like a local toggle. **Fix:** move
-  delegated writes off the render thread, which is a change to every delegated verb and not just
-  this one.
+  `Space` on the Scheduler tab now pays it too, and `Space` feels like a local toggle.
+  **MEASURED 2026-12-30** on a far host's laptop: with ssh stalled 40 s by a wrapper, `Esc` took
+  effect 40.2 s after `Enter` — the keys wait for the whole write. A real dead link can be longer
+  than that, since the keepalive settings decide it. **Fix:** move delegated writes off the render
+  thread, which is a change to every delegated verb and not just this one. NOT a deadline on the
+  write: `run_delegated_read`'s doc has the reason, and the far host agreed independently — a
+  timeout does not undo the far write, and reporting one as "could not reach" invites a duplicate.
+  The keys are what must stop waiting, not the write.
 - [ ] **A far schedule changed by somebody else does not appear while you watch it.** The far list is
   read once per tab-open plus once after each delegated write, matching the local cache's shortcut.
   **Fix:** fold the schedule read into the 2s fleet poll. Weigh it: that is a third ssh round trip
