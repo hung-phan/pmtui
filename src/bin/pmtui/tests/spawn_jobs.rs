@@ -3699,3 +3699,80 @@ fn a_failed_probe_of_the_recorded_socket_counts_as_alive() {
         "an unreadable probe writes nothing, rather than answering a job it could not see"
     );
 }
+
+/// A PARENTLESS JOB WHOSE DESTINATION HOLDS NOTHING KEEPS ITS ROW, ITS LOG AND ITS CHECKOUT.
+///
+/// `find_requests_dir` names the scheduler's directory only on positive evidence — this id's
+/// receipt or its request — so neither present means the answer has nowhere to go. Retiring read
+/// that as "nobody is waiting", which is true for a parent session that LEFT the list and false for
+/// a scheduled task whose human is waiting. The absence is never normal either: `SpawnBroker::
+/// retire` removes only the expired request and keeps the receipt for good as its tombstone.
+///
+/// `pmtui-codex` measured the loss on real hardware, and it is reachable only AFTER readiness
+/// finishes — before then the broker still holds the destination in memory and a replaced store
+/// receives the answer. Both timings are pinned under real tmux in
+/// `tests/integration/scheduler_server.rs`; this one pins the decision itself.
+/// → `docs/decisions.md`, "a parentless job with no destination is kept, not retired".
+#[test]
+fn a_parentless_job_with_no_destination_is_kept_and_says_why() {
+    let fx = fixture(
+        LaunchKind::Job,
+        &claude_result("done", "swept the logs"),
+        None,
+        Some("0"),
+    );
+    // A SCHEDULED row: no parent, so the destination is the scheduler's own directory.
+    let mut reg = Registry::load(&fx.registry).expect("load");
+    for project in &mut reg.projects {
+        if project.id == "kid" {
+            project.spawned_by = None;
+        }
+    }
+    reg.save(&fx.registry).expect("save");
+    // Readable and EMPTY, which is the whole point: a missing directory says nothing about files.
+    let scheduler =
+        agent_manager::spawn::requests_dir(&agent_manager::scheduler::request_root(&fx.registry));
+    std::fs::create_dir_all(&scheduler).expect("an empty readable destination");
+
+    let mut app = app_for(&fx, FakePane::default());
+    sweep(&mut app, &fx);
+
+    assert!(
+        rows(&fx).contains(&"kid".to_string()),
+        "the row is kept while its result has nowhere to go: {:?}",
+        rows(&fx)
+    );
+    assert!(
+        fx.child_paths.state_dir().exists(),
+        "and its log and checkout go with the row"
+    );
+    let log = std::fs::read_to_string(&app.status_log).unwrap_or_default();
+    assert!(
+        log.contains("cannot find where its result goes"),
+        "and it says why: {log}"
+    );
+}
+
+/// AND A NAMED PARENT THAT GENUINELY LEFT THE LIST STILL RETIRES. Only the parentless case changed:
+/// there really is nobody waiting for that one.
+#[test]
+fn a_job_whose_named_parent_left_the_list_is_still_retired() {
+    let fx = fixture(
+        LaunchKind::Job,
+        &claude_result("done", "swept the logs"),
+        None,
+        Some("0"),
+    );
+    let mut reg = Registry::load(&fx.registry).expect("load");
+    reg.projects.retain(|project| project.id != "parent");
+    reg.save(&fx.registry).expect("save");
+
+    let mut app = app_for(&fx, FakePane::default());
+    sweep(&mut app, &fx);
+
+    assert!(
+        !rows(&fx).contains(&"kid".to_string()),
+        "a row whose parent left is answered nowhere and retired: {:?}",
+        rows(&fx)
+    );
+}

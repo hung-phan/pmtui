@@ -787,6 +787,35 @@ impl App {
                 return;
             }
         };
+        // A PARENTLESS LAUNCH WITH NO DESTINATION IS LOST, NOT FINISHED. `find_requests_dir` names
+        // the scheduler's directory only on POSITIVE evidence — the receipt or the request for this
+        // id — so neither present means this row cannot find where its answer goes. Retiring on
+        // that reads the absence as "nobody is waiting": true for a parent session that genuinely
+        // left the list, false here, because a scheduled task's human is waiting.
+        //
+        // AND THE ABSENCE IS NEVER NORMAL. `SpawnBroker::retire` removes only the expired REQUEST;
+        // the receipt stays for good as its tombstone (`app/spawning.rs`). So a missing receipt is
+        // never "it aged out" — it is a store that moved, was recreated, or is an empty mount.
+        //
+        // ONLY REACHABLE AFTER READINESS FINISHES, which is why this took two attempts to pin.
+        // Before then `SpawnJob.dir` is still live and `record_outcome` rewrites the receipt at
+        // that pathname, so a store replaced early RECEIVES the answer and nothing is lost. Once
+        // the Done phase leaves `spawn.jobs` (`spawn_phases.rs`), the destination is re-derived
+        // from the row and the files alone — and then neither exists. `pmtui-codex` reproduced
+        // both timings twice each, and the discriminator is `launch.outcome`: `None` loses nothing,
+        // `Ready` loses the row, its log and its checkout.
+        // → `docs/decisions.md`, "a parentless job with no destination is kept, not retired".
+        if parent.is_none() && row.spawned_by.is_none() {
+            let name = self.shown_name(None, &row.id);
+            self.note_once(
+                format!("destination-missing:{}", row.id),
+                format!(
+                    "spawn: {name} cannot find where its result goes, so its row, its log and its \
+                     checkout are kept until it can"
+                ),
+            );
+            return;
+        }
         let answered = match self.job_terminal_answer(parent.as_deref(), row, launch) {
             Ok(answered) => answered,
             // THE SAME "UNKNOWN, SO KEEP EVERYTHING" ARM the unreadable session list takes below.

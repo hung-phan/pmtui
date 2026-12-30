@@ -55,26 +55,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   public project and would print differently from a tarball build. Asked for by the far machine,
   which needs it before ssh-drop, slow-host and skew tests can name their two sides.
 
-## scheduled tasks: what a job is NOT checked against (1)
-
-Found while closing `pmtui-codex`'s review of the folder scheduler, 2026-12-29. A scheduled job is
-checked against the one entry that asked for it, by id, when it is staged and again before launch
-(`src/bin/pmtui/app/spawning.rs`, `schedule_refusal`). None of this is a security boundary: a
-same-user job can write `schedules.json`, so it is defence in depth.
-→ `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
-
-TWO OF THE THREE ROWS THIS SECTION OPENED WITH ARE NOW ACCEPTED BOUNDS, below: a retimed entry and
-an edited task both describe a save that does not revoke a run already in flight, which is the
-SETTLED RULE rather than a gap. Reading them again against
-`docs/decisions.md`'s "the commit point is the sweep's READ of the entry list" (2026-12-29) makes
-that plain — "fixing" either would contradict a decision with its own evidence. One row remains.
-
-- [ ] **A destination directory replaced by an empty readable one still retires the row.** The
-  unreadable case is fixed and keeps the row; a directory recreated after a move, or an empty mount
-  point, still reads as "nobody to answer", so the row retires and the result is lost. This one has
-  no counter-argument: it is simply unfixed. **Fix:** a provenance marker on the row, which reaches
-  `spawn_phases.rs` and `registry.rs`.
-
 ## found by inspection, not reproduced (2) — the spawn-broker lock's edges
 
 Both found by `pmtui-codex` on 2026-12-29, reviewing "a job is removed under the broker lease,
