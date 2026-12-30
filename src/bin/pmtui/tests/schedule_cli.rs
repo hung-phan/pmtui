@@ -267,6 +267,14 @@ fn malformed_values_are_usage_errors() {
         ]);
         assert_eq!(exit_code(&out), 2, "{bad:?}");
     }
+    // Over the cap is refused HERE, not at the launch: pmd would have spent the day first and the
+    // broker's `invalid_request` reaches nobody who can fix it.
+    let huge = "a".repeat(agent_manager::scheduler::MAX_TASK_BYTES + 1);
+    let out = rejected(&[
+        "--create", "--folder", "/tmp", "--at", "09:00", "--task", &huge, "--op-id", "o",
+    ]);
+    assert_eq!(exit_code(&out), 2);
+    assert!(out.detail.contains("over the 4096 cap"), "{}", out.detail);
     // An empty task is a shell that expanded to nothing, not a task.
     assert_eq!(
         exit_code(&rejected(&[

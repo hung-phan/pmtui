@@ -551,7 +551,9 @@ pub(crate) fn editor_command() -> String {
 /// Hit live under real tmux by the agent that added the scheduled task's own handoff.
 /// → `docs/decisions.md`, "the scheduled task is composed in $EDITOR, by the create form's own key".
 pub(crate) fn editor_command_from(visual: Option<String>, editor: Option<String>) -> String {
-    let named = |var: Option<String>| var.filter(|v| !v.trim().is_empty());
+    // Trimmed, not just tested: the name goes straight to `Command::new`, which would look for a
+    // program literally called `" vim "`.
+    let named = |var: Option<String>| var.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     named(visual)
         .or_else(|| named(editor))
         .unwrap_or_else(|| "vi".to_string())

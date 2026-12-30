@@ -51,6 +51,7 @@ use agent_manager::lease::{self, ProjectLease};
 use agent_manager::models::{ModelInfo, available_models};
 use agent_manager::policy;
 use agent_manager::registry::{Engine, Mode, ProjectEntry, Registry};
+use agent_manager::scheduler;
 // `stop_product_text` comes from the library, shared with
 // `escalation::Escalation::for_stops` (the desktop notification), so the three surfaces
 // that show a stop to a human cannot drift apart. It lived in THIS file until a second
@@ -620,18 +621,40 @@ fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Optio
         BriefEditTarget::ScheduleForm => match edited {
             Ok(Some(task)) => {
                 // FLATTENED, and said out loud. The Task row is a one-line `Field` the list draws
-                // on one row and the CLI takes as one `--task` word, so the same cleaner a paste
-                // into this form runs collapses the buffer here. Silently losing a human's
-                // paragraph breaks is how an editor hand-off earns distrust.
-                let lines = task.lines().count();
-                if let Some(open) = &mut app.schedule.form {
-                    open.form.goal = Field::from(advise::sanitize_control_bytes(&task));
-                }
-                app.status = if lines > 1 {
-                    format!("task updated ({lines} lines joined into one)")
+                // on one row and the CLI takes as one `--task` word, so the buffer joins onto one
+                // line here. Silently losing a human's paragraph breaks is how an editor hand-off
+                // earns distrust. It does NOT collapse spaces inside a line: this used to run
+                // `sanitize_control_bytes`, which made a no-op save rewrite the task.
+                let cleaned = advise::flatten_to_one_line(&task);
+                let lines = task.lines().filter(|l| !l.trim().is_empty()).count();
+                if cleaned.is_empty() {
+                    // A BUFFER THAT CLEANS TO NOTHING IS AN EMPTY SAVE. Assigning it reported
+                    // "task updated" and then left Enter refusing with "describe the task",
+                    // having already dropped what the human had typed.
+                    app.status = "task unchanged (empty save keeps it)".into();
+                } else if let Some(why) = scheduler::task_refusal(&cleaned) {
+                    // REFUSED AT THE SAVE, not at the launch. An over-long task saved fine and
+                    // then spent the day: pmd latched the occurrence and the broker answered
+                    // `invalid_request` because the request file was over its cap.
+                    app.status = format!("task not updated: {why}");
                 } else {
-                    "task updated".into()
-                };
+                    let took = match &mut app.schedule.form {
+                        Some(open) => {
+                            open.form.goal = Field::from(cleaned);
+                            true
+                        }
+                        None => false,
+                    };
+                    app.status = if !took {
+                        // THE FORM CLOSED WHILE THE EDITOR WAS UP. Nothing took the text, so
+                        // saying "task updated" was a lie a test had written down.
+                        "task not updated: the form closed".into()
+                    } else if lines > 1 {
+                        format!("task updated ({lines} lines joined into one)")
+                    } else {
+                        "task updated".into()
+                    };
+                }
             }
             Ok(None) => app.status = "task unchanged (empty save keeps it)".into(),
             Err(e) => app.status = format!("task editor failed: {e}"),

@@ -682,6 +682,11 @@ fn production_editor_wrappers_spawn_the_selected_editor() {
         "vi",
         "and an empty EDITOR is not an editor either"
     );
+    assert_eq!(
+        editor_command_from(Some(" vim \n".into()), None),
+        "vim",
+        "the name goes to Command::new, which has no use for the padding"
+    );
 
     let mut send_handoff = RecordingHandoff::default();
     assert_eq!(

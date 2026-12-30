@@ -16,6 +16,19 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
+## `$EDITOR` with arguments launches nothing, in all five hand-offs (1)
+
+- [ ] **Measured on the real dashboard 2026-12-30** by `pmtui-codex`, reviewing `6b19287`. All
+  three physical launchers call `Command::new(editor).arg(tmp)` (`src/bin/pmtui/session.rs` around
+  618, 665 and 713), so the whole variable is the PROGRAM NAME. `VISUAL="true --wait"` returned
+  `task editor failed: could not launch editor "true --wait"` and kept the seed — the same for a
+  bare directory and a missing program, which are correct outcomes. `EDITOR="code --wait"` and
+  `EDITOR="subl -w"` are ordinary settings, and both are dead here.
+  **Fix:** needs a decision, not a patch. Splitting on spaces breaks a path with a space in it;
+  `sh -c` hands the human's variable to a shell, which is a different trust question; `shell-words`
+  is a new dependency. Whichever is chosen applies to brief, goal, directive, send and the
+  scheduled task together. Pre-existing — it is not a regression from the scheduled-task hand-off.
+
 ## a scheduled job's row never leaves, on a machine with nothing else on the agent server (1)
 
 - [ ] **BLOCKER, measured on a second machine 2026-12-29.** A finished scheduled job keeps its row

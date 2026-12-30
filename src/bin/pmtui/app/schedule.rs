@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use crate::*;
 use agent_manager::remote::{RemoteHost, RemoteSchedules};
 use agent_manager::schedule::{fmt_hhmm, parse_hhmm};
-use agent_manager::scheduler::{ScheduleEntry, Schedules, schedules_path};
+use agent_manager::scheduler::{self, ScheduleEntry, Schedules, schedules_path};
 
 /// WHICH MACHINE, WHICH FILE, WHICH ENTRY — the only safe address for a scheduled task.
 ///
@@ -582,6 +582,10 @@ impl App {
         let task = open.form.goal.trim().to_string();
         if task.is_empty() {
             self.status = refuse("describe the task".into());
+            return;
+        }
+        if let Some(why) = scheduler::task_refusal(&task) {
+            self.status = refuse(why);
             return;
         }
         let base = open.opened_with.clone();

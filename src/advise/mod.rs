@@ -41,7 +41,9 @@ mod reply;
 mod tests;
 
 pub use consult::{Consult, Grant, clamp_directive, clamp_goal, clamp_situation};
-pub use pane_text::{apply_text, has_forbidden_control_bytes, sanitize_control_bytes, text_hash};
+pub use pane_text::{
+    apply_text, flatten_to_one_line, has_forbidden_control_bytes, sanitize_control_bytes, text_hash,
+};
 pub use preflight::{hard_floor_hit, hard_floor_hit_in, supervisor_enabled};
 pub use prompt::{OUTPUT_SCHEMA, SUPERVISOR_SYSTEM_PROMPT, build_consult_prompt};
 pub use reply::{Refusal, Verdict, validate};

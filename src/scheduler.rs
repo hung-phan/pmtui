@@ -34,6 +34,23 @@ fn enabled_by_default() -> bool {
     true
 }
 
+/// What a task may be, in bytes. Matches the goal budget in `advise`, because a task is the same
+/// kind of prose: it becomes the job's prompt.
+pub const MAX_TASK_BYTES: usize = 4 * 1024;
+
+/// Why this task cannot be saved, if it cannot.
+///
+/// EVERY WRITER CALLS THIS, because the next gate down is too late to be an answer: an over-long
+/// task saved happily, pmd latched the day as spent, and only then did the broker refuse the
+/// request file for being over `spawn::MAX_REQUEST_BYTES` — so the occurrence was gone and the
+/// human had no refusal to read.
+/// → `docs/decisions.md`, "composing a scheduled task must not rewrite the task".
+pub fn task_refusal(task: &str) -> Option<String> {
+    let len = task.len();
+    (len > MAX_TASK_BYTES)
+        .then(|| format!("the task is {len} bytes, over the {MAX_TASK_BYTES} cap"))
+}
+
 /// THE INTENT FILE, pmtui's to write. Its shape is a struct rather than a bare array so a later
 /// field does not need a migration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

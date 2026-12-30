@@ -366,8 +366,92 @@ fn an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it() {
         target: BriefEditTarget::ScheduleForm,
     });
     drain_pending_brief_edit(&mut app, |_| Ok(Some("late".into())));
-    assert_eq!(app.status, "task updated");
+    assert_eq!(app.status, "task not updated: the form closed");
     assert!(app.schedule.form.is_none(), "no form is reopened");
+}
+
+/// A SAVE MUST NOT REWRITE WHAT IT DID NOT CHANGE. The flattening used to run
+/// `sanitize_control_bytes`, which collapses every whitespace run, so opening the editor on
+/// `check "a  b"` and saving a byte-identical file edited the task.
+#[test]
+fn a_no_op_save_keeps_the_spaces_inside_the_line() {
+    let (dir, mut app) = scheduler_app();
+    create(&mut app, dir.path().to_str().unwrap(), "09:00", "x");
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    app.schedule.form.as_mut().unwrap().form.goal = Field::from(r#"check "a  b""#.to_string());
+
+    chord(&mut app, KeyCode::Char('e'));
+    // What a `VISUAL=/bin/true` save returns: the seed, unchanged, with the editor's newline.
+    drain_pending_brief_edit(&mut app, |seed| Ok(Some(format!("{seed}\n"))));
+    assert_eq!(
+        app.schedule.form.as_ref().unwrap().form.goal.as_str(),
+        r#"check "a  b""#,
+        "two spaces in, two spaces out"
+    );
+    assert_eq!(app.status, "task updated");
+}
+
+/// A buffer that cleans to nothing is an EMPTY SAVE. It used to report "task updated" and leave
+/// the draft empty, so the next Enter refused with "describe the task" — the typed text gone.
+#[test]
+fn a_save_of_only_control_bytes_keeps_the_typed_task() {
+    let (dir, mut app) = scheduler_app();
+    let folder = dir.path().to_str().unwrap().to_string();
+    create(&mut app, &folder, "09:00", "triage");
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+
+    chord(&mut app, KeyCode::Char('e'));
+    drain_pending_brief_edit(&mut app, |_| Ok(Some("\u{5}".into())));
+    assert_eq!(app.status, "task unchanged (empty save keeps it)");
+    assert_eq!(
+        app.schedule.form.as_ref().unwrap().form.goal.as_str(),
+        "triage",
+        "a buffer of control bytes never empties the draft"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(selected_task(&app), "triage", "and Enter still saves it");
+}
+
+/// REFUSED AT THE SAVE. An over-long task saved happily, pmd latched the day as spent, and the
+/// broker then refused the request file for being over `spawn::MAX_REQUEST_BYTES`.
+#[test]
+fn an_over_long_save_is_refused_and_keeps_the_typed_task() {
+    let (dir, mut app) = scheduler_app();
+    create(&mut app, dir.path().to_str().unwrap(), "09:00", "triage");
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+
+    chord(&mut app, KeyCode::Char('e'));
+    let huge = "a".repeat(agent_manager::scheduler::MAX_TASK_BYTES + 1);
+    drain_pending_brief_edit(&mut app, move |_| Ok(Some(huge)));
+    assert!(
+        app.status
+            .starts_with("task not updated: the task is 4097 bytes"),
+        "{}",
+        app.status
+    );
+    assert_eq!(
+        app.schedule.form.as_ref().unwrap().form.goal.as_str(),
+        "triage",
+        "the draft is what the human can still fix"
+    );
+
+    // And the same cap refuses a form the human typed into, not only an editor save.
+    app.schedule.form.as_mut().unwrap().form.goal =
+        Field::from("a".repeat(agent_manager::scheduler::MAX_TASK_BYTES + 1));
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        app.status
+            .starts_with("could not save: the task is 4097 bytes"),
+        "{}",
+        app.status
+    );
+    assert_eq!(selected_task(&app), "triage", "nothing was written");
 }
 
 #[test]

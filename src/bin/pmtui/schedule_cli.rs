@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use agent_manager::schedule::{fmt_hhmm, parse_hhmm};
-use agent_manager::scheduler::{ScheduleEntry, Schedules, schedules_path};
+use agent_manager::scheduler::{self, ScheduleEntry, Schedules, schedules_path};
 use serde::Serialize;
 
 use crate::app::schedule::{load_schedules, update_schedules};
@@ -333,6 +333,9 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 // is more likely a shell that expanded to nothing.
                 if text.trim().is_empty() {
                     return bad("--task needs text".into());
+                }
+                if let Some(why) = scheduler::task_refusal(text.trim()) {
+                    return bad(why);
                 }
                 task = Some(text.trim().to_string());
                 i += 2;
