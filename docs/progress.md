@@ -44,8 +44,16 @@ the same lock once".
 **Evidence** — the CI log names the line. It passes locally either way, which is why it shipped: the
 devbox wins the fork race and a shared runner loses it.
 
+**And then swept for the class instead of waiting for the fourth.** A scan of every `drop(held)` in
+the test trees, for one followed within a few lines by code that takes the same lock ONCE and an
+assertion that depends on it, found two more — `daemon::tests::sweep` before `daemon.sweep`, and a
+SECOND one in `scheduler::tests::fire` before `keep_schedules`, in the very file #249 had already
+fixed at a different line. Both are now guarded, 10 whole-lib runs clean. Neither has failed CI; they
+were found by matching the pattern rather than by waiting for a red build.
+
 **Follow-ups** — `tests/broker_headless.rs` lines 87 and 108 take the same lock with the single-shot
-form. They are pre-existing and have not flaked, so they are left alone rather than churned.
+form, but nothing follows that depends on the acquire, so they are left alone rather than churned.
+The scan is a grep, not a test: a new instance will not be caught automatically.
 
 ## 2026-12-30 — a scheduled job whose receipt store moved no longer disappears
 

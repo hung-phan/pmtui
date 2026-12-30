@@ -229,6 +229,16 @@ fn a_sweep_that_cannot_take_the_lease_fires_nothing() {
         "and the day is NOT spent, so the holder still fires it"
     );
     drop(held);
+    // WAITED FOR, because `keep_schedules` takes the state lock with ONE attempt. A sibling test's
+    // fork inherits the fd dropped a line above until it execs, so the lock reads as held and the
+    // sweep below publishes nothing. Same cause as the retry at the end of this file.
+    crate::lease::acquire_with_retry(
+        &crate::lease::write_lock_path(&state_path(&registry)),
+        50,
+        std::time::Duration::from_millis(10),
+    )
+    .unwrap()
+    .expect("the state lock frees once the fork window closes");
     assert_eq!(
         keep_schedules(&registry, at(1, NINE), 0).published,
         vec!["morning".to_string()],

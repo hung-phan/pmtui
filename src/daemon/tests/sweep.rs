@@ -369,6 +369,10 @@ fn foreign_lease_prevents_driving_until_released() {
     );
     // Release the foreign lease -> the daemon can now take it and drive.
     drop(held);
+    // CONFIRMED FREE FIRST: the sweep takes the lock with ONE attempt, and a sibling test's fork
+    // holds the fd dropped above until it execs. See `lock_is_free`'s own comment for the measured
+    // cause; without this the sweep below silently drives nothing.
+    assert!(super::lock_is_free(&lock), "the lease frees for the daemon");
     daemon.sweep(&reg(vec![p]), &driver, &clock, &notif);
     assert!(
         !driver.launched().is_empty(),
