@@ -748,8 +748,9 @@ impl App {
         // key with a host, so the fall-through below is local-only by construction.
         if host.is_some() {
             let secs = want.to_string();
+            // DISPATCHED: the answer only reports, so nothing here waits for it.
             if self
-                .delegate_for_id(&(host, id.clone()), &["--cadence", &secs])
+                .dispatch_for_id(&(host, id.clone()), &["--cadence", &secs])
                 .is_remote()
             {
                 self.mode = UiMode::Normal;

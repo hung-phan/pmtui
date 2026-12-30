@@ -604,14 +604,15 @@ impl App {
         Some(tag)
     }
 
-    /// COLLECT every dispatched write that has answered, once per frame.
+    /// COLLECT every dispatched write that has answered, once per frame — of EVERY kind, told apart
+    /// by [`WriteKey::kind`].
     ///
     /// The far host is asked to LIST again whichever way it answered, including `Unknown`: reading
     /// is the only thing that can say what the file now holds, and it cannot double a write.
     ///
     /// A COMPLETION IS TAGGED, so an answer about an earlier submission cannot close the form a
     /// human has since opened or clear the draft in it.
-    pub(crate) fn drain_sent_schedules(&mut self) {
+    pub(crate) fn drain_sent_writes(&mut self) {
         let Ok(mut map) = self.sending_writes.lock() else {
             return;
         };
@@ -642,7 +643,24 @@ impl App {
                 WriteDone::Answered { detail, applied } => (detail, applied),
                 WriteDone::Unknown { detail } => (detail, false),
             };
-            self.status = format!("{label}: {detail}");
+            // A SCHEDULE'S ANSWER IS THE FAR FILE'S WORDS, which the host must be named for; a
+            // SESSION verb's worker builds its whole sentence, naming the row and the host the way
+            // every other session status does. One assembly per kind, because the two surfaces word
+            // themselves differently and always did.
+            self.status = if key.kind == "schedule" {
+                format!("{label}: {detail}")
+            } else {
+                detail
+            };
+            if key.kind != "schedule" {
+                // THE ROW IS LEFT ALONE UNTIL THE NEXT POLL, exactly as the inline path leaves it.
+                // Re-reading here to force a redraw was tried and REVERTED on that path: it made
+                // every row from that host vanish for seconds, which reads as a session that ended.
+                // A session verb's change is on the FAR host anyway, so a local read cannot show it;
+                // the fleet poll is what does. → `docs/decisions.md`.
+                self.record_status();
+                continue;
+            }
             if applied {
                 if let Some(owner) = slot.select_on_success {
                     self.schedule.selected = Some(owner);

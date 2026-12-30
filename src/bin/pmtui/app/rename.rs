@@ -42,8 +42,9 @@ impl App {
         // for any key with a host, so the fall-through is local-only by construction.
         if host.is_some() {
             let typed = name.clone().unwrap_or_default();
+            // DISPATCHED: the answer only reports, so nothing here waits for it.
             if self
-                .delegate_for_id(&(host, id.clone()), &["--rename", &typed])
+                .dispatch_for_id(&(host, id.clone()), &["--rename", &typed])
                 .is_remote()
             {
                 self.mode = UiMode::Normal;

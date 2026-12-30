@@ -208,6 +208,143 @@ fn press_s(app: &mut crate::app::App) {
 
 // ---- the delegated verbs: the far host writes its own files -----------------------------
 
+/// A DISPATCHED VERB IS NOT REPORTED AS APPLIED, and a second one on the same row is refused.
+///
+/// `Delegation::Dispatched` is a fourth state and not a reuse of `Sent` for one reason: a caller
+/// that reads "sent" as "it happened" would decorate a status, drop a row or chain a second write on
+/// a verb that has not run yet. None of the verbs converted so far BRANCH on the answer, so nothing
+/// else in this suite can tell the two apart — which is exactly why the contract is pinned here,
+/// before `remove`, `restart`, `fork` and the goal-then-tier pair move and start depending on it.
+/// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+#[test]
+fn a_dispatched_verb_says_dispatched_and_refuses_a_second_one() {
+    let (mut app, dir) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+
+    assert_eq!(
+        app.dispatch_for_id(&key, &["--rename", "first"]),
+        crate::app::Delegation::Dispatched,
+        "nothing has run yet: {}",
+        app.status
+    );
+
+    // REFUSED, NOT QUEUED. The far lease orders arrivals and not keypresses.
+    assert_eq!(
+        app.dispatch_for_id(&key, &["--rename", "second"]),
+        crate::app::Delegation::Refused,
+        "{}",
+        app.status
+    );
+    assert!(
+        app.status.contains("already sending") && app.status.contains("not sent"),
+        "{}",
+        app.status
+    );
+    assert_eq!(
+        sent_writes(dir.path()).lines().count(),
+        0,
+        "the held job has not run, so nothing has crossed the wire"
+    );
+
+    // Once the first answers, the row is free again.
+    super::schedule::let_writes_answer(&held);
+    app.drain_sent_writes();
+    assert!(app.status.starts_with(DELEGATED), "{}", app.status);
+    app.spawn_write = Box::new(|job| job());
+    assert_eq!(
+        app.dispatch_for_id(&key, &["--rename", "third"]),
+        crate::app::Delegation::Dispatched,
+    );
+}
+
+/// EVERY WAY A DISPATCHED VERB CAN FAIL SAYS WHICH ONE IT WAS, and only one of them says the verb
+/// did not happen.
+///
+/// Only a command that never STARTED wrote nothing. Everything past `spawn` — ssh's own 255, a lost
+/// answer — leaves the far write's fate unknown, so those point at the row rather than inviting a
+/// second press of a verb that may already have applied. An older far pmtui is told apart by the
+/// CONTRACT, never the wording, because a new build's usage error also exits 2.
+/// → `docs/decisions.md`, "one registry for every delegated write, and a fourth state for \"not yet\"".
+#[test]
+fn a_dispatched_verbs_failures_each_say_which_one_they_were() {
+    let key = || (Some("devbox".to_string()), "alpha".to_string());
+
+    // NEVER RAN: there is no such ssh, so nothing was written and this may say so.
+    let (mut app, _d) = remote_app();
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "/definitely/not/an/ssh".into(),
+    }]);
+    app.remote
+        .seed_for_test("devbox.invalid", "/r/registry.json", vec![summary()]);
+    app.dispatch_for_id(&key(), &["--rename", "x"]);
+    app.drain_sent_writes();
+    assert!(app.status.contains("could not reach"), "{}", app.status);
+
+    // SSH ITSELF FAILED after it started: the change may or may not have been made.
+    let dir = tempfile::tempdir().unwrap();
+    let dropped = dir.path().join("ssh-dropped");
+    std::fs::write(&dropped, "#!/bin/sh\nexit 255\n").unwrap();
+    crate::tests::make_executable(&dropped);
+    let (mut app, _d) = remote_app();
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: dropped.display().to_string(),
+    }]);
+    app.remote
+        .seed_for_test("devbox.invalid", "/r/registry.json", vec![summary()]);
+    app.dispatch_for_id(&key(), &["--rename", "x"]);
+    app.drain_sent_writes();
+    assert!(
+        app.status.contains("may or may not have been made"),
+        "{}",
+        app.status
+    );
+    assert!(
+        app.status.contains("read the row before pressing it again"),
+        "{}",
+        app.status
+    );
+
+    // AN OLDER FAR PMTUI: it answered, with no document this build can read.
+    let old = dir.path().join("ssh-old");
+    std::fs::write(
+        &old,
+        "#!/bin/sh\necho 'pmtui: unknown argument' >&2\nexit 2\n",
+    )
+    .unwrap();
+    crate::tests::make_executable(&old);
+    let (mut app, _d) = remote_app();
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: old.display().to_string(),
+    }]);
+    app.remote
+        .seed_for_test("devbox.invalid", "/r/registry.json", vec![summary()]);
+    app.dispatch_for_id(&key(), &["--rename", "x"]);
+    app.drain_sent_writes();
+    assert!(
+        app.status.contains("needs a pmtui update"),
+        "{}",
+        app.status
+    );
+    assert!(
+        !app.status.contains("may or may not"),
+        "it ANSWERED, so the fate is known: {}",
+        app.status
+    );
+}
+
 /// `p` — the pause switch is in the far registry, so the far pmtui flips it.
 #[test]
 fn pausing_is_delegated() {
@@ -278,8 +415,12 @@ fn renaming_is_delegated_after_a_local_prompt() {
         panic!("the field opened: {:?}", app.mode);
     }
     app.submit_rename();
-    assert!(app.status.starts_with(DELEGATED));
+    // DISPATCHED: the field closes at once, because a rename's answer only reports — nothing here
+    // waits for it. The receipt arrives through the drain. These fixtures run the job inline.
     assert!(matches!(app.mode, UiMode::Normal), "the field closed");
+    assert!(app.status.contains("sending to"), "{}", app.status);
+    app.drain_sent_writes();
+    assert!(app.status.starts_with(DELEGATED), "{}", app.status);
 }
 
 /// The cadence is PARSED HERE and WRITTEN THERE, so a mistyped unit behaves identically on both
@@ -301,8 +442,10 @@ fn the_cadence_is_parsed_locally_and_written_remotely() {
         panic!("the field opened: {:?}", app.mode);
     }
     app.submit_cadence_edit();
-    assert!(app.status.starts_with(DELEGATED));
     assert!(matches!(app.mode, UiMode::Normal));
+    assert!(app.status.contains("sending to"), "{}", app.status);
+    app.drain_sent_writes();
+    assert!(app.status.starts_with(DELEGATED), "{}", app.status);
 }
 
 // ---- the verbs that still refuse -------------------------------------------------------
@@ -3203,11 +3346,12 @@ fn i_on_a_remote_row_edits_the_directive_that_host_holds() {
         sent.contains("'--directive' 'never push to main or tag releases'"),
         "the edited directive is delegated: {sent:?}"
     );
-    assert!(
-        app.status.contains("directive set on devbox"),
-        "{:?}",
-        app.status
-    );
+    // DISPATCHED, so the receipt is the FAR HOST'S own words arriving through the drain — not a
+    // sentence composed here, which would have reported a write that had not run yet and said the
+    // same thing the far host says anyway.
+    assert!(app.status.contains("sending to"), "{:?}", app.status);
+    app.drain_sent_writes();
+    assert!(app.status.starts_with(DELEGATED), "{:?}", app.status);
 
     app.begin_directive_edit();
     app.rescind_directive_from_field();
@@ -3216,11 +3360,8 @@ fn i_on_a_remote_row_edits_the_directive_that_host_holds() {
         "{}",
         sent_writes(dir.path())
     );
-    assert!(
-        app.status.contains("rescinded on devbox"),
-        "{:?}",
-        app.status
-    );
+    app.drain_sent_writes();
+    assert!(app.status.starts_with(DELEGATED), "{:?}", app.status);
 }
 
 /// AN EMPTY SAVE OF A FAR DIRECTIVE SENDS NOTHING, as locally: clearing is `^X^R`, never a blank

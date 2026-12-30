@@ -514,7 +514,12 @@ impl App {
                 self.refresh();
                 return;
             }
-            crate::app::Delegation::Refused => {
+            // UNREACHABLE WHILE `--remove` RUNS INLINE, and written out rather than folded into
+            // `Refused` or left to a `_`: when removal does move off the render thread it must NOT
+            // clear the draft here. A removal that has only been DISPATCHED has not happened, and
+            // the draft is the prose a human typed for a session that may still exist.
+            // → `docs/review-backlog.md`, the row for the verbs that branch on their answer.
+            crate::app::Delegation::Dispatched | crate::app::Delegation::Refused => {
                 self.mode = UiMode::Normal;
                 self.refresh();
                 return;

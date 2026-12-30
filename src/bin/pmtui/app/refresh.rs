@@ -77,7 +77,7 @@ impl App {
         // delegated write answers on its own thread's schedule, and the human is typing while it is
         // out. Collecting it only on idle frames would hold a finished answer behind the next
         // keystroke. It touches one mutex and no subprocess, so it is not the storm the refresh is.
-        self.drain_sent_schedules();
+        self.drain_sent_writes();
         self.drain_sent_messages();
         if !handled_key
             && self.dashboard_owner_nonce.as_deref().is_some_and(|nonce| {

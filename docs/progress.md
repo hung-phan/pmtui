@@ -24,6 +24,25 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-30 — four more delegated verbs stop blocking the render thread
+
+**What changed** — `App::sending_writes` holds every dispatched delegated write, of every kind;
+`drain_sent_writes` collects them; `Delegation::Dispatched` says "handed over, not yet answered"; and
+`--rename`, `--cadence`, `--directive` and `--rescind-directive` dispatch through `dispatch_for_id`.
+
+**Why** — the freeze #260 measured at 40.2s is reachable from eleven call sites, not the two I said it
+was. I reported that correction before starting.
+
+**Evidence** — the registry move landed as its own commit and changed no test (1919 before and
+after). Three mutations, each killed by its own test: answering `Sent` instead of `Dispatched`,
+dropping the duplicate gate, and prefixing a session answer the way a schedule's is prefixed. The
+first of those SURVIVED until a test was written for it — nothing branched on the difference yet,
+which is the gap the test now closes. A fourth attempt, having the drain re-read the board, was
+reverted because a test caught it contradicting a measured decision on the inline path.
+
+**Follow-ups** — four verbs still inline because their callers branch on the answer: `remove`,
+`restart`, `fork`, and the goal-then-tier pair. Each needs its own sequencing decision.
+
 ## 2026-12-30 — v0.5.0, and the silent downgrade installing it revealed
 
 **What changed** — v0.5.0 released: the Scheduler tab, both render-thread freezes, editor arguments,

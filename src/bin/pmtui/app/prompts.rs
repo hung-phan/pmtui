@@ -865,10 +865,9 @@ impl App {
         self.mode = UiMode::Normal;
         if let Some(host) = host {
             let key = (Some(host.clone()), id.clone());
-            if self.delegate_for_id(&key, &["--rescind-directive"]) == Delegation::Sent {
-                let name = self.shown_name(Some(&host), &id);
-                self.status = format!("{name} directive rescinded on {host}");
-            }
+            // DISPATCHED, so the receipt is the far host's own words arriving through the
+            // drain. Saying "rescinded" here would report a write that has not run yet.
+            self.dispatch_for_id(&key, &["--rescind-directive"]);
             return;
         }
         let name = self.shown_name(None, &id);
@@ -891,10 +890,9 @@ impl App {
             return;
         }
         let key = (Some(host.to_string()), id.to_string());
-        // A refusal has already put its reason on the status line.
-        if self.delegate_for_id(&key, &["--directive", typed]) == Delegation::Sent {
-            self.status = format!("{name}: directive set on {host}");
-        }
+        // DISPATCHED. A refusal and a receipt both arrive as the status this leaves behind, so
+        // there is nothing to decorate here.
+        self.dispatch_for_id(&key, &["--directive", typed]);
     }
 
     /// The status line for an applied directive edit, shared by BOTH halves (`i` inline via
