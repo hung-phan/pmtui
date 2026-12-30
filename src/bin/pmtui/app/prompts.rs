@@ -453,31 +453,10 @@ impl App {
         // this one did not, which a review caught.
         self.return_to_board_after_action = false;
         let key = (Some(host.to_string()), id.to_string());
-        let goal_sent = if typed.is_empty() {
-            // Nothing to write; the old goal stands, whatever it is.
-            true
-        } else {
-            self.delegate_for_id(&key, &["--goal", typed]) == Delegation::Sent
-        };
-        if !goal_sent {
-            // `delegate_for_id` has already put the reason on the status line; do not overwrite a
-            // specific refusal with a vaguer one, and above all do not arm the dial.
-            return;
-        }
-        let name = self.shown_name(Some(host), id);
-        if !then_autopilot {
-            self.status = if typed.is_empty() {
-                format!("{name} goal unchanged on {host} — nothing sent")
-            } else {
-                format!("{name}: goal saved on {host}")
-            };
-            return;
-        }
-        // `--start-pmd`: the far row is driven only once a pmd runs there.
-        if self.delegate_for_id(&key, &["--tier", "autopilot", "--start-pmd"]) == Delegation::Sent {
-            let goal_half = if typed.is_empty() { "kept" } else { "saved" };
-            self.status = format!("{name}: autopilot on, goal {goal_half} ({host})");
-        }
+        // BOTH STAGES IN ONE OPERATION, off the render thread. The dial is armed only by the goal's
+        // CONFIRMED success, which two chained dispatches could not promise — and every outcome,
+        // including a refused dial, still says what became of the goal.
+        self.dispatch_goal_for_id(&key, typed, then_autopilot);
     }
 
     /// The selected row's `(id, host)` when it belongs to ANOTHER machine, else `None`.

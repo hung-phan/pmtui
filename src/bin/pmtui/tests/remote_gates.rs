@@ -483,6 +483,404 @@ fn quitting_reports_a_dispatched_verb_as_well_as_a_message() {
     );
 }
 
+/// A dashboard whose `devbox` answers through `script`, which is written executable in `dir` and
+/// records every argv it was given to `dir/sent.log`.
+fn app_whose_host_runs(dir: &std::path::Path, name: &str, body: &str) -> crate::app::App {
+    let path = dir.join(name);
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n{body}\n",
+            dir.join("sent.log").display()
+        ),
+    )
+    .unwrap();
+    crate::tests::make_executable(&path);
+    let mut v = remote_view("devbox", &summary());
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: path.display().to_string(),
+    };
+    app.remote = RemoteFleet::idle_for_test(vec![host.clone()]);
+    app.remote
+        .seed_for_test(&host.ssh, "/r/registry.json", vec![summary()]);
+    app
+}
+
+/// Every line `app_whose_host_runs` recorded.
+fn host_saw(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("sent.log")).unwrap_or_default()
+}
+
+/// A GOAL THAT NEVER REACHED THE HOST SAYS SO, and one whose ANSWER was lost says the opposite.
+///
+/// Only a command that never STARTED means the goal was not saved. Everything past `spawn` leaves it
+/// possibly written — and either way the dial is not armed, because "possibly" is not confirmation.
+#[test]
+fn a_goal_that_never_ran_is_told_apart_from_one_whose_answer_was_lost() {
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+
+    // NEVER STARTED: there is no such ssh binary.
+    let mut v = remote_view("devbox", &summary());
+    v.host = Some("devbox".into());
+    let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "/definitely/not/an/ssh".into(),
+    }]);
+    app.remote
+        .seed_for_test("devbox.invalid", "/r/registry.json", vec![summary()]);
+    app.dispatch_goal_for_id(&key, "ship it", true);
+    app.drain_sent_writes();
+    assert!(app.status.contains("goal not saved"), "{}", app.status);
+    assert!(
+        !app.status.contains("may or may not"),
+        "nothing ran, so this is known: {}",
+        app.status
+    );
+
+    // THE DIAL LOSES ITS LINK after the goal landed: the goal is saved, the dial is a maybe.
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_whose_host_runs(
+        dir.path(),
+        "ssh-tier-dropped",
+        "case \"$*\" in\n  *--tier*) exit 255 ;;\nesac\n         printf '%s\\n' '{\"command\":\"session\",\"verb\":\"goal\",\"id\":\"alpha\",         \"state\":\"done\",\"changed\":true,\"detail\":\"goal set\"}'\nexit 0",
+    );
+    app.dispatch_goal_for_id(&key, "ship it", true);
+    app.drain_sent_writes();
+    assert!(
+        app.status.contains("goal saved") && app.status.contains("may or may not be on"),
+        "the goal landed; the dial did not answer: {}",
+        app.status
+    );
+    assert!(
+        host_saw(dir.path()).contains("'--tier'"),
+        "it was attempted"
+    );
+}
+
+/// AN OLDER FAR PMTUI THAT REFUSES `--start-pmd` STILL GETS ITS DIAL SET, and the status says the
+/// far pmd was not started.
+///
+/// The retry is told by the CONTRACT — exit 2, a parseable `usage_error`, and the flag was sent —
+/// never by the wording, because a new build's usage error also exits 2.
+#[test]
+fn an_older_host_that_refuses_start_pmd_still_gets_autopilot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_whose_host_runs(
+        dir.path(),
+        "ssh-no-start-pmd",
+        "case \"$*\" in\n  *--start-pmd*) printf '%s\\n'          '{\"command\":\"session\",\"verb\":\"tier\",\"id\":\"alpha\",\"state\":\"usage_error\",         \"changed\":false,\"detail\":\"unknown argument\"}'; exit 2 ;;\nesac\n         printf '%s\\n' '{\"command\":\"session\",\"verb\":\"tier\",\"id\":\"alpha\",         \"state\":\"done\",\"changed\":true,\"detail\":\"autopilot\"}'\nexit 0",
+    );
+    app.dispatch_goal_for_id(&(Some("devbox".to_string()), "alpha".to_string()), "", true);
+    app.drain_sent_writes();
+    assert!(app.status.contains("autopilot on"), "{}", app.status);
+    assert!(
+        app.status.contains("could not start its pmd"),
+        "and says the far pmd is not running: {}",
+        app.status
+    );
+    let saw = host_saw(dir.path());
+    assert!(saw.contains("'--start-pmd'"), "the flag was tried: {saw}");
+    assert_eq!(
+        saw.lines().filter(|l| l.contains("'--tier'")).count(),
+        2,
+        "once with the flag, once without: {saw}"
+    );
+}
+
+/// THE GOAL PAIR TAKES THE SAME SESSION GATE as every other verb: a second one while the first is
+/// out is refused, not queued. Its own test, because the pair has its own dispatcher.
+#[test]
+fn a_second_goal_is_refused_while_the_first_pair_is_still_out() {
+    let (mut app, _d) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+
+    assert_eq!(
+        app.dispatch_goal_for_id(&key, "first", true),
+        crate::app::Delegation::Dispatched,
+    );
+    assert_eq!(
+        app.dispatch_goal_for_id(&key, "second", true),
+        crate::app::Delegation::Refused,
+        "{}",
+        app.status
+    );
+    assert!(
+        app.status.contains("already sending") && app.status.contains("not sent"),
+        "{}",
+        app.status
+    );
+    super::schedule::let_writes_answer(&held);
+}
+
+/// A DIAL THAT CANNOT BE STARTED AT ALL, after the goal was written, says the goal IS saved and that
+/// the dial was not sent — not that it might have been.
+///
+/// The stub removes itself once the goal has landed, which is the only way to reach "the second
+/// stage never spawned" from a worker whose first stage just ran successfully.
+#[test]
+fn a_dial_that_never_ran_still_reports_the_goal_as_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_whose_host_runs(
+        dir.path(),
+        "ssh-vanishes",
+        "printf '%s\\n' '{\"command\":\"session\",\"verb\":\"goal\",\"id\":\"alpha\",         \"state\":\"done\",\"changed\":true,\"detail\":\"goal set\"}'\nrm -f \"$0\"\nexit 0",
+    );
+    app.dispatch_goal_for_id(
+        &(Some("devbox".to_string()), "alpha".to_string()),
+        "ship it",
+        true,
+    );
+    app.drain_sent_writes();
+    assert!(
+        app.status.contains("goal saved") && app.status.contains("autopilot is NOT on"),
+        "the goal landed and the dial never went: {}",
+        app.status
+    );
+    assert!(
+        !app.status.contains("may or may not"),
+        "it never ran, so this is known: {}",
+        app.status
+    );
+}
+
+/// A LOCAL ROW IS THE CALLER'S OWN WORK. Both dispatchers answer `Local` and send nothing, so the
+/// local path that follows them still runs — the same contract `delegate_for_id` has always had.
+#[test]
+fn a_local_row_is_not_dispatched_anywhere() {
+    let mut app = crate::tests::app_with(
+        vec![super::agent_loop_view("alpha")],
+        crate::mode::UiMode::Normal,
+    );
+    let key = (None, "alpha".to_string());
+    assert_eq!(
+        app.dispatch_for_id(&key, &["--rename", "x"]),
+        crate::app::Delegation::Local,
+    );
+    assert_eq!(
+        app.dispatch_goal_for_id(&key, "ship it", true),
+        crate::app::Delegation::Local,
+    );
+}
+
+/// A SESSION VERB WHOSE ANSWER WAS LOST AFTER IT RAN is unknown, not failed. An oversize answer is
+/// read past the bound and the connection dropped — with the far verb ALREADY APPLIED, possibly.
+#[test]
+fn a_session_verb_whose_answer_was_too_large_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    // Bounded by `head`, so the script cannot run away if the read bound ever changes.
+    let mut app = app_whose_host_runs(
+        dir.path(),
+        "ssh-oversize",
+        "yes 0123456789abcdef | head -c 5000000",
+    );
+    app.dispatch_for_id(
+        &(Some("devbox".to_string()), "alpha".to_string()),
+        &["--rename", "x"],
+    );
+    app.drain_sent_writes();
+    assert!(
+        app.status.contains("may or may not have been made"),
+        "{}",
+        app.status
+    );
+    assert!(
+        host_saw(dir.path()).contains("'--rename'"),
+        "it ran: {}",
+        host_saw(dir.path())
+    );
+}
+
+/// A FAILED GOAL NEVER ARMS THE DIAL, and a refused dial still says the goal was saved.
+///
+/// The two writes are ONE operation under one slot because the second is allowed only by the first's
+/// CONFIRMED success. Two chained dispatches could not promise that: between them a poll can move the
+/// row and the gate would refuse the second as a duplicate. Armed over an unwritten goal, a far
+/// session nudges the OLD direction under a status that said otherwise — the defect `--goal` exists
+/// to fix. Shape specified by `pmtui-codex`.
+/// → `docs/decisions.md`, "a goal and the dial it arms are one operation".
+#[test]
+fn a_refused_goal_never_arms_the_dial_and_a_refused_dial_still_saves_the_goal() {
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+
+    // THE GOAL IS REFUSED: the far lease was contended, so nothing was written and the dial must not
+    // be SENT AT ALL. Asserted on the WIRE and not on the status: a stub that refuses everything
+    // refuses a wrongly-sent dial too, so the status alone cannot see the mistake — a mutation that
+    // armed the dial regardless survived a status-only assertion.
+    let d1 = tempfile::tempdir().unwrap();
+    let refusing = d1.path().join("ssh-refusing");
+    std::fs::write(
+        &refusing,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '%s\\n'              '{{\"command\":\"session\",\"verb\":\"goal\",\"id\":\"alpha\",             \"state\":\"busy\",\"changed\":false,\"detail\":\"the registry is busy\"}}'\nexit 3\n",
+            d1.path().join("sent.log").display()
+        ),
+    )
+    .unwrap();
+    crate::tests::make_executable(&refusing);
+    let (mut app, _d1) = remote_app();
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: refusing.display().to_string(),
+    }]);
+    app.remote
+        .seed_for_test("devbox.invalid", "/r/registry.json", vec![summary()]);
+    app.dispatch_goal_for_id(&key, "ship it", true);
+    app.drain_sent_writes();
+    let tried = std::fs::read_to_string(d1.path().join("sent.log")).unwrap_or_default();
+    assert!(
+        tried.contains("'--goal'"),
+        "the goal was attempted: {tried}"
+    );
+    assert!(
+        !tried.contains("'--tier'"),
+        "THE DIAL MUST NOT BE SENT after a refused goal: {tried}"
+    );
+    assert!(
+        !app.status.contains("autopilot on"),
+        "a refused goal must not report the dial: {}",
+        app.status
+    );
+
+    // AN UNKNOWN GOAL DOES NOT ARM IT EITHER. ssh died, so the goal MAY be written — and "may" is
+    // not confirmation. Arming over a goal that was not written is the whole hazard, so this is the
+    // same rule as a refusal and needs its own case: a mutation treating unknown as success survived
+    // the refusal case alone.
+    let d0 = tempfile::tempdir().unwrap();
+    let dropped = d0.path().join("ssh-dropped");
+    std::fs::write(
+        &dropped,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 255\n",
+            d0.path().join("sent.log").display()
+        ),
+    )
+    .unwrap();
+    crate::tests::make_executable(&dropped);
+    let (mut app, _d0) = remote_app();
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: dropped.display().to_string(),
+    }]);
+    app.remote
+        .seed_for_test("devbox.invalid", "/r/registry.json", vec![summary()]);
+    app.dispatch_goal_for_id(&key, "ship it", true);
+    app.drain_sent_writes();
+    let tried = std::fs::read_to_string(d0.path().join("sent.log")).unwrap_or_default();
+    assert!(
+        !tried.contains("'--tier'"),
+        "THE DIAL MUST NOT BE SENT after an unknown goal: {tried}"
+    );
+    assert!(
+        app.status.contains("may or may not be saved")
+            && app.status.contains("autopilot was NOT turned on"),
+        "and it says both halves: {}",
+        app.status
+    );
+
+    // THE GOAL LANDS AND THE DIAL IS REFUSED: the goal is still saved, and the human is told BOTH.
+    // The stub answers every verb with exit 3, so the goal must come back 0 for this half — use a
+    // stub that succeeds for `--goal` and refuses the dial.
+    let d2 = tempfile::tempdir().unwrap();
+    let split = d2.path().join("ssh-split");
+    std::fs::write(
+        &split,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *--tier*) \
+             printf '%s\\n' '{{\"command\":\"session\",\"verb\":\"tier\",\"id\":\"alpha\",\
+             \"state\":\"busy\",\"changed\":false,\"detail\":\"the registry is busy\"}}'; exit 3 ;;\nesac\n\
+             printf '%s\\n' '{{\"command\":\"session\",\"verb\":\"goal\",\"id\":\"alpha\",\
+             \"state\":\"done\",\"changed\":true,\"detail\":\"goal set\"}}'\nexit 0\n",
+            d2.path().join("sent.log").display()
+        ),
+    )
+    .unwrap();
+    crate::tests::make_executable(&split);
+    let (mut app, _d) = remote_app();
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: split.display().to_string(),
+    }]);
+    app.remote
+        .seed_for_test("devbox.invalid", "/r/registry.json", vec![summary()]);
+    app.dispatch_goal_for_id(&key, "ship it", true);
+    app.drain_sent_writes();
+    assert!(
+        app.status.contains("goal saved") && app.status.contains("autopilot is NOT on"),
+        "both halves, because a refused dial does not erase a saved goal: {}",
+        app.status
+    );
+
+    // AN EMPTY GOAL WRITES NOTHING AND IS REPORTED AS *KEPT*, not saved — the old goal stands, and
+    // `--goal` must not be sent at all, because it refuses empty text on purpose. The dial still
+    // needs sending, so this is the one case where stage two runs alone.
+    let d3 = tempfile::tempdir().unwrap();
+    let ok = d3.path().join("ssh-ok");
+    std::fs::write(
+        &ok,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '%s\\n'              '{{\"command\":\"session\",\"verb\":\"tier\",\"id\":\"alpha\",             \"state\":\"done\",\"changed\":true,\"detail\":\"autopilot\"}}'\nexit 0\n",
+            d3.path().join("sent.log").display()
+        ),
+    )
+    .unwrap();
+    crate::tests::make_executable(&ok);
+    let (mut app, _d3) = remote_app();
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: ok.display().to_string(),
+    }]);
+    app.remote
+        .seed_for_test("devbox.invalid", "/r/registry.json", vec![summary()]);
+    app.dispatch_goal_for_id(&key, "", true);
+    app.drain_sent_writes();
+    let tried = std::fs::read_to_string(d3.path().join("sent.log")).unwrap_or_default();
+    assert!(
+        !tried.contains("'--goal'"),
+        "an empty goal writes nothing: {tried}"
+    );
+    assert!(tried.contains("'--tier'"), "the dial still goes: {tried}");
+    assert!(
+        app.status.contains("goal kept") && !app.status.contains("goal saved"),
+        "KEPT, because nothing was written: {}",
+        app.status
+    );
+
+    // BOTH WROTE, IN THAT ORDER.
+    let sent = std::fs::read_to_string(d2.path().join("sent.log")).unwrap_or_default();
+    let order: Vec<&str> = sent
+        .lines()
+        .filter_map(|l| {
+            l.contains("'--goal'")
+                .then_some("goal")
+                .or_else(|| l.contains("'--tier'").then_some("tier"))
+        })
+        .collect();
+    assert_eq!(order, ["goal", "tier"], "the goal is written first: {sent}");
+}
+
 /// `p` — the pause switch is in the far registry, so the far pmtui flips it.
 #[test]
 fn pausing_is_delegated() {
@@ -1407,6 +1805,7 @@ fn a_far_goal_from_the_editor_is_delegated_and_writes_nothing_here() {
         sent.contains("'--goal' 'composed in vim'"),
         "the edited goal must be delegated; sent: {sent:?}"
     );
+    app.drain_sent_writes();
     assert!(
         app.status.contains("goal saved on devbox"),
         "and say where it went: {:?}",
@@ -3614,6 +4013,7 @@ fn an_unedited_far_goal_with_tabs_is_not_rewritten() {
         "{}",
         sent_writes(dir.path())
     );
+    app.drain_sent_writes();
     assert!(
         app.status.contains("goal unchanged on devbox"),
         "{:?}",

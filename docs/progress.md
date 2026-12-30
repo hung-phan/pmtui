@@ -24,6 +24,26 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-30 — the goal and its dial run as one operation off the render thread
+
+**What changed** — `dispatch_goal_then_tier` runs both stages in one worker under one session slot;
+`goal_outcome` and `tier_outcome` compose every sentence; `run_verb_with_start_pmd_fallback` is now one
+shared definition of the compatibility retry. `submit_remote_goal` is four lines.
+
+**Why** — the last pair of delegated writes still blocking the render thread, and the one whose
+ordering could not be expressed as two chained dispatches.
+
+**Evidence** — five mutations. THREE SURVIVED FIRST and each exposed a missing test, which is the
+whole value of the exercise: arming the dial after a REFUSED goal (my test asserted the status, and a
+stub that refuses everything refuses the wrongly-sent dial too — so the assertion had to move to the
+WIRE); arming it after an UNKNOWN goal (a separate case, because the wording differs); and reporting
+an empty goal as "saved" rather than "kept". The retry extraction landed separately and changed no
+test. 1925 bin tests, coverage, real tmux.
+
+**Follow-ups** — `remove`, `restart` and `fork` are the last three inline. `remove` is the one to take
+carefully: it drops a row and a draft, and `lifecycle.rs` already spells out that a DISPATCHED removal
+must not clear either.
+
 ## 2026-12-30 — four more delegated verbs stop blocking the render thread
 
 **What changed** — `App::sending_writes` holds every dispatched delegated write, of every kind;
