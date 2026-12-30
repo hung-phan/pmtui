@@ -516,6 +516,21 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             // refused, because answering "already" for it would be a lie. `enabled` is not
             // compared: a create makes a task ON, and turning one off afterwards is another
             // verb's business.
+            // A DELETED ID IS SPENT. The replay record below is the ENTRY, so once a delete has
+            // removed it a delayed duplicate create takes the `None` arm and resurrects a task the
+            // human removed — which then FIRES. Checked before that match, because an id in the
+            // tombstone is refused whether or not something has since put an entry back.
+            //
+            // The friction is deliberate and lands on a CLI caller recycling an `--op-id` as a
+            // NAME: the dashboard mints a fresh one when the form opens, so a human recreating a
+            // deleted task is never refused. A loud refusal beats a task returning silently.
+            // → `docs/decisions.md`, "a deleted task stays deleted, because an entry cannot be its
+            // own replay record".
+            if schedules.deleted.contains(&id) {
+                return Applied::Refused(format!(
+                    "{id} was created and then deleted; use a new --op-id to schedule it again"
+                ));
+            }
             match schedules.entries.iter().find(|e| e.id == id) {
                 Some(e) if e.folder == folder && e.at_sod == *at_sod && e.task == *task => {
                     Applied::Already
@@ -585,6 +600,8 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
                 return Applied::Refused(stale(id));
             }
             schedules.entries.remove(at);
+            // THE RECORD OUTLIVES THE ENTRY, or a delayed duplicate create brings it back.
+            schedules.remember_deletion(id.clone());
             Applied::Changed
         }
         Verb::SetEnabled { id, on } => {

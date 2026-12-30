@@ -16,7 +16,10 @@ fn fixture(entries: Vec<ScheduleEntry>) -> (tempfile::TempDir, PathBuf) {
     let registry = dir.path().join("registry.json");
     crate::state::write_json_atomic(
         &crate::scheduler::schedules_path(&registry),
-        &Schedules { entries },
+        &Schedules {
+            entries,
+            ..Default::default()
+        },
     )
     .unwrap();
     (dir, registry)

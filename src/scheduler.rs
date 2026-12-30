@@ -51,12 +51,44 @@ pub fn task_refusal(task: &str) -> Option<String> {
         .then(|| format!("the task is {len} bytes, over the {MAX_TASK_BYTES} cap"))
 }
 
+/// HOW MANY DELETED ENTRY IDS ARE REMEMBERED. The window this guards is the gap between a create
+/// being dispatched and landing, so it is bounded by ssh rather than by days: a few dozen deletes
+/// would have to intervene to evict an id that is still in flight.
+///
+/// shortcut: a COUNT, not a clock. A timestamp per id would need a retention sweep and a second
+/// schema field for a hazard that lives for seconds. Upgrade it if a fleet ever deletes tasks fast
+/// enough to evict a live one, which would need 64 deletions inside one ssh round trip.
+pub const REMEMBERED_DELETIONS: usize = 64;
+
 /// THE INTENT FILE, pmtui's to write. Its shape is a struct rather than a bare array so a later
 /// field does not need a migration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedules {
     #[serde(default)]
     pub entries: Vec<ScheduleEntry>,
+    /// The ids a DELETE removed, oldest first — the tombstone a create checks.
+    ///
+    /// AN ENTRY CANNOT BE ITS OWN REPLAY RECORD once it is gone. `--create` dedupes a retried
+    /// create by finding its own first attempt, which works only while that attempt EXISTS: after a
+    /// delete, a delayed duplicate took the `None` arm and recreated a task the human had removed,
+    /// and it then FIRED. Reproduced by `pmtui-codex`.
+    /// → `docs/decisions.md`, "a deleted task stays deleted, because an entry cannot be its own
+    /// replay record".
+    #[serde(default)]
+    pub deleted: Vec<String>,
+}
+
+impl Schedules {
+    /// Record that `id` was deleted, keeping the newest [`REMEMBERED_DELETIONS`].
+    ///
+    /// Moves an id already present to the newest end rather than keeping two, so repeating a
+    /// delete cannot evict the rest of the record with copies of one id.
+    pub fn remember_deletion(&mut self, id: String) {
+        self.deleted.retain(|seen| *seen != id);
+        self.deleted.push(id);
+        let over = self.deleted.len().saturating_sub(REMEMBERED_DELETIONS);
+        self.deleted.drain(..over);
+    }
 }
 
 /// THE RUNTIME FILE, pmd's to write: the local day each entry last SPENT.

@@ -47,6 +47,7 @@ fn authorise(b: &Broker, folder: &Path) {
                 task: "sweep the logs".into(),
                 enabled: true,
             }],
+            ..Default::default()
         },
     )
     .unwrap();
