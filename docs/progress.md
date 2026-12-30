@@ -24,6 +24,26 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-30 — two messages that lied to a human about their own action
+
+**What changed** — the remove confirmation reads this row's liveness from the current frame and
+stops claiming a kill when there is no agent to kill. `schedule --edit` answers a repeated edit with
+`already there` instead of refusing it as stale, by comparing what the caller MEANT to write against
+what is on disk before it compares against the expectation.
+
+**Why** — both came out of the far host's testing. The confirmation's line was always "The agent is
+still live", even on a row drawn `offline`; the edit's refusal blamed another writer for the
+caller's own landed write after a cut ssh.
+
+**Evidence** — `cargo test` green. Each fix removed kills exactly its own test. The confirmation's
+one warning had NO test on either line before this, which is why it could be wrong for so long; the
+new test asserts both arms and that both still say what is deleted. Full gates below.
+
+**Follow-ups** — `--delete` deliberately keeps its refusal: a retried delete finds the entry absent,
+and absence cannot tell a landed delete from a typo'd id. The last row from this batch, the inline
+delegated write that freezes the keys for the length of an ssh stall, is untouched — it is a change
+to every delegated verb, not to the scheduler.
+
 ## 2026-12-30 — a dropped ssh stops pretending to be an old build
 
 **What changed** — `Answer::ssh_itself_failed` in `src/remote/fleet.rs` names the 255-or-signal

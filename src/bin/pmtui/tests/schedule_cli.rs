@@ -436,6 +436,49 @@ fn a_stale_edit_is_refused_and_writes_nothing() {
     assert_eq!(after.at_sod, 32_400, "and the stale time never landed");
 }
 
+/// AND A WRITE WHOSE REPLY WAS LOST IS ANSWERED BY ITS OWN OUTCOME. Repeating the SAME edit — the
+/// same `--expect` and the same overrides — finds the change already on disk and says so, rather
+/// than refusing it as stale.
+///
+/// Measured by a far host cutting ssh on a real fleet: the edit HAD landed, and the retry answered
+/// "has changed since you read it; read it again and repeat the change" — true, safe, and blaming
+/// another writer for the caller's own write. `--expect` is for catching a LOST UPDATE, and "what I
+/// asked for is already there" is not one.
+#[test]
+fn an_edit_repeated_after_a_lost_reply_is_already_there_rather_than_stale() {
+    let (_d, reg, folder) = fixture();
+    create(&reg, &folder, "09:00", "sweep", "op-1");
+    let seen = on_disk(&reg).remove(0);
+    let argv = [
+        "--edit",
+        "sched-op-1",
+        "--expect",
+        &expectation(&seen),
+        "--at",
+        "11:00",
+    ];
+
+    let first = run_verb(&reg, &argv);
+    assert_eq!((first.state, first.changed), ("done", true));
+
+    // The same command again, as a caller whose reply never arrived sends it.
+    let again = run_verb(&reg, &argv);
+
+    assert_eq!(again.state, "done", "{}", again.detail);
+    assert_eq!(exit_code(&again), 0, "a retry is not an error");
+    assert!(!again.changed, "and it wrote nothing the second time");
+    assert!(
+        !again.detail.contains("has changed since you read it"),
+        "{}",
+        again.detail
+    );
+    assert_eq!(
+        on_disk(&reg).remove(0).at_sod,
+        39_600,
+        "the edit it asked for is what is on disk"
+    );
+}
+
 #[test]
 fn a_stale_delete_is_refused_and_writes_nothing() {
     let (_d, reg, folder) = fixture();
