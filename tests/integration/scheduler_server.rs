@@ -95,6 +95,7 @@ impl Fleet {
                     task: "sweep the logs".into(),
                     enabled: true,
                 }],
+                ..Default::default()
             },
         )
         .expect("schedules");
@@ -552,6 +553,7 @@ fn make_due(registry: &Path, folder: &Path) {
                 task: "sweep the logs".into(),
                 enabled: true,
             }],
+            ..Default::default()
         },
     )
     .expect("schedules");

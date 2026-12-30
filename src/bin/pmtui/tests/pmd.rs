@@ -831,6 +831,7 @@ fn a_scheduled_task_alone_starts_the_daemon() {
                 task: "sweep the logs".into(),
                 enabled: true,
             }],
+            ..Default::default()
         },
     )
     .unwrap();
@@ -865,6 +866,7 @@ fn a_disabled_scheduled_task_leaves_the_daemon_alone() {
                 task: "sweep the logs".into(),
                 enabled: false,
             }],
+            ..Default::default()
         },
     )
     .unwrap();

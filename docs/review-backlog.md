@@ -29,7 +29,7 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   is a new dependency. Whichever is chosen applies to brief, goal, directive, send and the
   scheduled task together. Pre-existing — it is not a regression from the scheduled-task hand-off.
 
-## the scheduler across hosts: what is not built, and what cannot be told apart (5)
+## the scheduler across hosts: what is not built, and what cannot be told apart (4)
 
 - [ ] **A delegated write blocks the dashboard, and the freeze is LOAD-BEARING.** It runs inline, so
   a keypress aimed at a slow host stalls the UI for up to ssh's `ConnectTimeout`. **MEASURED
@@ -69,20 +69,9 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   pending-submission token held across re-entry, or a conservative per-host create slot.
 
   This serialises THIS dashboard only; cross-dashboard concurrency still needs far-side
-  preconditions. Sequencing: the next row is a PREREQUISITE, because going async is what makes it
-  reachable from a single dashboard.
-
-- [ ] **A delayed duplicate create resurrects a deleted task, because there is no tombstone.**
-  REPRODUCED 2026-12-30 by `pmtui-codex` on a scratch registry: `create(X)`, `delete(X)`, then a
-  delayed identical `create(X)` — all three exit 0 with `changed: true`, and the entry is back. The
-  comment at `schedule_cli.rs:513` says "THE OPERATION ID IS THE RECORD", but the record it reads is
-  the ENTRY (`:519`, `:526`), which a delete removes, so the `None` arm creates it again. The harm is
-  concrete: a task the human deleted comes back and FIRES on schedule.
-  **Fix:** needs a decision, not a patch. A spent-op-id tombstone is a schema change to
-  `<registry>.schedules.json`, needing a retention bound (`spawn::RETENTION_SECS` is the precedent at
-  7 days) and a `serde(default)` for back-compat. Weigh against doing nothing: today one dashboard
-  cannot reach this, because the inline write freezes the UI between dispatch and landing — but two
-  CLI callers or two hosts can, and so can one dashboard the moment writes go async.
+  preconditions. Its prerequisite — a delayed duplicate create resurrecting a deleted task — is
+  FIXED. → `docs/decisions.md`, "a deleted task stays deleted, because an entry cannot be its own
+  replay record" (2026-12-30).
 
 - [ ] **Remote audit and steering reads also run inline.** `remote_ops.rs:397` and `:451` execute on
   the render thread (bounded, unlike the writes). Scope correction from the same review: moving the

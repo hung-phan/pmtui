@@ -87,6 +87,7 @@ fn both_files_round_trip_through_json() {
             task: "sweep the inbox".into(),
             enabled: false,
         }],
+        deleted: vec!["sched-gone".into()],
     };
     let back: Schedules =
         serde_json::from_str(&serde_json::to_string(&schedules).unwrap()).unwrap();

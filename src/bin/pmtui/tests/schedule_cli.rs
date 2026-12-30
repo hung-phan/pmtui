@@ -479,6 +479,68 @@ fn an_edit_repeated_after_a_lost_reply_is_already_there_rather_than_stale() {
     );
 }
 
+/// A DELETED TASK STAYS DELETED. The create's replay record is the ENTRY itself, so once a delete
+/// removed it a delayed duplicate create took the `None` arm and put the task back — and a
+/// resurrected task FIRES on schedule.
+///
+/// `pmtui-codex` reproduced exactly this sequence on a scratch registry: all three calls exited 0
+/// with `changed: true`, and the entry was back.
+#[test]
+fn a_delayed_duplicate_create_cannot_resurrect_a_deleted_task() {
+    let (_d, reg, folder) = fixture();
+    let created = create(&reg, &folder, "09:00", "sweep", "op-1");
+    assert!(created.changed);
+    let seen = on_disk(&reg).remove(0);
+
+    let gone = run_verb(
+        &reg,
+        &["--delete", "sched-op-1", "--expect", &expectation(&seen)],
+    );
+    assert!(gone.changed, "{}", gone.detail);
+    assert!(on_disk(&reg).is_empty());
+
+    // The original create, arriving late — identical arguments, as a retry sends them.
+    let again = create(&reg, &folder, "09:00", "sweep", "op-1");
+
+    assert_eq!(again.state, "failed", "{}", again.detail);
+    assert!(!again.changed);
+    assert!(
+        again.detail.contains("created and then deleted")
+            && again.detail.contains("use a new --op-id"),
+        "{}",
+        again.detail
+    );
+    assert!(
+        on_disk(&reg).is_empty(),
+        "the task the human deleted is still gone"
+    );
+}
+
+/// AND THE RECORD IS BOUNDED, so a long-lived fleet's schedules file cannot grow without end. A
+/// repeated delete of one id moves it rather than keeping copies, or repeating one delete would
+/// evict the record of every other.
+#[test]
+fn the_deletion_record_is_bounded_and_holds_one_entry_per_id() {
+    use agent_manager::scheduler::{REMEMBERED_DELETIONS, Schedules};
+
+    let mut s = Schedules::default();
+    for i in 0..REMEMBERED_DELETIONS + 10 {
+        s.remember_deletion(format!("sched-{i}"));
+    }
+    assert_eq!(s.deleted.len(), REMEMBERED_DELETIONS);
+    assert_eq!(
+        s.deleted.first().map(String::as_str),
+        Some("sched-10"),
+        "the oldest went, not the newest"
+    );
+
+    let mut repeated = Schedules::default();
+    repeated.remember_deletion("a".into());
+    repeated.remember_deletion("b".into());
+    repeated.remember_deletion("a".into());
+    assert_eq!(repeated.deleted, vec!["b".to_string(), "a".to_string()]);
+}
+
 #[test]
 fn a_stale_delete_is_refused_and_writes_nothing() {
     let (_d, reg, folder) = fixture();
