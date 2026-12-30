@@ -1401,7 +1401,8 @@ fn send_across_hosts(
             from,
             hops.count,
             format!(
-                "{label} needs a pmtui update (Settings \u{2192} Host updates), or could not be reached"
+                "{label} {}",
+                agent_manager::remote::fleet::no_document_reason(out.status.code())
             ),
         ),
     }

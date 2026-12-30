@@ -212,6 +212,37 @@ fn a_far_usage_error_says_the_host_needs_an_update_and_keeps_the_form() {
     );
 }
 
+/// AND A DEAD LINK IS NOT A VERSION SKEW. ssh reports its own failure as 255 with empty stdout,
+/// which parses as no document exactly as an older build does — so this said "needs a pmtui update"
+/// and sent a human to Settings for a network fault.
+///
+/// `remote_ops.rs` recorded that trap and said BOTH readings, because before `ssh_itself_failed`
+/// named the 255 case nothing could tell them apart. One definition answers it now, and the ONLY
+/// test on this wording covered the older-build half — which is how six sites kept the compromise.
+#[test]
+fn a_create_whose_ssh_never_answered_says_so_rather_than_naming_an_update() {
+    let (mut app, dir) = remote_app();
+    answering_host(&mut app, dir.path(), "", 255, &["devbox"]);
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/srv/far/proj".to_string());
+    }
+
+    app.submit_create();
+
+    assert!(matches!(app.mode, UiMode::Creating(_)), "{:?}", app.mode);
+    assert!(
+        app.status.contains("could not be reached"),
+        "{:?}",
+        app.status
+    );
+    assert!(
+        !app.status.contains("needs a pmtui update"),
+        "a network fault must not send a human to Settings: {:?}",
+        app.status
+    );
+}
+
 /// TWO HOSTS SHARING A LABEL ARE NAMED AS SUCH, as every other delegated verb names them, and
 /// nothing is sent to either.
 #[test]

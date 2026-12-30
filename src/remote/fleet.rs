@@ -742,6 +742,19 @@ pub struct Answer {
     pub stderr: String,
 }
 
+/// [`Answer::no_document_reason`] for a caller holding a bare exit code — `std::process::Output`
+/// in `message_cli`, or a read whose `Answer` is already consumed.
+///
+/// 255 is ssh's own failure and `None` is a signal killing our side; every other code came back
+/// from the far shell, so it IS an answer and the missing document means an older build.
+pub fn no_document_reason(code: Option<i32>) -> &'static str {
+    if matches!(code, Some(255) | None) {
+        "could not be reached"
+    } else {
+        "needs a pmtui update (Settings \u{2192} Host updates)"
+    }
+}
+
 impl Answer {
     pub fn success(&self) -> bool {
         self.code == Some(0)
@@ -757,6 +770,23 @@ impl Answer {
     /// rather than undone.
     pub fn ssh_itself_failed(&self) -> bool {
         matches!(self.code, Some(255) | None)
+    }
+
+    /// WHY A DELEGATED ANSWER CARRIED NO DOCUMENT, as a clause each caller frames in its own
+    /// sentence.
+    ///
+    /// Two readings land in that arm: a pmtui too old to know the verb, which cannot print the
+    /// discriminator, and ssh not answering at all, which exits 255 with empty stdout. Before
+    /// [`Answer::ssh_itself_failed`] named that reading, saying BOTH was the honest compromise and
+    /// six sites said it — `app/remote_ops.rs` records the reasoning, that "reporting that as
+    /// 'needs a pmtui update' sends a human to Settings for a network fault".
+    ///
+    /// It is answerable now, so one definition answers it. A caller that frames its own version of
+    /// this sentence is how the two drift apart again.
+    /// → `docs/decisions.md`, "a dropped ssh is not an old build, and a write it cut may well have
+    /// landed".
+    pub fn no_document_reason(&self) -> &'static str {
+        no_document_reason(self.code)
     }
 }
 
