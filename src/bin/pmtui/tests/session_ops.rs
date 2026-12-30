@@ -255,22 +255,45 @@ fn a_removal_refuses_an_unlocked_lease_rather_than_deleting_unserialised() {
 fn a_job_the_hint_missed_stops_a_take_and_never_a_held() {
     use super::{Broker, a_job_the_hint_missed};
 
+    let stopped = a_job_the_hint_missed(Broker::Take, false, true, "kid")
+        .expect("the hint missed a job and nothing holds the broker lease");
+    assert!(stopped.is_retryable(), "the next attempt hints correctly");
+    // IT SAYS NOTHING WAS KILLED, because nothing was: this returns before the kill. A removal that
+    // refuses after killing is the mistake the fence exists to stop.
     assert!(
-        a_job_the_hint_missed(Broker::Take, false, true),
-        "the hint missed a job and nothing holds the broker lease"
+        stopped.message().contains("became a job")
+            && stopped
+                .message()
+                .contains("Nothing was killed and nothing was deleted"),
+        "{}",
+        stopped.message()
     );
-    assert!(
-        !a_job_the_hint_missed(Broker::Take, true, true),
-        "the lease is in hand, which is the ordinary job removal"
-    );
-    assert!(
-        !a_job_the_hint_missed(Broker::Take, false, false),
-        "an ordinary session needs no broker lease"
-    );
-    assert!(
-        !a_job_the_hint_missed(Broker::Held, false, true),
-        "Held means the CALLER holds it, so no lease of our own is expected"
-    );
+
+    for (why, broker, held, is_job) in [
+        (
+            "the lease is in hand, which is the ordinary job removal",
+            Broker::Take,
+            true,
+            true,
+        ),
+        (
+            "an ordinary session needs no broker lease",
+            Broker::Take,
+            false,
+            false,
+        ),
+        (
+            "Held means the CALLER holds it, so no lease of our own is expected",
+            Broker::Held,
+            false,
+            true,
+        ),
+    ] {
+        assert!(
+            a_job_the_hint_missed(broker, held, is_job, "kid").is_none(),
+            "{why}"
+        );
+    }
 }
 
 /// A rename on a MISSING row is terminal, and the normaliser's trimming is what is stored.

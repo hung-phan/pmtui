@@ -1133,11 +1133,25 @@ pub(crate) fn retire(reg_path: &Path, id: &str, request_id: &str) -> Result<Remo
 /// `Broker::Held` is never this: the caller holds the lease already, so `false` for it is the point
 /// rather than an omission.
 ///
-/// Pure, and tested as the RULE. The race that reaches it needs a writer to stage a job between the
-/// hint read and the lease — `pmtui-codex` reproduced that interleaving with a scratch flock
-/// harness, and re-staging it here with threads would pin a timing window rather than the decision.
-fn a_job_the_hint_missed(broker: Broker, broker_lease_held: bool, is_job: bool) -> bool {
-    broker == Broker::Take && !broker_lease_held && is_job
+/// Pure, AND IT CARRIES ITS OWN WORDING, so the rule and the sentence a human reads are tested
+/// together. The race that reaches it needs a writer to stage a job between the hint read and the
+/// lease: `pmtui-codex` reproduced that interleaving with a scratch flock harness, and re-staging it
+/// here with threads would pin a timing window rather than the decision. Returning the refusal
+/// rather than a `bool` is what keeps the message reachable from a test at all — as a predicate, the
+/// `format!` in the caller was dead code no test could run.
+fn a_job_the_hint_missed(
+    broker: Broker,
+    broker_lease_held: bool,
+    is_job: bool,
+    id: &str,
+) -> Option<Refusal> {
+    (broker == Broker::Take && !broker_lease_held && is_job).then(|| {
+        Refusal::Retryable(format!(
+            "{id} was not changed: it became a job while this removal was deciding, and a job is \
+             ended under the spawn-broker lease. Nothing was killed and nothing was deleted; \
+             remove it again."
+        ))
+    })
 }
 
 /// A LEASE THAT HOLDS NO LOCK DOES NOT AUTHORISE A DELETION.
@@ -1252,16 +1266,13 @@ pub(crate) fn remove(
     // not to reach for the broker lease, and under the lease the truth is a job. Refuse before
     // anything is killed. RETRYABLE, because the next attempt hints correctly and takes the broker
     // lease first — rather than reaching for it HERE, which would be the forbidden order.
-    if a_job_the_hint_missed(
+    if let Some(refusal) = a_job_the_hint_missed(
         broker,
         broker_lease.is_some(),
         row.as_ref().is_some_and(|row| row.is_job()),
+        id,
     ) {
-        return Err(Refusal::Retryable(format!(
-            "{id} was not changed: it became a job while this removal was deciding, and a job is \
-             ended under the spawn-broker lease. Nothing was killed and nothing was deleted; \
-             remove it again."
-        )));
+        return Err(refusal);
     }
     let reach = match row.as_ref() {
         // A row that is GONE leaves nothing to compare against, the caller's own server is all
