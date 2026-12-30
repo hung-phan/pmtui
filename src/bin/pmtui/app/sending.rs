@@ -242,6 +242,14 @@ impl App {
     /// writes to the pty of the one already-running process. `s` writes no ledger and no
     /// `answers.json`. The `input.lock` and the final pane recheck are `send::write_to_pane`'s.
     /// `Some(reply)` when another host delivered it, in that host's own words.
+    ///
+    /// `None` MEANS LOCAL, and that is a CONTRACT rather than a convenience: this function falls
+    /// through to `write_to_pane` on it. So a remote send that is DISPATCHED rather than finished
+    /// must never answer `None` — that would type a human's prose into the local pane and call it
+    /// delivered, which is the exact misdelivery the resolver note in `deliver_remote` exists to
+    /// prevent. Named here because moving the remote arm off the render thread is the change that
+    /// would reach for it.
+    /// → `docs/review-backlog.md`, "`session --message` off the render thread".
     pub(crate) fn deliver(&mut self, t: &SendTarget, text: &str) -> Result<Option<String>> {
         // A REMOTE TARGET IS DELIVERED BY ITS OWN HOST, through that host's `pmtui message --to`.
         // Not typed from here: the pane is on another machine, and the remote command takes that
