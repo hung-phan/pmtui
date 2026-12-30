@@ -101,9 +101,17 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   registry row. The broker is a running dashboard or `pmtui broker`, and where this section says the
   dashboard brokers a child, it means the broker.
 - The broker also claims from `<registry>.scheduler/`, a directory no row owns. pmd publishes a due
-  scheduled task there, and while that directory holds a request it starts `pmtui broker --drain`. It
+  scheduled task there, and while scheduled work is OUTSTANDING it starts `pmtui broker --drain`. It
   claims nothing itself. The parent of such a request is empty, its job row
   has `spawned_by: None`, and no parent id is invented.
+- "Outstanding" is `spawn::debt`, and pmd and the drain ask it the same way: a request with no
+  receipt, a receipt that is not final, and — for a job alone — one that says the child came up but
+  has not reported. The presence of the request FILE is not the test, because a request outlives its
+  answer by `spawn::RETENTION_SECS`. A failed read is debt, never absence.
+- A `--drain` broker gives the lease up when a dashboard writes `<registry>.spawn-broker.yield`,
+  AFTER the refresh that finishes the harvest — never mid-harvest and never between a claim and its
+  launch. Only a dashboard writes one, and it expires. A broker a person started keeps its lease.
+  → `docs/decisions.md`, "a drain yields the broker lease to a dashboard that wants it".
 - A scheduled request MUST NOT authorise its own folder, its own kind, or itself. The broker matches it
   against the ONE entry its id names in `<registry>.schedules.json`, which the human writes
   (`app/spawning.rs`, `schedule_refusal`), at staging AND again before launch. A union of folders let a

@@ -136,6 +136,21 @@ pub fn spawn_broker_lock_path(registry: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(name)
 }
 
+/// `<registry>.spawn-broker.yield`: a dashboard's request that whoever holds
+/// [`spawn_broker_lock_path`] let go.
+///
+/// KEYED BY THE REGISTRY ALONE, like the lock it is about, and deliberately NOT like
+/// [`pmtui_takeover_path`], which is per `(registry, socket)` because it hands over the DASHBOARD
+/// singleton. Two dashboards on one registry under different sockets each hold their own
+/// singleton, and only one of them can be the broker, so a socket-keyed request would name the
+/// wrong thing. → `docs/decisions.md`, "a drain yields the broker lease to a dashboard that wants
+/// it".
+pub fn broker_yield_path(registry: &Path) -> std::path::PathBuf {
+    let mut name = registry.as_os_str().to_os_string();
+    name.push(".spawn-broker.yield");
+    std::path::PathBuf::from(name)
+}
+
 /// `<file>.write.lock`: held only across ONE read-modify-write of that file — the registry
 /// ([`crate::registry::Registry::update`]) and a session's answers inbox
 /// ([`crate::state::append_answer`]), both of which have two writer PROCESSES since a dashboard

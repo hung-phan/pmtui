@@ -6,6 +6,9 @@
 //! between the claim and the launch loses the run.
 //! → `docs/decisions.md`, "a headless broker drains, and absence has to be proven".
 
+use agent_manager::clock::{Clock as _, SystemClock};
+use agent_manager::lease;
+
 use super::App;
 
 /// Whether a broker may stop.
@@ -46,6 +49,69 @@ impl App {
         match agent_manager::spawn::debt::outstanding(&self.registry_path) {
             Some(why) => Debt::Owed(why),
             None => Debt::Settled,
+        }
+    }
+}
+
+/// A dashboard's standing request that the broker lease be released.
+///
+/// Only the PID and the time, because the point is liveness rather than identity: the requester
+/// clears it the moment it acquires, and a request older than [`YIELD_GRACE_SECS`] is ignored, so
+/// a dashboard that died mid-request cannot stop every later drain for ever.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct YieldRequest {
+    requested_by_pid: u32,
+    requested_at: agent_manager::clock::Epoch,
+}
+
+/// How long a yield request is honoured. A drain finishes its current frame and exits, which is
+/// seconds; this is the window in which a CRASHED requester stops being believed.
+const YIELD_GRACE_SECS: i64 = 60;
+
+impl App {
+    /// Ask whoever holds the broker lease to let go.
+    ///
+    /// Written by a DASHBOARD only. A headless broker that loses the race must not write one, or
+    /// two drains would take turns asking each other to leave and neither would do the work.
+    pub(crate) fn ask_for_the_broker_lease(&mut self) {
+        if self.dashboard_owner_nonce.is_none() {
+            return;
+        }
+        let request = YieldRequest {
+            requested_by_pid: std::process::id(),
+            requested_at: SystemClock.now(),
+        };
+        let path = lease::broker_yield_path(&self.registry_path);
+        if let Err(error) = agent_manager::state::write_json_atomic(&path, &request) {
+            self.note_once(
+                "broker-yield:write".into(),
+                format!("spawn: could not ask the broker to hand over ({error:#})"),
+            );
+        }
+    }
+
+    /// Whether a live dashboard is waiting for this broker's lease.
+    pub(crate) fn asked_to_hand_over(&self) -> bool {
+        let path = lease::broker_yield_path(&self.registry_path);
+        agent_manager::state::read_json_opt::<YieldRequest>(&path)
+            .ok()
+            .flatten()
+            .is_some_and(|request| {
+                request.requested_by_pid != std::process::id()
+                    && SystemClock.now() - request.requested_at <= YIELD_GRACE_SECS
+            })
+    }
+
+    /// Drop a request this process made, once it no longer needs one. Called when the lease is
+    /// taken and when the dashboard stops.
+    pub(crate) fn stop_asking_for_the_broker_lease(&self) {
+        let path = lease::broker_yield_path(&self.registry_path);
+        let ours = agent_manager::state::read_json_opt::<YieldRequest>(&path)
+            .ok()
+            .flatten()
+            .is_some_and(|request| request.requested_by_pid == std::process::id());
+        if ours {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }

@@ -1657,6 +1657,14 @@ child. A process that does not hold that role advances nothing, and says so one 
   as nothing to do.** An unreadable session list and a requests directory it cannot list both mean
   it keeps running. It stops at once, and without claiming anything, when another process already
   holds the broker lease.
+- **A draining broker MUST give the broker lease up to a dashboard that asks for it**, so that
+  removing a job keeps working while a scheduled job runs. A dashboard that cannot broker says so;
+  the draining broker finishes the work of the current pass and then stops. It MUST NOT stop in the
+  middle of harvesting a child, and it MUST NOT stop between claiming a request and launching it.
+  A broker a person started themselves keeps its lease and ignores the request.
+- **Only a dashboard MAY ask for the lease, and the request MUST expire.** A headless broker never
+  asks. A request is ignored after 60 seconds, so a dashboard that stopped before it could withdraw
+  the request does not stop every later broker.
 - **The Task row of the Scheduler form MUST open an editor on request.** It composes the task in
   `$VISUAL`, then `$EDITOR`, then `vi`, and an EMPTY variable is not a choice of editor. The form
   stays open across the handoff, so the machine, the folder, the time and a create's operation id are

@@ -337,3 +337,139 @@ fn a_drain_owes_a_started_job_that_only_the_registry_knows_about() {
         "{why}"
     );
 }
+
+/// Write a yield request as ANOTHER process would, since a unit test has only one.
+fn ask_from_pid(registry: &std::path::Path, pid: u32, age_secs: i64) {
+    use agent_manager::clock::Clock as _;
+    let body = format!(
+        r#"{{"requested_by_pid":{pid},"requested_at":{}}}"#,
+        agent_manager::clock::SystemClock.now() - age_secs
+    );
+    std::fs::write(agent_manager::lease::broker_yield_path(registry), body).unwrap();
+}
+
+/// A DASHBOARD THAT CANNOT BROKER SAYS SO. Without this it waits for the whole of a scheduled
+/// job's run, and `d` on that job's row is refused for the length of it.
+#[test]
+fn a_dashboard_that_loses_the_lease_asks_for_it_and_stops_asking_once_it_has_it() {
+    let fx = fixture(LaunchKind::Job, "", None, None);
+    let held = agent_manager::lease::try_acquire(&agent_manager::lease::spawn_broker_lock_path(
+        &fx.registry,
+    ))
+    .unwrap()
+    .expect("free lease");
+    // `app_for` already carries a dashboard nonce, which is what makes this one a dashboard
+    // rather than a headless broker.
+    let mut app = app_for(&fx, FakePane::default());
+    let path = agent_manager::lease::broker_yield_path(&fx.registry);
+
+    app.step_spawns();
+    assert!(path.exists(), "a dashboard that lost the lease asks for it");
+
+    // Once it holds the lease the request is its own to withdraw: left behind, it would tell the
+    // next drain to hand over to a dashboard that is already brokering.
+    drop(held);
+    app.step_spawns();
+    assert!(app.is_spawn_broker(), "it is the broker now");
+    assert!(!path.exists(), "and it stopped asking");
+}
+
+/// A HEADLESS BROKER NEVER ASKS. Two drains that each asked the other to leave would take turns
+/// handing over and neither would do the work.
+#[test]
+fn a_headless_broker_that_loses_the_lease_asks_for_nothing() {
+    let fx = broker();
+    let _held = agent_manager::lease::try_acquire(&agent_manager::lease::spawn_broker_lock_path(
+        &fx.registry,
+    ))
+    .unwrap()
+    .expect("free lease");
+    let mut app = headless(&fx.registry, &fx.pane);
+
+    app.step_spawns();
+
+    assert!(!app.is_spawn_broker(), "it did not get the lease");
+    assert!(
+        !agent_manager::lease::broker_yield_path(&fx.registry).exists(),
+        "and it asked for nothing"
+    );
+}
+
+/// WHOSE REQUEST COUNTS. A live request from another process is honoured; this process's own is
+/// not, and one older than the grace is not — so a dashboard that died mid-request cannot stop
+/// every later drain for ever.
+#[test]
+fn a_hand_over_is_honoured_only_for_a_live_request_from_somebody_else() {
+    let fx = broker();
+    let app = headless(&fx.registry, &fx.pane);
+
+    assert!(!app.asked_to_hand_over(), "no request at all");
+    ask_from_pid(&fx.registry, std::process::id(), 0);
+    assert!(!app.asked_to_hand_over(), "its own request is not a reason");
+    ask_from_pid(&fx.registry, std::process::id() + 1, 0);
+    assert!(app.asked_to_hand_over(), "a live request from elsewhere is");
+    ask_from_pid(&fx.registry, std::process::id() + 1, 61);
+    assert!(
+        !app.asked_to_hand_over(),
+        "a stale one has stopped counting"
+    );
+}
+
+/// The drain leaves on request, AFTER the refresh that finishes a harvest — never mid-harvest and
+/// never between a claim and its launch, which are the windows where letting go loses a run.
+#[test]
+fn a_drain_hands_the_lease_over_when_a_dashboard_asks() {
+    let fx = broker();
+    let mut app = headless(&fx.registry, &fx.pane);
+    app.step_spawns();
+    assert!(app.is_spawn_broker());
+    ask_from_pid(&fx.registry, std::process::id() + 1, 0);
+
+    assert_eq!(run_frames_draining(&mut app, 40, true), Stopped::HandedOver);
+    assert!(
+        app.status.contains("handing the broker lease"),
+        "{}",
+        app.status
+    );
+}
+
+/// A broker WITHOUT `--drain` is a human's own process and keeps its lease: only an auto-drain
+/// yields. → `docs/decisions.md`, "a drain yields the broker lease to a dashboard that wants it".
+#[test]
+fn a_broker_without_drain_keeps_the_lease_even_when_asked() {
+    let fx = broker();
+    let mut app = headless(&fx.registry, &fx.pane);
+    app.step_spawns();
+    ask_from_pid(&fx.registry, std::process::id() + 1, 0);
+
+    assert_eq!(run_frames_draining(&mut app, 40, false), Stopped::Asked);
+}
+
+/// A REQUEST THAT CANNOT BE WRITTEN IS SAID, NOT SWALLOWED. The dashboard still runs — it simply
+/// has no way to ask, so it waits like it did before the hand-over existed.
+#[test]
+fn a_yield_request_that_cannot_be_written_is_reported_and_not_fatal() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fx = fixture(LaunchKind::Job, "", None, None);
+    let mut app = app_for(&fx, FakePane::default());
+    let dir = fx.registry.parent().expect("the registry has a directory");
+    let mut locked = std::fs::metadata(dir).unwrap().permissions();
+    locked.set_mode(0o500);
+    std::fs::set_permissions(dir, locked).unwrap();
+
+    app.ask_for_the_broker_lease();
+
+    let mut back = std::fs::metadata(dir).unwrap().permissions();
+    back.set_mode(0o700);
+    std::fs::set_permissions(dir, back).unwrap();
+    let log = std::fs::read_to_string(&app.status_log).unwrap_or_default();
+    assert!(
+        log.contains("could not ask the broker to hand over"),
+        "the refusal is on the shared log: {log}"
+    );
+    assert!(
+        !agent_manager::lease::broker_yield_path(&fx.registry).exists(),
+        "and nothing was written"
+    );
+}
