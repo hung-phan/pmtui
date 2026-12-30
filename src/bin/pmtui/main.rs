@@ -617,6 +617,25 @@ fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Optio
             Ok(None) => app.status = "brief unchanged (empty save keeps it)".into(),
             Err(e) => app.status = format!("brief editor failed: {e}"),
         },
+        BriefEditTarget::ScheduleForm => match edited {
+            Ok(Some(task)) => {
+                // FLATTENED, and said out loud. The Task row is a one-line `Field` the list draws
+                // on one row and the CLI takes as one `--task` word, so the same cleaner a paste
+                // into this form runs collapses the buffer here. Silently losing a human's
+                // paragraph breaks is how an editor hand-off earns distrust.
+                let lines = task.lines().count();
+                if let Some(open) = &mut app.schedule.form {
+                    open.form.goal = Field::from(advise::sanitize_control_bytes(&task));
+                }
+                app.status = if lines > 1 {
+                    format!("task updated ({lines} lines joined into one)")
+                } else {
+                    "task updated".into()
+                };
+            }
+            Ok(None) => app.status = "task unchanged (empty save keeps it)".into(),
+            Err(e) => app.status = format!("task editor failed: {e}"),
+        },
         BriefEditTarget::Session {
             id,
             brief,

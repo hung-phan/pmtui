@@ -1643,6 +1643,12 @@ child. A process that does not hold that role advances nothing, and says so one 
   read one session list. It MUST record the day before it publishes. If the supervisor finds the task more
   than one hour late, it MUST record the day and publish nothing. That limit bounds publication only. A
   published request waits for a broker with no time limit, so its job can start hours later.
+- **The Task row of the Scheduler form MUST open an editor on request.** It composes the task in
+  `$VISUAL`, then `$EDITOR`, then `vi`, and an EMPTY variable is not a choice of editor. The form
+  stays open across the handoff, so the machine, the folder, the time and a create's operation id are
+  unchanged. A task saved over several lines becomes one line, and the product MUST say that it
+  joined them. An editor that fails, or a save that is empty, MUST keep what was typed. Folder and
+  Time have no editor.
 - **The Scheduler view MUST name the machines it covers.** It lists this machine and every
   configured host, each row naming its owner. A task is addressed by its machine, its session list
   and its id together, never by its id alone, because two machines name tasks independently.

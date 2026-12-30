@@ -538,6 +538,26 @@ impl App {
         }
     }
 
+    /// `^E` on the Scheduler form's Task row: queue the same `$EDITOR` handoff the create form's
+    /// Goal field uses, seeded with what has been typed.
+    ///
+    /// THE TASK ROW ONLY. The Folder row is a completer, whose candidates are the whole point of
+    /// editing it here, and the Time row is five characters — an editor on either is a terminal
+    /// handover for nothing. Mirrors [`App::request_brief_edit`]'s gate on `CreateForm::GOAL`.
+    ///
+    /// A FAR TASK IS EDITED HERE AND SENT AS TYPED, exactly as its folder and its time already
+    /// are: `$EDITOR` is this machine's, and the text goes to the owning host as `--task`.
+    pub(crate) fn request_schedule_task_edit(&mut self) {
+        if let Some(open) = &self.schedule.form
+            && open.form.field == ScheduleForm::TASK
+        {
+            self.pending_brief_edit = Some(BriefEdit {
+                goal: open.form.goal.as_str().to_string(),
+                target: BriefEditTarget::ScheduleForm,
+            });
+        }
+    }
+
     /// Validate and save the open form. A refusal keeps the form up with what was typed.
     pub(crate) fn submit_schedule(&mut self) {
         let Some(open) = &self.schedule.form else {
