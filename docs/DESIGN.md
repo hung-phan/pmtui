@@ -1,4 +1,4 @@
-# agent-manager - Design Rules
+# pmtui - Design Rules
 
 **Purpose:** the rules the implementation keeps: who writes what, how input reaches a pane, how
 children and peers talk, the lifecycle, the trust boundaries, rendering, updates, and where code

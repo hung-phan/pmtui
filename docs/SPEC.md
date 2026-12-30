@@ -1,4 +1,4 @@
-# agent-manager - Product Specification
+# pmtui - Product Specification
 
 **Status:** living specification for the product on `main`.
 
@@ -45,10 +45,10 @@ An agent that works alone has two opposite faults:
 - it stops the person to ask about routine choices that the goal already answers; or
 - it becomes idle, blocked, repetitive or unavailable, and does not make this clear.
 
-agent-manager keeps Claude and Codex sessions at work on a goal that a person writes. It sends only the
+pmtui keeps Claude and Codex sessions at work on a goal that a person writes. It sends only the
 decisions that a person must make to that person.
 
-agent-manager adds automation above the permission modes of the engines. It does not replace those modes,
+pmtui adds automation above the permission modes of the engines. It does not replace those modes,
 and it does not give permission to use a tool.
 
 The product is correct when all of these are true:
@@ -61,7 +61,7 @@ The product is correct when all of these are true:
 
 ## 2. Scope
 
-agent-manager is a local supervisor for coding agents. You install and authenticate those agents
+pmtui is a local supervisor for coding agents. You install and authenticate those agents
 yourself.
 
 ### In Scope

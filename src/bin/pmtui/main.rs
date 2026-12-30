@@ -294,7 +294,7 @@ fn parse_action(argv: &[String]) -> std::result::Result<Action, spawn_cli::Usage
 }
 
 const HELP: &str = concat!(
-    "pmtui — agent-manager dashboard\n\n",
+    "pmtui — the dashboard\n\n",
     "Usage: pmtui [--registry <path>] [--socket <name>]\n",
     "       pmtui spawn --message <text> [options]\n",
     "       pmtui message --to <session-id> --message <text>\n",

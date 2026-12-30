@@ -1,4 +1,4 @@
-# agent-manager - Command Interfaces
+# pmtui - Command Interfaces
 
 **Purpose:** the concrete command surfaces an agent or a far dashboard calls: `pmtui spawn`,
 `pmtui message`, `pmtui session` and `pmtui schedule` — their commands, flags, exit-code tables and

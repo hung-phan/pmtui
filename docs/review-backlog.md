@@ -16,6 +16,26 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
+## the installed name is not the project name (1)
+
+- [ ] **`install.sh`'s `APP` is still `agent-manager`, and that is deliberate until a migration
+  release.** The project is called `pmtui` everywhere a person reads it — the repository, the
+  commands, every document, both shipped skills, the installer's own banner. `APP` is not prose: it
+  is the RELEASE ASSET name (`${APP}_${ver}_${OS}_${ARCH}.tar.gz`, built in `.github/workflows/release.yml`)
+  and the `libexec`/state/cache directory name, and the same string appears in `src/lease.rs` and
+  `src/remote/host.rs` as the runtime lock root and the ssh control directory.
+
+  **Two reasons a text replace is wrong here.** An installed copy self-updates by fetching that exact
+  asset name, so renaming it makes every already-installed version look for a file no release
+  publishes — and they stop updating with no error. And the dashboard's single-instance lock lives
+  under those directories, so a build using the new path cannot see the lock held by one still using
+  the old path, which is two dashboards on one `(registry, socket)`.
+  → `docs/DESIGN.md`, [Ownership and writes](DESIGN.md#1-ownership-and-writes).
+
+  **Fix:** one release that publishes BOTH asset names and reads BOTH path roots, then a later one
+  that drops the old. Also `docs/GUIDE.md` names the real paths, so they move together with the code.
+  Not urgent: the only cost today is that a person who looks in `~/.local/libexec` sees the old name.
+
 ## a remote send names a row, not a terminal (1)
 
 - [ ] **`session --message` carries no expected destination, so a row recreated between dispatch and

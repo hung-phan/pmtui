@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# agent-manager installer — pmd (daemon) + pmtui (dashboard)
+# pmtui installer — pmd (daemon) + pmtui (dashboard)
 #
 #   Install / update to the latest release (or build from source if there are
 #   no prebuilt binaries for your platform yet):
@@ -37,6 +37,14 @@ set -uo pipefail
 
 # ------------------------------------------------------------------ constants
 REPO="hung-phan/pmtui"
+# NOT "pmtui", and not a leftover. This name is the RELEASE ASSET name
+# ("${APP}_${ver}_${OS}_${ARCH}.tar.gz") and the libexec/state/cache directory name. An installed
+# copy self-updates by fetching that asset, so renaming it here makes every already-installed
+# version look for a file no release publishes, and they stop updating silently. The directories
+# are worse: the dashboard's single-instance lock lives under them, so two pmtui builds with
+# different names would not see each other's lock. A rename needs a release that publishes BOTH
+# asset names and a dual-path read, not an edit here. The project is called pmtui everywhere a
+# person reads it. → docs/review-backlog.md, "the installed name is not the project name".
 APP="agent-manager"
 BINS="pmd pmtui"
 
@@ -74,7 +82,7 @@ banner() {
   [ "$QUIET" -eq 1 ] && return 0
   printf '%s\n' "${C_BLD}${C_BLU}"
   printf '%s\n' "  ┌───────────────────────────────────────────────┐"
-  printf '%s\n' "  │   agent-manager · pmd + pmtui installer         │"
+  printf '%s\n' "  │   pmtui installer · dashboard and daemon      │"
   printf '%s\n' "  └───────────────────────────────────────────────┘"
   printf '%s\n' "${C_RST}"
 }
@@ -270,7 +278,7 @@ parse_args() {
 
 usage() {
   sed -n '3,45p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || cat <<'EOF'
-agent-manager installer — see the header of install.sh for full usage.
+pmtui installer — see the header of install.sh for full usage.
 Common: install (default) | --update | --uninstall | --from-source | --help
 EOF
 }
@@ -445,7 +453,7 @@ write_wrappers() {
     local staged="$w.new.$$"
     cat > "$staged" <<EOF
 #!/usr/bin/env bash
-# agent-manager launcher for '$b' — throttled, non-blocking auto-update on open.
+# pmtui launcher for '$b' — throttled, non-blocking auto-update on open.
 # Opt out entirely with: AGENT_MANAGER_NO_UPDATE=1
 SELF="$b"
 LIBEXEC="$LIBEXEC_DIR"
@@ -740,9 +748,9 @@ do_update() {
 
 do_uninstall() {
   banner
-  info "This removes the pmd/pmtui commands and agent-manager's own files."
+  info "This removes the pmd/pmtui commands and pmtui's own files."
   info "Your registry (~/.config/pmd) and each project's on-disk state are left untouched."
-  if ! confirm "Uninstall agent-manager?"; then
+  if ! confirm "Uninstall pmtui?"; then
     info "Cancelled."; return 0
   fi
   if [ -f "$STATE_DIR/install-manifest" ]; then
@@ -761,7 +769,7 @@ do_uninstall() {
   # a directory we don't own.
   rm -rf "$STATE_DIR" "$CACHE_DIR" 2>/dev/null || true
   rmdir "$LIBEXEC_DIR" 2>/dev/null || true
-  ok "agent-manager uninstalled."
+  ok "pmtui uninstalled."
   info "The pmtui skills stay installed; remove them with: npx skills remove -g -y $SKILLS"
 }
 
