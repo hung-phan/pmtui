@@ -12,12 +12,20 @@ fn scheduler_app() -> (tempfile::TempDir, App) {
     (dir, app)
 }
 
+/// ONE FRAME, as the real loop runs it: the key is handled, then everything the frame collects
+/// afterwards. A delegated write is DISPATCHED by the key and answers separately, so a helper that
+/// only pressed the key would leave every assertion looking at "sending to devbox…".
+///
+/// These tests run writes inline (`spawn_write` in `tests/mod.rs`), so the answer is already in the
+/// slot by the time this collects it and nothing waits on a thread.
 fn press(app: &mut App, code: KeyCode) {
     handle_key(app, code, KeyModifiers::NONE);
+    app.drain_sent_schedules();
 }
 
 fn chord(app: &mut App, code: KeyCode) {
     handle_key(app, code, KeyModifiers::CONTROL);
+    app.drain_sent_schedules();
 }
 
 fn type_in(app: &mut App, text: &str) {
@@ -843,10 +851,127 @@ fn with_far(app: &mut App, dir: &Path, entries: Vec<ScheduleEntry>) {
 }
 
 /// The scheduler on a dashboard that knows one such host.
+/// Every delegated write this app dispatches, HELD rather than run.
+type HeldWrites = std::sync::Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send + 'static>>>>;
+
+/// Leave dispatched writes IN FLIGHT. The inline default answers instantly, which cannot show what
+/// the dashboard does while a write is still out — the state the 40-second freeze used to occupy.
+fn hold_writes(app: &mut App) -> HeldWrites {
+    let held: HeldWrites = Default::default();
+    let sink = std::sync::Arc::clone(&held);
+    app.spawn_write = Box::new(move |job| {
+        if let Ok(mut jobs) = sink.lock() {
+            jobs.push(job);
+        }
+    });
+    held
+}
+
+/// Let every held write answer, as its thread would have.
+fn let_writes_answer(held: &HeldWrites) {
+    let jobs: Vec<_> = held
+        .lock()
+        .map(|mut jobs| jobs.drain(..).collect())
+        .unwrap_or_default();
+    for job in jobs {
+        job();
+    }
+}
+
+fn held_count(held: &HeldWrites) -> usize {
+    held.lock().map(|jobs| jobs.len()).unwrap_or(0)
+}
+
 fn fleet_app(entries: Vec<ScheduleEntry>) -> (tempfile::TempDir, App) {
     let (dir, mut app) = scheduler_app();
     with_far(&mut app, dir.path(), entries);
     (dir, app)
+}
+
+/// A SECOND SUBMIT FOR THE SAME ROW IS REFUSED, NOT QUEUED. The far lease orders ARRIVALS and not
+/// keypresses, so two writes from one read can commit the FIRST intent and refuse the second as
+/// stale — and for an absolute verb an old enable can arrive after a new disable and turn a task
+/// back ON. `pmtui-codex` named this when it refuted my claim that the in-flight gate was cosmetic.
+#[test]
+fn a_second_write_to_the_same_row_is_refused_while_the_first_is_still_out() {
+    let (_dir, mut app) = fleet_app(vec![far_entry("sched-far", 0, "sweep", true)]);
+    let held = hold_writes(&mut app);
+
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(held_count(&held), 1, "{}", app.status);
+    assert!(app.status.contains("sending to devbox"), "{}", app.status);
+
+    press(&mut app, KeyCode::Char(' '));
+
+    assert_eq!(held_count(&held), 1, "nothing was dispatched twice");
+    assert!(
+        app.status.contains("still sending") && app.status.contains("devbox"),
+        "it names the machine and says to read the list: {}",
+        app.status
+    );
+}
+
+/// ESC DISMISSES THE FORM, NEVER THE WRITE. A human who looks away is not cancelling a change that
+/// is already on its way to another machine — nothing here can recall it, so pretending otherwise
+/// would be the lie. The answer still arrives and still reports.
+#[test]
+fn dismissing_the_form_leaves_the_write_on_its_way() {
+    let (_dir, mut app) = fleet_app(vec![far_entry("sched-far", 0, "sweep", true)]);
+    let held = hold_writes(&mut app);
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(held_count(&held), 1);
+
+    press(&mut app, KeyCode::Esc);
+    let_writes_answer(&held);
+    app.drain_sent_schedules();
+
+    assert!(
+        app.status.contains("devbox: sched-far off"),
+        "the far host's own words still arrive: {}",
+        app.status
+    );
+}
+
+/// AND A LATE ANSWER CANNOT CLOSE A FORM IT IS NOT ABOUT. The write outlives the form that started
+/// it; without a tag on each submission, an answer about the first would close the second and take
+/// the draft in it with no warning.
+#[test]
+fn an_answer_about_an_earlier_form_does_not_close_a_later_one() {
+    let (dir, mut app) = fleet_app(vec![far_entry("sched-far", 0, "sweep", true)]);
+    let held = hold_writes(&mut app);
+
+    // FORM ONE: edit the far row and submit it, leaving its write out.
+    press(&mut app, KeyCode::Char('e'));
+    assert!(app.schedule.form.is_some(), "{}", app.status);
+    type_in(&mut app, " again");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(held_count(&held), 1, "{}", app.status);
+
+    // FORM TWO: a different form, opened after the first was dismissed.
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('n'));
+    assert!(app.schedule.form.is_some(), "the second form is open");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    type_in(&mut app, "a draft nobody answered about");
+
+    let_writes_answer(&held);
+    app.drain_sent_schedules();
+
+    let form = app
+        .schedule
+        .form
+        .as_ref()
+        .expect("the second form survives an answer about the first");
+    assert!(
+        form.form
+            .goal
+            .as_str()
+            .contains("a draft nobody answered about"),
+        "and keeps its draft: {:?}",
+        form.form.goal.as_str()
+    );
+    let _ = dir;
 }
 
 /// THE LIST IS THE FLEET'S. One screen, every machine, each row naming its own.

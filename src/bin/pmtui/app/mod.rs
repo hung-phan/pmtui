@@ -57,6 +57,20 @@ pub(crate) type RowKey = (Option<String>, String);
 /// clippy calls the closure's own one very complex, and because a test replaces it.
 pub(crate) type DriverForSocket = Box<dyn Fn(&str) -> Box<dyn Driver>>;
 
+/// How a dispatched delegated write actually runs — the ONE seam between "this blocks on ssh" and
+/// "this happens now".
+///
+/// Production hands the job to a thread, which is the whole point: the keys stop waiting. A TEST
+/// runs it INLINE, so a dispatch and its answer are one step and nothing depends on a thread
+/// finishing within a timeout. This repo has lost CI runs to timing-dependent locks three times;
+/// a seam is cheaper than a fourth.
+pub(crate) type SpawnWrite = Box<dyn Fn(Box<dyn FnOnce() + Send + 'static>)>;
+
+/// The production [`SpawnWrite`]: a detached thread, so a stalled ssh cannot reach the render loop.
+pub(crate) fn spawn_write_on_a_thread(job: Box<dyn FnOnce() + Send + 'static>) {
+    std::thread::spawn(job);
+}
+
 /// The production [`DriverForSocket`]: a real driver pinned to `socket`.
 ///
 /// A NAMED FUNCTION rather than a closure in the constructor, because every test replaces the
@@ -332,6 +346,8 @@ pub(crate) struct App {
     /// Injected for the same reason as [`super::spawning::SpawnBroker::now_ms`]: a test replaces it
     /// instead of standing up a second real tmux server.
     pub(crate) driver_for_socket: DriverForSocket,
+    /// How a dispatched delegated write runs. See [`SpawnWrite`].
+    pub(crate) spawn_write: SpawnWrite,
     /// Last max-scroll the DETAIL transcript rendered with, for clamping — the same interior-mutable
     /// arrangement, and the same reason, as [`App::scroll_max`].
     pub(crate) detail_max: std::cell::Cell<usize>,
@@ -583,6 +599,7 @@ impl App {
             spawned_pmd: std::cell::RefCell::new(Vec::new()),
             agent_tmux,
             driver_for_socket: Box::new(tmux_driver_for_socket),
+            spawn_write: Box::new(spawn_write_on_a_thread),
             detail_max: std::cell::Cell::new(0),
             panes: std::cell::Cell::new(PaneRects::default()),
             agent_pane_fit: std::cell::RefCell::new(None),

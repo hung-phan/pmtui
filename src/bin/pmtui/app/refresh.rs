@@ -73,6 +73,11 @@ impl App {
     /// `handled_key` SUPPRESSES the refresh: it shells `tmux has-session` per project, so doing it
     /// per keystroke is a subprocess storm. State-changing actions refresh themselves.
     pub(crate) fn after_input(&mut self, handled_key: bool) {
+        // EVERY FRAME, INCLUDING ONE THAT HANDLED A KEY, unlike the refresh below: a dispatched
+        // delegated write answers on its own thread's schedule, and the human is typing while it is
+        // out. Collecting it only on idle frames would hold a finished answer behind the next
+        // keystroke. It touches one mutex and no subprocess, so it is not the storm the refresh is.
+        self.drain_sent_schedules();
         if !handled_key
             && self.dashboard_owner_nonce.as_deref().is_some_and(|nonce| {
                 takeover::requested_for(&self.registry_path, &self.socket, nonce)

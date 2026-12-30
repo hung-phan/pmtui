@@ -80,6 +80,9 @@ pub(crate) struct ScheduleForm {
     /// followed by a retry would otherwise mint two schedules; the entry id is `sched-<op_id>`, so
     /// the retry finds its own first attempt.
     op_id: String,
+    /// THE SUBMISSION THIS FORM IS WAITING ON, once it has dispatched one. A completion carrying a
+    /// different tag is about an earlier form and must not close this one.
+    pub(crate) sent: Option<u64>,
     pub(crate) form: CreateForm,
 }
 
@@ -114,6 +117,7 @@ impl ScheduleForm {
                     .unwrap_or_default()
                     .as_nanos()
             ),
+            sent: None,
             form,
         }
     }
@@ -164,6 +168,58 @@ pub(crate) struct ScheduleView {
     /// runs on its own thread and leaves its answer here, and there is no collection step for a
     /// caller to forget.
     pub(crate) far: Arc<Mutex<BTreeMap<String, FarSchedules>>>,
+    /// DELEGATED WRITES THIS DASHBOARD HAS DISPATCHED AND NOT YET HEARD BACK FROM, shared with the
+    /// threads running them, so the keys stop waiting for ssh.
+    ///
+    /// Measured before this existed: with ssh stalled 40 s, `Esc` took effect 40.2 s after `Enter`,
+    /// because the write ran inline on the render thread.
+    /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+    pub(crate) sending: Arc<Mutex<BTreeMap<WriteKey, WriteSlot>>>,
+    /// The next submission's tag. Render-thread only, so a plain counter is enough.
+    ///
+    /// WHY A TAG AT ALL: the write outlives the form that started it. Without one, a reply arriving
+    /// after the human opened a SECOND form would close that form and clear its draft, having
+    /// answered about the first.
+    next_tag: u64,
+}
+
+/// WHICH WRITE IS IN FLIGHT. Keyed per RESOURCE, not per host: an unbounded stall on one row would
+/// otherwise block every write to every other row on that machine. `pmtui-codex` named this shape
+/// when it refuted a per-host slot.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct WriteKey {
+    /// The ssh TARGET, as [`Owner`] carries it — never the label, which two hosts can share.
+    pub(crate) ssh: String,
+    pub(crate) registry: String,
+    /// What is being written. `"schedule"` is the only kind so far; the other delegated verbs still
+    /// run inline, and each gets its own kind as it moves.
+    pub(crate) kind: &'static str,
+    pub(crate) id: String,
+}
+
+/// One dispatched write. `done` is `None` while it is still out.
+#[derive(Debug, Clone)]
+pub(crate) struct WriteSlot {
+    pub(crate) tag: u64,
+    /// WHERE THE CURSOR LANDS if this write applied: the neighbour for a delete, the written row
+    /// for a create or an edit. Chosen when the key was pressed, because the list the human was
+    /// looking at is the one the choice belongs to — and applied only on success, so a refused
+    /// write leaves the cursor where it was.
+    pub(crate) select_on_success: Option<Owner>,
+    pub(crate) done: Option<WriteDone>,
+}
+
+/// What a dispatched write came back as.
+///
+/// `Unknown` IS NOT FAILURE AND NOT SUCCESS. ssh dying after dispatch leaves the far file in a state
+/// only the far host can report, so this side says so and re-reads rather than guessing — and never
+/// retries a verb that is not safe to repeat.
+#[derive(Debug, Clone)]
+pub(crate) enum WriteDone {
+    /// The far host answered, and this is its own wording plus whether it applied the write.
+    Answered { detail: String, applied: bool },
+    /// ssh itself failed, so whether the write landed is not known here.
+    Unknown { detail: String },
 }
 
 impl ScheduleView {
@@ -426,19 +482,30 @@ impl App {
         written.is_ok()
     }
 
-    /// Run one `pmtui schedule` verb on the machine that owns `owner`. `true` only when that host
-    /// APPLIED it.
+    /// DISPATCH one `pmtui schedule` verb to the machine that owns `owner`, and return the tag that
+    /// will carry its answer back. `None` means nothing was dispatched, and the status says why.
     ///
-    /// INLINE, like every other delegated keypress (`send_session_verb`): one round trip answers
-    /// one keypress, and the status carries the far side's own words.
+    /// OFF THE RENDER THREAD, under a key. It ran inline until now, and a far host measured what
+    /// that costs: with ssh stalled 40 s, `Esc` took effect 40.2 s after `Enter`. A deadline is NOT
+    /// the answer — a timeout does not undo the far write, and calling one "could not reach" invites
+    /// the duplicate — so the KEYS stop waiting and the write runs to its own end.
     ///
-    /// WHATEVER IT ANSWERS, THE HOST IS ASKED TO LIST AGAIN. A lost reply leaves this side unable
-    /// to say whether the write landed, and reading is the only answer that cannot double it —
-    /// never a blind retry of a create or a toggle.
-    fn delegate_schedule(&mut self, owner: &Owner, verb: &[&str]) -> bool {
-        let Some(ssh) = owner.ssh.clone() else {
-            return false;
-        };
+    /// ONE WRITE PER RESOURCE, not per host: a stall on one row must not block a write to another
+    /// row on the same machine. A second submit for the same key is REFUSED rather than queued,
+    /// because the far lease orders ARRIVALS and not keypresses, so two writes from one read can
+    /// commit the first intent and refuse the second as stale.
+    /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+    ///
+    /// WHATEVER IT ANSWERS, THE HOST IS ASKED TO LIST AGAIN — in the drain, not here. A lost reply
+    /// leaves this side unable to say whether the write landed, and reading is the only answer that
+    /// cannot double it; never a blind retry of a create or a toggle.
+    fn dispatch_schedule(
+        &mut self,
+        owner: &Owner,
+        verb: &[&str],
+        select_on_success: Option<Owner>,
+    ) -> Option<u64> {
+        let ssh = owner.ssh.clone()?;
         // BY SSH TARGET, not by label: a label two hosts share would make this a guess, and a
         // delegated delete on the wrong machine is the mistake that cannot be taken back.
         let Some(host) = self
@@ -449,47 +516,151 @@ impl App {
             .cloned()
         else {
             self.status = format!("{ssh} is no longer configured — nothing was changed there");
-            return false;
+            return None;
         };
-        let label = host.display().to_string();
-        let answer = agent_manager::remote::fleet::run_delegated(&schedule_argv(
-            &host,
-            &owner.registry,
-            verb,
-        ));
-        self.ask_far_host(&host);
-        let Ok(out) = answer else {
-            self.status = format!(
-                "{label}: could not be reached — read the list again before trying once more"
+        let key = WriteKey {
+            ssh: ssh.clone(),
+            registry: owner.registry.clone(),
+            kind: "schedule",
+            id: owner.id.clone(),
+        };
+        let tag = self.schedule.next_tag.wrapping_add(1);
+        let argv = schedule_argv(&host, &owner.registry, verb);
+        let slot = Arc::clone(&self.schedule.sending);
+        {
+            let Ok(mut map) = slot.lock() else {
+                self.status = "could not reach the sending list — nothing was dispatched".into();
+                return None;
+            };
+            // ALREADY OUT. Refused with the far side's own address, because "nothing happened" is
+            // the one answer a key must never give.
+            if map.contains_key(&key) {
+                self.status = format!(
+                    "{} is still sending a change to {} — wait for it, then read the list again",
+                    owner.id,
+                    host.display()
+                );
+                return None;
+            }
+            map.insert(
+                key.clone(),
+                WriteSlot {
+                    tag,
+                    select_on_success,
+                    done: None,
+                },
             );
-            return false;
+        }
+        self.schedule.next_tag = tag;
+        self.status = format!("sending to {}\u{2026}", host.display());
+        (self.spawn_write)(Box::new(move || {
+            let answer = agent_manager::remote::fleet::run_delegated(&argv);
+            let done = match answer {
+                // ssh itself never answered, so the far file's state is not known HERE. The two
+                // cases are worded as the inline version worded them: one could not START, the
+                // other started and the link died.
+                // NOTHING WAS SENT: ssh could not start, so the far file is untouched.
+                Err(_) => WriteDone::Unknown {
+                    detail: "could not be reached — read the list again before trying once more"
+                        .into(),
+                },
+                // SENT, THEN THE LINK DIED, which is a different fact: the write may have landed.
+                Ok(out) if out.ssh_itself_failed() => WriteDone::Unknown {
+                    detail: "the connection failed, so the change may or may not have landed — \
+                             read the list again before trying once more"
+                        .into(),
+                },
+                Ok(out) => {
+                    let applied = out.code == Some(0);
+                    match parse_schedule_result(&String::from_utf8_lossy(&out.stdout)) {
+                        Some(far) if applied && !far.pmd_ready => WriteDone::Answered {
+                            detail: format!(
+                                "{} — no pmd runs there, so nothing will fire it",
+                                far.detail
+                            ),
+                            applied,
+                        },
+                        Some(far) => WriteDone::Answered {
+                            detail: far.detail,
+                            applied,
+                        },
+                        None => WriteDone::Answered {
+                            detail: "needs a pmtui update (Settings \u{2192} Host updates)".into(),
+                            applied: false,
+                        },
+                    }
+                }
+            };
+            if let Ok(mut map) = slot.lock()
+                && let Some(entry) = map.get_mut(&key)
+                // ONLY THIS SUBMISSION'S SLOT. A key reused by a later submit carries a later tag,
+                // and this answer is not about it.
+                && entry.tag == tag
+            {
+                entry.done = Some(done);
+            }
+        }));
+        Some(tag)
+    }
+
+    /// COLLECT every dispatched write that has answered, once per frame.
+    ///
+    /// The far host is asked to LIST again whichever way it answered, including `Unknown`: reading
+    /// is the only thing that can say what the file now holds, and it cannot double a write.
+    ///
+    /// A COMPLETION IS TAGGED, so an answer about an earlier submission cannot close the form a
+    /// human has since opened or clear the draft in it.
+    pub(crate) fn drain_sent_schedules(&mut self) {
+        let Ok(mut map) = self.schedule.sending.lock() else {
+            return;
         };
-        // THE EXIT CODE DECIDES, as it does for every delegated write: exit 3 is "the far lease was
-        // contended, NOTHING was written" and 2 is a usage error, and neither did the verb.
-        let done = out.code == Some(0);
-        self.status = match parse_schedule_result(&String::from_utf8_lossy(&out.stdout)) {
-            Some(far) if done && !far.pmd_ready => format!(
-                "{label}: {} — no pmd runs there, so nothing will fire it",
-                far.detail
-            ),
-            Some(far) => format!("{label}: {}", far.detail),
-            // A DROPPED LINK IS NOT AN OLD BUILD, and it is not a write that did not happen. ssh
-            // reports its own failure as 255 (or a signal kills our side and the code is `None`),
-            // with empty stdout — which parses as no document and used to land in the arm below,
-            // advising an update that cannot help and implying nothing was written. A far host cut
-            // the link on 8 creates and found the entry ALREADY THERE on 7 of them before it
-            // retried. `run_delegated_read`'s own doc names this hazard: "could not reach" for a
-            // write that happened invites a duplicate.
-            None if out.ssh_itself_failed() => format!(
-                "{label}: the connection failed, so the change may or may not have landed — \
-                 read the list again before trying once more"
-            ),
-            None => format!(
-                "{label} needs a pmtui update (Settings \u{2192} Host updates), \
-                 or could not be reached"
-            ),
-        };
-        done
+        let finished: Vec<(WriteKey, WriteSlot)> = map
+            .iter()
+            .filter(|(_, slot)| slot.done.is_some())
+            .map(|(key, slot)| (key.clone(), slot.clone()))
+            .collect();
+        for (key, _) in &finished {
+            map.remove(key);
+        }
+        drop(map);
+        for (key, slot) in finished {
+            let Some(done) = slot.done else { continue };
+            let host = self
+                .remote
+                .hosts()
+                .iter()
+                .find(|host| host.ssh == key.ssh)
+                .cloned();
+            // THE LABEL, as every other surface shows it. The KEY is the ssh target, because two
+            // configured hosts can share a label; the SENTENCE is for a human, who reads labels. A
+            // host dropped from the config since the dispatch has only its target left.
+            let label = host
+                .as_ref()
+                .map_or_else(|| key.ssh.clone(), |host| host.display().to_string());
+            let (detail, applied) = match done {
+                WriteDone::Answered { detail, applied } => (detail, applied),
+                WriteDone::Unknown { detail } => (detail, false),
+            };
+            self.status = format!("{label}: {detail}");
+            if applied {
+                if let Some(owner) = slot.select_on_success {
+                    self.schedule.selected = Some(owner);
+                }
+                // THE FORM CLOSES ONLY FOR ITS OWN SUBMISSION. A human who pressed Esc and opened a
+                // second form has a different tag in it, and this answer is not about that one.
+                if self
+                    .schedule
+                    .form
+                    .as_ref()
+                    .is_some_and(|form| form.sent == Some(slot.tag))
+                {
+                    self.schedule.form = None;
+                }
+            }
+            if let Some(host) = host {
+                self.ask_far_host(&host);
+            }
+        }
     }
 
     pub(crate) fn schedule_move(&mut self, delta: isize) {
@@ -713,11 +884,12 @@ impl App {
         let applied = match &base {
             // A CREATE CARRIES ITS OPERATION ID, so a retry after a lost reply finds its own first
             // attempt instead of minting a second task.
-            None => self.delegate_schedule(
+            None => self.dispatch_schedule(
                 &owner,
                 &[
                     "--create", "--folder", folder, "--at", time, "--task", task, "--op-id", op_id,
                 ],
+                Some(owner.clone()),
             ),
             Some(base) => {
                 // ONLY THE FIELDS THIS HUMAN TOUCHED, against what the form was opened with, and
@@ -739,12 +911,15 @@ impl App {
                 }
                 let json = serde_json::to_string(base).expect("a ScheduleEntry always serialises");
                 verb.extend_from_slice(&["--expect", &json]);
-                self.delegate_schedule(&owner, &verb)
+                self.dispatch_schedule(&owner, &verb, Some(owner.clone()))
             }
         };
-        if applied {
-            self.schedule.form = None;
-            self.schedule.selected = Some(owner);
+        // THE FORM STAYS OPEN until its own answer arrives, holding the text the human typed. A
+        // dispatch that was refused leaves `sent` alone, so the next Enter can try again.
+        if let Some(tag) = applied
+            && let Some(form) = self.schedule.form.as_mut()
+        {
+            form.sent = Some(tag);
         }
     }
 
@@ -771,7 +946,17 @@ impl App {
             // its own lease, so deleting a task somebody else has changed is refused rather than
             // done.
             let json = serde_json::to_string(&expect).expect("a ScheduleEntry always serialises");
-            self.delegate_schedule(&owner, &["--delete", &owner.id, "--expect", &json])
+            // THE CURSOR MOVES WHEN THE ANSWER DOES, not now: the row is still listed until the far
+            // host says it is gone, so moving off it here would leave the selection on a neighbour
+            // while the row a human deleted is still drawn.
+            self.dispatch_schedule(
+                &owner,
+                &["--delete", &owner.id, "--expect", &json],
+                next.clone(),
+            );
+            // NOT `true`: the row is still listed until the far host says it is gone, so the cursor
+            // moves in the drain rather than here.
+            false
         } else {
             let written = self.write_schedules(|s| s.entries.retain(|e| e.id != owner.id));
             if written {
@@ -798,7 +983,7 @@ impl App {
         let on = !row.entry.enabled;
         if row.owner.ssh.is_some() {
             let verb = if on { "--enable" } else { "--disable" };
-            self.delegate_schedule(&row.owner, &[verb, &row.owner.id]);
+            self.dispatch_schedule(&row.owner, &[verb, &row.owner.id], None);
             return;
         }
         let id = row.owner.id.clone();

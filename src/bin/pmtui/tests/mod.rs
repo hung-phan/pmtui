@@ -1047,6 +1047,9 @@ pub(crate) fn app_with_driver(
         // A FAKE FOR ANOTHER SOCKET TOO: the harvest consults the socket a receipt names, and a
         // test must not reach a real tmux server to answer it.
         driver_for_socket: Box::new(|_| Box::new(FakePane::default())),
+        // INLINE, so a dispatch and its answer are ONE step: a test asserting what a key did must
+        // not depend on a thread finishing inside a timeout. See `SpawnWrite`.
+        spawn_write: Box::new(|job| job()),
     }
 }
 
@@ -1414,6 +1417,9 @@ fn creating_loop_app(
         // keeps this construction tmux-free like `app_with`.
         agent_tmux: Box::new(FakePane::default()),
         driver_for_socket: Box::new(|_| Box::new(FakePane::default())),
+        // INLINE, so a dispatch and its answer are ONE step: a test asserting what a key did must
+        // not depend on a thread finishing inside a timeout. See `SpawnWrite`.
+        spawn_write: Box::new(|job| job()),
         projects: vec![],
         selected: 0,
         mode: UiMode::Creating(form),
@@ -1880,6 +1886,29 @@ pub(crate) fn summary_for_host_list() -> agent_manager::view::SessionSummary {
     agent_manager::remote::fleet::parse_listing(doc)
         .expect("the shipped document shape parses")
         .remove(0)
+}
+
+/// THE PRODUCTION SPAWN IS REACHED BY NOTHING ELSE EITHER, for the same reason as the driver
+/// factory below: every fixture replaces `spawn_write` so a dispatch and its answer are one step,
+/// which leaves the real one production code no test would call. The gate reported it and was right.
+///
+/// It asserts what the seam PROMISES — the job runs, and not on the caller's thread, which is the
+/// whole point of it. `recv` blocks until the thread has run, so there is no sleep and no timing
+/// window: either the job ran or this test is broken.
+#[test]
+fn the_production_spawn_runs_its_job_off_the_calling_thread() {
+    let (tx, rx) = std::sync::mpsc::channel();
+
+    crate::app::spawn_write_on_a_thread(Box::new(move || {
+        let _ = tx.send(std::thread::current().id());
+    }));
+
+    let ran_on = rx.recv().expect("the job ran");
+    assert_ne!(
+        ran_on,
+        std::thread::current().id(),
+        "a write that ran on the render thread is the freeze this seam exists to end"
+    );
 }
 
 /// THE PRODUCTION DRIVER FACTORY IS REACHED BY NOTHING ELSE. Every fixture here replaces
