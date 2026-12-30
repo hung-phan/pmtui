@@ -60,6 +60,14 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   FIXED. → `docs/decisions.md`, "a deleted task stays deleted, because an entry cannot be its own
   replay record" (2026-12-30).
 
+  **THE SCHEDULER'S WRITES ARE DONE (2026-12-30).** `dispatch_schedule` + `drain_sent_schedules`
+  carry the key, the tag, the landing spot and the duplicate refusal, and the measured 40.2 s freeze
+  is gone for tab 3. → `docs/decisions.md`, "a delegated write runs off the render thread, under a
+  key". WHAT IS LEFT is the five `remote_ops.rs` call sites, each needing its own duplicate rejection
+  before it moves — `session --message` (`:809`) types TWO turns on a duplicate and is the one that
+  most needs the gate, while `:318` and `:956` are compatibility continuations that must stay inside
+  one operation. Session create still has no id to key on.
+
 - [ ] **Remote audit and steering reads also run inline.** `remote_ops.rs:397` and `:451` execute on
   the render thread (bounded, unlike the writes). Scope correction from the same review: moving the
   WRITES off the thread does not make every remote key non-blocking, so a change claiming that is

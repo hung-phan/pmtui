@@ -1047,6 +1047,9 @@ pub(crate) fn app_with_driver(
         // A FAKE FOR ANOTHER SOCKET TOO: the harvest consults the socket a receipt names, and a
         // test must not reach a real tmux server to answer it.
         driver_for_socket: Box::new(|_| Box::new(FakePane::default())),
+        // INLINE, so a dispatch and its answer are ONE step: a test asserting what a key did must
+        // not depend on a thread finishing inside a timeout. See `SpawnWrite`.
+        spawn_write: Box::new(|job| job()),
     }
 }
 
@@ -1414,6 +1417,9 @@ fn creating_loop_app(
         // keeps this construction tmux-free like `app_with`.
         agent_tmux: Box::new(FakePane::default()),
         driver_for_socket: Box::new(|_| Box::new(FakePane::default())),
+        // INLINE, so a dispatch and its answer are ONE step: a test asserting what a key did must
+        // not depend on a thread finishing inside a timeout. See `SpawnWrite`.
+        spawn_write: Box::new(|job| job()),
         projects: vec![],
         selected: 0,
         mode: UiMode::Creating(form),
