@@ -31,22 +31,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   reached `Ready`, the holder was stopped between frames, the standby wrote `Done` and retired the
   row with exactly one launch — which proves hand-over for a long-running job, not for every phase.
 
-## a scheduled job sometimes gets no worktree in CI, and nothing says why (1)
-
-- [ ] **Measured in CI 2026-12-30.** `scheduler_server::a_finished_job_whose_server_cannot_be_reached_keeps_its_row_log_and_checkout`
-  failed on `main` at `6f2b88e` with `row.launch.branch == None` — the job ran in the project
-  directory instead of its own checkout. 80 passed, 1 failed. RE-RUNNING THE SAME COMMIT PASSED, and
-  the devbox passes 82 of 82, so it is intermittent and CI-only. It is not a regression from the
-  commit it failed on: #246 touches no worktree code and nothing this test exercises.
-  The test has since been changed to print `row.launch` and the job log on this failure, because
-  `src/bin/pmtui/app/spawn_phases.rs:482` RECORDS the reason — either a `git worktree add` that
-  failed or a worktree it could not record — and a bare `expect` threw it away.
-  **Fix:** wait for the next occurrence and read the reason it now prints. The two causes need
-  different fixes. The "could not be recorded" branch is a registry write, which is the kind of
-  thing that fails under filesystem contention on a shared runner and not on a devbox — a
-  hypothesis, not a finding. CI git is 2.56.1 and the devbox's is 2.50.1, which is worth checking
-  against `git worktree add -b` before anything else is blamed.
-
 ## a scheduled-CLI lease test fails about 1 run in 19, but only under the whole suite (1)
 
 - [ ] **Measured 2026-12-30.** `schedule_cli::tests::a_held_write_lease_asks_again_and_writes_nothing`
