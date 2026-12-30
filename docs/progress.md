@@ -24,6 +24,29 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-30 — the fork-window lock bug, for the third time, written by me after fixing it
+
+**What changed** — `a_dashboard_that_loses_the_lease_asks_for_it_and_stops_asking_once_it_has_it`
+waits for the broker lock to be observably free after dropping its lease, instead of stepping
+straight into code that takes it with one `try_acquire`. The three locks the hand-over tests expect
+to be free now use `acquire_free_lease`.
+
+**Why** — CI failed it on #252, which touches none of that code. `step_spawns` takes the lock with a
+SINGLE `try_acquire` and a test cannot retry that branch, so a sibling test's fork — holding the fd
+dropped a line earlier until it execs — made the step silently do nothing.
+
+THIS IS THE THIRD TIME THIS SESSION. #249 fixed two instances and wrote the reason down; `tests/
+mod.rs` has carried `wait_until_free` for exactly this case, with a doc comment naming it, since
+before any of this. I then wrote a fourth instance in #250 without applying what I had just
+learned. The pattern to watch is not "a lock assertion" but "a lease dropped, then code that takes
+the same lock once".
+
+**Evidence** — the CI log names the line. It passes locally either way, which is why it shipped: the
+devbox wins the fork race and a shared runner loses it.
+
+**Follow-ups** — `tests/broker_headless.rs` lines 87 and 108 take the same lock with the single-shot
+form. They are pre-existing and have not flaked, so they are left alone rather than churned.
+
 ## 2026-12-30 — a scheduled job whose receipt store moved no longer disappears
 
 **What changed** — `finish_job_row` keeps the row, log and checkout of a parentless launch whose
