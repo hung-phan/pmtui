@@ -166,6 +166,36 @@ fn enter_on_a_running_scheduled_job_queues_an_attach_rather_than_a_second_agent(
     );
 }
 
+/// AND THE ROW SAYS IT IS RUNNING. `refresh` asked the agent server about every local row, which
+/// answers a calm "no such session" for a pane on the scheduler's server — so a scheduled job in
+/// `sleep 300` drew `offline` under a header counting it idle, while `d` on the same frame warned
+/// the agent was live. Measured on a laptop, 37 seconds of it.
+#[test]
+fn a_running_scheduled_job_reads_live_rather_than_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
+    let socket = scheduler::job_socket(&reg_path);
+    Registry::update(&reg_path, |reg| {
+        if let Some(row) = reg.projects.iter_mut().find(|row| row.id == "bot") {
+            row.launch = Some(launch_on(&socket, LaunchKind::Job));
+        }
+    })
+    .unwrap();
+    let session = session_name("bot", &root);
+    let handle = FakePane::live(&session, "working").on_socket(&socket);
+    let mut app = pane_app(&reg_path, FakePane::default());
+    app.driver_for_socket = Box::new(move |_| Box::new(handle.clone()));
+
+    app.refresh();
+
+    let view = app
+        .projects
+        .iter()
+        .find(|v| v.id == "bot")
+        .expect("the row is still listed");
+    assert!(view.session_live, "{}", app.status);
+}
+
 /// AND THE ATTACH ITSELF GOES THERE TOO, on the socket the row names rather than the dashboard's.
 /// The probe and the attach are a frame apart, so asking two different servers would find a live
 /// pane and then attach to nothing.

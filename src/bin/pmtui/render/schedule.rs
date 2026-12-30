@@ -83,10 +83,42 @@ pub(crate) fn render_schedule(f: &mut Frame, app: &App, area: Rect) {
 /// WHICH MACHINES THIS LIST COVERS, for the pane title. The hosts are named while there is one, and
 /// counted past that: a title is not the place to list a fleet.
 fn scope(app: &App) -> String {
-    let hosts = app.remote.hosts();
+    let named: Vec<&str> = app
+        .remote
+        .hosts()
+        .iter()
+        .map(|host| host_name(host.display()))
+        .collect();
+    scope_over(&named)
+}
+
+/// THE MACHINES WHOSE ANSWER IS IN — this one, plus every host showing a fresh listing. A host that
+/// could not be read, or that nobody has asked yet, is NOT part of "no scheduled tasks on …": the
+/// note below says its tasks are unknown, and naming it here denies that note in the same frame.
+/// Measured on a laptop against an unreachable host, which read "no scheduled tasks on this machine
+/// and deadhost" directly above "its tasks are unknown".
+///
+/// The silent hosts are EXACTLY [`notes`]'s silent hosts, so between the two surfaces each machine
+/// is spoken for once: either it is in this sentence, or it has a note of its own.
+fn answered_scope(app: &App) -> String {
+    let answered: Vec<&str> = app
+        .remote
+        .hosts()
+        .iter()
+        .filter(|host| {
+            let far = app.schedule.far(&host.ssh);
+            far.trouble.is_none() && far.listed.is_some()
+        })
+        .map(|host| host_name(host.display()))
+        .collect();
+    scope_over(&answered)
+}
+
+/// Named while there is one, counted past that.
+fn scope_over(hosts: &[&str]) -> String {
     match hosts {
         [] => "this machine".to_string(),
-        [one] => format!("this machine and {}", host_name(one.display())),
+        [one] => format!("this machine and {one}"),
         many => format!("this machine and {} hosts", many.len()),
     }
 }
@@ -158,7 +190,7 @@ fn render_empty(f: &mut Frame, app: &App, area: Rect) {
         .areas(area);
     let empty = vec![
         Line::styled(
-            format!("no scheduled tasks on {}", scope(app)),
+            format!("no scheduled tasks on {}", answered_scope(app)),
             Style::default().fg(attention::text()),
         ),
         Line::styled("press n to add one", attention::text_dim()),

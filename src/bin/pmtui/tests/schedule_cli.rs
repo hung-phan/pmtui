@@ -622,7 +622,37 @@ fn a_failed_pmd_start_never_fails_a_committed_write() {
         "{}",
         out.detail
     );
+    assert!(
+        !out.detail.contains("no pmd runs here"),
+        "and the reason is named ONCE, not twice: {}",
+        out.detail
+    );
     assert_eq!(on_disk(&reg).len(), 1);
+}
+
+/// SAVED IS NOT RUNNING, AND THE PLAIN TEXT SAYS SO TOO. `render` prints `detail` ALONE without
+/// `--json`, so a create on a host with no pmd read "scheduled daily at 09:00" and stopped there —
+/// while the document beside it said `pmd_ready: false`. A far host lost a test run to exactly that.
+#[test]
+fn a_task_saved_where_nothing_will_fire_it_says_so_without_json() {
+    let (_d, reg, folder) = fixture();
+    let out = create(&reg, &folder, "09:00", "sweep", "op-1");
+
+    assert_eq!(
+        (out.state, out.changed, out.pmd_ready),
+        ("done", true, false),
+        "no pmd holds this temp registry's lease"
+    );
+    assert!(
+        render(&out, false).contains("no pmd runs here"),
+        "{}",
+        render(&out, false)
+    );
+    // AND A WRITE THAT LEAVES ITS OWN TASK OFF DOES NOT SAY IT: there is nothing of this edit's to
+    // fire, so a missing supervisor is not a fact about it. A delete says nothing either.
+    let off = run_verb(&reg, &["--disable", "sched-op-1"]);
+    assert_eq!(off.state, "done");
+    assert!(!off.detail.contains("no pmd runs here"), "{}", off.detail);
 }
 
 /// And a pmd that DID start is reported as ready, on the same write.

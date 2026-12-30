@@ -948,6 +948,39 @@ fn a_host_that_has_not_answered_yet_says_so_instead_of_nothing() {
     assert!(text.contains("devbox: not asked yet"), "{text}");
 }
 
+/// AND THE EMPTY VIEW COUNTS ONLY THE MACHINES THAT ANSWERED. "no scheduled tasks on this machine
+/// and devbox" one line above "its tasks are unknown" denies its own note in the same frame — seen
+/// on a laptop against an unreachable host. The title still names the whole fleet, because that is
+/// what the list COVERS; the sentence below is a CLAIM about what is there.
+#[test]
+fn the_empty_view_does_not_count_a_machine_it_could_not_ask() {
+    let (dir, mut app) = scheduler_app();
+    app.remote =
+        RemoteFleet::idle_for_test(vec![stub_host(dir.path(), "{}", &write_doc("x", true), 0)]);
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        RemoteSchedules::Unreachable("connection refused".into()),
+    );
+
+    let text = frame(&app, 100, 28);
+
+    assert!(text.contains("its tasks are unknown"), "{text}");
+    assert!(
+        text.contains("no scheduled tasks on this machine"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("no scheduled tasks on this machine and"),
+        "a host that could not be asked is not part of the claim: {text}"
+    );
+    assert!(
+        text.contains("SCHEDULER \u{b7} daily \u{b7} this machine and devbox"),
+        "and the title still names the fleet it covers: {text}"
+    );
+}
+
 /// TWO MACHINES MINT THE SAME ID, and that must not make one row answer for the other: the far
 /// `Space` is delegated and this machine's namesake is untouched.
 #[test]
