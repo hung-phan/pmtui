@@ -26,6 +26,8 @@ use agent_manager::escalation::{Composite, DEFAULT_TRANSPORTS, Severity, Transpo
 use agent_manager::registry::Registry;
 use agent_manager::tmux::{Driver, TmuxDriver};
 
+#[path = "pmd/drain.rs"]
+mod drain;
 #[cfg(test)]
 #[path = "pmd/tests/mod.rs"]
 mod tests;
@@ -77,6 +79,7 @@ struct RunControl<D> {
     driver: D,
     reap_owned_sessions: fn(&D) -> usize,
     sweep_orphan_loops: fn(&D, &Registry) -> usize,
+    resolve_pmtui: fn() -> Option<PathBuf>,
 }
 
 const HELP: &str = "pmd — project-manager daemon\n\n\
@@ -384,6 +387,7 @@ fn run(args: Args) -> Result<()> {
         driver: TmuxDriver::with_socket(&args.socket),
         reap_owned_sessions: agent_manager::daemon::reap_owned_sessions,
         sweep_orphan_loops: agent_manager::daemon::sweep_orphan_loops,
+        resolve_pmtui: agent_manager::tmux::pmtui_bin_for_current_process,
     };
     run_with_control(args, socket_owner_lock, None, control)
 }
@@ -423,6 +427,7 @@ where
         driver,
         reap_owned_sessions,
         sweep_orphan_loops,
+        resolve_pmtui,
     } = control;
     let clock = SystemClock;
     // Each transport decides for itself whether it can deliver, so the set needs no
@@ -535,6 +540,7 @@ where
     // we update, all the pmd would need to be restarted"*) — so it watches its own executable.
     let exe = agent_manager::selfexec::current_exe();
     let build = agent_manager::selfexec::identity(&exe);
+    let mut drains = drain::Drains::default();
     loop {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             anyhow::bail!("pmd run exceeded its test deadline");
@@ -554,6 +560,13 @@ where
             );
             let scheduled = fired.keeps_the_daemon();
             report_fired(fired);
+            drains.reconcile(
+                &args.registry,
+                &args.socket,
+                Instant::now(),
+                &resolve_pmtui,
+                &mut |command: &mut std::process::Command| command.spawn(),
+            );
             if args.once {
                 break;
             }

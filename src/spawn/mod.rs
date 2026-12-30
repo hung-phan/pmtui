@@ -6,6 +6,7 @@
 //! recognizable, `receipt` the dashboard-owned answer, `result` the job report the HARNESS writes,
 //! `files` the hardened I/O both sides go through. Every item is re-exported here.
 
+pub mod debt;
 mod files;
 mod prompt;
 mod receipt;

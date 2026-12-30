@@ -5,6 +5,7 @@ use super::spawn_broker::{Broker, args, broker};
 const REQ: &str = "5f0c3a1e-9b7d-4c2a-8e6f-1a2b3c4d5e6f";
 use super::spawn_jobs::{app_for, fixture, rows};
 use super::*;
+use crate::broker_loop::Stopped;
 use agent_manager::registry::LaunchKind;
 use agent_manager::spawn::ReceiptState;
 use std::cell::Cell;
@@ -17,13 +18,18 @@ fn headless(registry: &Path, pane: &FakePane) -> App {
 
 /// Run the broker loop for `frames` frames of a clock that moves only when the loop pauses.
 fn run_frames(app: &mut App, frames: u32) {
+    assert_eq!(run_frames_draining(app, frames, false), Stopped::Asked);
+}
+
+/// [`run_frames`] with `--drain`, answering why the loop stopped.
+fn run_frames_draining(app: &mut App, frames: u32, drain: bool) -> Stopped {
     let now = Cell::new(0u128);
     let mut left = frames;
-    broker_loop::run(app, &|| now.get(), &mut |gap| {
+    broker_loop::run(app, &|| now.get(), drain, &mut |gap| {
         now.set(now.get() + gap.as_millis());
         left -= 1;
         left > 0
-    });
+    })
 }
 
 #[test]
@@ -221,4 +227,113 @@ fn the_production_pause_sleeps_and_never_stops_the_loop() {
     let before = std::time::Instant::now();
     assert!(broker_loop::sleep(std::time::Duration::from_millis(2)));
     assert!(before.elapsed().as_millis() >= 2);
+}
+
+/// `--drain` stops on an EMPTY registry, and only after a refresh has had the chance to find work.
+/// Without that wait a drain started the instant pmd published would exit before discovery ran.
+#[test]
+fn a_drain_stops_when_nothing_is_outstanding() {
+    let fx = broker();
+    let mut app = headless(&fx.registry, &fx.pane);
+
+    assert_eq!(
+        run_frames_draining(&mut app, 2, true),
+        Stopped::Asked,
+        "no refresh has run yet, so nothing has been proven about absence"
+    );
+    assert_eq!(run_frames_draining(&mut app, 40, true), Stopped::Drained);
+}
+
+/// A published request is debt until its child is answered, so a drain keeps going through the
+/// claim and the launch. An exit in that window loses the run: the claim is already written.
+#[test]
+fn a_drain_keeps_running_until_the_request_it_found_is_answered() {
+    let fx = broker();
+    let mut app = headless(&fx.registry, &fx.pane);
+    fx.publish(REQ, args("do it"));
+
+    assert_eq!(
+        run_frames_draining(&mut app, 12, true),
+        Stopped::Asked,
+        "it must not call a claimed-but-unlaunched request finished"
+    );
+    let why = app.broker_debt().why().unwrap_or_default().to_string();
+    assert!(!why.is_empty(), "the reason is on the status for a person");
+    assert!(app.status.starts_with("draining: "), "{}", app.status);
+}
+
+/// CONTENTION IS NOT DRAINAGE, and it is not a failure either. Whoever holds the lease is doing
+/// the work, so a second drain leaves rather than holding a second idle program open. pmd's
+/// launcher re-reads the requests directory, which is what recovers the holder exiting first.
+#[test]
+fn a_drain_stops_at_once_when_another_process_holds_the_lease() {
+    let fx = broker();
+    let _held = agent_manager::lease::try_acquire(&agent_manager::lease::spawn_broker_lock_path(
+        &fx.registry,
+    ))
+    .unwrap()
+    .expect("the lock is free in a fresh fixture");
+    let mut app = headless(&fx.registry, &fx.pane);
+    fx.publish(REQ, args("do it"));
+
+    assert_eq!(run_frames_draining(&mut app, 50, true), Stopped::Contended);
+    assert_eq!(fx.state(REQ), None, "and it claimed nothing on the way out");
+}
+
+/// A BROKER WITHOUT `--drain` IS UNCHANGED. It keeps running with nothing to do, because a
+/// dashboard's broker is not supposed to end when the queue empties.
+#[test]
+fn a_broker_without_drain_does_not_stop_when_the_queue_is_empty() {
+    let fx = broker();
+    let mut app = headless(&fx.registry, &fx.pane);
+
+    assert_eq!(run_frames_draining(&mut app, 40, false), Stopped::Asked);
+}
+
+/// The two checks that CANNOT be durable: a request mid-phase and a cancel awaiting its grace live
+/// in this process. A drain that exited on either would abandon work it had already begun.
+#[test]
+fn a_drain_owes_what_it_holds_in_memory_as_well_as_what_is_on_disk() {
+    let fx = broker();
+    let mut app = headless(&fx.registry, &fx.pane);
+    app.step_spawns();
+    assert_eq!(app.broker_debt(), crate::app::drain::Debt::Settled);
+
+    app.spawn.asked_to_stop.insert("child".into(), 0);
+    assert_eq!(
+        app.broker_debt().why(),
+        Some("1 job(s) were asked to stop"),
+        "a cancel in flight is this process's to finish"
+    );
+    app.spawn.asked_to_stop.clear();
+
+    // A published request becomes a queued phase on the refresh that discovers it.
+    fx.publish(REQ, args("do it"));
+    app.refresh();
+    assert_eq!(
+        app.broker_debt().why(),
+        Some("1 request(s) are mid-phase"),
+        "a claimed request must outrank anything the files say"
+    );
+}
+
+/// Debt the FILES carry, with nothing queued in this process: a drain that read only its own
+/// memory would stop while a job it had already launched was still running.
+#[test]
+fn a_drain_owes_a_started_job_that_only_the_registry_knows_about() {
+    let fx = fixture(LaunchKind::Job, "", None, None);
+    let mut app = app_for(&fx, FakePane::default());
+    app.brokers_without_ui = true;
+    app.step_spawns();
+
+    assert!(app.spawn.jobs.is_empty(), "nothing is queued in memory");
+    let why = app
+        .broker_debt()
+        .why()
+        .expect("a started job is debt")
+        .to_string();
+    assert!(
+        why.contains("is still running") || why.contains("job "),
+        "{why}"
+    );
 }

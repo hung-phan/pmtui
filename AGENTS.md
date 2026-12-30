@@ -116,9 +116,16 @@ PATH=/usr/bin:/bin:$HOME/.cargo/bin cargo test
 
 → `docs/decisions.md`, "a test that needs the decider installed is not pinned".
 
-`tests/coverage_test.sh` runs the all-target suite serially, aggregates the real `enter_routing`
-and confirmed-dashboard-takeover tmux profiles, and requires every production source file to reach
-95% for regions, functions, and lines.
+`tests/coverage_test.sh` runs the all-target suite serially, aggregates three real tmux profiles —
+`enter_routing`, the confirmed dashboard takeover, and the pmd-starts-a-drain end-to-end test — and
+requires every production source file to reach 95% for regions, functions, and lines.
+
+A BINARY'S OWN CODE IS NOT COVERED BY ITS TEST BINARY. `pmd` and the `pmd` test harness are
+separate compilations, so a function only the shipped `pmd` calls stays uncovered however many unit
+tests exercise it. Measured: `src/bin/pmd/drain.rs` sat at 75% functions with its ten unit tests
+green, because `drain_command` runs only when a real pmd launches a real broker. If you add code to
+a binary that only that binary's own run reaches, it needs an ignored integration profile listed in
+the script.
 
 ITS ABSOLUTE NUMBERS ARE CI'S, not a laptop's. Without `rustup`, `cargo-llvm-cov` reads the
 profiles with whatever LLVM is installed rather than the one rustc wrote them with, and the region

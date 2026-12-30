@@ -420,8 +420,9 @@ pmtui schedule --enable <entry-id> | --disable <entry-id>
   named in `detail` and NEVER fails a committed write: the task is saved either way. A refusal and
   a write that leaves every task off start nothing.
 - LIMIT, STATED: the document reports the SUPERVISOR, not the broker. pmd publishes a scheduled
-  run as a spawn request and a broker claims it, so a host with a pmd and no broker still runs
-  nothing. A caller reads broker presence elsewhere.
+  run as a spawn request and a broker claims it. pmd starts a headless broker for a waiting request,
+  so a host with a pmd and no runnable `pmtui` beside it still runs nothing. A caller reads broker
+  presence elsewhere.
 - `--registry` precedence is `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default,
   the same as `session` and `message`.
 - The document ALWAYS carries `"command": "schedule"`, on every exit including 2. That is the

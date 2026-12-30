@@ -1643,6 +1643,20 @@ child. A process that does not hold that role advances nothing, and says so one 
   read one session list. It MUST record the day before it publishes. If the supervisor finds the task more
   than one hour late, it MUST record the day and publish nothing. That limit bounds publication only. A
   published request waits for a broker with no time limit, so its job can start hours later.
+- **The supervisor MUST start a headless broker while scheduled work is outstanding**, so a due task
+  runs with no dashboard open. It asks on each pass, not only when it has just published, so an
+  answer that was never reached is tried again. It MUST make at most one attempt in 60 seconds. The
+  broker it starts MUST NOT stop when the supervisor stops or replaces itself. With no runnable
+  `pmtui` beside the supervisor, it logs the refusal and the work waits.
+- **"Outstanding" MUST mean the same thing to the process that starts a broker and the broker
+  itself.** A request is outstanding while it has no receipt, while its receipt is not final, and —
+  for a job alone — while that receipt says the child came up but has not reported. The presence of
+  the request FILE is not the test: a request outlives its answer by a week. A launch that asked for
+  a person is NOT outstanding, because no broker can discharge it.
+- **A draining broker MUST NOT stop while anything is outstanding, and MUST NOT treat a failed read
+  as nothing to do.** An unreadable session list and a requests directory it cannot list both mean
+  it keeps running. It stops at once, and without claiming anything, when another process already
+  holds the broker lease.
 - **The Task row of the Scheduler form MUST open an editor on request.** It composes the task in
   `$VISUAL`, then `$EDITOR`, then `vi`, and an EMPTY variable is not a choice of editor. The form
   stays open across the handoff, so the machine, the folder, the time and a create's operation id are

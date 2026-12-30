@@ -101,7 +101,8 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   registry row. The broker is a running dashboard or `pmtui broker`, and where this section says the
   dashboard brokers a child, it means the broker.
 - The broker also claims from `<registry>.scheduler/`, a directory no row owns. pmd publishes a due
-  scheduled task there and does nothing more with it. The parent of such a request is empty, its job row
+  scheduled task there, and while that directory holds a request it starts `pmtui broker --drain`. It
+  claims nothing itself. The parent of such a request is empty, its job row
   has `spawned_by: None`, and no parent id is invented.
 - A scheduled request MUST NOT authorise its own folder, its own kind, or itself. The broker matches it
   against the ONE entry its id names in `<registry>.schedules.json`, which the human writes
