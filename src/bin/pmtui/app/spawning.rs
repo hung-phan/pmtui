@@ -817,6 +817,9 @@ impl App {
         match lease::try_acquire(&path) {
             Ok(Some(held)) => {
                 self.spawn.lease = Some(held);
+                // GOT IT, SO STOP ASKING. Leaving the request behind would tell the next drain to
+                // hand over to a dashboard that is already the broker.
+                self.stop_asking_for_the_broker_lease();
                 true
             }
             Ok(None) => {
@@ -826,6 +829,10 @@ impl App {
                      requests for this session list; this one leaves them to it"
                         .into(),
                 );
+                // A DASHBOARD SAYS SO RATHER THAN WAITING FOREVER. A `--drain` broker reads this
+                // and leaves after its current frame, so `d` works while a scheduled job runs
+                // instead of being refused for the length of the run.
+                self.ask_for_the_broker_lease();
                 false
             }
             Err(error) => {

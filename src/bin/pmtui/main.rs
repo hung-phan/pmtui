@@ -875,6 +875,10 @@ fn run_loop(app: &mut App, mut frame: impl FnMut(&mut App) -> Result<bool>) -> R
             break;
         }
     }
+    // A DASHBOARD THAT NEVER GOT THE LEASE STOPS ASKING FOR IT. The request expires on its own,
+    // so this is tidiness rather than correctness — but a stale file would make the next drain
+    // hand over to nobody for up to a minute.
+    app.stop_asking_for_the_broker_lease();
     Ok(())
 }
 

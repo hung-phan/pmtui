@@ -15,6 +15,9 @@ pub(crate) enum Stopped {
     Drained,
     /// Draining, and another process holds the broker lease, so the work is already somebody's.
     Contended,
+    /// Draining, and a dashboard asked for the lease. Outstanding work is left where the next
+    /// broker finds it — which is on disk, so the dashboard taking over resumes it.
+    HandedOver,
 }
 
 /// Run until `pause` answers `false`, or — when `drain` — until this broker owes the registry
@@ -44,6 +47,15 @@ pub(crate) fn run(
         if now_ms().saturating_sub(last_refresh) >= REFRESH_MS {
             app.refresh();
             if drain {
+                // HANDED OVER HERE AND NOWHERE ELSE. This is after `refresh`, which finishes the
+                // harvest, so the lease is never dropped mid-harvest or between a claim and its
+                // launch — the two windows where letting go loses a run. A request that arrived
+                // mid-frame is simply read on the next one.
+                if app.asked_to_hand_over() {
+                    app.status = "handing the broker lease to a dashboard".into();
+                    app.record_status();
+                    return Stopped::HandedOver;
+                }
                 // SAID BEFORE IT IS RECORDED, so a drain that lingers leaves the reason where a
                 // person looking for their unrun task will find it.
                 match app.broker_debt().why() {
