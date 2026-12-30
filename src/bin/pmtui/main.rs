@@ -1031,7 +1031,13 @@ fn run_dashboard(app: &mut App) -> Result<()> {
     // Shift). `session.rs` re-asserts both on return from a handoff.
     set_terminal_input_modes(&mut std::io::stdout(), true);
     let res = run(&mut terminal, app);
-    finish_terminal(&mut std::io::stdout(), ratatui::restore, res)
+    let outstanding = app.report_sends_at_exit();
+    let done = finish_terminal(&mut std::io::stdout(), ratatui::restore, res);
+    // AFTER the restore, or the alternate screen takes it with it.
+    if let Some(warning) = outstanding {
+        eprintln!("{warning}");
+    }
+    done
 }
 
 #[cfg(not(test))]

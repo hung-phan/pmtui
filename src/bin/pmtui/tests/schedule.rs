@@ -852,11 +852,12 @@ fn with_far(app: &mut App, dir: &Path, entries: Vec<ScheduleEntry>) {
 
 /// The scheduler on a dashboard that knows one such host.
 /// Every delegated write this app dispatches, HELD rather than run.
-type HeldWrites = std::sync::Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send + 'static>>>>;
+pub(super) type HeldWrites =
+    std::sync::Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send + 'static>>>>;
 
 /// Leave dispatched writes IN FLIGHT. The inline default answers instantly, which cannot show what
 /// the dashboard does while a write is still out — the state the 40-second freeze used to occupy.
-fn hold_writes(app: &mut App) -> HeldWrites {
+pub(super) fn hold_writes(app: &mut App) -> HeldWrites {
     let held: HeldWrites = Default::default();
     let sink = std::sync::Arc::clone(&held);
     app.spawn_write = Box::new(move |job| {
@@ -868,7 +869,7 @@ fn hold_writes(app: &mut App) -> HeldWrites {
 }
 
 /// Let every held write answer, as its thread would have.
-fn let_writes_answer(held: &HeldWrites) {
+pub(super) fn let_writes_answer(held: &HeldWrites) {
     let jobs: Vec<_> = held
         .lock()
         .map(|mut jobs| jobs.drain(..).collect())
@@ -908,6 +909,69 @@ fn a_second_write_to_the_same_row_is_refused_while_the_first_is_still_out() {
         app.status.contains("still sending") && app.status.contains("devbox"),
         "it names the machine and says to read the list: {}",
         app.status
+    );
+}
+
+/// TWO WRITES ANSWERING IN ONE FRAME BOTH REACH THE LOG. The status line holds one line, so one of
+/// the two receipts can only be read in the log — and the frame's own `record_status` runs ONCE,
+/// after the whole drain, which recorded only the last answer. A person who toggled two tasks could
+/// not learn that one of them was refused.
+#[test]
+fn two_writes_answering_in_one_frame_both_reach_the_log() {
+    let (dir, mut app) = scheduler_app();
+    // A stub that names the row it answered about, so the two receipts are distinguishable — the
+    // shared fixture answers one fixed detail, which `record_status` would collapse into one line
+    // and so could not see this at all.
+    let path = dir.path().join("ssh-two");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *\"'--list'\"*) printf '%s\\n' \
+             '{{\"command\":\"schedule\",\"state\":\"done\"}}'; exit 0 ;;\nesac\n\
+             printf '%s\\n' \"$*\" >> '{}'\n\
+             case \"$*\" in\n  *\"'sched-two'\"*) id=sched-two ;;\n  *) id=sched-far ;;\nesac\n\
+             printf '{{\"command\":\"schedule\",\"verb\":\"edit\",\"id\":\"%s\",\"state\":\"done\",\
+             \"changed\":true,\"pmd_ready\":true,\"detail\":\"%s changed\"}}\\n' \"$id\" \"$id\"\n\
+             exit 0\n",
+            dir.path().join("sent.log").display()
+        ),
+    )
+    .unwrap();
+    make_executable(&path);
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "far.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: path.display().to_string(),
+    }]);
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        listed(vec![
+            far_entry("sched-far", 0, "sweep", true),
+            far_entry("sched-two", 60, "other", true),
+        ]),
+    );
+
+    let held = hold_writes(&mut app);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(held_count(&held), 2, "both are out: {}", app.status);
+
+    let_writes_answer(&held);
+    app.after_input(true);
+
+    let logged = crate::tests::log_lines(&app);
+    assert!(
+        logged.iter().any(|line| line.contains("sched-far changed")),
+        "the first row's receipt: {logged:?}"
+    );
+    assert!(
+        logged.iter().any(|line| line.contains("sched-two changed")),
+        "the second row's receipt: {logged:?}"
     );
 }
 

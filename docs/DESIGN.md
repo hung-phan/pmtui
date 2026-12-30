@@ -94,6 +94,16 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   confirmations, or lifecycle routing.
 - Quick-switch results commit by stable session id, and composer input always keeps the existing
   pane-input lock and final pane recheck.
+- A REMOTE `s` IS DISPATCHED, NOT AWAITED: it runs off the render thread keyed by
+  `(ssh, registry, id)`, and the composer is closed only by the answer to the SUBMISSION TAG that
+  composer minted — never by its row or its bytes, which cannot tell a reopened composer holding
+  identical text from the one that submitted. A second send to a session already in flight is
+  REFUSED, never queued: `session --message` types a turn into a live agent. A failure spends
+  nothing. Only a command that never STARTED sent nothing (`fleet::Unreached::after_spawn`);
+  everything past `spawn`, 255 included, is reported as UNKNOWN and points at the far pane. Every
+  failure names the ROW, and each answer records itself, because one status line and one
+  `record_status` per frame lose the first of two. Quitting cancels no send and says which are out.
+  → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
 
 ## 3. Children and messaging
 

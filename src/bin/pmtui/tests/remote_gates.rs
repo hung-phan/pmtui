@@ -187,6 +187,10 @@ pub(super) fn stub_ssh_refusing(dir: &std::path::Path) -> String {
 /// The status line the stub produces, so each delegation asserts it REACHED the host.
 const DELEGATED: &str = "alpha: done over there";
 
+/// A SEND'S receipt, which names the host as well as the row — two hosts can each hold an `alpha`
+/// labelled the same way, and a send's answer is sometimes the only record it leaves.
+const DELEGATED_SEND: &str = "alpha on devbox: done over there";
+
 /// The status a delegation leaves when the far host ran `verb`. The stub echoes its own argv into
 /// the detail, so this asserts WHICH verb crossed the wire.
 fn delegated_with(verb: &str) -> impl Fn(&str) -> bool + '_ {
@@ -1572,9 +1576,237 @@ fn a_message_typed_here_is_delivered_over_there() {
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     );
+    // SUBMIT ONLY DISPATCHES. The composer stays open holding the prose, because nothing has said
+    // the far host took it — the send is not spent until its own answer arrives.
     assert!(
-        app.status.starts_with(DELEGATED),
-        "the host reported the delivery"
+        matches!(&app.mode, UiMode::Sending { input, .. } if input.text() == "ship it"),
+        "the composer still holds the text: {:?}",
+        app.mode
+    );
+    assert!(app.status.contains("sending to"), "{}", app.status);
+
+    app.drain_sent_messages();
+    assert!(
+        app.status.starts_with(DELEGATED_SEND),
+        "the host reported the delivery: {}",
+        app.status
+    );
+    assert!(
+        matches!(app.mode, UiMode::Normal),
+        "and only then does the composer close: {:?}",
+        app.mode
+    );
+}
+
+/// THE DRAIN IS WIRED INTO THE FRAME THE DASHBOARD ACTUALLY RUNS, and above the `handled_key`
+/// gate: a send answers on its own thread's schedule while the human keeps typing, so collecting it
+/// only on idle frames would hold a finished answer behind the next keystroke.
+///
+/// Asserted through `after_input` and NOT through a direct `drain_sent_messages` call, because
+/// every other test in this file calls the drain itself — and so none of them can tell whether the
+/// product ever does.
+#[test]
+fn a_dispatched_sends_answer_is_collected_by_the_frame_itself() {
+    let (mut app, _d) = remote_app();
+    press_s(&mut app);
+    let UiMode::Sending { target, .. } = &app.mode else {
+        panic!("the composer opened: {:?}", app.mode)
+    };
+    let target = target.clone();
+
+    let held = super::schedule::hold_writes(&mut app);
+    app.deliver_remote(&target, "ship it").unwrap().unwrap();
+    super::schedule::let_writes_answer(&held);
+
+    // A FRAME THAT HANDLED A KEY. The refresh is skipped on one of those; the drain must not be.
+    app.after_input(true);
+    assert!(app.status.starts_with(DELEGATED_SEND), "{}", app.status);
+}
+
+/// TWO SENDS TO DIFFERENT SESSIONS CAN ANSWER IN ONE FRAME, and BOTH receipts are recorded.
+///
+/// Only one of them can be on the status line, which is a screen with one line. But the status log
+/// is fed ONCE per frame from whatever `status` ends up holding, so the first answer's receipt used
+/// to be overwritten before anything recorded it — and a person who sent two messages had no way to
+/// learn that one of them was refused.
+#[test]
+fn two_sends_answering_in_one_frame_both_reach_the_log() {
+    let (mut app, _d) = remote_app();
+    let one = crate::send::SendTarget {
+        id: "alpha".into(),
+        host: Some("devbox".into()),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    let two = crate::send::SendTarget {
+        id: "beta".into(),
+        session: "pm-beta-1".into(),
+        ..one.clone()
+    };
+
+    let held = super::schedule::hold_writes(&mut app);
+    app.deliver_remote(&one, "to alpha").unwrap().unwrap();
+    app.deliver_remote(&two, "to beta").unwrap().unwrap();
+    super::schedule::let_writes_answer(&held);
+
+    app.after_input(true);
+    let logged = super::log_lines(&app);
+    assert!(
+        logged.iter().any(|line| line.contains("'alpha'")),
+        "alpha's receipt: {logged:?}"
+    );
+    assert!(
+        logged.iter().any(|line| line.contains("'beta'")),
+        "beta's receipt: {logged:?}"
+    );
+}
+
+/// Type `text` into the open composer and submit it, exactly as a person does.
+fn compose_and_submit(app: &mut crate::app::App, text: &str) {
+    for c in text.chars() {
+        crate::keys::handle_key(app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    crate::keys::handle_key(app, KeyCode::Enter, KeyModifiers::NONE);
+}
+
+/// TWO SENDS TO ONE SESSION DO NOT INTERLEAVE, and the first one's answer does not touch the second
+/// one's composer — not even when the second holds BYTE-IDENTICAL text.
+///
+/// `session --message` TYPES A TURN into a live agent, so a dispatch still in flight must refuse the
+/// next rather than queue it. And the answer may close only the composer that MADE that submission:
+/// `pmtui-codex` broke a row-and-bytes comparison by dispatching "yes", pressing `Esc`, reopening
+/// the same row and retyping an identical "yes" — the first answer then closed the second composer
+/// and sent the person to the board, which was the first submission's return route and not theirs.
+/// → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+#[test]
+fn a_second_send_is_refused_and_an_answer_closes_only_its_own_composer() {
+    let (mut app, dir) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+
+    // A — submitted through the real key path, so the submission is tagged as the product tags it.
+    press_s(&mut app);
+    compose_and_submit(&mut app, "yes");
+    assert_eq!(held_sends(&held), 1, "{}", app.status);
+    assert!(app.status.contains("sending to"), "{}", app.status);
+
+    // `Esc` puts A's draft back; reopening takes it out again, and the person retypes the SAME text.
+    crate::keys::handle_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press_s(&mut app);
+    compose_and_submit(&mut app, "");
+    let UiMode::Sending { input, .. } = &app.mode else {
+        panic!("the second composer is open: {:?}", app.mode)
+    };
+    assert_eq!(input.text(), "yes", "reopened on the same bytes");
+
+    // B IS REFUSED WHILE A IS IN FLIGHT, in words about THIS message and not about the far pane.
+    crate::keys::handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(held_sends(&held), 1, "nothing was dispatched twice");
+    assert!(
+        app.status.contains("already sending to") && app.status.contains("draft is kept"),
+        "{}",
+        app.status
+    );
+    assert!(
+        !app.status.contains("far pane"),
+        "nothing over there has gone wrong: {}",
+        app.status
+    );
+
+    // A answers. Its words report, and the composer the person is looking at is untouched.
+    super::schedule::let_writes_answer(&held);
+    assert_eq!(sent_argv(dir.path()).lines().count(), 1, "exactly one send");
+    app.drain_sent_messages();
+    assert!(app.status.starts_with(DELEGATED_SEND), "{}", app.status);
+    assert!(
+        matches!(&app.mode, UiMode::Sending { input, .. } if input.text() == "yes"),
+        "the second composer still holds its text: {:?}",
+        app.mode
+    );
+
+    // And with A spent, the same text can be sent again.
+    app.spawn_write = Box::new(|job| job());
+    crate::keys::handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    app.drain_sent_messages();
+    assert!(app.status.starts_with(DELEGATED_SEND), "{}", app.status);
+    assert!(
+        matches!(app.mode, UiMode::Normal),
+        "and NOW it closes: {:?}",
+        app.mode
+    );
+}
+
+/// HOW MANY SENDS ARE HELD, which `held_count` in the schedule tests answers for writes of any kind.
+fn held_sends(held: &super::schedule::HeldWrites) -> usize {
+    held.lock().map(|jobs| jobs.len()).unwrap_or(0)
+}
+
+/// TYPING MORE INTO THE COMPOSER A SEND CAME FROM DOES NOT LOSE THOSE WORDS.
+///
+/// The composer STAYS OPEN after a dispatch, which is the whole point — so a person keeps typing
+/// into it. The submission tag alone then still matched, and the first answer closed the form and
+/// took words that had NEVER been sent. Measured by `pmtui-codex` with no `Esc` and no reopen: cached
+/// drafts went to zero. The text equality is the other half of the test, and neither half is enough.
+/// → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+#[test]
+fn words_added_after_a_dispatch_are_not_discarded_by_its_answer() {
+    let (mut app, _d) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+
+    press_s(&mut app);
+    compose_and_submit(&mut app, "yes");
+    assert_eq!(held_sends(&held), 1, "{}", app.status);
+
+    // THE SAME COMPOSER, still open, and the person keeps writing in it.
+    compose_and_submit(&mut app, " and one more thing");
+    assert!(
+        app.status.contains("already sending to"),
+        "the second submit is refused: {}",
+        app.status
+    );
+
+    super::schedule::let_writes_answer(&held);
+    app.drain_sent_messages();
+
+    assert!(
+        matches!(&app.mode, UiMode::Sending { input, .. }
+            if input.text() == "yes and one more thing"),
+        "the words that were never sent are still there: {:?}",
+        app.mode
+    );
+    assert!(app.status.starts_with(DELEGATED_SEND), "{}", app.status);
+}
+
+/// AN ANSWER FROM A DIFFERENT REGISTRY CANNOT CLOSE THIS FORM. Two hosts may share a label while
+/// answering different registries, which is two legitimate sends under one `RowKey` — so a
+/// comparison by row could not tell them apart. Found by `pmtui-codex`.
+#[test]
+fn an_answer_from_another_registry_does_not_close_this_composer() {
+    let (mut app, _d) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    press_s(&mut app);
+    compose_and_submit(&mut app, "first");
+    assert_eq!(held_sends(&held), 1, "{}", app.status);
+
+    // The host now answers a DIFFERENT registry, so the next send is a different key entirely.
+    let host = app.remote.hosts()[0].clone();
+    app.remote
+        .seed_for_test(&host.ssh, "/other/registry.json", vec![summary()]);
+    crate::keys::handle_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press_s(&mut app);
+    compose_and_submit(&mut app, " and more");
+    assert_eq!(held_sends(&held), 2, "both are out: {}", app.status);
+
+    // The FIRST registry's answer arrives while the second composer is open.
+    super::schedule::let_writes_answer(&held);
+    app.drain_sent_messages();
+    assert!(
+        matches!(app.mode, UiMode::Normal),
+        "the last submission's own answer closed it: {:?}",
+        app.mode
     );
 }
 

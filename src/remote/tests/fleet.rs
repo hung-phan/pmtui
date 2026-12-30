@@ -1818,7 +1818,10 @@ fn a_late_read_is_not_waited_on_and_not_asked_again_until_it_ends() {
     };
     let started = std::time::Instant::now();
     let late = ask().err().expect("no answer in time");
-    assert!(late.contains("no answer within"), "{late}");
+    assert!(late.why.contains("no answer within"), "{late}");
+    // AND IT RAN: a read past its deadline left the far command going, so a WRITE on this path
+    // could not say the far side did nothing.
+    assert!(late.after_spawn, "{late}");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(1),
         "{:?}",
@@ -1826,7 +1829,11 @@ fn a_late_read_is_not_waited_on_and_not_asked_again_until_it_ends() {
     );
 
     let refused = ask().err().expect("still running");
-    assert!(refused.contains("still waiting"), "{refused}");
+    assert!(refused.why.contains("still waiting"), "{refused}");
+    assert!(
+        !refused.after_spawn,
+        "the overdue guard spawns nothing: {refused}"
+    );
     let count = || {
         std::fs::read_to_string(&runs)
             .map(|t| t.lines().count())
@@ -1843,7 +1850,7 @@ fn a_late_read_is_not_waited_on_and_not_asked_again_until_it_ends() {
     let answered = loop {
         match ask() {
             Ok(out) => break out,
-            Err(e) if e.contains("still waiting") && std::time::Instant::now() < deadline => {
+            Err(e) if e.why.contains("still waiting") && std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(e) => panic!("the late read never ended: {e}"),

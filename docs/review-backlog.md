@@ -16,6 +16,39 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
+## a remote send names a row, not a terminal (1)
+
+- [ ] **`session --message` carries no expected destination, so a row recreated between dispatch and
+  execution gets the message.** The wire carries id, registry, socket and the text
+  (`app/remote_ops.rs`); the far side derives the pane from the row as it stands when the command
+  runs (`session_ops.rs`). **MEASURED 2026-12-30** by `pmtui-codex` with scratch far-side controls:
+  with `alpha` absent the send correctly refused ("alpha is gone from the list"); with `alpha`
+  recreated under a DIFFERENT root first, the same command reported `Changed` against the
+  replacement, whose new fake pane was the only one live. The composer still held the old root.
+
+  PRE-EXISTING in the wire contract, and the submission tag does not touch it: the tag owns which
+  COMPOSER an answer may close, on this side. THE WINDOW IS NOT NEWLY LONGER — `pmtui-codex`
+  corrected that claim, and it was right: the synchronous predecessor spent the same whole ssh round
+  trip in flight. What it could not do was let this dashboard ACT while the send was outstanding. So
+  what grows is the set of reachable interleavings: this same dashboard can now navigate away and
+  issue a conflicting lifecycle action against the row while a send is out, plus the worker thread's
+  own scheduling delay. Neither version could freeze another dashboard or the far registry.
+
+  **Fix:** pass an expected root, or the derived terminal name, and refuse a mismatch on the far
+  side — the shape `terminate_bound` and `request_stop_bound` already use for a destructive step
+  (`docs/DESIGN.md`, "Lifecycle"). It is a change to the `session` command surface, so it needs a
+  `docs/INTERFACES.md` entry, which is why it is not in the dispatch change.
+
+  THERE IS NO SILENT-IGNORE CASE TO DESIGN AROUND. `pmtui-codex` ran a hypothetical `--expect-root`
+  against the installed binary: exit 2, `usage_error`, `changed: false`, "unknown argument", from the
+  catch-all in `session_cli.rs`. So an older far pmtui REFUSES the guard rather than dropping it. The
+  compatibility hazard is therefore a deliberate FALLBACK — retrying with the guard stripped would
+  deliver exactly the send the guard exists to prevent. A guard-required send must keep the draft and
+  say the far version lacks support.
+
+  A same-id SAME-ROOT replacement still would not be told apart, and needs a stronger identity than a
+  path if that matters.
+
 ## the scheduler across hosts: what is not built, and what cannot be told apart (4)
 
 - [ ] **A delegated write blocks the dashboard, and the freeze is LOAD-BEARING.** It runs inline, so

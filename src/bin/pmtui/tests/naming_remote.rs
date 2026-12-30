@@ -87,19 +87,96 @@ fn a_delivered_remote_message_is_named_by_label() {
         r#"{"command":"session","verb":"message","id":"needs-review","state":"done","changed":true,"detail":"needs-review: sent"}"#,
         0,
     );
-    let reply = remote_app(&ok)
-        .deliver_remote(&target(), "hi")
-        .unwrap()
-        .unwrap();
-    assert_named(&reply, "needs-review");
+    // The send is DISPATCHED and its answer arrives through the drain; these fixtures run the job
+    // inline, so one drain collects it.
+    let mut app = remote_app(&ok);
+    app.deliver_remote(&target(), "hi").unwrap().unwrap();
+    app.drain_sent_messages();
+    assert_named(&app.status, "needs-review");
 
     let quiet = tempfile::tempdir().unwrap();
     let silent = stub_ssh(quiet.path(), "", 0);
-    let reply = remote_app(&silent)
-        .deliver_remote(&target(), "hi")
-        .unwrap()
-        .unwrap();
-    assert_named(&reply, "needs-review");
+    let mut app = remote_app(&silent);
+    app.deliver_remote(&target(), "hi").unwrap().unwrap();
+    app.drain_sent_messages();
+    assert_named(&app.status, "needs-review");
+}
+
+/// A FAR DETAIL IS NEVER TRIMMED OF ITS OWN PROSE, whatever the row is called.
+///
+/// `with_row_named` must name the row in a detail that names none, and `describe`'s `"<id>: "` is
+/// the only prefix it may remove. A first cut stripped ANY leading id, and `pmtui-codex` measured
+/// what that does to a row whose id is `no`: "no agent running — press Enter to open one" came out
+/// as "agent running — press Enter to open one". A word-boundary test does not save it, because
+/// "no" is a whole leading word.
+#[test]
+fn a_far_detail_keeps_its_own_words_even_when_the_id_is_one_of_them() {
+    use crate::app::naming::with_row_named;
+
+    // The one removable prefix, and nothing else.
+    assert_eq!(with_row_named("alpha: sent", "alpha", "Gate"), "Gate: sent");
+    assert_eq!(
+        with_row_named("alpha was already paused", "alpha", "Gate"),
+        "Gate was already paused"
+    );
+
+    // THE MEASURED CASE: the id is the detail's first word, and the detail is not about the row.
+    assert_eq!(
+        with_row_named("no agent running — press Enter to open one", "no", "Gate"),
+        "Gate: no agent running — press Enter to open one"
+    );
+    // And a detail that names no row at all is named, not rewritten.
+    assert_eq!(
+        with_row_named("attached there — type it in that pane", "alpha", "Gate"),
+        "Gate: attached there — type it in that pane"
+    );
+    // A prefix that is not a whole structural one is left alone.
+    assert_eq!(
+        with_row_named("alphabetical order", "alpha", "Gate"),
+        "Gate: alphabetical order"
+    );
+}
+
+/// TWO ROWS WEARING ONE LABEL ARE STILL TOLD APART, and only then is the id shown.
+///
+/// Chrome names the label and not the id, which is why every other test here asserts the id is
+/// ABSENT. But a send's answer is sometimes the only record it leaves, and a far refusal such as
+/// "attached there — type it in that pane" names no row at all — so two rows sharing a label
+/// produced one identical sentence and `record_status` dropped the second. Found by `pmtui-codex`.
+/// The id appears ONLY in that case, which is the only case where the label cannot stand alone.
+#[test]
+fn two_rows_sharing_a_label_are_each_identified_and_a_lone_row_is_not() {
+    let d = tempfile::tempdir().unwrap();
+    let busy = stub_ssh(
+        d.path(),
+        r#"{"command":"session","verb":"message","id":"needs-review","state":"busy","changed":false,"detail":"attached there \u2014 type it in that pane"}"#,
+        3,
+    );
+
+    // ONE row with this label: the label stands alone, exactly as every other surface words it.
+    let mut app = remote_app(&busy);
+    app.deliver_remote(&target(), "hi").unwrap().unwrap();
+    app.drain_sent_messages();
+    assert!(app.status.contains(LABEL), "{}", app.status);
+    assert!(
+        !app.status.contains("needs-review"),
+        "a lone row hides its id: {}",
+        app.status
+    );
+
+    // A SECOND row wearing the same label. Now neither can be named by the label alone.
+    let mut app = remote_app(&busy);
+    let mut twin = app.projects[0].clone();
+    twin.id = "needs-review-2".into();
+    app.projects.push(twin);
+    app.deliver_remote(&target(), "hi").unwrap().unwrap();
+    app.drain_sent_messages();
+    assert!(app.status.contains(LABEL), "{}", app.status);
+    assert!(
+        app.status.contains("needs-review"),
+        "an ambiguous label carries its id: {}",
+        app.status
+    );
 }
 
 #[test]
@@ -110,10 +187,10 @@ fn a_refused_remote_message_is_named_by_label() {
         r#"{"command":"session","verb":"message","id":"needs-review","state":"busy","changed":false,"detail":"needs-review: a human is attached"}"#,
         3,
     );
-    let why = remote_app(&busy)
-        .deliver_remote(&target(), "hi")
-        .expect_err("refused");
-    assert_named(&format!("{why:#}"), "needs-review");
+    let mut app = remote_app(&busy);
+    app.deliver_remote(&target(), "hi").unwrap().unwrap();
+    app.drain_sent_messages();
+    assert_named(&app.status, "needs-review");
 }
 
 #[test]

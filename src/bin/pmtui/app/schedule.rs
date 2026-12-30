@@ -660,6 +660,11 @@ impl App {
             if let Some(host) = host {
                 self.ask_far_host(&host);
             }
+            // RECORDED PER ANSWER, not once per frame. Two writes to different rows or different
+            // machines can answer in the same frame, and the status line holds one line — so the
+            // frame's own `record_status` would log only the last of them, and a person could not
+            // learn that one of their changes was refused.
+            self.record_status();
         }
     }
 

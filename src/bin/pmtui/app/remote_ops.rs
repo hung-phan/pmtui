@@ -11,7 +11,7 @@
 
 use agent_manager::view::ProjectView;
 
-use super::naming::lead_with_name;
+use super::naming::{lead_with_name, with_row_named};
 
 use crate::*;
 
@@ -778,7 +778,7 @@ impl App {
         &mut self,
         t: &crate::send::SendTarget,
         text: &str,
-    ) -> anyhow::Result<Option<String>> {
+    ) -> anyhow::Result<Option<crate::app::sending::Delivered>> {
         // THE TARGET SAYS WHICH MACHINE, not a lookup by id. Two rows can share an id — the same
         // project checked out on a laptop and a devbox — and finding one by id alone delivered to
         // whichever the list happened to hold first. `Ok(None)` is a LOCAL target, which the
@@ -808,22 +808,109 @@ impl App {
             anyhow::bail!("{host_label} has not answered yet");
         };
         let label = self.shown_name(Some(&host_label), &t.id);
+        // Resolved HERE, on the render thread: the answer runs where `self.projects` is not.
+        let row = self.sentence_name(Some(&host_label), &t.id);
         let argv = host.session_argv(&t.id, &registry, &["--message", text]);
-        let out = agent_manager::remote::fleet::run_delegated(&argv)
-            .map_err(|e| anyhow::anyhow!("could not reach {host_label}: {e}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        // Exit code first: saying "sent" for a refused send is the one outcome that must never
-        // happen here.
-        match (out.code, parse_remote_result(&stdout)) {
-            (Some(0), detail) => Ok(Some(detail.map_or_else(
-                || format!("delivered to {label} on {host_label}"),
-                |d| lead_with_name(&d, &t.id, &label),
-            ))),
-            (_, Some(detail)) => {
-                anyhow::bail!("{host_label}: {}", lead_with_name(&detail, &t.id, &label))
+        let key = crate::app::sending::SendKey {
+            ssh: host.ssh.clone(),
+            registry: registry.clone(),
+            id: t.id.clone(),
+        };
+        self.next_send_tag = self.next_send_tag.wrapping_add(1);
+        let tag = self.next_send_tag;
+        let slot = std::sync::Arc::clone(&self.sending_messages);
+        {
+            let Ok(mut map) = slot.lock() else {
+                anyhow::bail!("the sending list could not be read, so nothing was sent");
+            };
+            // REFUSED, NOT QUEUED. Two sends to one session are both wanted and in order, so FIFO
+            // looks right — but if the FIRST fails, delivering the second is a choice this side
+            // cannot make for a human who has not seen that failure. And even after a success the
+            // conversation, the pane or the intent may have moved. `pmtui-codex` named both.
+            // → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends
+            // it".
+            if map.contains_key(&key) {
+                // SAYS WHAT HAPPENED TO THIS MESSAGE, and nothing about the far pane: nothing has
+                // gone wrong over there, and "check the far pane" is the sentence an UNKNOWN fate
+                // earns. Worded by `pmtui-codex`, which pointed out the first version sent a human
+                // looking at a terminal for a message this side had simply not sent.
+                anyhow::bail!(
+                    "already sending to {label} on {host_label}. This message was not sent; your \
+                     draft is kept"
+                );
             }
-            (_, None) => anyhow::bail!("{host_label} {}", out.no_document_reason()),
+            map.insert(
+                key.clone(),
+                crate::app::sending::SendSlot {
+                    tag,
+                    text: text.to_string(),
+                    key: (Some(host_label.clone()), t.id.clone()),
+                    done: None,
+                },
+            );
         }
+        let id = t.id.clone();
+        (self.spawn_write)(Box::new(move || {
+            // EVERY FAILURE KEEPS A WORD THE CHROME READS, AND NAMES THE ROW. `status_is_failure`
+            // matches "failed" or "could not", and a bare refusal carries neither — it would be
+            // drawn GREEN. The row is named because two sessions losing the same link produced the
+            // same host-only sentence, and `record_status` drops a repeat of the newest line, so
+            // one of the two answers vanished from the log as well as the screen.
+            //
+            // AND A LOST LINK IS NOT A FAILED SEND. Only a command that never STARTED sent nothing.
+            // Everything past `spawn` — an oversize answer, an IO error, a failed `wait`, a 255 from
+            // ssh — leaves the far `session --message` possibly already typed, so those say the fate
+            // is unknown and point at the far pane instead of inviting a second copy of the prose.
+            // THE ROW, NAMED AND IDENTIFIED, in every one of these. Two rows sharing a display
+            // name, or a far refusal that names no row at all ("attached there — type it in that
+            // pane"), produced one identical sentence for both — and `record_status` drops a repeat
+            // of the newest line, so one answer left no record anywhere. Found by `pmtui-codex`.
+            let unknown = |why: &str| {
+                Err(format!(
+                    "could not reach {host_label} for {row} ({why}) — the message may or may not \
+                     have arrived; check the far pane before sending it again"
+                ))
+            };
+            let answered = match agent_manager::remote::fleet::run_delegated_write(&argv) {
+                // NEVER RAN: nothing was sent, and only this arm may say so.
+                Err(e) if !e.after_spawn => Err(format!(
+                    "send failed: could not reach {host_label} for {row} ({e})"
+                )),
+                Err(e) => unknown(&e.why),
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    // Exit code first: saying "sent" for a refused send is the one outcome that
+                    // must never happen here.
+                    match (out.code, parse_remote_result(&stdout)) {
+                        // THE HOST IS IN THE SUCCESS TOO. Two hosts can each hold an `alpha`
+                        // labelled the same way, so the row alone left both successes identical and
+                        // `record_status` coalesced them. Found by `pmtui-codex`.
+                        (Some(0), detail) => Ok(detail.map_or_else(
+                            || format!("delivered to {row} on {host_label}"),
+                            |d| with_row_named(&d, &id, &format!("{row} on {host_label}")),
+                        )),
+                        // AHEAD OF THE FAR SIDE'S OWN WORDS. 255 and `None` are the LINK failing,
+                        // so the exit code is not the far command's and a document that parsed
+                        // cannot be trusted to be the whole answer.
+                        _ if out.ssh_itself_failed() => unknown(out.no_document_reason()),
+                        (_, Some(detail)) => Err(format!(
+                            "send failed: {}",
+                            with_row_named(&detail, &id, &format!("{row} on {host_label}"))
+                        )),
+                        (_, None) => Err(format!(
+                            "send failed: {row} on {host_label} {}",
+                            out.no_document_reason()
+                        )),
+                    }
+                }
+            };
+            if let Ok(mut map) = slot.lock()
+                && let Some(entry) = map.get_mut(&key)
+            {
+                entry.done = Some(answered);
+            }
+        }));
+        Ok(Some(crate::app::sending::Delivered::Dispatched(tag)))
     }
 }
 
