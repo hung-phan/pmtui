@@ -1888,6 +1888,29 @@ pub(crate) fn summary_for_host_list() -> agent_manager::view::SessionSummary {
         .remove(0)
 }
 
+/// THE PRODUCTION SPAWN IS REACHED BY NOTHING ELSE EITHER, for the same reason as the driver
+/// factory below: every fixture replaces `spawn_write` so a dispatch and its answer are one step,
+/// which leaves the real one production code no test would call. The gate reported it and was right.
+///
+/// It asserts what the seam PROMISES — the job runs, and not on the caller's thread, which is the
+/// whole point of it. `recv` blocks until the thread has run, so there is no sleep and no timing
+/// window: either the job ran or this test is broken.
+#[test]
+fn the_production_spawn_runs_its_job_off_the_calling_thread() {
+    let (tx, rx) = std::sync::mpsc::channel();
+
+    crate::app::spawn_write_on_a_thread(Box::new(move || {
+        let _ = tx.send(std::thread::current().id());
+    }));
+
+    let ran_on = rx.recv().expect("the job ran");
+    assert_ne!(
+        ran_on,
+        std::thread::current().id(),
+        "a write that ran on the render thread is the freeze this seam exists to end"
+    );
+}
+
 /// THE PRODUCTION DRIVER FACTORY IS REACHED BY NOTHING ELSE. Every fixture here replaces
 /// `driver_for_socket` with a fake, so the real one is production code no test would otherwise
 /// call — the per-file coverage gate reported exactly that, and it was right. Constructing a

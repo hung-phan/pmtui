@@ -964,7 +964,10 @@ fn an_answer_about_an_earlier_form_does_not_close_a_later_one() {
         .as_ref()
         .expect("the second form survives an answer about the first");
     assert!(
-        form.form.goal.as_str().contains("a draft nobody answered about"),
+        form.form
+            .goal
+            .as_str()
+            .contains("a draft nobody answered about"),
         "and keeps its draft: {:?}",
         form.form.goal.as_str()
     );
