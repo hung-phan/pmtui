@@ -31,7 +31,11 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 ## a lost reply to an edit is refused in words that blame somebody else (1)
 
-- [ ] **Measured 2026-12-30** by the far pmtui host, cutting ssh on a real fleet. An edit whose
+- [x] **FIXED 2026-12-30.** `--edit` answers `already there`; `--delete` deliberately still refuses,
+  because absence cannot tell a landed delete from a typo'd id. → `docs/decisions.md`, "a
+  confirmation states what this row's action does, and a write whose reply was lost is answered by
+  its own outcome". Originally measured 2026-12-30 by the far pmtui host, cutting ssh on a real
+  fleet. An edit whose
   reply was lost HAD landed; pressing Enter again was refused with "has changed since you read it;
   read it again and repeat the change" — true, safe, and about the caller's OWN first attempt. The
   form also stays open behind it. `apply`'s `Verb::Edit` arm compares the entry with `--expect` and
@@ -44,7 +48,10 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 ## the remove confirmation warns about a live agent on every row (1)
 
-- [ ] **Found 2026-12-30** while fixing the scheduled job's `offline` row. `render/confirm.rs:56`
+- [x] **FIXED 2026-12-30.** The overlay takes a `live` argument read from the current frame, as the
+  restart arm's `driven` already was. → `docs/decisions.md`, "a confirmation states what this row's
+  action does, and a write whose reply was lost is answered by its own outcome". Originally found
+  2026-12-30 while fixing the scheduled job's `offline` row. `render/confirm.rs:56`
   draws "The agent is still live — this kills its tmux session." for EVERY `Confirmable::Remove`,
   and `begin_remove` (`app/lifecycle.rs:362-388`) gates on a row existing, never on its liveness.
   So `d` on an offline row warns about killing a session that is not there. The far host read the

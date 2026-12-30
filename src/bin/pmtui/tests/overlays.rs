@@ -122,6 +122,53 @@ fn an_overlay_is_a_bordered_card_with_a_title_chip() {
     );
 }
 
+/// THE REMOVE CONFIRMATION'S ONE WARNING TELLS THE TRUTH ABOUT THIS ROW.
+///
+/// It claimed "The agent is still live" for every row, offline ones included, and its own doc said
+/// it was only drawn for a live session. NO TEST ASSERTED EITHER LINE, which is why it lasted: a
+/// far host found the opposite pair — a row drawn `offline` whose `d` said live — and only the row
+/// half of that was the scheduler's bug. This is the same defect the `driven` argument already fixed
+/// in the restart arm.
+#[test]
+fn the_remove_confirmation_warns_about_a_kill_only_when_there_is_one() {
+    for (live, want, unwanted) in [
+        (
+            true,
+            "The agent is still live",
+            "No agent is running, so nothing is stopped",
+        ),
+        (
+            false,
+            "No agent is running, so nothing is stopped",
+            "The agent is still live",
+        ),
+    ] {
+        let mut v = agent_loop_view("bot");
+        v.session_live = live;
+        let app = app_with(
+            vec![v],
+            UiMode::Confirming {
+                host: None,
+                id: "bot".into(),
+                session: "pmchat-bot".into(),
+                what: Confirmable::Remove,
+            },
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| render(f, &app)).expect("render");
+        let screen = screen_text(&terminal);
+
+        assert!(screen.contains(want), "live={live}: {screen}");
+        assert!(!screen.contains(unwanted), "live={live}: {screen}");
+        // AND BOTH STILL SAY WHAT IS DELETED, which is the only warning either way and the part a
+        // human offline-row reader most needs.
+        assert!(
+            screen.contains("deletes this session's state"),
+            "live={live}: {screen}"
+        );
+    }
+}
+
 #[test]
 fn an_overlay_never_draws_outside_the_frame() {
     // A modal centred in a terminal barely bigger than itself must CLIP, not wrap onto

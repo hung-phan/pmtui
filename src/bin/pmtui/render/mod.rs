@@ -216,6 +216,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
                     key.0.as_deref(),
                     *what,
                     confirm_row_is_driven(app, &key),
+                    confirm_row_is_live(app, &key),
                 );
                 true
             }
@@ -356,6 +357,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
                 key.0.as_deref(),
                 *what,
                 confirm_row_is_driven(app, &key),
+                confirm_row_is_live(app, &key),
             )
         }
         UiMode::ModelPicker {
@@ -601,4 +603,19 @@ fn confirm_row_is_driven(app: &App, key: &crate::app::RowKey) -> bool {
         .iter()
         .find(|view| view.host == key.0 && view.id == key.1)
         .is_some_and(|view| agent_manager::daemon::pmd_drives_row(view.mode, view.tier))
+}
+
+/// Whether THIS row's agent is live, for the remove arm's one warning. Read from the current frame
+/// by `RowKey`, not captured when the dialog opened, so an agent that ends while the dialog is up
+/// stops being warned about.
+///
+/// A row that is gone reads NOT live, which is the right answer: there is no agent to stop. `d`
+/// refuses a vanished row before opening this dialog anyway (`ConfirmTarget::Gone`). A remote row
+/// whose far panes could not be listed reads LIVE, because `session_live` spends its unknown on the
+/// safe side — and warning about a kill that may happen is the safe side here too.
+fn confirm_row_is_live(app: &App, key: &crate::app::RowKey) -> bool {
+    app.projects
+        .iter()
+        .find(|view| view.host == key.0 && view.id == key.1)
+        .is_some_and(|view| view.session_live)
 }

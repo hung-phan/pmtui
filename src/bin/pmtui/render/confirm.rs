@@ -4,7 +4,7 @@
 
 use crate::*;
 
-/// Remove-confirmation overlay (only shown for a still-live session).
+/// Remove-confirmation overlay.
 /// Columns the confirmation spends on the id before it appends the machine. 24 plus a 20-column
 /// chip plus the longest lead-in (`Apply …'s commit to this checkout?`) wraps to a second row of
 /// the seven `overlay_h(4)` grants for a three-line body, which it absorbs.
@@ -13,6 +13,13 @@ const CONFIRM_ID_COLS: usize = 24;
 /// `driven` says whether pmd drives THIS row, because the restart arm promises a pmd cycle and a
 /// Standard row never gets one — the dialog said "Stops pmd … restarts pmd" over an action that
 /// does not touch pmd at all, which is the one line a human reads before pressing `y`.
+///
+/// `live` is the SAME DEFECT, found later in the remove arm: it claimed "The agent is still live"
+/// for every row, offline ones included, having never been told. Its doc here even said it was only
+/// shown for a live session. A far host read the opposite pair — a row drawn `offline` whose `d`
+/// said live — and the row half of that is fixed separately.
+/// → `docs/decisions.md`, "a confirmation states what this row's action does, not what the common
+/// case does".
 pub(crate) fn render_confirm(
     f: &mut Frame,
     area: Rect,
@@ -20,6 +27,7 @@ pub(crate) fn render_confirm(
     host: Option<&str>,
     what: Confirmable,
     driven: bool,
+    live: bool,
 ) {
     // THE SUBJECT OF EVERY ARM BELOW, and the reason the first line's length is now VARIABLE: the
     // id is truncated to a budget and the machine appended after it, so `@host` is never the part
@@ -53,7 +61,13 @@ pub(crate) fn render_confirm(
                     .fg(agent_manager::theme::hard())
                     .add_modifier(Modifier::BOLD),
             ),
-            Line::raw("The agent is still live \u{2014} this kills its tmux session."),
+            // 54 columns against the 58 this body gets, and the offline line is 43, so neither
+            // wraps. See the `overlay_h(4)` note above for why that margin matters here.
+            Line::raw(if live {
+                "The agent is still live \u{2014} this kills its tmux session."
+            } else {
+                "No agent is running, so nothing is stopped."
+            }),
             // IT NAMES WHAT IT DELETES, because this is the only warning. It used to read
             // "(.project-state kept…)" and that is no longer true: the session's own subtree —
             // its goal, answers, decision record and transcript — goes with the row, and no

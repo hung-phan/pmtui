@@ -545,10 +545,11 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             let Some(entry) = schedules.entries.iter_mut().find(|e| e.id == *id) else {
                 return missing(id);
             };
-            if *entry != **expect {
-                return Applied::Refused(stale(id));
-            }
-            let mut next = entry.clone();
+            // WHAT THIS CALLER MEANT TO WRITE: its own `--expect` with its own overrides on top.
+            // Built from the EXPECTATION, never from what is on disk, because on disk may already be
+            // somebody else's entry and applying these overrides to that would write a row this
+            // caller never asked for.
+            let mut next = (**expect).clone();
             if let Some(folder) = folder {
                 next.folder = folder.to_path_buf();
             }
@@ -558,8 +559,20 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             if let Some(task) = task {
                 next.task = task.clone();
             }
-            if next == *entry {
+            // ALREADY THERE BEATS A STALE REFUSAL, AND IS CHECKED FIRST. `--expect` exists to catch a
+            // LOST UPDATE — somebody else's change landing between this caller's read and its write.
+            // "What I asked for is already what is there" is not one: it is usually this caller's own
+            // earlier attempt whose REPLY was lost. A far host cut ssh on a landed edit and the retry
+            // answered "has changed since you read it", blaming another writer for its own write.
+            //
+            // A coincidence — somebody else making exactly this change — reports the same, and that
+            // is right: nothing is clobbered, because nothing is written.
+            // → `docs/decisions.md`, "a write whose reply was lost is answered by its own outcome".
+            if *entry == next {
                 return Applied::Already;
+            }
+            if *entry != **expect {
+                return Applied::Refused(stale(id));
             }
             *entry = next;
             Applied::Changed
