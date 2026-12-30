@@ -16,6 +16,23 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
+## a second flaky test, on Linux this time (1)
+
+- [ ] **`src/bin/pmtui/tests/schedule.rs` · `an_older_far_pmtui_and_an_unreachable_one_are_both_reported_and_neither_is_a_success`
+  fails intermittently in a FULL run and never alone.** Seen 3 times across roughly a dozen
+  all-target runs on the devbox on 2026-12-30, interleaved with runs where it passed; 5/5 passes when
+  filtered to itself, and 3 consecutive clean full runs immediately after one failure.
+
+  NOT diagnosed, and NOT the same row `#267` added — that one is
+  `broker_headless.rs::a_drain_keeps_running_until_the_request_it_found_is_answered` on macOS. Both
+  are drain-adjacent, which may or may not mean anything.
+
+  **Fix:** not known. It first appeared while the write registry was being moved and converted, so
+  the first suspicion is shared process-wide state the test does not own — but the registry is
+  per-`App`, and three clean runs on the final tree argue against a change having caused it. Capture
+  the failing assertion's actual value before theorising; the two failures observed so far printed
+  nothing useful because the run was filtered through `tail`.
+
 ## an install and a working copy can interleave (1)
 
 - [ ] **Nothing serializes an install against the launcher's daily auto-update.** The generated

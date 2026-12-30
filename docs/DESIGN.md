@@ -94,6 +94,13 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   confirmations, or lifecycle routing.
 - Quick-switch results commit by stable session id, and composer input always keeps the existing
   pane-input lock and final pane recheck.
+- A DELEGATED WRITE WHOSE ANSWER ONLY REPORTS IS DISPATCHED, NOT AWAITED, under
+  `WriteKey { ssh, registry, kind, id }` in `App::sending_writes` — ONE registry and one drain for
+  every kind. `Delegation::Dispatched` is not `Sent`: nothing may be decorated, dropped or chained on
+  a verb that has not run. A second verb on a row already in flight is REFUSED. The drain does not
+  re-read the board, because a session verb's change is on the far host and the fleet poll is what
+  shows it. The verbs that BRANCH on their answer still run inline.
+  → `docs/decisions.md`, "one registry for every delegated write, and a fourth state for \"not yet\"".
 - A REMOTE `s` IS DISPATCHED, NOT AWAITED: it runs off the render thread keyed by
   `(ssh, registry, id)`, and the composer is closed only by the answer to the SUBMISSION TAG that
   composer minted — never by its row or its bytes, which cannot tell a reopened composer holding

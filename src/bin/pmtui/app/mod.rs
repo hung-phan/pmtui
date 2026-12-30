@@ -233,6 +233,15 @@ pub(crate) struct App {
     pub(crate) sending_messages: std::sync::Arc<
         std::sync::Mutex<std::collections::BTreeMap<sending::SendKey, sending::SendSlot>>,
     >,
+    /// DELEGATED WRITES DISPATCHED AND NOT YET ANSWERED, shared with the threads running them.
+    ///
+    /// ONE registry for every kind, told apart by [`schedule::WriteKey::kind`]: a second map per
+    /// verb family would mean a second drain, a second duplicate-gate and a second place for the
+    /// "answer only reports once" rule to be got wrong.
+    /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+    pub(crate) sending_writes: std::sync::Arc<
+        std::sync::Mutex<std::collections::BTreeMap<schedule::WriteKey, schedule::WriteSlot>>,
+    >,
     /// The submission tag of the send the OPEN composer made, if it made one.
     ///
     /// The composer is closed by an answer ONLY when this matches. A row and the typed bytes
@@ -603,6 +612,7 @@ impl App {
             initial_message_retries: std::collections::HashMap::new(),
             message_drafts: std::collections::HashMap::new(),
             sending_messages: Default::default(),
+            sending_writes: Default::default(),
             send_submission: None,
             next_send_tag: 0,
             delivered_replies: std::collections::HashSet::new(),

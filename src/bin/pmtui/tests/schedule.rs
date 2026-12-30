@@ -20,12 +20,12 @@ fn scheduler_app() -> (tempfile::TempDir, App) {
 /// slot by the time this collects it and nothing waits on a thread.
 fn press(app: &mut App, code: KeyCode) {
     handle_key(app, code, KeyModifiers::NONE);
-    app.drain_sent_schedules();
+    app.drain_sent_writes();
 }
 
 fn chord(app: &mut App, code: KeyCode) {
     handle_key(app, code, KeyModifiers::CONTROL);
-    app.drain_sent_schedules();
+    app.drain_sent_writes();
 }
 
 fn type_in(app: &mut App, text: &str) {
@@ -987,7 +987,7 @@ fn dismissing_the_form_leaves_the_write_on_its_way() {
 
     press(&mut app, KeyCode::Esc);
     let_writes_answer(&held);
-    app.drain_sent_schedules();
+    app.drain_sent_writes();
 
     assert!(
         app.status.contains("devbox: sched-far off"),
@@ -1020,7 +1020,7 @@ fn an_answer_about_an_earlier_form_does_not_close_a_later_one() {
     type_in(&mut app, "a draft nobody answered about");
 
     let_writes_answer(&held);
-    app.drain_sent_schedules();
+    app.drain_sent_writes();
 
     let form = app
         .schedule

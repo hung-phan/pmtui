@@ -39,6 +39,89 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-30 — an inline verb must not overtake a dispatched one
+
+**Chosen:** the in-flight gate is per far SESSION — `(ssh, registry, id)` under `kind: "session"` —
+and the INLINE path asks it too (`App::session_write_in_flight`). A converted verb keeps
+`kind: "session"`; `kind` tells the DRAIN which tail to run and nothing more.
+
+**Evidence:** `pmtui-codex` held a dispatched `--directive`, pressed `f`, and recorded the wire order
+from the ssh argv log as `--fork` THEN `--directive`. `fork_core` reads the CURRENT directive and
+gives it to the child, which keeps it permanently — so the child inherited the instruction the human
+had just replaced. Before any verb dispatched, the keypress order WAS the wire order and nothing
+could overtake anything, so the dispatch created this.
+
+**Alternative rejected:** a gate per verb family. It is what `kind` in the key invites, and it reopens
+exactly this: a dispatched `--directive` and an inline `--fork` would hold different keys and neither
+would see the other. `pmtui-codex` named that trap explicitly when reporting the defect.
+
+**Consequence:** the four verbs still inline — `remove`, `restart`, `fork`, and the goal-then-tier
+pair — are now REFUSED while a dispatched verb is out for that row, rather than silently reordered.
+That is a visible behaviour change and the right one: "already sending a change to X on Y. This one
+was not sent" is a sentence a person can act on.
+
+## 2026-12-30 — an immediate refusal keeps the field and the text in it
+
+**Chosen:** `submit_remote_directive` answers whether the field MAY CLOSE, and `submit_rename` returns
+on `Refused` without closing. The field and its text survive a refusal.
+
+**Evidence:** `pmtui-codex` dispatched one write, reopened the directive editor, typed different text
+and submitted. The second write was correctly refused — and the mode went to `Normal` with the typed
+words gone and nothing on the wire. `prompts.rs` set `mode = UiMode::Normal` BEFORE delegating, which
+was right while every verb was synchronous and became wrong the moment one could be refused
+immediately by the in-flight gate.
+
+**Consequence:** the same rule the Message composer learned in "a remote send is dispatched, and only
+its own answer spends it" (2026-12-30), now stated for the fields: a refusal spends nothing. The
+difference is that a send's refusal arrives through the drain and these arrive at once, which is why
+this one is a return value and not a tagged answer.
+
+## 2026-12-30 — one registry for every delegated write, and a fourth state for "not yet"
+
+**Chosen:** the in-flight write registry moved from `ScheduleView` to `App::sending_writes`, keyed by
+the `WriteKey::kind` the type already carried, and `drain_sent_schedules` became `drain_sent_writes`
+with one per-kind tail. `Delegation` gained `Dispatched`. The verbs whose answer ONLY REPORTS —
+`--rename`, `--cadence`, `--directive`, `--rescind-directive` — now go through `dispatch_for_id`.
+
+**Evidence:** the 40.2s freeze measured for the Scheduler in "a delegated write runs off the render
+thread, under a key" (2026-12-30) is reachable from ELEVEN call sites sharing `delegate_for_id`, not
+the two this was scoped as. `WriteKey::kind`'s own doc already said the other verbs get a kind each as
+they move — but the MAP holding them lived on `ScheduleView`, so the next family would have needed a
+second map, a second drain, a second duplicate-gate and a second place to get "an answer reports
+exactly once" wrong. The move landed as its own commit and changed no test.
+
+**Alternative rejected:** reusing `Sent` for a dispatched verb. A caller that reads "sent" as "it
+happened" would decorate a status, drop a row or chain a second write on a verb that has not run yet
+— the same trap `Delivered::Dispatched` exists for. The compiler found the one exhaustive `match`
+immediately: `remove`, which now spells out that a DISPATCHED removal must not clear the draft,
+against the day it moves.
+
+**The drain does NOT re-read the board for a session verb,** and a test caught the attempt. The
+inline path says why and it is measured: "the row is LEFT ALONE until the next poll. Dropping the
+reading to force a re-read was reverted: it made every row from that host vanish for seconds, which
+reads as a session that ended." A session verb's change is on the FAR host, so a local read cannot
+show it; the fleet poll is what does.
+
+**The local receipt sentences are gone on purpose.** `--directive` and `--rescind-directive` composed
+"directive set on devbox" HERE and then also printed the far host's own detail. Composing it here
+after a dispatch would report a write that has not run; the far host words it anyway.
+
+**The shutdown report covers BOTH registries.** `report_sends_at_exit` read only the message map, so
+a `--rename` or `--directive` in flight at `q` reported nothing at all, answered or pending — the
+second registry was simply missed when it was added. Found by `pmtui-codex`.
+
+**And a parsed session answer names the host,** for the reason the `--message` success arm already
+does: two hosts can each hold an `alpha` labelled the same way, `record_status` drops a repeat of the
+newest line, and two identical details collapsed into one. The same miss, repeated one surface later.
+
+**Consequence:** four of the eleven still run inline because their callers BRANCH on the answer —
+`remove` drops a row and a draft, `restart` and `fork` act on a pane, and the goal-then-tier pair
+chains a second write on the first's confirmed success (`app/prompts.rs`). Those need the answer in
+hand, so each moves with its own sequencing decision. The contract they will depend on is pinned now
+by `a_dispatched_verb_says_dispatched_and_refuses_a_second_one`, because none of the converted verbs
+branch and so nothing else in the suite can tell `Dispatched` from `Sent` — a mutation proved exactly
+that before the test existed.
+
 ## 2026-12-30 — an install invalidates a displaced backup, because only the installer knows
 
 **Chosen:** `install.sh` deletes `<name>.release` for both binaries whenever it actually installs a

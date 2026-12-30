@@ -153,8 +153,16 @@ impl App {
 pub(crate) enum Delegation {
     /// Not a remote row. The caller's own local path is the one that must run.
     Local,
-    /// The verb reached the owning host. Nothing local may act on this row.
+    /// The verb reached the owning host AND it answered that the write applied. Nothing local may
+    /// act on this row.
     Sent,
+    /// HANDED TO THE OWNING HOST AND NOT YET ANSWERED. Nothing local may act on this row, and
+    /// nothing may be reported as done: the answer arrives through `drain_sent_writes`.
+    ///
+    /// A fourth state and not a reuse of `Sent`, for the reason `Delivered::Dispatched` exists: a
+    /// caller that reads "sent" as "it happened" would decorate a status, drop a row or chain a
+    /// second write on a verb that has not run yet.
+    Dispatched,
     /// A remote row, and nothing was attempted — no row under that key, the host is no longer
     /// configured, or it has not answered yet. The status line says which. The caller must not
     /// run its local path AND must not treat the row as acted on.
@@ -288,6 +296,160 @@ impl App {
         self.send_session_verb(&host, &registry, &id, &label, &host_label, verb)
     }
 
+    /// IS A WRITE TO THIS SESSION ALREADY OUT? One gate for the whole far session, asked by the
+    /// dispatching path AND by the inline one.
+    ///
+    /// AN INLINE VERB CAN OVERTAKE A DISPATCHED ONE, and that is not a theoretical ordering worry:
+    /// `pmtui-codex` held a dispatched `--directive`, pressed `f`, and recorded the wire order as
+    /// `--fork` then `--directive` — so `fork_core` read the OLD directive and gave it to the child,
+    /// which keeps it permanently. Before any verb dispatched, the keypress order was the wire order
+    /// and nothing could overtake anything.
+    ///
+    /// So the resource is THE SESSION, not one verb family within it. A gate per verb would reopen
+    /// exactly this, which is why a converted verb must keep `kind: "session"` rather than take one
+    /// of its own; `kind` tells the DRAIN which tail to run and nothing more.
+    /// → `docs/decisions.md`, "an inline verb must not overtake a dispatched one".
+    fn session_write_in_flight(&self, ssh: &str, registry: &str, id: &str) -> bool {
+        let key = crate::app::schedule::WriteKey {
+            ssh: ssh.to_string(),
+            registry: registry.to_string(),
+            kind: "session",
+            id: id.to_string(),
+        };
+        self.sending_writes
+            .lock()
+            .is_ok_and(|map| map.contains_key(&key))
+    }
+
+    /// DISPATCH one `pmtui session` verb to its owning host, off the render thread.
+    ///
+    /// Same registry, gate and drain as the Scheduler's writes, under `kind: "session"` — see
+    /// [`App::sending_writes`]. The worker builds the WHOLE sentence, because a session status names
+    /// the row and the host, and only the render thread can resolve those.
+    ///
+    /// REFUSED, NOT QUEUED, for a second verb on the same row while one is out: the far lease orders
+    /// ARRIVALS and not keypresses, so two writes from one read can commit the first intent and
+    /// refuse the second as stale — and an absolute verb is worse, since an old enable arriving after
+    /// a new disable turns the row back on.
+    /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_session_verb(
+        &mut self,
+        host: &agent_manager::remote::RemoteHost,
+        registry: &str,
+        id: &str,
+        label: &str,
+        host_label: &str,
+        verb: &[&str],
+    ) -> Delegation {
+        let key = crate::app::schedule::WriteKey {
+            ssh: host.ssh.clone(),
+            registry: registry.to_string(),
+            kind: "session",
+            id: id.to_string(),
+        };
+        let slot = std::sync::Arc::clone(&self.sending_writes);
+        {
+            let Ok(mut map) = slot.lock() else {
+                self.status =
+                    format!("{label}: the sending list could not be read, so nothing was sent");
+                return Delegation::Refused;
+            };
+            if map.contains_key(&key) {
+                self.status = format!(
+                    "already sending a change to {label} on {host_label}. This one was not sent"
+                );
+                return Delegation::Refused;
+            }
+            debug_assert_eq!(key.kind, "session", "one gate per session, never per verb");
+            self.next_send_tag = self.next_send_tag.wrapping_add(1);
+            map.insert(
+                key.clone(),
+                crate::app::schedule::WriteSlot {
+                    tag: self.next_send_tag,
+                    select_on_success: None,
+                    done: None,
+                },
+            );
+        }
+        let argv = host.session_argv(id, registry, verb);
+        let (id, label, host_label) = (id.to_string(), label.to_string(), host_label.to_string());
+        self.status = format!("sending to {label} on {host_label}\u{2026}");
+        (self.spawn_write)(Box::new(move || {
+            // THE EXIT CODE DECIDES, exactly as the inline version decided: 3 is "the far lease was
+            // contended, NOTHING was written", 1 is "retrying will not help", 2 is an older pmtui,
+            // 255 is ssh itself. None of them did the verb.
+            let done = match agent_manager::remote::fleet::run_delegated_write(&argv) {
+                // NEVER RAN, so nothing was written. Only this arm may say the verb failed.
+                Err(e) if !e.after_spawn => crate::app::schedule::WriteDone::Answered {
+                    detail: format!("{label}: could not reach {host_label} ({e})"),
+                    applied: false,
+                },
+                // RAN, AND THE ANSWER WAS LOST: the far write's fate is not known here.
+                Err(e) => crate::app::schedule::WriteDone::Unknown {
+                    detail: format!(
+                        "{label}: could not read {host_label}'s answer ({e}) — the change may or may \
+                         not have been made; read the row before pressing it again"
+                    ),
+                },
+                Ok(out) if out.ssh_itself_failed() => crate::app::schedule::WriteDone::Unknown {
+                    detail: format!(
+                        "{label}: could not reach {host_label} — the change may or may not have been \
+                         made; read the row before pressing it again"
+                    ),
+                },
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let detail = match parse_remote_result(&stdout) {
+                        // THE HOST IS IN IT TOO. Two hosts can each hold an `alpha` labelled the
+                        // same way, and `record_status` drops a repeat of the newest line — so two
+                        // identical details collapsed into one. The same miss `pmtui-codex` found
+                        // on `--message`'s success arm, repeated here.
+                        Some(detail) => {
+                            with_row_named(&detail, &id, &format!("{label} on {host_label}"))
+                        }
+                        // No `command: "session"` means that pmtui predates this surface. Told apart
+                        // by the CONTRACT, never the wording: a new build's usage error also exits 2.
+                        None => format!("{label}: {host_label} {}", out.no_document_reason()),
+                    };
+                    crate::app::schedule::WriteDone::Answered {
+                        detail,
+                        applied: out.code == Some(0),
+                    }
+                }
+            };
+            if let Ok(mut map) = slot.lock()
+                && let Some(entry) = map.get_mut(&key)
+            {
+                entry.done = Some(done);
+            }
+        }));
+        Delegation::Dispatched
+    }
+
+    /// [`App::delegate_for_id`] for a verb whose answer ONLY REPORTS, dispatched off the render
+    /// thread.
+    ///
+    /// The caller learns `Dispatched` and must treat the row as another machine's — but NOT as
+    /// acted on. Every verb whose caller branches on the answer still uses `delegate_for_id`:
+    /// remove drops a row and a draft, restart and fork act on a pane, and the goal-then-tier pair
+    /// chains a second write on the first's success. Those need the answer in hand, so they move in
+    /// their own change. → `docs/review-backlog.md`.
+    pub(crate) fn dispatch_for_id(&mut self, key: &RowKey, verb: &[&str]) -> Delegation {
+        let (host, registry, id, label) = match self.remote_target(key) {
+            Target::Local => return Delegation::Local,
+            Target::Refused => return Delegation::Refused,
+            Target::Remote {
+                host,
+                registry,
+                id,
+                label,
+            } => (host, registry, id, label),
+        };
+        let host_label = host.display().to_string();
+        self.dispatch_session_verb(&host, &registry, &id, &label, &host_label, verb)
+    }
+
     /// Run one `pmtui session` verb on `host` and turn its exit code into a [`Delegation`].
     #[allow(clippy::too_many_arguments)]
     fn send_session_verb(
@@ -299,6 +461,15 @@ impl App {
         host_label: &str,
         verb: &[&str],
     ) -> Delegation {
+        // THE SAME GATE THE DISPATCHING PATH TAKES. An inline verb that ran while a dispatched one
+        // was still out would reach the far host FIRST, and `f` overtaking `--directive` hands the
+        // child the instruction the human had just replaced.
+        if self.session_write_in_flight(&host.ssh, registry, id) {
+            self.status = format!(
+                "already sending a change to {label} on {host_label}. This one was not sent"
+            );
+            return Delegation::Refused;
+        }
         let argv = host.session_argv(id, registry, verb);
         let mut run = agent_manager::remote::fleet::run_delegated(&argv);
         // AN OLDER FAR PMTUI DOES NOT KNOW `--start-pmd` and answers it as a usage error. Without

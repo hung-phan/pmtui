@@ -42,13 +42,17 @@ impl App {
         // for any key with a host, so the fall-through is local-only by construction.
         if host.is_some() {
             let typed = name.clone().unwrap_or_default();
-            if self
-                .delegate_for_id(&(host, id.clone()), &["--rename", &typed])
-                .is_remote()
-            {
-                self.mode = UiMode::Normal;
-                self.refresh();
-                return;
+            // DISPATCHED: the answer only reports, so nothing here waits for it. But the field
+            // CLOSES ONLY IF SOMETHING WENT — a refusal is immediate, and closing on it threw away
+            // the typed name with nothing on the wire. Reported by `pmtui-codex`.
+            match self.dispatch_for_id(&(host, id.clone()), &["--rename", &typed]) {
+                crate::app::Delegation::Refused => return,
+                outcome if outcome.is_remote() => {
+                    self.mode = UiMode::Normal;
+                    self.refresh();
+                    return;
+                }
+                _ => {}
             }
         }
         // What the screen called the row before this rename; the new label is `name` itself.

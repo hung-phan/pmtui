@@ -342,6 +342,24 @@ impl App {
                 .collect();
             (answered, pending)
         };
+        // AND THE DELEGATED WRITES, which are a second registry and were MISSED when this was
+        // written: a dispatched `--rename` or `--directive` in flight at `q` reported nothing at
+        // all, answered or pending. Found by `pmtui-codex`.
+        let (answered, pending) = {
+            let (mut answered, mut pending) = (answered, pending);
+            if let Ok(map) = self.sending_writes.lock() {
+                for (key, slot) in map.iter() {
+                    match &slot.done {
+                        Some(crate::app::schedule::WriteDone::Answered { detail, .. })
+                        | Some(crate::app::schedule::WriteDone::Unknown { detail }) => {
+                            answered.push(detail.clone());
+                        }
+                        None => pending.push(format!("{} on {}", key.id, key.ssh)),
+                    }
+                }
+            }
+            (answered, pending)
+        };
         let mut lines: Vec<String> = Vec::new();
         for said in &answered {
             // THE LOG IS THE ONLY PLACE LEFT. The dashboard that would have drawn this is gone.
@@ -350,8 +368,8 @@ impl App {
         }
         if !pending.is_empty() {
             lines.push(format!(
-                "pmtui exited with {} message(s) still on their way: {}. Each may or may not have \
-                 arrived — check the far pane before sending again.",
+                "pmtui exited with {} change(s) still on their way: {}. Each may or may not have \
+                 arrived — read the far session before sending or pressing it again.",
                 pending.len(),
                 pending.join(", ")
             ));

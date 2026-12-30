@@ -174,7 +174,6 @@ pub(crate) struct ScheduleView {
     /// Measured before this existed: with ssh stalled 40 s, `Esc` took effect 40.2 s after `Enter`,
     /// because the write ran inline on the render thread.
     /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
-    pub(crate) sending: Arc<Mutex<BTreeMap<WriteKey, WriteSlot>>>,
     /// The next submission's tag. Render-thread only, so a plain counter is enough.
     ///
     /// WHY A TAG AT ALL: the write outlives the form that started it. Without one, a reply arriving
@@ -191,8 +190,10 @@ pub(crate) struct WriteKey {
     /// The ssh TARGET, as [`Owner`] carries it — never the label, which two hosts can share.
     pub(crate) ssh: String,
     pub(crate) registry: String,
-    /// What is being written. `"schedule"` is the only kind so far; the other delegated verbs still
-    /// run inline, and each gets its own kind as it moves.
+    /// WHAT IS BEING WRITTEN, so one registry serves every delegated verb and the drain can tell
+    /// a schedule's answer from a session verb's. `"schedule"` and `"session"` so far; the verbs
+    /// that BRANCH on their answer — remove, restart, fork, and the goal-then-tier pair — still run
+    /// inline and each gets its kind as it moves.
     pub(crate) kind: &'static str,
     pub(crate) id: String,
 }
@@ -526,7 +527,7 @@ impl App {
         };
         let tag = self.schedule.next_tag.wrapping_add(1);
         let argv = schedule_argv(&host, &owner.registry, verb);
-        let slot = Arc::clone(&self.schedule.sending);
+        let slot = Arc::clone(&self.sending_writes);
         {
             let Ok(mut map) = slot.lock() else {
                 self.status = "could not reach the sending list — nothing was dispatched".into();
@@ -603,15 +604,16 @@ impl App {
         Some(tag)
     }
 
-    /// COLLECT every dispatched write that has answered, once per frame.
+    /// COLLECT every dispatched write that has answered, once per frame — of EVERY kind, told apart
+    /// by [`WriteKey::kind`].
     ///
     /// The far host is asked to LIST again whichever way it answered, including `Unknown`: reading
     /// is the only thing that can say what the file now holds, and it cannot double a write.
     ///
     /// A COMPLETION IS TAGGED, so an answer about an earlier submission cannot close the form a
     /// human has since opened or clear the draft in it.
-    pub(crate) fn drain_sent_schedules(&mut self) {
-        let Ok(mut map) = self.schedule.sending.lock() else {
+    pub(crate) fn drain_sent_writes(&mut self) {
+        let Ok(mut map) = self.sending_writes.lock() else {
             return;
         };
         let finished: Vec<(WriteKey, WriteSlot)> = map
@@ -641,7 +643,24 @@ impl App {
                 WriteDone::Answered { detail, applied } => (detail, applied),
                 WriteDone::Unknown { detail } => (detail, false),
             };
-            self.status = format!("{label}: {detail}");
+            // A SCHEDULE'S ANSWER IS THE FAR FILE'S WORDS, which the host must be named for; a
+            // SESSION verb's worker builds its whole sentence, naming the row and the host the way
+            // every other session status does. One assembly per kind, because the two surfaces word
+            // themselves differently and always did.
+            self.status = if key.kind == "schedule" {
+                format!("{label}: {detail}")
+            } else {
+                detail
+            };
+            if key.kind != "schedule" {
+                // THE ROW IS LEFT ALONE UNTIL THE NEXT POLL, exactly as the inline path leaves it.
+                // Re-reading here to force a redraw was tried and REVERTED on that path: it made
+                // every row from that host vanish for seconds, which reads as a session that ended.
+                // A session verb's change is on the FAR host anyway, so a local read cannot show it;
+                // the fleet poll is what does. → `docs/decisions.md`.
+                self.record_status();
+                continue;
+            }
             if applied {
                 if let Some(owner) = slot.select_on_success {
                     self.schedule.selected = Some(owner);
