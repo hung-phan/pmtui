@@ -338,10 +338,7 @@ impl App {
                     Some(detail) => lead_with_name(&detail, id, label),
                     // No `command: "session"` ⇒ that pmtui predates this surface. Told apart by
                     // the CONTRACT, never the wording: a new build's usage error also exits 2.
-                    None => format!(
-                        "{label}: {host_label} needs a pmtui update \
-                         (Settings → Host updates), or could not be reached"
-                    ),
+                    None => format!("{label}: {host_label} {}", out.no_document_reason()),
                 };
                 (
                     status,
@@ -416,10 +413,9 @@ impl App {
                     None => {
                         self.status = match parse_remote_result(&stdout) {
                             Some(detail) => lead_with_name(&detail, &id, &label),
-                            None => format!(
-                                "{label}: {host_label} needs a pmtui update \
-                                 (Settings → Host updates), or could not be reached"
-                            ),
+                            None => {
+                                format!("{label}: {host_label} {}", out.no_document_reason())
+                            }
                         };
                         None
                     }
@@ -448,12 +444,14 @@ impl App {
         };
         let host_label = host.display().to_string();
         let argv = host.session_argv(&id, &registry, &["--steering"]);
-        let stdout = match agent_manager::remote::fleet::run_delegated_read(&argv) {
+        let (stdout, code) = match agent_manager::remote::fleet::run_delegated_read(&argv) {
             Err(e) => {
                 self.status = format!("{label}: could not read it on {host_label} ({e})");
                 return None;
             }
-            Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+            // THE CODE TRAVELS WITH THE TEXT, because the arm below needs it to say WHICH failure
+            // this was rather than naming both.
+            Ok(out) => (String::from_utf8_lossy(&out.stdout).into_owned(), out.code),
         };
         if let Some(steering) = parse_remote_steering(&stdout) {
             return Some(steering);
@@ -463,8 +461,8 @@ impl App {
         self.status = match parse_remote_result(&stdout) {
             Some(detail) => lead_with_name(&detail, &id, &label),
             None => format!(
-                "{label}: {host_label} could not show it \
-                 (needs a pmtui update, or could not be reached)"
+                "{label}: {host_label} could not show it ({})",
+                agent_manager::remote::fleet::no_document_reason(code)
             ),
         };
         None
@@ -819,10 +817,7 @@ impl App {
             (_, Some(detail)) => {
                 anyhow::bail!("{host_label}: {}", lead_with_name(&detail, &t.id, &label))
             }
-            (_, None) => anyhow::bail!(
-                "{host_label} needs a pmtui update (Settings \u{2192} Host updates), \
-                 or could not be reached"
-            ),
+            (_, None) => anyhow::bail!("{host_label} {}", out.no_document_reason()),
         }
     }
 }
@@ -968,13 +963,7 @@ impl App {
             detail,
         }) = parse_remote_create(&stdout)
         else {
-            return keep(
-                self,
-                form,
-                format!(
-                    "{label} needs a pmtui update (Settings → Host updates), or could not be reached"
-                ),
-            );
+            return keep(self, form, format!("{label} {}", out.no_document_reason()));
         };
         if usage_error {
             return keep(
