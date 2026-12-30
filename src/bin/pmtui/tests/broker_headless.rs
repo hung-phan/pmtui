@@ -268,11 +268,8 @@ fn a_drain_keeps_running_until_the_request_it_found_is_answered() {
 #[test]
 fn a_drain_stops_at_once_when_another_process_holds_the_lease() {
     let fx = broker();
-    let _held = agent_manager::lease::try_acquire(&agent_manager::lease::spawn_broker_lock_path(
-        &fx.registry,
-    ))
-    .unwrap()
-    .expect("the lock is free in a fresh fixture");
+    let _held = acquire_free_lease(&agent_manager::lease::spawn_broker_lock_path(&fx.registry))
+        .expect("the lock is free in a fresh fixture");
     let mut app = headless(&fx.registry, &fx.pane);
     fx.publish(REQ, args("do it"));
 
@@ -353,11 +350,8 @@ fn ask_from_pid(registry: &std::path::Path, pid: u32, age_secs: i64) {
 #[test]
 fn a_dashboard_that_loses_the_lease_asks_for_it_and_stops_asking_once_it_has_it() {
     let fx = fixture(LaunchKind::Job, "", None, None);
-    let held = agent_manager::lease::try_acquire(&agent_manager::lease::spawn_broker_lock_path(
-        &fx.registry,
-    ))
-    .unwrap()
-    .expect("free lease");
+    let held = acquire_free_lease(&agent_manager::lease::spawn_broker_lock_path(&fx.registry))
+        .expect("free lease");
     // `app_for` already carries a dashboard nonce, which is what makes this one a dashboard
     // rather than a headless broker.
     let mut app = app_for(&fx, FakePane::default());
@@ -369,6 +363,11 @@ fn a_dashboard_that_loses_the_lease_asks_for_it_and_stops_asking_once_it_has_it(
     // Once it holds the lease the request is its own to withdraw: left behind, it would tell the
     // next drain to hand over to a dashboard that is already brokering.
     drop(held);
+    // WAITED FOR, because `step_spawns` takes the lock with ONE `try_acquire` and a test cannot
+    // retry that branch. A sibling test's fork inherits the fd just dropped here until it execs,
+    // so the lock reads as held for that window and the step below silently does nothing. CI
+    // failed exactly this on #252, which touches none of it.
+    wait_until_free(&agent_manager::lease::spawn_broker_lock_path(&fx.registry));
     app.step_spawns();
     assert!(app.is_spawn_broker(), "it is the broker now");
     assert!(!path.exists(), "and it stopped asking");
@@ -379,11 +378,8 @@ fn a_dashboard_that_loses_the_lease_asks_for_it_and_stops_asking_once_it_has_it(
 #[test]
 fn a_headless_broker_that_loses_the_lease_asks_for_nothing() {
     let fx = broker();
-    let _held = agent_manager::lease::try_acquire(&agent_manager::lease::spawn_broker_lock_path(
-        &fx.registry,
-    ))
-    .unwrap()
-    .expect("free lease");
+    let _held = acquire_free_lease(&agent_manager::lease::spawn_broker_lock_path(&fx.registry))
+        .expect("free lease");
     let mut app = headless(&fx.registry, &fx.pane);
 
     app.step_spawns();

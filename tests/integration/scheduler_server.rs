@@ -189,6 +189,29 @@ impl Fleet {
                 .is_some_and(|launch| launch.socket.is_some())
     }
 
+    /// Launched, readiness FINISHED, and the answer persisted — the state after which the harvest
+    /// re-derives the destination from the row and the files alone.
+    ///
+    /// Waiting for the checkout is not enough and is the reason the first attempt at the test below
+    /// measured the wrong thing: before readiness finishes, `SpawnJob.dir` is still live and
+    /// `record_outcome` rewrites the receipt at that pathname.
+    fn readiness_finished(&self) -> bool {
+        let ready_row = self
+            .rows()
+            .first()
+            .and_then(|row| row.launch.clone())
+            .is_some_and(|l| {
+                matches!(
+                    l.outcome,
+                    Some(agent_manager::registry::SpawnOutcome::Ready)
+                )
+            });
+        ready_row
+            && self
+                .receipt()
+                .is_some_and(|r| r.state == ReceiptState::Ready)
+    }
+
     /// Launched AND its checkout recorded.
     ///
     /// `launched` is satisfied by the socket alone, which the staging pass writes BEFORE the
@@ -609,5 +632,146 @@ fn a_due_task_runs_with_no_dashboard_because_pmd_starts_a_draining_broker() {
             .is_ok_and(|held| held.is_some())
         }),
         "the drain never released the broker lease"
+    );
+}
+
+/// Move the receipt store aside and leave an empty READABLE directory at the same path.
+/// Answers the pair `(moved-aside, replacement)`.
+fn replace_the_store(fleet: &Fleet) -> (PathBuf, PathBuf) {
+    let requests = fleet.requests();
+    let aside = requests.with_file_name("requests.aside");
+    std::fs::rename(&requests, &aside).expect("move the receipt store aside");
+    std::fs::create_dir_all(&requests).expect("an empty readable replacement");
+    (aside, requests)
+}
+
+/// Every name in `dir`, read RAW. `spawn::list_requests` lists only `*.request.json`, so it answers
+/// `[]` for a directory holding a receipt — which is how the first reading of this defect went
+/// wrong in both directions.
+fn raw_names(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// AFTER READINESS, A REPLACED STORE LOSES THE ROW, ITS LOG AND ITS CHECKOUT — or did.
+///
+/// Once the Done phase leaves `spawn.jobs`, the harvest re-derives the destination from the row and
+/// the files alone, and `find_requests_dir` names the scheduler's directory only on positive
+/// evidence. Neither file present used to read as "nobody is waiting", which retires an attested
+/// clean row. `pmtui-codex` measured the loss twice: the replacement held nothing, the moved-aside
+/// receipt still said `ready`, and the state directory and checkout were both gone.
+/// → `docs/decisions.md`, "a parentless job with no destination is kept, not retired".
+#[test]
+#[ignore]
+fn a_store_replaced_after_readiness_keeps_the_row_until_it_is_restored() {
+    if !tmux_available() {
+        eprintln!("skipping destination test: tmux not available");
+        return;
+    }
+    let mut fleet = Fleet::new(true);
+    fleet.publish();
+    fleet.start_broker();
+
+    // THE PRECONDITION IS READINESS, not the checkout: before it finishes the broker still holds
+    // the destination in memory and a replaced store simply RECEIVES the answer.
+    assert!(
+        wait_until(Duration::from_secs(90), || fleet.readiness_finished()),
+        "readiness never finished; log: {}",
+        fleet.log()
+    );
+    let row = fleet.row();
+    let paths = ProjectPaths::for_session(&row.root, &row.id);
+    let checkout = paths.state_dir().join("worktree");
+    let (aside, replacement) = replace_the_store(&fleet);
+    std::fs::write(&fleet.release, "go").expect("release the stub");
+
+    // Several refresh intervals past the exit, which is what the original loss needed to show.
+    std::thread::sleep(Duration::from_secs(5));
+
+    assert_eq!(
+        fleet.rows().len(),
+        1,
+        "the row is KEPT when its destination cannot be found: {}",
+        fleet.log()
+    );
+    assert!(paths.job_log().exists(), "and its log");
+    assert!(checkout.exists(), "and its checkout");
+    assert!(
+        raw_names(&replacement).is_empty(),
+        "and nothing was written into the replacement: {:?}",
+        raw_names(&replacement)
+    );
+    assert!(
+        wait_until(Duration::from_secs(30), || fleet
+            .log()
+            .contains("cannot find where its result goes")),
+        "and it says why: {}",
+        fleet.log()
+    );
+
+    // RESTORING THE STORE SUPPLIES THE EVIDENCE AGAIN, and the job is answered and then retired.
+    std::fs::remove_dir_all(&replacement).expect("drop the replacement");
+    std::fs::rename(&aside, &replacement).expect("restore the original store");
+
+    assert!(
+        wait_until(Duration::from_secs(60), || fleet.rows().is_empty()),
+        "the restored store never let the row retire; log: {}",
+        fleet.log()
+    );
+    let receipt = fleet.receipt().expect("the durable answer");
+    assert_eq!(receipt.state, ReceiptState::Done, "{receipt:?}");
+    assert!(
+        receipt
+            .result
+            .is_some_and(|found| found.summary.contains(SUMMARY)),
+        "with the job's own word, not an inference"
+    );
+}
+
+/// AND BEFORE READINESS, A REPLACED STORE LOSES NOTHING. Pinned so the guard above is never
+/// widened to cover a case that was already safe: `SpawnJob.dir` is live until the Done phase
+/// leaves `spawn.jobs`, so `record_outcome` writes the answer at whatever now sits at that
+/// pathname. Measured four times while the loss above would not reproduce — the discriminator is
+/// `launch.outcome`, `None` here and `Ready` there.
+#[test]
+#[ignore]
+fn a_store_replaced_before_readiness_receives_the_answer_anyway() {
+    if !tmux_available() {
+        eprintln!("skipping destination test: tmux not available");
+        return;
+    }
+    let mut fleet = Fleet::new(true);
+    fleet.publish();
+    fleet.start_broker();
+
+    assert!(
+        wait_until(Duration::from_secs(60), || fleet.has_checkout()),
+        "the broker never recorded a checkout; log: {}",
+        fleet.log()
+    );
+    assert!(
+        fleet.row().launch.is_some_and(|l| l.outcome.is_none()),
+        "this test is only meaningful before readiness records an outcome"
+    );
+    let (_aside, replacement) = replace_the_store(&fleet);
+    std::fs::write(&fleet.release, "go").expect("release the stub");
+
+    assert!(
+        wait_until(Duration::from_secs(90), || raw_names(&replacement)
+            .iter()
+            .any(|name| name.ends_with(".receipt.json"))),
+        "the live destination took the answer: {:?}",
+        raw_names(&replacement)
+    );
+    assert!(
+        wait_until(Duration::from_secs(60), || fleet.rows().is_empty()),
+        "and the row retired, because nothing was lost; log: {}",
+        fleet.log()
     );
 }

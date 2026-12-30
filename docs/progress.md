@@ -24,6 +24,59 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-30 — the fork-window lock bug, for the third time, written by me after fixing it
+
+**What changed** — `a_dashboard_that_loses_the_lease_asks_for_it_and_stops_asking_once_it_has_it`
+waits for the broker lock to be observably free after dropping its lease, instead of stepping
+straight into code that takes it with one `try_acquire`. The three locks the hand-over tests expect
+to be free now use `acquire_free_lease`.
+
+**Why** — CI failed it on #252, which touches none of that code. `step_spawns` takes the lock with a
+SINGLE `try_acquire` and a test cannot retry that branch, so a sibling test's fork — holding the fd
+dropped a line earlier until it execs — made the step silently do nothing.
+
+THIS IS THE THIRD TIME THIS SESSION. #249 fixed two instances and wrote the reason down; `tests/
+mod.rs` has carried `wait_until_free` for exactly this case, with a doc comment naming it, since
+before any of this. I then wrote a fourth instance in #250 without applying what I had just
+learned. The pattern to watch is not "a lock assertion" but "a lease dropped, then code that takes
+the same lock once".
+
+**Evidence** — the CI log names the line. It passes locally either way, which is why it shipped: the
+devbox wins the fork race and a shared runner loses it.
+
+**And then swept for the class instead of waiting for the fourth.** A scan of every `drop(held)` in
+the test trees, for one followed within a few lines by code that takes the same lock ONCE and an
+assertion that depends on it, found two more — `daemon::tests::sweep` before `daemon.sweep`, and a
+SECOND one in `scheduler::tests::fire` before `keep_schedules`, in the very file #249 had already
+fixed at a different line. Both are now guarded, 10 whole-lib runs clean. Neither has failed CI; they
+were found by matching the pattern rather than by waiting for a red build.
+
+**Follow-ups** — `tests/broker_headless.rs` lines 87 and 108 take the same lock with the single-shot
+form, but nothing follows that depends on the acquire, so they are left alone rather than churned.
+The scan is a grep, not a test: a new instance will not be caught automatically.
+
+## 2026-12-30 — a scheduled job whose receipt store moved no longer disappears
+
+**What changed** — `finish_job_row` keeps the row, log and checkout of a parentless launch whose
+destination holds neither its receipt nor its request, instead of retiring it. A named parent that
+genuinely left the list still retires.
+
+**Why** — the last open row of "what a job is NOT checked against". Retiring read the absence as
+"nobody is waiting", which is true for a removed parent and false for a scheduled task.
+→ `docs/decisions.md`, "a parentless job with no destination is kept, not retired".
+
+**Evidence** — it took two readings. `pmtui-codex` reported the loss; four instrumented runs of mine
+showed the replacement holding the receipt and NOTHING lost, so I reverted my guard and asked it to
+re-run. It then reproduced both outcomes twice each and named the discriminator: `launch.outcome`.
+`None` — before readiness finishes — keeps `SpawnJob.dir` live, so a replaced store receives the
+answer; `Ready` re-derives the destination from the row and the files, finds neither, and retires.
+My first test waited for the CHECKOUT, which arrives long before readiness, so it pinned the safe
+timing and reported the defect absent. BOTH timings are now tests. The guard is mutation-checked:
+removed, the row vanishes and the test fails.
+
+**Follow-ups** — a stale `ready` receipt survives in a store nobody restores. That is a tombstone,
+not a loss, and it is not worth a migration to clear.
+
 ## 2026-12-30 — the same write-ordering race, shipped again by me, in the same file
 
 **What changed** — the pmd-starts-a-drain end-to-end test waits for the job's summary line instead
