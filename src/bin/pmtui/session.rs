@@ -378,9 +378,17 @@ pub(crate) fn drain_terminal_requests(
     }
     if let Some((id, session)) = app.pending_attach_loop.take() {
         let (label, paths) = pending_attach_context(app, &id);
-        let result = paths.map(|paths| {
-            attach_loop_with_handoff(handoff, &*app.agent_tmux, &paths, &app.socket, &session)
-        });
+        // ON THE SERVER THE ROW IS ON, which for a scheduled job is the one pmtui owns for jobs and
+        // not the agent server. The probe in `request_attach` asked the same question of the same
+        // server; attaching anywhere else would find nothing there.
+        let own_server = Registry::load(&app.registry_path)
+            .ok()
+            .and_then(|reg| reg.projects.into_iter().find(|row| row.id == id))
+            .and_then(|row| app.scheduled_job_server(&row));
+        let driver = own_server.as_deref().unwrap_or(&*app.agent_tmux);
+        let socket = driver.socket().unwrap_or(&app.socket).to_string();
+        let result =
+            paths.map(|paths| attach_loop_with_handoff(handoff, driver, &paths, &socket, &session));
         finish_pending_attach(app, &label, result);
     }
     // A REMOTE ATTACH IS JUST SSH, handed the real terminal exactly as a local attach is: the

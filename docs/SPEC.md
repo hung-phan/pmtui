@@ -1643,6 +1643,15 @@ child. A process that does not hold that role advances nothing, and says so one 
   read one session list. It MUST record the day before it publishes. If the supervisor finds the task more
   than one hour late, it MUST record the day and publish nothing. That limit bounds publication only. A
   published request waits for a broker with no time limit, so its job can start hours later.
+- **The Scheduler view MUST name the machines it covers.** It lists this machine and every
+  configured host, each row naming its owner. A task is addressed by its machine, its session list
+  and its id together, never by its id alone, because two machines name tasks independently.
+- **A write to a task on another machine MUST happen on that machine.** The dashboard delegates it to
+  that machine's own `pmtui schedule`, with the task as it was SHOWN, so the far machine refuses a
+  write that no longer matches. The folder and the time are sent as typed, and the far machine
+  resolves them.
+- **A machine that cannot answer MUST NOT read as a machine with no tasks.** The view keeps the tasks
+  it last read and says they are not fresh.
 - **A scheduled job MUST run only for the task that asked for it.** The broker reads the task list of
   the person and matches the request against the ONE task its id names, not against the set of folders.
   It refuses a task that is absent, off, or names another folder, and it refuses a request that is not a
@@ -1655,6 +1664,15 @@ child. A process that does not hold that role advances nothing, and says so one 
   row and the result, and try again. It MUST NOT retire a row whose destination it could not read.
 - The row of a scheduled job has no parent. The product MUST NOT invent one. With no parent to give a
   default, the engine is Claude. The job counts toward the limit on live children like each other child.
+- **A scheduled job runs on a terminal server that the dashboard owns, and that server stays up after
+  its last job ends.** The server is named from the session list, so a second list is a second server.
+  A job of a session runs on the server of the agent, where the terminal of the parent already keeps
+  the server up; a scheduled job has no parent, so its own server is what stays to answer which
+  sessions are on it. That answer is what lets a finished job retire its row. The product MUST NOT
+  keep the server of the agent up this way, because the setting is for the whole server and a person
+  attaches panes to that one. To remove, to attach, and to stop a scheduled job each reach the server
+  of the job. Nothing here changes what the product needs before it deletes a file: without an answer
+  from the server a launch ran on, the row, the log and the working copy stay.
 - Each session list has its own scheduled tasks. They stay in files beside that list.
 - The supervisor MUST NOT claim or launch a request, and MUST NOT write a receipt. It reads a spawn file
   only when a request with the same id is already there, so that it does not write over that request.

@@ -168,6 +168,12 @@ fn every_optional_probe_defaults_fail_safe() {
         d.session_created("s").unwrap().is_none(),
         "age unknown ⇒ never reap"
     );
+    // A DRIVER THAT OWNS NO SERVER KEEPS NOTHING ANSWERING, quietly. The caller launches either
+    // way, and a launch nothing attests leaves its row and its files alone — so the quiet default is
+    // the conservative one. → `docs/decisions.md`, "a proven process exit does NOT authorise
+    // cleanup, and the done signal is not evidence".
+    d.keep_server_answering()
+        .expect("no server of its own ⇒ nothing to keep, and nothing to report");
     // And the two that must refuse LOUDLY rather than silently no-op.
     assert!(d.send_keys("s", "hi").is_err(), "cannot type ⇒ Err");
     assert!(

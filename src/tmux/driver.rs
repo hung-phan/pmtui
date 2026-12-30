@@ -177,6 +177,21 @@ pub trait Driver: Send + Sync {
         Ok(ServerAnswer::Unasked)
     }
 
+    /// START THIS SERVER AND KEEP IT ANSWERING AFTER ITS LAST SESSION ENDS (`exit-empty off`).
+    ///
+    /// For a launch whose pane is the ONLY thing on its server: by default tmux exits with its last
+    /// session, so the one witness that could say "this launch is gone" dies with the launch and
+    /// [`ServerAnswer::Unasked`] stands for ever. A server that outlives its sessions still names
+    /// itself and still reports the session absent, which is the only verdict cleanup may act on.
+    ///
+    /// SERVER-WIDE, so it is only ever called on a server its caller OWNS — never on one a human
+    /// attaches to. Defaulted to a no-op: a fake has no server, and a caller must opt in per server.
+    /// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal
+    /// is not evidence".
+    fn keep_server_answering(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// The private tmux server socket this driver is pinned to, when it has one.
     ///
     /// RECORDED WITH A CHILD, so a later reader probes the server the child actually runs on: a

@@ -57,6 +57,26 @@ fn a_listing_is_batch_mode_and_time_limited() {
     );
 }
 
+/// THE SCHEDULE READ NAMES NO REGISTRY, exactly as the listing does not: the far host resolves its
+/// own and reports it in the document, so a caller cannot point this at the wrong fleet.
+#[test]
+fn a_schedule_read_lets_the_far_host_name_its_own_registry() {
+    let argv = without_multiplexing(host().schedules_argv());
+    assert_eq!(
+        argv,
+        [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=8",
+            "devbox",
+            "--",
+            "'pmtui' 'schedule' '--list' '--json'",
+        ]
+    );
+}
+
 /// THE PANE QUESTION IS ITS OWN PLAIN ARGV, which is the whole point of asking it separately: every
 /// word singly quoted, no compound shell line, so it works under a csh login shell like every other
 /// remote form, and its exit code is the far tmux's own.
@@ -338,6 +358,7 @@ fn every_ssh_form_shares_one_connection() {
         h.serve_argv(),
         h.outbox_argv(),
         h.ack_argv("sender.aaaaaaaaaaaaaaaa"),
+        h.schedules_argv(),
     ] {
         let joined = argv.join(" ");
         assert!(joined.contains("ControlMaster=auto"), "{joined}");

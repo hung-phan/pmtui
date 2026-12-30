@@ -31,6 +31,27 @@ fn two_registries_never_share_a_scheduler_file() {
     assert_ne!(a, b);
 }
 
+/// THE JOB SERVER IS A tmux NAME, so it is hashed rather than suffixed — and it is still keyed by
+/// the registry, so a second fleet gets a second server and neither can see the other's panes.
+#[test]
+fn the_job_socket_is_a_tmux_name_keyed_by_the_registry() {
+    let socket = job_socket(Path::new("/tmp/fleet/registry.json"));
+
+    assert!(socket.starts_with("pm-sched-"), "{socket}");
+    assert!(
+        socket
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        "a `tmux -L` name, with no path separator in it: {socket}"
+    );
+    assert_eq!(
+        socket,
+        job_socket(Path::new("/tmp/fleet/registry.json")),
+        "stable, because a row records it and a later dashboard re-derives it"
+    );
+    assert_ne!(socket, job_socket(Path::new("/tmp/other/registry.json")));
+}
+
 /// An entry written by an older build carries no `enabled`, and the absent value must mean ON. A
 /// default of `false` would silently stop every task a build upgrade carried forward.
 #[test]

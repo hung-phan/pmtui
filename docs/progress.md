@@ -24,6 +24,81 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-29 — the Scheduler tab covers the fleet, and my reading of the defect was backwards
+
+**What changed** — `3` lists this machine and every configured host. Its title names the scope, each
+row carries its owner in a HOST column, and every remote write is delegated to that host's own
+`pmtui schedule` with the task as it was shown. `fetch_schedules` reads a far list over ssh.
+
+**Why** — the far machine reported that its tab 1 showed this host's rows while tab 3 said
+`no scheduled tasks`, with fleet-wide counts in the header above a single-machine list.
+
+**I briefed that backwards.** I called it a lying header. `counts()` in `render/status.rs` already
+walked all of `app.projects`, remote rows included, so the header was fleet-wide the whole time and
+the LIST was the single-machine half. Making the list fleet-wide removed the mismatch and
+`render/status.rs` needed no change. The agent that built it found this and said so rather than
+following the brief.
+
+**Evidence** — `cargo build --locked`, `cargo fmt --all -- --check`,
+`cargo clippy --all-targets -- -D warnings`, `cargo test` (3417 passed, 0 failed), the same with the
+decider hidden from `PATH`, `cargo audit`, `tests/repo_contract_test.sh`, `tests/install_sh_test.sh`,
+and the ignored real-tmux leg (81 passed, 788s). 21 mutants were applied to production code and all
+21 were killed, including: a failure erasing cached rows, `Space` becoming a toggle, a write using
+THIS machine's registry, a delete resolving against the CURRENT row rather than the one shown, an
+op-id minted per attempt, and any JSON being read as a schedule answer. The tab was rendered under
+real tmux at 80, 100 and 120 columns, empty, mixed, and with a host gone unreachable after a good
+listing.
+
+**Follow-ups** — a delegated write runs inline, so a keypress aimed at a slow host blocks the
+dashboard for up to ssh's `ConnectTimeout`; `Space` now pays what every delegated verb already paid.
+The far list is read once per tab-open and once after each write, so somebody else's change to a far
+schedule appears when you leave the tab and return. Both are in `docs/review-backlog.md`.
+
+## 2026-12-29 — remote hosts for the scheduler, and the blocker a second machine found
+
+**What changed** — `pmtui schedule`, a new top-level command, plus a tmux server scheduled jobs own.
+
+- `src/bin/pmtui/schedule_cli.rs`: `--list`, `--create`, `--edit`, `--delete`, `--enable`,
+  `--disable`. This is the surface a far dashboard delegates to over ssh. 32 tests, each
+  mutation-checked on its own.
+- `src/scheduler.rs`: `job_socket(registry)`, and a scheduled job now launches there with
+  `exit-empty off` so the server outlives it and can still answer the cleanup attestation.
+- `src/bin/pmtui/app/schedule.rs`: one home expansion, shared with the CLI instead of copied.
+
+**Why** — the owner asked whether the scheduler had been tested against a remote host. It had not,
+and it was worse than untested: there is no host awareness anywhere in it, so `3` reads as a
+fleet-wide view while covering one machine. The pmtui session on the owner's OTHER machine confirmed
+that from the user's side and added the part I had not seen — the header above the task list still
+shows fleet-wide counts fetched from this host over ssh, so one screen mixes a fleet count with a
+local-only list.
+
+That same machine then found a blocker by controlled experiment: two jobs at the same moment, same
+task, separate registries and private sockets, with ONE variable, whether another tmux session shared
+the agent server. Alone, the row survived 240 seconds of one-second polling after `done`; with one
+extra `sleep 900` session it retired inside the same poll. A spawned child has its PARENT'S terminal
+on that server; a scheduled task has no parent, so the server exits with the job and nothing ever
+attests it. One unremovable row per day.
+
+**Evidence** — I proposed letting a proven process exit authorise retirement while attestation stayed
+required for the kill. `pmtui-codex` refuted all three premises from the source, and the guard
+stayed: a genuine exit 0 has been measured coexisting with a live pane and an ATTACHED client on a
+moved socket, the wrapper does not wait for detached helpers that closed the pipeline fds, and
+`job.done` is job-writable and not writer-authenticated. The fix makes the attestation answerable
+instead. → `docs/decisions.md`, "scheduled jobs get their own tmux server, kept answering" and
+"a proven process exit does NOT authorise cleanup, and the done signal is not evidence".
+
+The negative control is the real test: widening `may_prune` to accept `NobodyAnswered` makes
+`a_finished_job_whose_server_cannot_be_reached_keeps_its_row_log_and_checkout` fail at once, with the
+row retired while a client is still attached.
+
+One latent bug fell out of it that no test would have found: Enter on a RUNNING scheduled job read
+the live pane as absent, and would have started a SECOND interactive agent in the job's own checkout.
+
+**Follow-ups** — remote FETCH and tab aggregation are not built yet, so `3` is still local-only. The
+jobs server lingers for ever once created, one idle tmux process per registry, deliberately: killing
+it could race a job that outlives the dashboard. A one-off test flake was reported in the sweep tests
+and did not reproduce in 8 runs, with the reporter's own mutation runs touching the tree at the time.
+
 ## 2026-12-29 — six defects in the folder scheduler, four of them found by running it
 
 **What changed** — `pmtui-codex` reviewed the rebuilt scheduler live, with real processes and its own

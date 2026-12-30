@@ -39,6 +39,180 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-29 — scheduled jobs get their own tmux server, kept answering
+
+**Chosen:** a scheduled job launches on `scheduler::job_socket(registry)`, a server named
+`pm-sched-<16 hex>` from the registry path, which pmtui creates with `exit-empty off` so it OUTLIVES
+its last job. The now-empty server still answers `observe_server` with its identity and
+`present: false`, which is `Attested::ThisLaunchIsGone`, so the row retires through the existing path
+with the cleanup guard untouched.
+
+**Evidence:** the row of a finished scheduled job never left on a machine with nothing else on the
+agent server. See "a proven process exit does NOT authorise cleanup, and the done signal is not
+evidence" (2026-12-29) for the measurement and for why weakening the guard was refused. This makes
+the attestation ANSWERABLE instead: `tests/integration/driver.rs` already proved an empty live server
+answers with its identity and `present: false`.
+
+`start-server` and `set-option -s exit-empty off` go in ONE command sequence, because a default
+server started with no sessions exits again at once — measured by hand on tmux 3.6a before the code
+was written. It runs in `launch_child` BEFORE the launch is committed and long before the pane
+exists, so the option is in force before the job can exit.
+
+**Alternative rejected:** `exit-empty off` on the shared AGENT server, which is the one-line version
+and fixes every lone job. It is a SERVER-WIDE option on a server a human attaches to by hand, so it
+would silently stop that server exiting with its last session. Also rejected: an inert keeper session
+or a fleet row, which the empty-server answer makes unnecessary.
+
+**Consequence:** THE JOBS SERVER LINGERS FOR EVER once created — one idle tmux process per registry.
+Nothing kills it, deliberately: killing it could race a job that outlives the dashboard. A row's
+server is read from its OWN `launch.socket` and never re-derived, so a row created by an older build
+still answers on the agent socket and nothing changes for it. `d`, Enter and the kill all resolve the
+row's own server; without that, Enter on a RUNNING scheduled job read the live pane as absent and
+would have started a SECOND interactive agent in the job's own checkout — found by the agent that
+built this, not by a test. The negative control is what pins the guard: widening `may_prune` to
+accept `NobodyAnswered` makes
+`a_finished_job_whose_server_cannot_be_reached_keeps_its_row_log_and_checkout` fail at once, with the
+row retired while a client is still attached.
+
+---
+
+## 2026-12-29 — a proven process exit does NOT authorise cleanup, and the done signal is not evidence
+
+**Chosen:** the attestation guard on cleanup STAYS. A job's own completion signal does not authorise
+retiring its row, pruning its checkout or purging its state. Only `Attested::ThisLaunchIsGone` does.
+
+**Evidence:** a scheduled job's row never leaves on a machine with nothing else on the agent server.
+Measured on a second machine at `d96af24`: two jobs at the same moment, same task, separate
+registries and private sockets, one variable. Alone, `done` at 09:34:18 and the row survived 240
+seconds of one-second polling; with one extra `sleep 900` session on that server, the row retired
+inside the same poll. A spawned child has its PARENT'S terminal on that server, so the server
+outlives it and answers. A scheduled task has no parent.
+
+I proposed narrowing the guard: let a proven process exit authorise RETIREMENT while attestation
+stays required to KILL. `pmtui-codex` refuted all three of its premises from the source.
+
+- **"`job.done` proves the process exited, so no pane can be live."** The exact coexistence was
+  already measured: a genuine foreground exit 0, a clean checkout, `remain-on-exit`, a SECOND CLIENT
+  STILL ATTACHED, and the original socket moved and silent. The relocated server still reported that
+  client. No forged byte and no live engine were needed. → "a socket path is an address, not a
+  server process"; `docs/SPEC.md` already forbids retirement while a human is attached.
+- **"Nothing can write to the checkout after the signal."** `wrapper_script`'s last act is the
+  atomic `mv` after the foreground command, with no later git or hook step — but it does NOT wait
+  for detached helpers that have closed the pipeline fds, and clean AT INSPECTION says nothing about
+  a future write. A pane that is only being READ is protected too.
+- **"The signal is trustworthy."** The file is job-WRITABLE and not writer-authenticated, so a
+  syntactically valid `0` can predate the command's exit, and `job_wrapper_finished` accepts
+  `Pending` and `Corrupt` as well as `Code`. The bound already accepted for that proof is a
+  premature OUTCOME only, which is reversible; `retire` really prunes and purges.
+
+**Alternative rejected:** widening `may_prune`, and the narrow "retirement only" rule above. Both
+rest on the done signal being evidence of a quiet machine. It is evidence of one process's exit,
+which is a different claim.
+
+**Consequence:** the scheduler must make the attestation ANSWERABLE rather than weaken it. The
+first branch to test is a scheduler-owned tmux server kept observable with `exit-empty off` before
+the last job can exit: `tests/integration/driver.rs` already proves an empty LIVE server answers with
+its identity and `present: false`, which is `ThisLaunchIsGone`. That is a SERVER-WIDE option, so its
+ownership and lifetime must be scoped explicitly and a shared human server must not be changed
+silently. Failing that scope, attest that the original server PROCESS ended; a socket error alone
+cannot say so. Any fix here is re-measured by the alone/keeper pair PLUS an attached moved-socket
+negative control, which must retain the row, the log, the checkout and the client.
+
+---
+
+## 2026-12-29 — the Scheduler tab names the machines it covers, and the list was the liar
+
+**Chosen:** tab `3` lists this machine AND every configured host. Its title names the scope outright
+(`SCHEDULER · daily · this machine and devbox`, then `and N hosts`), and every row carries its owner
+in a HOST column (`here` / `@devbox`). A row's address is
+`Owner { ssh: Option<String>, registry: String, id: String }`; every remote write is delegated to
+that host's own `pmtui schedule`.
+
+**Evidence:** the far machine's report named the defect sharply — its tab 1 showed
+`@devbox (11) · 1 need you` with this host's rows while tab 3 showed `no scheduled tasks`, and the
+header above that list still showed `1 need you` and `10 idle` fetched from this host over ssh.
+
+I READ THAT BACKWARDS and briefed it backwards. The header was never lying: `counts()` in
+`render/status.rs` already walks all of `app.projects`, remote rows included, so its tallies were
+fleet-wide from the start. The LIST was the single-machine half. Making the list fleet-wide removes
+the mismatch, and `render/status.rs` needed no change at all. What remains is only that the header
+counts SESSIONS while the list counts TASKS — the same scope under different nouns — which is why
+the title states the scope instead of a count being adjusted.
+
+**Alternative rejected:** naming the scope only in the empty state. The mismatch is worst when the
+list is FULL, because that is when a reader takes a populated pane for the whole fleet.
+
+**Consequence — what the owner key buys, and each reason is a real case:**
+
+- **The ssh TARGET, not the label.** Two configured hosts may share a label; keying on the target
+  keeps them distinct rows that each delegate to the right box, instead of one refusal.
+- **The registry is IN the key**, because every delegated write passes it as `--registry`. A host
+  repointed between the read and the write then writes NOWHERE rather than somewhere else.
+- **Reconcile by reading.** Every delegated write re-lists that host whatever it answered. A create
+  carries an `--op-id` minted when the FORM OPENED, so pressing Enter again after a refusal finds its
+  own first attempt; `Space` sends an absolute `--enable` or `--disable`, locally as well as
+  remotely. Never blind-retry a create or a toggle.
+- **`--expect` is the entry as it was SHOWN**, captured when the form or confirmation opened, not the
+  row as it now reads. An edit sends only the fields that moved.
+- **A far folder and time are sent as TYPED.** This machine refuses `9am` and notices a change; it
+  never canonicalises a far path, and `n` aimed at a host offers no completion from this disk.
+- **Only `Listed` assigns rows.** `Unreachable`, `Unsupported` and `Refused` write a note and leave
+  the rows standing, so a host that stops answering does not read as a host with no tasks.
+
+A delegated write runs INLINE, so a keypress aimed at a slow host blocks the dashboard for up to
+ssh's `ConnectTimeout`. That is the cost every delegated verb already pays, and `Space` now pays it
+too. The far list is read once per tab-open plus once after each write, so a far schedule changed by
+somebody else while you sit on the tab appears when you leave and return.
+
+---
+
+## 2026-12-29 — a scheduled task's host is its registry, not a field on the task
+
+**Chosen:** remote support for the scheduler adds no field to `ScheduleEntry`. The host is simply
+where the file lives: every machine owns its own `<registry>.schedules.json`, and its own pmd fires
+its own entries. The sweep and the broker therefore do not change at all. The dashboard FETCHES a
+far host's entries over ssh and DELEGATES every remote write to that host's own `pmtui schedule`,
+exactly as a remote row's session verbs are delegated today.
+→ `docs/DESIGN.md`, "Lifecycle"; "a scheduled task belongs to a folder, and firing one makes no
+session" (2026-12-29).
+
+**Evidence:** `pmtui-codex` confirmed from the source that a fresh ssh invocation of the far
+`pmtui` can read and write that file with ZERO session rows, no dashboard and no resident pmd. That
+is what makes the cheap shape correct rather than merely convenient: nothing has to run on the far
+host for an edit to land. It still needs a broker to CLAIM what its pmd publishes, which is a
+separate fact and must be reported separately.
+
+**Alternative rejected:** a `host` field on the entry. It would put one machine's pmd in charge of
+deciding what runs on another, which contradicts "a remote row's writes belong to its host", and it
+would make the sweep and the broker host-aware for no gain.
+
+**Consequence — the traps, each one codex named from the source:**
+
+- **The far host interprets the task, not this one.** The folder is validated and completed THERE,
+  and `HH:MM` is THAT machine's local time. Completing a path locally would schedule a folder that
+  may not exist on the host, and reading the time locally would fire at the wrong hour.
+- **Key everything by OWNER**, meaning (ssh target, registry, entry id). Two machines can mint the
+  same `sched-<nanos>` id; that is harmless on disk because each reads only its own file, and a bug
+  the moment a selection, a form, a confirmation or a pending reply is keyed by id alone. The label
+  is display-only. → the same rule as `RowKey = (host, id)`.
+- **A failed or unsupported remote list is UNKNOWN, not empty.** An old binary or a dropped
+  connection must never erase good cached rows, and host selection must still offer a host with zero
+  entries. → "Silence is not death" in `docs/DESIGN.md`.
+- **A create needs its own stable operation id.** A lost ssh reply followed by a retry otherwise
+  mints two schedules.
+- **`Space` sends an absolute enable or disable, never a toggle.** A toggle is not safe to retry.
+  On a lost reply, reconcile by listing; never blind-retry a create or a toggle.
+- **The write is bound to what the person SAW.** Capture target, registry, id and the expected values
+  when the form or the confirmation opens, and have the far host compare them under its own
+  schedules-file lease. Never resolve an old chip against the current selection, or against a host
+  that has been renamed or repointed. `opened_with` (`src/bin/pmtui/app/schedule.rs`) only suppresses
+  fields nobody touched; two people editing the SAME field, and deleting an entry somebody else is
+  editing, still need a stated conflict policy.
+- **A transport failure is not a verdict.** ssh 255 and a far command's refusal are different
+  answers, and remote stdout is bounded and validated at the reader.
+
+---
+
 ## 2026-12-29 — a scheduled task belongs to a folder, and firing one makes no session
 
 **Chosen:** a scheduled task is `ScheduleEntry { id, folder, at_sod, task, enabled }` in

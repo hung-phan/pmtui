@@ -15,5 +15,7 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
-pub use fleet::{HostSnapshot, POLL_INTERVAL, RemoteFleet, STALE_AFTER};
+pub use fleet::{
+    HostSnapshot, POLL_INTERVAL, RemoteFleet, RemoteSchedules, STALE_AFTER, fetch_schedules,
+};
 pub use host::{DEFAULT_BIN, DEFAULT_SOCKET, RemoteHost};

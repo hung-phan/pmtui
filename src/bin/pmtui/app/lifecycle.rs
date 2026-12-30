@@ -528,14 +528,13 @@ impl App {
         // refuses. What it buys is this row's name in the refusal and, above all, the human's
         // un-sent draft, which the `Err` arm below would clear for a removal that changed nothing.
         // It also takes the broker role, so a dashboard that removes a job keeps brokering.
-        let is_job = Registry::load(&self.registry_path).is_ok_and(|reg| {
-            reg.projects.iter().any(|row| {
-                row.id == id
-                    && row
-                        .launch
-                        .as_ref()
-                        .is_some_and(|launch| launch.kind == LaunchKind::Job)
-            })
+        let found = Registry::load(&self.registry_path)
+            .ok()
+            .and_then(|reg| reg.projects.into_iter().find(|row| row.id == id));
+        let is_job = found.as_ref().is_some_and(|row| {
+            row.launch
+                .as_ref()
+                .is_some_and(|launch| launch.kind == LaunchKind::Job)
         });
         if is_job && !self.take_broker_role() {
             self.status = format!(
@@ -546,6 +545,15 @@ impl App {
             self.mode = UiMode::Normal;
             return;
         }
+        // ON THE ROW'S OWN SERVER. A scheduled job runs on the one pmtui owns for jobs, and
+        // `reach_for_removal` refuses a socket that is not the asking driver's — a rule about a
+        // server ANOTHER pmtui owns, which this is not. Every guard below it still applies: the
+        // kill is still bound to the identity the row recorded.
+        // → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done
+        // signal is not evidence".
+        let own_server = found
+            .as_ref()
+            .and_then(|row| self.scheduled_job_server(row));
         // NO VOUCH FROM A KEYPRESS. `--launched-on` asserts which tmux server a row with no record
         // of one ran on, and `d` is a confirmation that the human wants the row gone, not a claim
         // about where its child is. That row's refusal names the command that can say so.
@@ -553,7 +561,7 @@ impl App {
             &self.registry_path,
             id,
             session,
-            self.agent_tmux.as_ref(),
+            own_server.as_deref().unwrap_or(self.agent_tmux.as_ref()),
             None,
             // WHETHER THE LEASE IS ACTUALLY HELD, not whether the read above called this a job: a
             // dashboard that already brokers holds it for every row, and asking `remove` to take

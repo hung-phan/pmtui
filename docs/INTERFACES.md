@@ -1,7 +1,8 @@
 # agent-manager - Command Interfaces
 
 **Purpose:** the concrete command surfaces an agent or a far dashboard calls: `pmtui spawn`,
-`pmtui message` and `pmtui session` — their commands, flags, exit-code tables and rules.
+`pmtui message`, `pmtui session` and `pmtui schedule` — their commands, flags, exit-code tables and
+rules.
 
 | For this information | Read this document |
 |---|---|
@@ -16,6 +17,7 @@
 1. [Spawn command surface](#1-spawn-command-surface)
 2. [Message command surface](#2-message-command-surface)
 3. [Session command surface](#3-session-command-surface)
+4. [Schedule command surface](#4-schedule-command-surface)
 
 ---
 
@@ -350,3 +352,79 @@ pmtui session --jobs [--json] [--registry <path>]
   its driver from
   `SessionDeps::driver`, built from `--socket`. Never construct a `TmuxDriver` in the arm: that
   makes the arm reachable only with a real tmux server, which the coverage gate cannot see.
+
+## 4. Schedule command surface
+
+A fourth surface, for the daily tasks one host holds. A scheduled task belongs to a FOLDER and
+lives in `<registry>.schedules.json`, which one pmtui writes. The host of a task is simply where
+that file lives, so this command is how a dashboard on another machine manages a task there. The
+`3` tab is the only other way. → `docs/decisions.md`, "a scheduled task's host is its registry, not
+a field on the task".
+
+```bash
+pmtui schedule --list [--json] [--registry <path>] [--socket <name>]
+pmtui schedule --create --folder <path> --at HH:MM --task <text> --op-id <id> [--start-pmd]
+pmtui schedule --edit <entry-id> --expect <entry JSON> [--folder <path>] [--at HH:MM] [--task <text>]
+pmtui schedule --delete <entry-id> --expect <entry JSON>
+pmtui schedule --enable <entry-id> | --disable <entry-id>
+```
+
+| Code | Meaning |
+|---|---|
+| 0 | applied, INCLUDING already in that state, so a retry is not an error |
+| 3 | ask again under the SAME arguments (the schedules-file write lease was contended; nothing was committed) |
+| 1 | will not work by retrying: no such entry, a stale write, a folder this host does not have, a file this build cannot read |
+| 2 | usage error |
+
+- Exactly one verb per invocation. Two is a usage error, not last-one-wins.
+- `--list` IS A READ VERB: it writes nothing and takes no lease. It carries `entries` and the
+  `registry` this host RESOLVED, and it names that registry even when there are no tasks, because
+  host selection must still offer a host with none. A file this build cannot read answers exit 1
+  with NO `entries` key at all, so a reader tells "no tasks" from "I could not read them".
+- `--create` IS IDEMPOTENT ON `--op-id`. The entry id is `sched-` plus the operation id, so the
+  schedules file is itself the record of the operation. An ssh reply can be lost, and the retry
+  then finds the entry its own first attempt wrote and answers 0 with `changed: false`. An
+  operation id already naming a DIFFERENT folder, time or task is exit 1, because answering
+  "already in that state" for it would report somebody else's task as this caller's. `enabled` is
+  not part of that comparison: a create makes a task on, and turning one off is another verb.
+  The id takes up to 64 letters, digits, `-` and `_`, because it becomes a key in pmd's own state
+  file.
+- `--enable` and `--disable` are ABSOLUTE, never a toggle. A toggle is not safe to retry. On a
+  lost reply, reconcile by listing; never blind-retry a create or a toggle.
+- `--edit` and `--delete` NEED `--expect`, the entry as `--list` printed it. The write lands only
+  while the entry on disk still equals it IN EVERY FIELD (`id`, `folder`, `at_sod`, `task`,
+  `enabled`), and anything else is exit 1. That is the stated conflict policy: a caller over ssh
+  cannot share this host's lock, so the comparison happens HERE, under it. The whole entry is
+  compared rather than only the fields being written, because a partial comparison leaves the two
+  cases the dashboard's own `opened_with` does not cover: two people changing the SAME field, and
+  a delete of an entry somebody else is editing. An `--expect` whose `id` is not the entry being
+  changed is a usage error.
+- THIS HOST INTERPRETS THE TASK. `--at` is parsed by `schedule::parse_hhmm` as seconds after THIS
+  machine's local midnight, and `--folder` is validated and completed here, with this host's own
+  `~`. A caller cannot confirm a path that exists only on its own machine, and reading the time
+  there would fire at the wrong hour. A folder this host does not have is exit 1, not a usage
+  error: the arguments are well formed and the host refuses them.
+- EVERY WRITE GOES THROUGH THE SCHEDULES-FILE WRITE LEASE and an atomic replacement, through
+  `app::schedule::update_schedules`, the dashboard's own writer. A lease that is held and a lock
+  that cannot be opened both COMMIT NOTHING, so both are the 3 family. An unopenable lock FAILS
+  CLOSED rather than writing unlocked: proceeding without the lock is the one outcome that loses
+  another dashboard's edit silently.
+- `changed` AND `pmd_ready` ARE DIFFERENT FACTS, and both are on every document a run produced.
+  `changed` says the file holds what was asked. `pmd_ready` says a supervisor is running to fire
+  it, read from the daemon lease for `(registry, socket)`. pmd is the only thing that fires a
+  task, so a task saved on a host with no pmd never runs.
+- `--start-pmd` is a MODIFIER, accepted only with a write verb (`--list` is exit 2). With it, a
+  committed write that leaves a task ON starts this host's pmd, which mirrors the dashboard's own
+  save (`App::write_schedules`). Without it this surface only PROBES, exactly as
+  `session --start-pmd` does, so a script starts no daemon by accident. A start that failed is
+  named in `detail` and NEVER fails a committed write: the task is saved either way. A refusal and
+  a write that leaves every task off start nothing.
+- LIMIT, STATED: the document reports the SUPERVISOR, not the broker. pmd publishes a scheduled
+  run as a spawn request and a broker claims it, so a host with a pmd and no broker still runs
+  nothing. A caller reads broker presence elsewhere.
+- `--registry` precedence is `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default,
+  the same as `session` and `message`.
+- The document ALWAYS carries `"command": "schedule"`, on every exit including 2. That is the
+  version-skew discriminator, for the reason `session`'s is: an older pmtui answers
+  `unknown argument "schedule"` with exit 2 and a new build's own usage error does too, so never
+  tell them apart by error wording.

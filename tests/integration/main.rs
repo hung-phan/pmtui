@@ -34,6 +34,7 @@ mod pmd_refresh;
 mod pmtui_fixture;
 mod preview_scroll;
 mod probe;
+mod scheduler_server;
 mod seed;
 mod send_keys;
 mod send_message;

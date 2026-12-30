@@ -10,6 +10,7 @@
 //! changed.
 
 use agent_manager::registry::{LaunchKind, LaunchRecord, LaunchState, SpawnOutcome};
+use agent_manager::scheduler;
 use agent_manager::spawn::{
     self, ErrorCode, NextAction, NextActionKind, ReceiptState, SpawnError, SpawnReceipt,
 };
@@ -385,6 +386,8 @@ impl App {
     /// Reported as a [`LaunchOutcome`] so the caller's outcome mapping is the same for both kinds. A
     /// failure here is `NewSessionFailed`, which the caller treats as AMBIGUOUS: `spawn_step` can fail
     /// after tmux has already been handed the argv, and a Message must never be sent twice.
+    ///
+    /// `on` is the server to launch on when it is not this dashboard's own — a scheduled job's.
     fn launch_job_step(
         &mut self,
         row: &ProjectEntry,
@@ -392,6 +395,7 @@ impl App {
         engine: Engine,
         session: &str,
         conversation: &str,
+        on: Option<&dyn agent_manager::tmux::Driver>,
     ) -> std::result::Result<(LaunchOutcome, Option<String>), agent_manager::tmux::LaunchError>
     {
         let schema = paths.job_schema();
@@ -437,7 +441,7 @@ impl App {
             &schema,
             &paths.job_last_message(),
         );
-        match self.agent_tmux.spawn_step(
+        match on.unwrap_or(self.agent_tmux.as_ref()).spawn_step(
             session,
             &cwd,
             &argv,
@@ -587,7 +591,29 @@ impl App {
         // and `precheck` rebuilds a missing receipt from the row — so the row is the only place an
         // endpoint survives a dashboard that dies in that gap.
         // → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
-        let endpoint = self.socket.clone();
+        //
+        // AND A SCHEDULED TASK LANDS ON THE SERVER PMTUI OWNS FOR JOBS, not the agent server: its
+        // pane would otherwise be the only thing on that server, which then exits with it and leaves
+        // nothing to attest the launch is gone. Set `exit-empty off` HERE, before the launch, or a
+        // job that exits first takes the server with it and the row is unprunable again.
+        // → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done
+        // signal is not evidence"; [`scheduler::job_socket`] for why it is a server of its own.
+        let endpoint = if job.parent.is_empty() {
+            scheduler::job_socket(&self.registry_path)
+        } else {
+            self.socket.clone()
+        };
+        let own_server = self.foreign_driver(&endpoint);
+        if let Some(server) = own_server.as_deref()
+            && let Err(error) = server.keep_server_answering()
+        {
+            // NOT A REFUSAL. The launch still runs; what is lost is the attestation that retires
+            // the row afterwards, which is the pre-existing behaviour and keeps every file.
+            self.log_line(&format!(
+                "spawn: {endpoint} may not outlive this job ({error:#}), so its row may be kept \
+                 after it finishes"
+            ));
+        }
         let committed = self.update_child(job, &child, Some(LaunchState::Pending), |entry| {
             set_launch_state(entry, LaunchState::Attempted);
             if let Some(launch) = entry.launch.as_mut() {
@@ -624,7 +650,14 @@ impl App {
             // combined output is tee'd and its exit code lands in a done-signal. No `ManagedEnv`, and
             // `build_job_command` unsets the inherited one, so `pmtui spawn` in a job exits 1
             // `not_in_a_session` even where a user-level install shows it the spawn skill.
-            self.launch_job_step(&row, &paths, engine, &session, &conversation)
+            self.launch_job_step(
+                &row,
+                &paths,
+                engine,
+                &session,
+                &conversation,
+                own_server.as_deref(),
+            )
         } else {
             // A CHAT child, as v1 staged: the persistent interactive agent a human talks to.
             let argv = fresh_standard_argv(

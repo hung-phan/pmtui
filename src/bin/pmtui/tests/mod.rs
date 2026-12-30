@@ -157,9 +157,10 @@ mod remote_gates;
 mod rename;
 mod rows;
 mod schedule;
+mod scheduler_server;
 mod seed;
 mod send;
-mod session;
+pub(crate) mod session;
 mod settings;
 mod spawn_broker;
 mod spawn_cli;
@@ -282,6 +283,13 @@ pub(crate) struct PaneInner {
     codex_probes: std::sync::Mutex<Vec<String>>,
     /// Fault injection: a launch makes this directory unwritable before it reports.
     freeze_dir_on_launch: Option<PathBuf>,
+    /// `"keep"` for each [`Driver::keep_server_answering`] and `"step"` for each `spawn_step`, in
+    /// call order. THE ORDER IS THE POINT: `exit-empty off` has to be in force before the job it is
+    /// kept answering for can exit.
+    keeps: std::sync::Mutex<Vec<&'static str>>,
+    /// `keep_server_answering` FAILS — tmux could not be asked to keep the server up, which must
+    /// not stop the launch.
+    fail_keep: bool,
 }
 
 /// Frame `index` of a scripted sequence, repeating its last frame; `None` when unscripted.
@@ -556,6 +564,17 @@ impl FakePane {
     pub(crate) fn unconfirmed_terminate(self) -> Self {
         self.with(|inner| inner.unconfirmed_terminate = true)
     }
+
+    /// `keep_server_answering` fails. The launch must still happen; only the attestation that
+    /// retires the row afterwards is at risk.
+    pub(crate) fn failing_keep_alive(self) -> Self {
+        self.with(|inner| inner.fail_keep = true)
+    }
+
+    /// Every `keep_server_answering` and `spawn_step` this fake saw, in order.
+    pub(crate) fn keeps(&self) -> Vec<&'static str> {
+        self.0.keeps.lock().unwrap().clone()
+    }
 }
 
 impl Driver for FakePane {
@@ -567,6 +586,14 @@ impl Driver for FakePane {
             return None;
         }
         Some(self.0.socket.as_deref().unwrap_or("pm-test"))
+    }
+
+    fn keep_server_answering(&self) -> Result<()> {
+        self.0.keeps.lock().unwrap().push("keep");
+        if self.0.fail_keep {
+            anyhow::bail!("tmux could not be asked to keep the server up");
+        }
+        Ok(())
     }
 
     fn observe_server(&self, session: &str) -> Result<agent_manager::tmux::ServerAnswer> {
@@ -595,6 +622,7 @@ impl Driver for FakePane {
             cwd.display().to_string(),
             command.to_vec(),
         ));
+        self.0.keeps.lock().unwrap().push("step");
         // The SAME arming as `launch_interactive`, so a test that stages a launch failure or a session
         // that never comes up gets the same behaviour whichever kind of child it staged. A job's
         // failure is ambiguous either way, which is what the broker is told.

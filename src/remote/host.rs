@@ -200,6 +200,16 @@ impl RemoteHost {
         self.batch(&[&self.bin, "session", "--jobs", "--json"])
     }
 
+    /// The scheduled tasks this host holds, and the registry it read them from.
+    ///
+    /// NO `--registry`, for `list_argv`'s reason: the far side resolves its own and names it in the
+    /// document. NO `--socket` either, because this reads only `entries` and `registry` — the
+    /// document's `pmd_ready` is the one field that depends on it.
+    /// → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
+    pub fn schedules_argv(&self) -> Vec<String> {
+        self.batch(&[&self.bin, "schedule", "--list", "--json"])
+    }
+
     /// The replies waiting on this host for a dashboard to collect.
     ///
     /// THE FALLBACK, and the only leg that works with no channel up: one round trip per poll,

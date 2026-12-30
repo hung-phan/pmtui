@@ -74,6 +74,31 @@ pub fn request_root(registry: &Path) -> PathBuf {
     sibling(registry, ".scheduler")
 }
 
+/// `pm-sched-<hash of the registry path>` — THE TMUX SERVER A SCHEDULED JOB RUNS ON, which pmtui
+/// owns and no human attaches to.
+///
+/// NOT THE AGENT SERVER, and that is the whole reason this exists. A scheduled task has no parent
+/// terminal, so its pane is the only thing on its server and the server exits with it — leaving
+/// nothing to answer `observe_server` and no `ThisLaunchIsGone` to authorise retiring the row. The
+/// answer is `exit-empty off` ([`crate::tmux::Driver::keep_server_answering`]), which is a
+/// SERVER-WIDE option: setting it on the agent server would silently change the lifetime of a server
+/// a human attaches panes to. So the jobs get a server of their own.
+/// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal is
+/// not evidence".
+///
+/// Keyed by the registry path, like [`request_root`] and
+/// [`crate::lease::spawn_broker_lock_path`], so a second registry is a second server and two fleets
+/// cannot see each other's panes. Hashed rather than suffixed because `tmux -L` takes a NAME, not a
+/// path.
+pub fn job_socket(registry: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+
+    format!(
+        "pm-sched-{:016x}",
+        crate::lease::fnv64(registry.as_os_str().as_bytes())
+    )
+}
+
 /// Suffixed rather than joined, so the path is derived the same way
 /// [`crate::lease::spawn_broker_lock_path`] derives the broker lock and a registry in any directory
 /// keeps its scheduler files next to it.

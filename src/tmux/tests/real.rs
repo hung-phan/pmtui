@@ -557,6 +557,9 @@ kill-session)
     *weird*) echo "unexpected failure" >&2; exit 1 ;;
   esac ;;
 resize-window|set-option|clear-history|bind-key) [ "$fail" = "$cmd" ] && exit 1 ;;
+# `keep_server_answering`: ONE invocation carrying the `set-option` after a `;`, so the whole
+# thing arrives here under `start-server`.
+start-server) [ "$fail" = start-server ] && exit 1; exit 0 ;;
 esac
 "#,
             log = shq(&log.to_string_lossy()),
@@ -624,6 +627,38 @@ fn constructors_and_attach_command_build_expected_arguments() {
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
         ["-L", "private", "attach-session", "-t", "=pm-project"]
+    );
+}
+
+/// ONE CONNECTION, because a default server started with no sessions exits again at once: the
+/// option has to arrive on the same command sequence that creates it. Real tmux is the witness for
+/// the resulting server still answering — `an_empty_scheduler_server_still_attests_a_finished_job`
+/// in `tests/integration/scheduler_server.rs` — and this is the argv it sends.
+/// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal is
+/// not evidence".
+#[test]
+fn keeping_a_server_answering_starts_it_and_sets_exit_empty_off_in_one_call() {
+    let fx = ScriptedTmux::new();
+
+    fx.driver.keep_server_answering().expect("one call");
+
+    let calls = std::fs::read_to_string(&fx.log).unwrap();
+    assert_eq!(
+        calls.trim(),
+        "-L scripted start-server ; set-option -s exit-empty off",
+        "{calls}"
+    );
+
+    // AND A FAILURE IS REPORTED, not swallowed: the caller logs it and launches anyway, so the only
+    // thing lost is the attestation that would retire the row.
+    fx.fail("start-server");
+    let error = fx
+        .driver
+        .keep_server_answering()
+        .expect_err("a refused option is an error");
+    assert!(
+        error.to_string().contains("keep the server answering"),
+        "{error}"
     );
 }
 

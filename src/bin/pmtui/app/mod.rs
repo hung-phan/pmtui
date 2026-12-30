@@ -395,7 +395,10 @@ pub(crate) struct App {
     /// A row `n` created on ANOTHER host, selected by `refresh` once a poll lists it. Dropped when
     /// the human selects a row first, so a slow poll never pulls the cursor away from their pick.
     pub(crate) select_when_listed: Option<RowKey>,
-    /// The `3 Scheduler` view: its cached entries, cursor and open overlay.
+    /// The `3 Scheduler` view: this machine's cached entries, every configured host's last answer,
+    /// the cursor and the open overlay. Its rows are keyed by OWNER — `(ssh target, registry, entry
+    /// id)` — for `RowKey`'s reason: two machines mint the same `sched-<nanos>`.
+    /// → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
     pub(crate) schedule: schedule::ScheduleView,
     /// CLICK-to-select map for the SESSIONS list: each entry is `(absolute terminal row, index into
     /// projects)` for a row the LAST frame drew. Rebuilt by [`render_sessions`] every frame from the

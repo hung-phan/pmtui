@@ -1,0 +1,475 @@
+//! Real-tmux acceptance for THE SERVER A SCHEDULED JOB RUNS ON.
+//!
+//! The defect these prove gone, measured on a second machine at `d96af24`: a finished scheduled
+//! job's row NEVER LEFT when nothing else shared the agent tmux server. A spawned child has its
+//! PARENT'S terminal on that server, so the server outlives the child and still answers "that
+//! session is not here" — which is the only verdict cleanup may act on. A scheduled task has no
+//! parent, so its pane was the only thing there, the server exited with it, nothing answered, and
+//! the row, its log and its checkout were kept for ever. One unremovable row per day.
+//!
+//! The fix does not weaken that guard: it gives the jobs a tmux server pmtui OWNS
+//! ([`scheduler::job_socket`]) and keeps it answering with `exit-empty off`. Real tmux is the only
+//! witness for both halves — that an empty live server still names itself and still reports the
+//! session absent, and that a server nothing can reach reports NOTHING, however clean the exit.
+//! → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal is
+//! not evidence".
+//!
+//! `pmtui broker` is the whole product path under test: the real headless broker claims the real
+//! request, launches it through the real `spawn_step`, and harvests it. Only the engine is a stub.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use agent_manager::registry::{LaunchKind, Registry};
+use agent_manager::scheduler::{self, ScheduleEntry, Schedules};
+use agent_manager::spawn::{self, ReceiptState, SpawnArgs, SpawnRequest};
+use agent_manager::state::ProjectPaths;
+
+use crate::probe::{TmuxSocket, kill_server_and_socket, tmux_available, wait_until};
+
+const ENTRY: &str = "entry-1";
+const REQUEST: &str = "7c2f1d04-9a6b-4e35-8d71-2b0f5a6c3e18";
+/// What the stub prints and the receipt then carries, so a `done` here is this job's own word.
+const SUMMARY: &str = "the scheduled stub swept the logs";
+
+/// A scheduled fleet on its own registry: one authorised folder (a repository, so the job gets a
+/// worktree to keep or prune), one published request, and a `claude` stub on `PATH`.
+struct Fleet {
+    _dir: tempfile::TempDir,
+    registry: PathBuf,
+    folder: PathBuf,
+    /// The agent server `pmtui broker` is told about — deliberately NOT where a scheduled job goes.
+    agent: TmuxSocket,
+    /// `scheduler::job_socket(&registry)`, kept here because the teardown must reach it.
+    jobs: String,
+    path: String,
+    broker: Option<std::process::Child>,
+    /// Touched by the test to let a waiting stub finish.
+    release: PathBuf,
+}
+
+impl Drop for Fleet {
+    fn drop(&mut self) {
+        if let Some(mut broker) = self.broker.take() {
+            let _ = broker.kill();
+            let _ = broker.wait();
+        }
+        // THE JOB SERVER OUTLIVES ITS LAST JOB BY DESIGN, so nothing self-exits here: this teardown
+        // is the only thing that ends it. The relocated copy a negative control leaves behind is
+        // addressed by PATH, which `-L` cannot name.
+        kill_server_and_socket(&self.jobs);
+        let moved = self.moved_socket();
+        let _ = Command::new("tmux")
+            .args(["-S", &moved.to_string_lossy(), "kill-server"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        // `kill-server` leaves the socket FILE behind, so runs do not accumulate one each.
+        let _ = std::fs::remove_file(&moved);
+    }
+}
+
+impl Fleet {
+    /// `claude` prints one `result` event and exits 0; `waits` first blocks on [`Fleet::release`],
+    /// which is how a test observes a job while its pane is still live.
+    fn new(waits: bool) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        let registry = base.join("registry.json");
+        Registry::default().save(&registry).expect("empty registry");
+
+        let folder = base.join("work");
+        std::fs::create_dir_all(&folder).expect("folder");
+        init_repo(&folder);
+
+        // THE HUMAN'S FILE IS WHAT AUTHORISES THE FOLDER. A request cannot authorise its own: the
+        // job runs as the same user and can write the request directory.
+        agent_manager::state::write_json_atomic(
+            &scheduler::schedules_path(&registry),
+            &Schedules {
+                entries: vec![ScheduleEntry {
+                    id: ENTRY.into(),
+                    folder: folder.clone(),
+                    at_sod: 9 * 3_600,
+                    task: "sweep the logs".into(),
+                    enabled: true,
+                }],
+            },
+        )
+        .expect("schedules");
+
+        let release = base.join("release");
+        let bin = base.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let wait = if waits {
+            format!("while [ ! -f {} ]; do sleep 0.1; done\n", release.display())
+        } else {
+            String::new()
+        };
+        let stub = format!(
+            "#!/bin/sh\n{wait}printf '%s\\n' \
+             '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"prose\",\
+             \"structured_output\":{{\"outcome\":\"done\",\"summary\":\"{SUMMARY}\"}}}}'\n"
+        );
+        let claude = bin.join("claude");
+        std::fs::write(&claude, stub).expect("stub");
+        crate::test_support::make_executable(&claude);
+
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        Self {
+            jobs: scheduler::job_socket(&registry),
+            agent: TmuxSocket::new("pm-sched-agent"),
+            _dir: dir,
+            registry,
+            folder,
+            path,
+            broker: None,
+            release,
+        }
+    }
+
+    /// Publish what pmd's sweep publishes: a job request in the scheduler's own request root,
+    /// naming the schedule ENTRY rather than any session.
+    fn publish(&self) {
+        let request = SpawnRequest {
+            schema_version: spawn::SCHEMA_VERSION,
+            request_id: REQUEST.into(),
+            parent_session: ENTRY.into(),
+            created_at: 1_000,
+            args: SpawnArgs {
+                message: "sweep the logs".into(),
+                dir: Some(self.folder.clone()),
+                kind: LaunchKind::Job,
+                ..SpawnArgs::default()
+            },
+        };
+        assert_eq!(
+            spawn::publish_request(&self.requests(), &request).expect("publish"),
+            spawn::Publish::Published
+        );
+    }
+
+    fn requests(&self) -> PathBuf {
+        spawn::requests_dir(&scheduler::request_root(&self.registry))
+    }
+
+    fn start_broker(&mut self) {
+        let child = Command::new(env!("CARGO_BIN_EXE_pmtui"))
+            .args(["broker", "--registry"])
+            .arg(&self.registry)
+            .args(["--socket", self.agent.name()])
+            // THE PANE'S PATH IS THE CREATING CLIENT'S PATH, measured on a real server, so the stub
+            // has to be on the broker's own `PATH` rather than set inside tmux.
+            .env("PATH", &self.path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("pmtui broker");
+        self.broker = Some(child);
+    }
+
+    fn rows(&self) -> Vec<agent_manager::registry::ProjectEntry> {
+        Registry::load(&self.registry)
+            .map(|reg| reg.projects)
+            .unwrap_or_default()
+    }
+
+    /// Whether the one row exists AND its launch has chosen a server, which is the moment
+    /// `launch_child` commits the endpoint — before that the row is only a `pending` reservation.
+    fn launched(&self) -> bool {
+        self.rows().len() == 1
+            && self.rows()[0]
+                .launch
+                .as_ref()
+                .is_some_and(|launch| launch.socket.is_some())
+    }
+
+    /// The one scheduled row, once the broker has staged it.
+    fn row(&self) -> agent_manager::registry::ProjectEntry {
+        let mut rows = self.rows();
+        assert_eq!(rows.len(), 1, "one scheduled row: {rows:?}");
+        rows.remove(0)
+    }
+
+    fn receipt(&self) -> Option<spawn::SpawnReceipt> {
+        spawn::read_receipt(&self.requests(), REQUEST)
+            .ok()
+            .flatten()
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.registry.parent().unwrap().join("pmtui.log"))
+            .unwrap_or_default()
+    }
+
+    /// Where tmux put the job server's socket, which a negative control moves aside.
+    fn moved_socket(&self) -> PathBuf {
+        socket_dir().join(format!("{}.moved", self.jobs))
+    }
+}
+
+fn socket_dir() -> PathBuf {
+    let uid =
+        String::from_utf8_lossy(&Command::new("id").arg("-u").output().expect("id -u").stdout)
+            .trim()
+            .to_string();
+    PathBuf::from(std::env::var("TMUX_TMPDIR").unwrap_or_else(|_| "/tmp".into()))
+        .join(format!("tmux-{uid}"))
+}
+
+fn init_repo(root: &Path) {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap_or_else(|error| panic!("git {args:?}: {error}"));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "--quiet", "-b", "main"]);
+    git(&["config", "user.email", "pm@example.invalid"]);
+    git(&["config", "user.name", "pm tests"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    std::fs::write(root.join("README.md"), "start\n").expect("write");
+    git(&["add", "-A"]);
+    git(&["commit", "--quiet", "-m", "start"]);
+}
+
+/// `tmux -L <socket> <args…>`, as stdout plus whether it exited 0.
+fn tmux(socket: &str, args: &[&str]) -> (bool, String) {
+    let out = Command::new("tmux")
+        .args(["-L", socket])
+        .args(args)
+        .output()
+        .expect("run tmux");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+/// THE MEASURED BUG, AND ITS FIX: a scheduled job with NOTHING else on its tmux server finishes and
+/// its row leaves.
+///
+/// Measured with the fix reverted to `endpoint = self.socket.clone()`: the last wait below times
+/// out, and the log reads exactly what the original report quoted — "reported completion, and no
+/// tmux server has confirmed its terminal is gone … so its row and working copy are kept".
+#[test]
+#[ignore]
+fn a_lone_scheduled_job_retires_its_row_once_its_own_server_says_it_is_gone() {
+    if !tmux_available() {
+        eprintln!("skipping scheduler-server test: tmux not available");
+        return;
+    }
+    // THE STUB WAITS, so the alone case can be OBSERVED rather than inferred: released at once it
+    // finishes in milliseconds and the listing below races its exit.
+    let mut fleet = Fleet::new(true);
+    fleet.publish();
+    fleet.start_broker();
+
+    assert!(
+        wait_until(Duration::from_secs(60), || fleet.launched()),
+        "the broker never launched the request; log: {}",
+        fleet.log()
+    );
+    let row = fleet.row();
+    assert_eq!(
+        row.launch.as_ref().and_then(|l| l.socket.clone()),
+        Some(fleet.jobs.clone()),
+        "the row records the server pmtui owns for jobs, not the agent server"
+    );
+    assert_eq!(row.spawned_by, None, "a scheduled task has no parent");
+
+    // THE ALONE CASE, ASSERTED RATHER THAN ASSUMED: this job's pane is the only thing on its server,
+    // and nothing exists at all on the agent server the broker was told about.
+    let session = agent_manager::tmux::session_name(&row.id, &row.root);
+    assert!(
+        wait_until(Duration::from_secs(60), || tmux(
+            &fleet.jobs,
+            &["has-session", "-t", &format!("={session}")]
+        )
+        .0),
+        "the job's pane never came up"
+    );
+    let (ok, sessions) = tmux(&fleet.jobs, &["list-sessions", "-F", "#{session_name}"]);
+    assert!(ok, "the job server answers");
+    assert_eq!(
+        sessions.lines().collect::<Vec<_>>(),
+        [session.as_str()],
+        "nothing else shares it"
+    );
+    assert!(
+        !tmux(fleet.agent.name(), &["list-sessions"]).0,
+        "and the agent server holds nothing — it is not even up"
+    );
+
+    std::fs::write(&fleet.release, "go").expect("release the stub");
+
+    assert!(
+        wait_until(Duration::from_secs(60), || fleet.rows().is_empty()),
+        "the finished row never left; log: {}",
+        fleet.log()
+    );
+    let receipt = fleet.receipt().expect("the durable answer");
+    assert_eq!(receipt.state, ReceiptState::Done, "{receipt:?}");
+    assert!(
+        receipt
+            .result
+            .is_some_and(|found| found.summary.contains(SUMMARY)),
+        "the job's own word, not an inference"
+    );
+
+    // AND THE WITNESS IS WHY: the server is still up with no sessions on it, which is what answers
+    // `observe_server` with its identity and `present: false`.
+    let (ok, left) = tmux(&fleet.jobs, &["list-sessions", "-F", "#{session_name}"]);
+    assert!(ok, "the empty server still answers");
+    assert!(left.trim().is_empty(), "with nothing on it: {left}");
+    assert_eq!(
+        tmux(&fleet.jobs, &["show-options", "-s", "exit-empty"])
+            .1
+            .trim(),
+        "exit-empty off",
+        "which is the option that kept it"
+    );
+}
+
+/// THE NEGATIVE CONTROL, which must NOT prune.
+///
+/// A genuine foreground exit 0, a clean checkout, `remain-on-exit`, a client STILL ATTACHED, and the
+/// original socket moved aside and silent — the exact coexistence already measured, and the reason
+/// the done signal is not evidence. Nothing answers at the address the row names, so the row, its
+/// log and its checkout are all kept and the client is left alone.
+#[test]
+#[ignore]
+fn a_finished_job_whose_server_cannot_be_reached_keeps_its_row_log_and_checkout() {
+    if !tmux_available() {
+        eprintln!("skipping scheduler-server negative control: tmux not available");
+        return;
+    }
+    let keeper = TmuxSocket::new("pm-sched-keeper");
+    let mut fleet = Fleet::new(true);
+    fleet.publish();
+    fleet.start_broker();
+
+    assert!(
+        wait_until(Duration::from_secs(60), || fleet.launched()),
+        "the broker never launched the request; log: {}",
+        fleet.log()
+    );
+    let row = fleet.row();
+    let session = agent_manager::tmux::session_name(&row.id, &row.root);
+    let paths = ProjectPaths::for_session(&row.root, &row.id);
+    let worktree = row
+        .launch
+        .as_ref()
+        .and_then(|l| l.branch.clone())
+        .expect("a job in a repository gets its own checkout");
+    let checkout = paths.state_dir().join("worktree");
+    assert!(
+        wait_until(Duration::from_secs(60), || tmux(
+            &fleet.jobs,
+            &["has-session", "-t", &format!("={session}")]
+        )
+        .0),
+        "the job's pane never came up"
+    );
+
+    // THE PANE SURVIVES ITS COMMAND, so the client has something to stay attached to after a genuine
+    // exit 0 — which is what `remain-on-exit` leaves behind in the measured case.
+    assert!(
+        tmux(
+            &fleet.jobs,
+            &[
+                "set-option",
+                "-w",
+                "-t",
+                &format!("={session}:"),
+                "remain-on-exit",
+                "on"
+            ]
+        )
+        .0,
+        "remain-on-exit is a window option"
+    );
+    // A SECOND CLIENT, from a pane on another server. Sent as a keystroke because `tmux attach` as a
+    // detached session's own command returns at once without connecting (measured on 3.6a).
+    assert!(
+        tmux(
+            keeper.name(),
+            &[
+                "new-session",
+                "-d",
+                "-x",
+                "80",
+                "-y",
+                "24",
+                "-s",
+                "watch",
+                "sh"
+            ]
+        )
+        .0
+    );
+    let attach = format!("env -u TMUX tmux -L {} attach -t ={session}", fleet.jobs);
+    tmux(
+        keeper.name(),
+        &["send-keys", "-t", "=watch:", "-l", &attach],
+    );
+    tmux(keeper.name(), &["send-keys", "-t", "=watch:", "Enter"]);
+    assert!(
+        wait_until(Duration::from_secs(20), || !tmux(
+            &fleet.jobs,
+            &["list-clients", "-F", "C:#{client_pid}"]
+        )
+        .1
+        .trim()
+        .is_empty()),
+        "a human never got attached, so this would prove nothing"
+    );
+
+    // THE SOCKET PATH IS AN ADDRESS: move it, and the server behind it is unreachable by name while
+    // still holding the pane and its viewer.
+    let live = socket_dir().join(&fleet.jobs);
+    std::fs::rename(&live, fleet.moved_socket()).expect("move the socket aside");
+
+    std::fs::write(&fleet.release, "go").expect("release the stub");
+    assert!(
+        wait_until(Duration::from_secs(60), || std::fs::read_to_string(
+            paths.job_done_signal()
+        )
+        .is_ok_and(|code| code.trim() == "0")),
+        "the job never recorded its genuine exit 0"
+    );
+
+    // Several refresh intervals past the exit, which is what the original measurement polled for.
+    std::thread::sleep(Duration::from_secs(5));
+
+    assert_eq!(fleet.rows().len(), 1, "the row is KEPT: {}", fleet.log());
+    assert!(paths.job_log().exists(), "and its log");
+    assert!(checkout.exists(), "and its checkout ({worktree})");
+    assert!(
+        fleet.log().contains("row and working copy are kept"),
+        "and it says why: {}",
+        fleet.log()
+    );
+    let moved = fleet.moved_socket();
+    let clients = Command::new("tmux")
+        .args(["-S", &moved.to_string_lossy(), "list-clients"])
+        .args(["-F", "C:#{client_pid}"])
+        .output()
+        .expect("the relocated server still answers");
+    assert!(
+        String::from_utf8_lossy(&clients.stdout).contains("C:"),
+        "and the client was never disturbed"
+    );
+}

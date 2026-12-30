@@ -1,6 +1,7 @@
-//! The `3 Scheduler` view: the daily tasks, and the form and confirmation over them.
+//! The `3 Scheduler` view: the daily tasks of every machine in the fleet, and the form and
+//! confirmation over them.
 
-use crate::app::schedule::{ScheduleForm, ScheduleView};
+use crate::app::schedule::{ScheduleForm, ScheduleRow};
 use crate::*;
 use agent_manager::schedule::fmt_hhmm;
 use agent_manager::scheduler::ScheduleEntry;
@@ -13,6 +14,15 @@ const FIXED_W: usize = 5 + 2 + 3 + 2 + 2;
 const GUTTER_W: usize = 2;
 /// Form rows reserved for directory candidates, so picking one never resizes the card.
 const DIR_ROWS: usize = 4;
+/// The most host conditions drawn under the list. Past it they are counted: a fleet where every
+/// host is unreachable must not spend the whole pane saying so.
+const MAX_NOTES: usize = 3;
+/// Columns the `HOST` column may take. A chip is shortened the way every other one is
+/// ([`host_chip`]), so the ladder — label, no `user@`, first component — runs inside this.
+const HOST_COLS: usize = 14;
+/// What the `HOST` column says for a task on THIS machine. Lowercase, so it can never be read as
+/// one of the `@host` chips beside it.
+const HERE: &str = "here";
 
 pub(crate) fn render_schedule(f: &mut Frame, app: &App, area: Rect) {
     if area.width < MIN_W || area.height < MIN_H {
@@ -27,31 +37,41 @@ pub(crate) fn render_schedule(f: &mut Frame, app: &App, area: Rect) {
     .areas(area);
     render_status_bar(f, app, status);
     let view = &app.schedule;
+    let rows = app.schedule_rows();
+    // THE TITLE SAYS WHOSE DAY THIS IS. The tallies in the bar above cover the whole fleet, so a
+    // list that covered one machine read as a statement about all of them — which is the defect
+    // this view was rebuilt for. → `docs/decisions.md`, "a scheduled task's host is its registry,
+    // not a field on the task".
     let block = Block::bordered()
         .border_style(attention::rule())
-        .title(" SCHEDULER · daily ")
+        .title(format!(" SCHEDULER \u{b7} daily \u{b7} {} ", scope(app)))
         .title_style(attention::pane_title());
     let inner = block.inner(body);
     f.render_widget(block, body);
-    if let Some(error) = &view.error {
-        let style = Style::default().fg(agent_manager::theme::hard());
-        f.render_widget(
-            Paragraph::new(Line::styled(error.clone(), style)).wrap(Wrap { trim: true }),
-            inner,
-        );
-    } else if view.entries.is_empty() {
-        render_empty(f, inner);
+    let notes = notes(app);
+    let [list, foot] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(u16::try_from(notes.len()).unwrap_or(u16::MAX)),
+    ])
+    .areas(inner);
+    if rows.is_empty() {
+        render_empty(f, app, list);
     } else {
-        render_list(f, view, inner);
+        render_list(f, app, &rows, list);
     }
+    render_notes(f, &notes, foot);
     if let Some(open) = &view.form {
         render_form(f, area, open);
-    } else if let Some(entry) = view
-        .confirm
-        .as_ref()
-        .and_then(|id| view.entries.iter().find(|e| &e.id == id))
-    {
-        render_delete_confirm(f, area, view, entry);
+    } else if let Some((owner, entry)) = &view.confirm {
+        // ITS OWN SSH TARGET WHEN THE ROW HAS LEFT THE LIST — a host dropped from `pmtui.json`
+        // takes its rows with it, and a confirmation that then named no machine would ask about
+        // "the 07:30 daily task" as if it were this one's.
+        let host = rows
+            .iter()
+            .find(|row| &row.owner == owner)
+            .and_then(|row| row.host.clone())
+            .or_else(|| owner.ssh.clone());
+        render_delete_confirm(f, area, app, host.as_deref(), entry);
     }
     // A view tab under an overlay would type its digit into the form, or cancel the confirmation.
     if view.form.is_some() || view.confirm.is_some() {
@@ -60,18 +80,96 @@ pub(crate) fn render_schedule(f: &mut Frame, app: &App, area: Rect) {
     render_keybar(f, app, keybar);
 }
 
-fn render_empty(f: &mut Frame, area: Rect) {
+/// WHICH MACHINES THIS LIST COVERS, for the pane title. The hosts are named while there is one, and
+/// counted past that: a title is not the place to list a fleet.
+fn scope(app: &App) -> String {
+    let hosts = app.remote.hosts();
+    match hosts {
+        [] => "this machine".to_string(),
+        [one] => format!("this machine and {}", host_name(one.display())),
+        many => format!("this machine and {} hosts", many.len()),
+    }
+}
+
+/// What each machine's last answer means, in one line apiece: this machine's own read failure
+/// first, then every host that is not showing fresh tasks.
+///
+/// UNKNOWN IS NOT EMPTY. A host that could not be read keeps the rows it last listed, and this is
+/// what says the rows are not fresh — without it an unreachable host's silence reads as a machine
+/// with nothing scheduled.
+fn notes(app: &App) -> Vec<(String, bool)> {
+    // A FAILURE IS LOUD AND A PENDING ASK IS NOT: a host being asked is not a problem, and drawing
+    // it in the attention hue would make every fresh frame look like an outage.
+    let mut notes: Vec<(String, bool)> = app
+        .schedule
+        .error
+        .iter()
+        .map(|error| (error.clone(), true))
+        .collect();
+    let mut hidden = 0;
+    for host in app.remote.hosts() {
+        let far = app.schedule.far(&host.ssh);
+        let note = match (&far.trouble, far.asking, far.listed.is_some()) {
+            (Some(trouble), _, _) => (trouble.clone(), true),
+            // SO A FIRST FRAME DOES NOT CLAIM ANYTHING. "no tasks" about a host nobody has asked
+            // yet is a claim, exactly as `HostSnapshot::trouble` says "connecting" rather than
+            // nothing.
+            (None, true, false) => (format!("{}: asking\u{2026}", host.display()), false),
+            (None, false, false) => (format!("{}: not asked yet", host.display()), false),
+            (None, _, true) => continue,
+        };
+        if notes.len() < MAX_NOTES {
+            notes.push(note);
+        } else {
+            hidden += 1;
+        }
+    }
+    if hidden > 0 {
+        notes.push((format!("and {hidden} more hosts"), true));
+    }
+    notes
+}
+
+fn render_notes(f: &mut Frame, notes: &[(String, bool)], area: Rect) {
+    if notes.is_empty() {
+        return;
+    }
+    let lines: Vec<Line> = notes
+        .iter()
+        .map(|(note, trouble)| {
+            Line::styled(
+                truncate(note, usize::from(area.width)),
+                if *trouble {
+                    Style::default().fg(agent_manager::theme::hard())
+                } else {
+                    attention::text_dim()
+                },
+            )
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+/// Nothing is scheduled ANYWHERE this dashboard can see — which is a different sentence from "this
+/// machine has none", and the one the old view could not say.
+fn render_empty(f: &mut Frame, app: &App, area: Rect) {
     let [middle] = Layout::vertical([Constraint::Length(2)])
         .flex(Flex::Center)
         .areas(area);
     let empty = vec![
-        Line::styled("no scheduled tasks", Style::default().fg(attention::text())),
+        Line::styled(
+            format!("no scheduled tasks on {}", scope(app)),
+            Style::default().fg(attention::text()),
+        ),
         Line::styled("press n to add one", attention::text_dim()),
     ];
     f.render_widget(Paragraph::new(empty).centered(), middle);
 }
 
 /// `folder` as the list names it: `~` for home, or the last component where columns are short.
+///
+/// A FAR FOLDER IS NEVER SHORTENED TO `~`: home is that machine's, and this machine's `$HOME` is
+/// not it.
 fn folder_label(folder: &Path, home: Option<&Path>, full: bool) -> String {
     if !full && let Some(name) = folder.file_name() {
         return name.to_string_lossy().into_owned();
@@ -83,23 +181,50 @@ fn folder_label(folder: &Path, home: Option<&Path>, full: bool) -> String {
     }
 }
 
-fn render_list(f: &mut Frame, view: &ScheduleView, area: Rect) {
-    let [head, rows] =
+/// The chip naming a row's machine, in the column the list reserves — [`host_chip`]'s own ladder,
+/// so a chip here and a chip on tabs 1 and 2 shorten a long target the same way.
+fn host_label(host: Option<&str>) -> String {
+    match host {
+        None => HERE.to_string(),
+        Some(host) => host_chip(host, HOST_COLS).trim_start().to_string(),
+    }
+}
+
+fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
+    let [head, body] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas::<2>(area);
     let width = usize::from(area.width);
-    let labels: Vec<String> = view
-        .entries
+    let view = &app.schedule;
+    let labels: Vec<String> = rows
         .iter()
-        .map(|e| folder_label(&e.folder, view.home.as_deref(), width >= FULL_FOLDER_W))
+        .map(|row| {
+            folder_label(
+                &row.entry.folder,
+                // Only a LOCAL folder may be drawn against this machine's home.
+                row.host.is_none().then_some(view.home.as_deref()).flatten(),
+                width >= FULL_FOLDER_W,
+            )
+        })
         .collect();
-    let space = width.saturating_sub(GUTTER_W + FIXED_W + 1);
+    let hosts: Vec<String> = rows
+        .iter()
+        .map(|row| host_label(row.host.as_deref()))
+        .collect();
+    // THE COLUMN EXISTS ONLY WHERE THERE IS A MACHINE TO NAME. A local-only dashboard draws exactly
+    // the list it always did, and `here` appears only beside an `@host` it is contrasted with.
+    let host_w = match rows.iter().any(|row| row.host.is_some()) {
+        false => 0,
+        true => hosts.iter().map(|h| text_cols(h)).max().unwrap_or(0).max(4) + 2,
+    };
+    let space = width.saturating_sub(GUTTER_W + FIXED_W + host_w + 1);
     // The folder takes what it needs up to two fifths; the task gets the rest.
     let widest = labels.iter().map(|l| text_cols(l)).max().unwrap_or(0);
     let folder_w = widest.max("FOLDER".len()).min(space * 2 / 5);
     let task_w = space - folder_w;
-    let columns = |time: &str, on: &str, task: &str, folder: &str| {
+    let columns = |time: &str, on: &str, host: &str, task: &str, folder: &str| {
         format!(
-            "{time:<5}  {on:<3}  {}  {}",
+            "{time:<5}  {on:<3}  {}{}  {}",
+            pad_cols(host, host_w),
             pad_cols(task, task_w),
             truncate_left(folder, folder_w)
         )
@@ -107,37 +232,37 @@ fn render_list(f: &mut Frame, view: &ScheduleView, area: Rect) {
     let header = format!(
         "{}{}",
         " ".repeat(GUTTER_W),
-        columns("TIME", "ON", "TASK", "FOLDER")
+        columns("TIME", "ON", "HOST", "TASK", "FOLDER")
     );
     f.render_widget(
         Paragraph::new(Line::styled(header, attention::text_dim())),
         head,
     );
-    let items: Vec<ListItem> = view
-        .entries
+    let items: Vec<ListItem> = rows
         .iter()
-        .zip(&labels)
-        .map(|(e, folder)| {
-            let style = if e.enabled {
+        .zip(labels.iter().zip(&hosts))
+        .map(|(row, (folder, host))| {
+            let style = if row.entry.enabled {
                 Style::default().fg(attention::text())
             } else {
                 attention::text_dim()
             };
             let text = columns(
-                &fmt_hhmm(e.at_sod),
-                if e.enabled { "on" } else { "off" },
+                &fmt_hhmm(row.entry.at_sod),
+                if row.entry.enabled { "on" } else { "off" },
+                host,
                 // One row per entry, whatever a hand-edited file holds.
-                &e.task.replace('\n', " "),
+                &row.entry.task.replace('\n', " "),
                 folder,
             );
             ListItem::new(Line::styled(text, style))
         })
         .collect();
-    let mut state = ListState::default().with_selected(Some(view.selected_index()));
+    let mut state = ListState::default().with_selected(Some(app.schedule_index(rows)));
     let list = List::new(items)
         .highlight_symbol("\u{25b8} ")
         .highlight_style(attention::selection());
-    f.render_stateful_widget(list, rows, &mut state);
+    f.render_stateful_widget(list, body, &mut state);
 }
 
 /// One labelled text row of the form, with the caret (and the folder's ghost) when focused.
@@ -193,15 +318,44 @@ fn form_row(
     Line::from(spans)
 }
 
+/// The Host stepper, drawn FIRST because every row below it is answered on that machine.
+fn host_row(open: &ScheduleForm) -> Line<'static> {
+    let focused = open.form.field == CreateForm::HOST;
+    let on = open.form.host.as_deref().unwrap_or("this machine");
+    Line::from(vec![
+        Span::raw(if focused { "> " } else { "  " }),
+        Span::styled(format!("{:<8}", "Host"), attention::text_dim()),
+        Span::styled(
+            format!("< {on} >"),
+            if focused {
+                Style::default()
+                    .fg(agent_manager::theme::soft())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(attention::text())
+            },
+        ),
+    ])
+}
+
 fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
-    let title = if open.editing.is_some() {
-        "Edit scheduled task"
-    } else {
-        "New scheduled task"
+    let host = open.form.shows_field(CreateForm::HOST);
+    // AN EDIT NAMES ITS MACHINE IN THE TITLE, because a far task's fields are changed where it
+    // lives — so the form offers no Host row, and `form.host` is carrying the label for this.
+    let title = match (open.editing.is_some(), open.form.host.as_deref()) {
+        (false, _) => "New scheduled task".to_string(),
+        (true, None) => "Edit scheduled task".to_string(),
+        (true, Some(label)) => {
+            format!("Edit scheduled task{}", host_chip(label, OVERLAY_HOST_COLS))
+        }
     };
     let hint = if open.form.dir_pick().is_some() {
         "\u{2191}\u{2193} pick \u{b7} enter take \u{b7} esc back \u{b7} tab field"
-    } else if open.form.field == ScheduleForm::FOLDER {
+    } else if open.form.field == CreateForm::HOST {
+        "\u{2190}\u{2192} machine \u{b7} tab field \u{b7} enter save \u{b7} esc cancel"
+    // THE COMPLETION WORDS ONLY WHERE A COMPLETION HAPPENS: a far folder is completed by its own
+    // host, which this form does not ask, so offering `↑↓ pick` there names keys that do nothing.
+    } else if open.form.field == ScheduleForm::FOLDER && open.form.host.is_none() {
         "\u{2191}\u{2193} pick \u{b7} \u{2192} complete \u{b7} tab field \u{b7} enter save \u{b7} esc cancel"
     } else {
         "tab field \u{b7} enter save \u{b7} esc cancel"
@@ -210,21 +364,25 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
         f,
         area,
         72,
-        overlay_h(3 + DIR_ROWS),
-        title,
+        overlay_h(3 + DIR_ROWS + usize::from(host)),
+        &title,
         agent_manager::theme::accent(),
         hint,
     );
     // Marker and label, and one column for the caret past the text.
     let cols = usize::from(inner.width).saturating_sub(11);
     let form = &open.form;
-    let mut rows = vec![form_row(
+    let mut rows = Vec::new();
+    if host {
+        rows.push(host_row(open));
+    }
+    rows.push(form_row(
         open,
         ScheduleForm::FOLDER,
         "Folder",
         &form.dir,
         cols,
-    )];
+    ));
     let paths = form.dir_option_paths();
     let pick = form.dir_pick();
     let start = pick.unwrap_or(0).saturating_sub(DIR_ROWS - 1);
@@ -244,6 +402,9 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
                     },
                 ),
             ]),
+            // A FAR FOLDER IS COMPLETED BY ITS OWN HOST, so these rows stay empty while the Host
+            // row names one: a path completed from this machine's disk would offer a folder that
+            // may not exist over there.
             None => Line::default(),
         });
     }
@@ -252,20 +413,35 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
     f.render_widget(Paragraph::new(rows), inner);
 }
 
-fn render_delete_confirm(f: &mut Frame, area: Rect, view: &ScheduleView, entry: &ScheduleEntry) {
+fn render_delete_confirm(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    host: Option<&str>,
+    entry: &ScheduleEntry,
+) {
+    // IT NAMES THE MACHINE IT WILL DELETE ON. `docs/DESIGN.md`: an overlay that acts names its host.
+    let title = match host {
+        None => "Confirm remove".to_string(),
+        Some(host) => format!("Confirm remove{}", host_chip(host, OVERLAY_HOST_COLS)),
+    };
     let inner = draw_overlay_frame(
         f,
         area,
         64,
         overlay_h(3),
-        "Confirm remove",
+        &title,
         agent_manager::theme::hard(),
         "y remove \u{b7} any other key cancels",
     );
     let cols = usize::from(inner.width);
+    let where_ = match host {
+        None => "daily task".to_string(),
+        Some(host) => format!("daily task on {}", host_name(host)),
+    };
     let body = vec![
         Line::styled(
-            format!("Delete the {} daily task?", fmt_hhmm(entry.at_sod)),
+            format!("Delete the {} {where_}?", fmt_hhmm(entry.at_sod)),
             Style::default()
                 .fg(agent_manager::theme::hard())
                 .add_modifier(Modifier::BOLD),
@@ -273,7 +449,13 @@ fn render_delete_confirm(f: &mut Frame, area: Rect, view: &ScheduleView, entry: 
         Line::raw(truncate(&entry.task.replace('\n', " "), cols)),
         Line::styled(
             truncate_left(
-                &folder_label(&entry.folder, view.home.as_deref(), true),
+                &folder_label(
+                    &entry.folder,
+                    host.is_none()
+                        .then_some(app.schedule.home.as_deref())
+                        .flatten(),
+                    true,
+                ),
                 cols,
             ),
             attention::text_dim(),

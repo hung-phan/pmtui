@@ -875,9 +875,20 @@ fn handle_schedule_form_key(app: &mut App, code: KeyCode, mods: KeyModifiers) ->
                 open.step_field(false);
             }
         }
-        KeyCode::Left => open.form.caret_left(),
+        // ON A TEXT ROW ←/→ move the caret; on the Host row they step the machine — the create
+        // form's own rule, through the same `is_text_field` predicate, so a row added here cannot
+        // make typing and caret motion disagree.
+        KeyCode::Left => {
+            if open.form.is_text_field() {
+                open.form.caret_left();
+            } else {
+                open.form.adjust(false);
+            }
+        }
         KeyCode::Right => {
-            if !open.form.accept_dir_ghost() {
+            if !open.form.is_text_field() {
+                open.form.adjust(true);
+            } else if !open.form.accept_dir_ghost() {
                 open.form.caret_right();
             }
         }
@@ -885,7 +896,13 @@ fn handle_schedule_form_key(app: &mut App, code: KeyCode, mods: KeyModifiers) ->
         KeyCode::End => open.form.caret_end(),
         KeyCode::Delete => open.form.delete_forward(),
         KeyCode::Backspace => open.form.backspace(),
-        KeyCode::Char(c) => open.form.type_char(c),
+        KeyCode::Char(c) => {
+            if open.form.is_text_field() {
+                open.form.type_char(c);
+            } else if c == ' ' {
+                open.form.adjust(true);
+            }
+        }
         _ => {}
     }
     open.form.refresh_dir_completion();

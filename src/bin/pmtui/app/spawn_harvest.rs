@@ -1093,11 +1093,38 @@ impl App {
     /// An empty socket is one an older build wrote, and means this one. Building a driver is free
     /// (it holds a socket name), but asking the wrong server is not: `is_alive` on a server that
     /// does not host the session exits non-zero, which parses as a calm `Ok(false)`.
-    pub(super) fn foreign_driver(
+    pub(crate) fn foreign_driver(
         &self,
         socket: &str,
     ) -> Option<Box<dyn agent_manager::tmux::Driver>> {
         (!socket.is_empty() && socket != self.socket).then(|| (self.driver_for_socket)(socket))
+    }
+
+    /// A driver for the server a SCHEDULED job's terminal is on — the one pmtui owns for jobs
+    /// ([`agent_manager::scheduler::job_socket`]) — or `None` for every other row, which
+    /// `agent_tmux` answers for.
+    ///
+    /// What the HUMAN-FACING verbs ask, because the broker's own paths already resolve a driver from
+    /// the endpoint: without it `d` reads the socket mismatch as "another pmtui owns that server"
+    /// and refuses, and Enter reads a live pane as absent and offers to start a second agent in the
+    /// job's checkout.
+    ///
+    /// THE ROW'S OWN RECORD, never a re-derivation: `launch.socket` is committed with the attempt,
+    /// and a scheduled row staged before this existed still names the agent server, where
+    /// [`Self::foreign_driver`] answers `None` and nothing changes for it.
+    /// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal
+    /// is not evidence".
+    pub(crate) fn scheduled_job_server(
+        &self,
+        row: &ProjectEntry,
+    ) -> Option<Box<dyn agent_manager::tmux::Driver>> {
+        let launch = row.launch.as_ref()?;
+        // A SCHEDULED TASK IS THE JOB WITH NO PARENT (`stage` records `spawned_by` only for an
+        // agent's child), which is also why nothing else shares its server.
+        if row.spawned_by.is_some() || launch.kind != LaunchKind::Job {
+            return None;
+        }
+        self.foreign_driver(launch.socket.as_deref()?)
     }
 
     /// WHERE THIS ROW'S CHILD RUNS. THE ONE PROVENANCE RULE: every reader and every writer asks

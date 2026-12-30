@@ -600,7 +600,9 @@ pub(crate) const BINDINGS: &[Binding] = &[
     Binding {
         key: "n",
         label: "New",
-        help: "Scheduler: n new daily task, e edit, d delete (confirms), Space on/off",
+        // ONE WRAPPED LINE. The overlay wraps a longer description onto rows of its own, and the
+        // rows below scroll out of the default view — `render::help::HELP_W` leaves 82 columns.
+        help: "Scheduler: any machine's tasks; n new (Host row), e edit, d delete, Space on/off",
         group: KeyGroup::Overlays,
         scope: Scope::Schedule,
         applies: Applies::Always,
