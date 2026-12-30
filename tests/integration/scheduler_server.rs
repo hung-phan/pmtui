@@ -335,6 +335,9 @@ fn a_lone_scheduled_job_retires_its_row_once_its_own_server_says_it_is_gone() {
         "the finished row never left; log: {}",
         fleet.log()
     );
+    // READ ONCE ON PURPOSE, and safe where the summary read below the other test was not:
+    // `finish_job_row` writes the answer BEFORE `resume_retirement` removes the row
+    // (`app/spawn_harvest.rs`), so an empty row list already implies the receipt is on disk.
     let receipt = fleet.receipt().expect("the durable answer");
     assert_eq!(receipt.state, ReceiptState::Done, "{receipt:?}");
     assert!(
@@ -484,8 +487,12 @@ fn a_finished_job_whose_server_cannot_be_reached_keeps_its_row_log_and_checkout(
     assert_eq!(fleet.rows().len(), 1, "the row is KEPT: {}", fleet.log());
     assert!(paths.job_log().exists(), "and its log");
     assert!(checkout.exists(), "and its checkout ({worktree})");
+    // The KEEP above is a non-event and a sleep is the only shape for it. This line is a positive
+    // read, so it waits: nothing orders the log write against the sleep.
     assert!(
-        fleet.log().contains("row and working copy are kept"),
+        wait_until(Duration::from_secs(30), || fleet
+            .log()
+            .contains("row and working copy are kept")),
         "and it says why: {}",
         fleet.log()
     );
@@ -582,8 +589,12 @@ fn a_due_task_runs_with_no_dashboard_because_pmd_starts_a_draining_broker() {
     );
     let receipt = answered().expect("a terminal receipt");
     assert_eq!(receipt.state, ReceiptState::Done, "{receipt:?}");
+    // WAITED FOR, not read once. The receipt goes terminal when the child's work ended; the
+    // harvest writes what it achieved AFTERWARDS. Reading the log the moment the receipt turned
+    // raced those two writes, and CI lost that race — the same mistake, in this same file, that
+    // `has_checkout` was added to fix one pull request earlier.
     assert!(
-        fleet.log().contains(SUMMARY),
+        wait_until(Duration::from_secs(60), || fleet.log().contains(SUMMARY)),
         "the job's own word is what was recorded; log: {}",
         fleet.log()
     );
