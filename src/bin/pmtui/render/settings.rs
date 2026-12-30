@@ -284,7 +284,7 @@ fn render_dropdown(
                         (false, false) => Style::default().fg(attention::text()),
                     },
                 ),
-                Span::styled(note, attention::text_dim()),
+                Span::styled(note, attention::overlay_dim()),
             ]))
         })
         .collect();

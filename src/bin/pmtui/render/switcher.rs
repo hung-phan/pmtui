@@ -67,7 +67,7 @@ pub(crate) fn render_switcher(
                 matches.len(),
                 if matches.len() == 1 { "" } else { "es" }
             ),
-            Style::default().fg(agent_manager::theme::rule()),
+            attention::overlay_dim(),
         )),
         count,
     );

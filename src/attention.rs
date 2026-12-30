@@ -157,6 +157,15 @@ pub fn text_dim() -> Style {
         .add_modifier(Modifier::DIM)
 }
 
+/// Secondary text ON AN OVERLAY: body ink, dimmed. NOT [`text_dim`], whose theme token is picked
+/// against the page: on the raised [`surface`] it is 1.0:1 in `tokyo-night-moon`, so it vanishes.
+/// → `docs/decisions.md`, "an overlay never draws with the page's dim ink".
+pub fn overlay_dim() -> Style {
+    Style::default()
+        .fg(crate::theme::text())
+        .add_modifier(Modifier::DIM)
+}
+
 /// The ` pmtui ` brand chip, and any other label that wants to read as a chip without
 /// claiming a severity. Not `fg(White).bg(Blue)`: that measured 1.06:1 on Catppuccin Mocha,
 /// 1.56 on TokyoNight, 2.34 on Nord.

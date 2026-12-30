@@ -1661,3 +1661,27 @@ fn a_far_write_whose_ssh_cannot_run_says_to_read_the_list_again() {
         app.status
     );
 }
+
+#[test]
+fn the_scheduler_overlays_draw_no_words_in_the_pages_quiet_ink() {
+    let (dir, mut app) = scheduler_app();
+    let folder = dir.path().to_string_lossy().into_owned();
+    let check = |app: &App, shows: &str| {
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        assert!(screen_text(&terminal).contains(shows), "{shows} is open");
+        assert_eq!(theming::ghost_words(&terminal), "", "{shows}");
+    };
+    press(&mut app, KeyCode::Char('n'));
+    set_folder(&mut app, &folder);
+    check(&app, "New scheduled task");
+    press(&mut app, KeyCode::Tab);
+    check(&app, "HH:MM");
+    app.schedule.form.as_mut().unwrap().form.hosts = vec!["devbox".into()];
+    check(&app, "this machine >");
+    press(&mut app, KeyCode::Esc);
+
+    create(&mut app, &folder, "09:00", "triage");
+    press(&mut app, KeyCode::Char('d'));
+    check(&app, "Confirm remove");
+}

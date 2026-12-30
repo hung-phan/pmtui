@@ -200,3 +200,61 @@ fn agent_output_resets_to_the_theme_not_the_terminal() {
         "{spans:?}"
     );
 }
+
+/// The letters and digits drawn on the raised overlay background in ink a theme picks against the
+/// PAGE (`text.dim`, `border.unfocused`), which some themes make the overlay's own colour.
+/// Borders and separators are exempt: they are meant to recede.
+pub(super) fn ghost_words(terminal: &Terminal<TestBackend>) -> String {
+    use agent_manager::theme;
+    let page_ink = [theme::dim(), theme::rule()];
+    terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .filter(|cell| cell.bg == theme::surface_bg() && page_ink.contains(&cell.fg))
+        .map(|cell| cell.symbol())
+        .filter(|glyph| glyph.chars().all(char::is_alphanumeric))
+        .collect()
+}
+
+/// NO OVERLAY DRAWS A WORD IN THE PAGE'S QUIET INK. A person met the Scheduler's form with every
+/// label invisible. → `docs/decisions.md`, "an overlay never draws with the page's dim ink".
+#[test]
+fn no_overlay_draws_a_word_in_the_pages_quiet_ink() {
+    let mut long = stop("s1", "ambiguity", RiskClass::Medium);
+    long.question = "Which way should this go? ".repeat(60);
+    let projects = vec![view("auth-rewrite", Posture::NeedsYou, vec![long])];
+    let mut views = every_view();
+    views.push(("hosts", || UiMode::Hosts { cursor: 0 }));
+    views.push(("answer, scrolled", || UiMode::Answering {
+        input: "B".into(),
+        choice: 0,
+        scroll: 5,
+    }));
+    for (name, mode) in views {
+        for (w, h) in [(120u16, 30u16), (60, 16)] {
+            let app = app_with(projects.clone(), mode());
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|f| render(f, &app)).expect("render");
+            assert_eq!(ghost_words(&terminal), "", "{name} at {w}x{h}");
+        }
+    }
+    // The answer overlay after its question has gone.
+    let app = app_with(
+        vec![view("auth-rewrite", Posture::Working, vec![])],
+        UiMode::Answering {
+            input: "B".into(),
+            choice: 0,
+            scroll: 0,
+        },
+    );
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal.draw(|f| render(f, &app)).expect("render");
+    assert!(screen_text(&terminal).contains("nothing was sent"));
+    assert_eq!(
+        ghost_words(&terminal),
+        "",
+        "an answer whose question is gone"
+    );
+}

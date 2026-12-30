@@ -308,7 +308,7 @@ fn form_row(
     let focused = open.form.field == idx;
     let mut spans = vec![
         Span::raw(if focused { "> " } else { "  " }),
-        Span::styled(format!("{label:<8}"), attention::text_dim()),
+        Span::styled(format!("{label:<8}"), attention::overlay_dim()),
     ];
     if !focused {
         spans.push(Span::raw(if idx == ScheduleForm::FOLDER {
@@ -317,7 +317,7 @@ fn form_row(
             truncate(field.as_str(), cols)
         }));
         if idx == ScheduleForm::TIME && field.as_str().is_empty() {
-            spans.push(Span::styled("HH:MM", attention::text_dim()));
+            spans.push(Span::styled("HH:MM", attention::overlay_dim()));
         }
         return Line::from(spans);
     }
@@ -336,12 +336,12 @@ fn form_row(
         spans.push(Span::styled(chars.next().unwrap_or('_').to_string(), caret));
         spans.push(Span::styled(
             chars.collect::<String>(),
-            attention::text_dim(),
+            attention::overlay_dim(),
         ));
     } else if view.at.is_empty() {
         spans.push(Span::styled("_", style));
         if idx == ScheduleForm::TIME && field.as_str().is_empty() {
-            spans.push(Span::styled(" HH:MM", attention::text_dim()));
+            spans.push(Span::styled(" HH:MM", attention::overlay_dim()));
         }
     } else {
         spans.push(Span::styled(view.at, caret));
@@ -356,7 +356,7 @@ fn host_row(open: &ScheduleForm) -> Line<'static> {
     let on = open.form.host.as_deref().unwrap_or("this machine");
     Line::from(vec![
         Span::raw(if focused { "> " } else { "  " }),
-        Span::styled(format!("{:<8}", "Host"), attention::text_dim()),
+        Span::styled(format!("{:<8}", "Host"), attention::overlay_dim()),
         Span::styled(
             format!("< {on} >"),
             if focused {
@@ -434,7 +434,7 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
                     if pick == Some(start + i) {
                         picked_style
                     } else {
-                        attention::text_dim()
+                        attention::overlay_dim()
                     },
                 ),
             ]),
@@ -494,7 +494,7 @@ fn render_delete_confirm(
                 ),
                 cols,
             ),
-            attention::text_dim(),
+            attention::overlay_dim(),
         ),
     ];
     f.render_widget(Paragraph::new(body), inner);
