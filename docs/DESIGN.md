@@ -510,7 +510,8 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 - Chrome takes every colour from the active theme. Add a ROLE in `src/theme.rs` rather than a colour
   at a render site, and carry severity by glyph, word and badge as well as hue. EVERY CELL is the
   theme's: repaint the theme's pair over any rect a widget `Clear`s, and read an agent's own
-  "default colour" as the theme's. No animated effects. `selection_bg` is the one measured role:
+  "default colour" as the theme's. Quiet text on an overlay is `attention::overlay_dim()`, never
+  `text_dim()`, whose token can equal the raised background. No animated effects. `selection_bg` is the one measured role:
   `bg.active` when it stands further off `bg.base` AND carries `text.primary` at 4.5:1, else
   `bg.selection`; a test walks every theme. Hue alone cannot carry a selection here.
 - A Settings row is one `SettingKind` variant plus ONE `Gesture`; neither the renderer nor the key

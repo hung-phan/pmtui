@@ -58,11 +58,11 @@ pub(crate) fn render_one_line_field(
     );
     let width = usize::from(inner.width);
     let body = Text::from(vec![
-        Line::styled(truncate(context, width), attention::text_dim()),
+        Line::styled(truncate(context, width), attention::overlay_dim()),
         Line::raw(""),
         input_line(input, width.saturating_sub(3)),
         Line::raw(""),
-        Line::styled(truncate(note, width), attention::text_dim()),
+        Line::styled(truncate(note, width), attention::overlay_dim()),
     ]);
     f.render_widget(Paragraph::new(body), inner);
 }
@@ -239,7 +239,7 @@ fn draw_buffer_and_note(f: &mut Frame, inner: Rect, input: &Composer, note: &str
     f.render_widget(
         Paragraph::new(Line::styled(
             truncate(note, usize::from(inner.width)),
-            attention::text_dim(),
+            attention::overlay_dim(),
         )),
         Rect {
             y: inner.y + inner.height - 1,
@@ -355,7 +355,7 @@ pub(crate) fn render_hosts(f: &mut Frame, app: &App, area: Rect, cursor: usize) 
                 Line::raw(""),
                 Line::styled(
                     truncate("press a to add one by its ssh target", width),
-                    attention::text_dim(),
+                    attention::overlay_dim(),
                 ),
             ])),
             inner,

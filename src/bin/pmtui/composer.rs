@@ -157,7 +157,7 @@ impl Composer {
         // selection, and the caret already says where you are.
         self.area.set_cursor_line_style(Style::default());
         self.area.set_placeholder_text(self.placeholder);
-        self.area.set_placeholder_style(attention::text_dim());
+        self.area.set_placeholder_style(attention::overlay_dim());
     }
 
     /// The widget to draw.
