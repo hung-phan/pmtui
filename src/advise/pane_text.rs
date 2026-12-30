@@ -34,8 +34,31 @@ pub fn has_forbidden_control_bytes(s: &str) -> bool {
 /// trust-asymmetry note in the module docs); supervisor-authored text is rejected, not
 /// cleaned.
 pub fn sanitize_control_bytes(s: &str) -> String {
-    let swapped: String = s
-        .chars()
+    swap_control_bytes(s)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Fold a multi-line buffer onto ONE line without otherwise rewriting it: control bytes become
+/// spaces, each line is trimmed, blank lines go, and what is left joins with a single space.
+///
+/// [`sanitize_control_bytes`] collapses every whitespace run, which is right for pane text and
+/// wrong for a buffer a human just saved: a NO-OP save of `check "a  b"` came back as
+/// `check "a b"` though the editor changed no byte. → `docs/decisions.md`, "composing a scheduled
+/// task must not rewrite the task".
+pub fn flatten_to_one_line(s: &str) -> String {
+    // `lines()` runs on the ORIGINAL, because `swap_control_bytes` turns `\n` into a space and
+    // would leave the whole buffer looking like one line.
+    s.lines()
+        .map(|line| swap_control_bytes(line).trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn swap_control_bytes(s: &str) -> String {
+    s.chars()
         .map(|c| {
             let u = c as u32;
             if u < 0x20 || u == 0x7f || (0x80..=0x9f).contains(&u) {
@@ -44,8 +67,7 @@ pub fn sanitize_control_bytes(s: &str) -> String {
                 c
             }
         })
-        .collect();
-    swapped.split_whitespace().collect::<Vec<_>>().join(" ")
+        .collect()
 }
 
 /// FNV-1a over the whole string — the pane fingerprint behind the anti-ping-pong

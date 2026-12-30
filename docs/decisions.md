@@ -39,6 +39,51 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-30 — composing a scheduled task must not rewrite the task
+
+**Chosen:** an editor save of the Task field runs `advise::flatten_to_one_line`, which joins lines
+and swaps control bytes but leaves an ordinary run of spaces alone; a buffer that cleans to nothing
+is an EMPTY SAVE that keeps the draft; and a task over `scheduler::MAX_TASK_BYTES` (4 KiB) is
+refused by every writer — the form's Enter, the editor save, and `pmtui schedule --task`.
+
+**Evidence:** `pmtui-codex` reviewed `6b19287` on the real dashboard and measured three save
+defects, each on hardware rather than against a fixture.
+
+1. A task reading `check "a  b"`, `VISUAL=/bin/true`, `^E` then Enter, came back as
+   `check "a b"` — the editor changed not one byte. The handler ran
+   `advise::sanitize_control_bytes`, whose `split_whitespace().join(" ")` is right for pane text
+   and wrong for a buffer a human saved. A no-op must be a no-op.
+2. 70,000 ASCII bytes saved happily. On an equivalent due entry real pmd SPENT the occurrence and
+   the broker then answered `failed`/`invalid_request` with "the file is larger than 65536 bytes"
+   (`src/spawn/files.rs`, `MAX_REQUEST_BYTES`). The day was gone and the refusal reached nobody
+   who could fix it. The gate belongs at the save, where a human is reading.
+3. A file holding only byte `0x05` reported "task updated" and emptied the draft; the next Enter
+   refused with "describe the task". The disk entry survived, the typed text did not. The paste
+   path at `keys.rs` had always ignored a cleaned-empty result; the editor path had not.
+
+A fourth, found while fixing: with the form already closed the handler still said "task updated",
+and a test at `tests/schedule.rs` had written that down as expected. Nothing took the text.
+
+**Alternative rejected:** bounding the task only in `spawn`, where `MAX_REQUEST_BYTES` already
+refuses. That is the gate that MEASURED wrong — it fires after pmd's latch, so the cost is a
+skipped day rather than a message. 4 KiB matches `advise`'s `MAX_GOAL_BYTES`, because a task is the
+same kind of prose: it becomes the job's prompt.
+
+**Consequence:** `sanitize_control_bytes` and `flatten_to_one_line` sit next to each other in
+`src/advise/pane_text.rs` so the difference stays visible; pane text keeps the collapsing one. A
+new writer of `ScheduleEntry.task` must call `scheduler::task_refusal`.
+
+**Also measured, and left alone.** `^X^E` works on real hardware. `keys.rs` tests
+`contains(CONTROL)`, so Ctrl+Alt+E and Ctrl+Shift+E open the editor too, and `Alt+E` alone is
+swallowed — harmless, and narrowing it would cost a modifier mask for no reported trouble. An
+editor command WITH ARGUMENTS (`EDITOR="code --wait"`) is still unsupported in all five handoffs:
+`Command::new(editor).arg(tmp)` passes the whole string as the program name. That is pre-existing
+and wants a decision about shell splitting, so it is a backlog row and not part of this change. A
+nonblank but unlaunchable `$VISUAL` deliberately does NOT fall back to `vi`: the refusal names what
+the human chose.
+
+---
+
 ## 2026-12-29 — scheduled jobs get their own tmux server, kept answering
 
 **Chosen:** a scheduled job launches on `scheduler::job_socket(registry)`, a server named
@@ -117,6 +162,46 @@ ownership and lifetime must be scoped explicitly and a shared human server must 
 silently. Failing that scope, attest that the original server PROCESS ended; a socket error alone
 cannot say so. Any fix here is re-measured by the alone/keeper pair PLUS an attached moved-socket
 negative control, which must retain the row, the log, the checkout and the client.
+
+---
+
+## 2026-12-30 — the scheduled task is composed in `$EDITOR`, by the create form's own key
+
+**Chosen:** the Scheduler form's TASK row takes `^E` to compose the task in `$VISUAL`/`$EDITOR`,
+falling back to `vi`. `^X^E` works too, so the readline chord the owner asked for does what they
+expect. Folder and Time have no editor.
+
+**Evidence:** the owner asked for `^X^E`. The chord already existed in `composer.rs` for the `s`
+composer and the goal field, but the Scheduler form wraps `CreateForm`, which has no chord handling,
+so it never arrived.
+
+`^X^E` is NOT a prefix state machine here, and the reason the composer has one does not apply. In a
+`TextArea`, bare `^E` is readline's end-of-line, so the editor needed a prefix to reach it. A
+one-line `Field` has no readline map, so bare `^E` is free — and `handle_create_key` has bound bare
+`^E` on this same `CreateForm` since it shipped, so a prefix here would make one struct answer to two
+chords. `^X` is already swallowed by the form's CONTROL guard, so `^X^E` arrives as `^E` and works;
+verified under real tmux. **The risk, recorded rather than designed around: if anything ever binds
+`^X` in this form, `^X^E` breaks.**
+
+**Alternative rejected:** putting the chord in `CreateForm` itself, which is shared with the `n`
+create flow and would have changed that surface too. Also rejected: a keybar chip, which
+`Scope::ScheduleForm` would draw on every row including the two that have no editor. The per-field
+hint names the key on the Task row only, because `^E` elsewhere can only do nothing.
+
+**Consequence:** the form is NOT closed before the handoff, unlike `escalate_send`. That is what keeps
+the attested `Owner` and a create's `--op-id` alive across the editor, so a far task still submits
+with `--expect` and the same operation id. → "a scheduled task's host is its registry, not a field on
+the task" (2026-12-29). A multi-line save is flattened through `advise::sanitize_control_bytes`, the
+same cleaner a paste into this form already runs, because Task is one line in the list and one
+`--task` word on the wire — and the status says when it joined, because silently eating a human's
+paragraph breaks is how an editor handoff earns distrust. A non-zero exit or an empty save keeps what
+was typed.
+
+**AND IT FOUND A BUG IN EVERY OTHER HANDOFF.** `editor_command_from` was `visual.or(editor)`, so a
+shell exporting `VISUAL=` handed it `Some("")`, which beat `$EDITOR` and beat the `vi` fallback.
+Brief, goal, directive and send all died with `could not launch editor ""`. It was hit LIVE under
+real tmux while adding the fifth handoff, and no test covered the empty case — the three that existed
+covered both-set, editor-only and neither. An empty variable is not a choice of editor.
 
 ---
 

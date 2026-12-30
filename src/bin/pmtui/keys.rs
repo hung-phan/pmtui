@@ -842,6 +842,19 @@ fn handle_schedule_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
 /// [`handle_create_key`]'s directory rules over the schedule form's three text rows. Returns
 /// whether a form was open to take the key.
 fn handle_schedule_form_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    // `^E` composes the Task in `$EDITOR` — the create form's own binding for this same
+    // [`CreateForm`], intercepted BEFORE the `Char` arm below or it types a literal 'e'.
+    // `request_schedule_task_edit` gates on the Task row, so pressing it elsewhere is a no-op.
+    // Bare `^E` is not end-of-line here: a one-line [`Field`] has no readline map, which is why
+    // the prose buffers' `^X^E` chord does not apply — and `^X` stays swallowed just below, so
+    // that chord still arrives as this key.
+    if app.schedule.form.is_some()
+        && mods.contains(KeyModifiers::CONTROL)
+        && matches!(code, KeyCode::Char('e') | KeyCode::Char('E'))
+    {
+        app.request_schedule_task_edit();
+        return true;
+    }
     let Some(open) = &mut app.schedule.form else {
         return false;
     };

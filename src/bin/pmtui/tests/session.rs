@@ -664,6 +664,29 @@ fn production_editor_wrappers_spawn_the_selected_editor() {
     );
     assert_eq!(editor_command_from(None, Some("editor".into())), "editor");
     assert_eq!(editor_command_from(None, None), "vi");
+    // AN EMPTY VARIABLE FALLS THROUGH. A shell that exports `VISUAL=` used to beat both `$EDITOR`
+    // and the `vi` fallback, so every handoff died with `could not launch editor ""`. Hit live
+    // under real tmux, by the handoff that was being ADDED rather than by any test.
+    assert_eq!(
+        editor_command_from(Some(String::new()), Some("editor".into())),
+        "editor",
+        "an empty VISUAL does not out-rank a real EDITOR"
+    );
+    assert_eq!(
+        editor_command_from(Some("   ".into()), None),
+        "vi",
+        "nor does a blank one out-rank the fallback"
+    );
+    assert_eq!(
+        editor_command_from(None, Some(String::new())),
+        "vi",
+        "and an empty EDITOR is not an editor either"
+    );
+    assert_eq!(
+        editor_command_from(Some(" vim \n".into()), None),
+        "vim",
+        "the name goes to Command::new, which has no use for the padding"
+    );
 
     let mut send_handoff = RecordingHandoff::default();
     assert_eq!(

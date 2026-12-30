@@ -24,6 +24,57 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-30 — three save defects the editor hand-off had, found on the real dashboard
+
+**What changed** — an editor save of the Task field runs the new `advise::flatten_to_one_line`
+instead of `sanitize_control_bytes`, so lines join but interior spaces survive. A save that cleans
+to nothing is reported as an empty save and keeps the draft. `scheduler::task_refusal` caps a task
+at 4 KiB and is called by the form's Enter, the editor save and `pmtui schedule --task`. A save
+that returns to a form that has since closed now says so instead of "task updated". The chosen
+editor name is trimmed before it reaches `Command::new`.
+
+**Why** — `pmtui-codex` reviewed `6b19287` on the real dashboard. A no-op save rewrote
+`check "a  b"` to `check "a b"`; 70,000 bytes saved, then pmd spent the day and the broker refused
+the request file; a buffer of one control byte reported success and emptied the draft.
+→ `docs/decisions.md`, "composing a scheduled task must not rewrite the task".
+
+**Evidence** — `cargo test` 3423 passed 0 failed (was 3419, four new tests). `cargo fmt --all --
+--check` and `cargo clippy --all-targets -- -D warnings` clean. Six mutation checks, each killed by
+one named test: flatten→sanitize, the empty-save guard, the cap in each of its two gates
+separately, the trim, and the form-closed status. The real-tmux ignored leg ran 81 passed 0 failed
+on `6b19287`, which is the tip these fixes sit on; it was NOT re-run after them, because nothing
+here touches a terminal, a pane or a process.
+
+**Follow-ups** — an editor command with arguments (`EDITOR="code --wait"`) is unsupported in all
+five handoffs. Backlog row added; it wants a decision about shell splitting.
+
+## 2026-12-30 — `^X^E` composes a scheduled task, and an empty `$VISUAL` stopped being an editor
+
+**What changed** — the Scheduler form's Task row hands off to `$VISUAL`/`$EDITOR` on `^E`, which is
+what `^X^E` arrives as. `editor_command_from` now ignores an empty or blank variable.
+
+**Why** — the owner asked for `^X^E` on the task. The chord was already the product's convention in
+the `s` composer and the goal field; the Scheduler form wraps `CreateForm`, which has no chord
+handling, so it never reached it.
+
+**Evidence** — driven under real tmux with `EDITOR` set to a script that appends a line: the form
+came back with the appended text in the Task field, Folder and Time untouched, and the status said
+`task updated (2 lines joined into one)`. `^X^E` on the Folder row did nothing and its hint does not
+offer it. Five mutations, each killed: removing the interception, dropping the Task-row gate,
+dropping the flattening, clearing the field on a failed editor, and removing the hint.
+`cargo test` 3419 passed, the same with the decider hidden, `cargo audit`, the contract and install
+tests, and the ignored real-tmux leg 81 passed.
+
+The handoff that was being ADDED found a bug in the four that already existed: a shell exporting
+`VISUAL=` yielded `Some("")`, which out-ranked `$EDITOR` and the `vi` fallback, so every editor key
+in the product failed with `could not launch editor ""`. Hit live, not by a test — the three tests
+that existed covered both-set, editor-only and neither, never empty. Now covered, and the fix is
+mutation-checked.
+
+**Follow-ups** — `^X^E` works because `^X` is swallowed by the form's CONTROL guard rather than
+because a prefix was built, so binding `^X` in this form would break it. Recorded in
+`docs/decisions.md` rather than designed around.
+
 ## 2026-12-29 — the Scheduler tab covers the fleet, and my reading of the defect was backwards
 
 **What changed** — `3` lists this machine and every configured host. Its title names the scope, each

@@ -16,6 +16,10 @@ fn press(app: &mut App, code: KeyCode) {
     handle_key(app, code, KeyModifiers::NONE);
 }
 
+fn chord(app: &mut App, code: KeyCode) {
+    handle_key(app, code, KeyModifiers::CONTROL);
+}
+
 fn type_in(app: &mut App, text: &str) {
     text.chars().for_each(|c| press(app, KeyCode::Char(c)));
 }
@@ -268,6 +272,186 @@ fn e_edits_the_selected_task_in_place() {
         Some(id.as_str()),
         "cursor follows"
     );
+}
+
+/// `^E` belongs to the Task row alone, and `^X^E` reaches it because `^X` is still swallowed.
+#[test]
+fn ctrl_e_queues_a_task_edit_on_the_task_row_only() {
+    let (dir, mut app) = scheduler_app();
+    create(&mut app, dir.path().to_str().unwrap(), "09:00", "x");
+    press(&mut app, KeyCode::Char('e'));
+    // Host is hidden with no configured host, so the form opens on Folder.
+    chord(&mut app, KeyCode::Char('e'));
+    assert!(
+        app.pending_brief_edit.is_none(),
+        "the Folder row has a completer, not an editor"
+    );
+    press(&mut app, KeyCode::Tab);
+    chord(&mut app, KeyCode::Char('e'));
+    assert!(
+        app.pending_brief_edit.is_none(),
+        "HH:MM is five characters — no editor"
+    );
+    press(&mut app, KeyCode::Tab);
+    // The prose buffers' chord: `^X` is swallowed, then `^E` is the key that acts.
+    chord(&mut app, KeyCode::Char('x'));
+    chord(&mut app, KeyCode::Char('e'));
+    let req = app
+        .pending_brief_edit
+        .as_ref()
+        .expect("^X^E on the Task row queues an edit");
+    assert_eq!(req.goal, "x", "seeded with what was typed");
+    assert!(matches!(req.target, BriefEditTarget::ScheduleForm));
+    assert!(
+        frame(&app, 100, 28).contains("^E $EDITOR"),
+        "the Task row's hint names the key"
+    );
+}
+
+/// What comes back from `$EDITOR` lands in the Task field with the rest of the form untouched,
+/// and neither a non-zero exit nor an empty save destroys what was typed.
+#[test]
+fn an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it() {
+    let (dir, mut app) = scheduler_app();
+    let folder = dir.path().to_str().unwrap().to_string();
+    create(&mut app, &folder, "09:00", "triage");
+    press(&mut app, KeyCode::Char('e'));
+    let opened_with = app.schedule.form.as_ref().unwrap().opened_with.clone();
+    let editing = app.schedule.form.as_ref().unwrap().editing.clone();
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+
+    chord(&mut app, KeyCode::Char('e'));
+    drain_pending_brief_edit(&mut app, |seed| {
+        assert_eq!(seed, "triage");
+        Ok(Some("read the\nfailures first".into()))
+    });
+    let open = app.schedule.form.as_ref().expect("the form stays open");
+    assert_eq!(
+        open.form.goal.as_str(),
+        "read the failures first",
+        "a one-line field takes one line"
+    );
+    assert_eq!(open.form.dir.as_str(), folder, "folder untouched");
+    assert_eq!(open.form.name.as_str(), "09:00", "time untouched");
+    assert_eq!(open.opened_with, opened_with, "still the same open form");
+    assert_eq!(open.editing, editing, "still editing the same task");
+    assert_eq!(app.status, "task updated (2 lines joined into one)");
+
+    // An empty save and a broken editor both leave the text alone.
+    chord(&mut app, KeyCode::Char('e'));
+    drain_pending_brief_edit(&mut app, |_| Ok(None));
+    assert_eq!(app.status, "task unchanged (empty save keeps it)");
+    chord(&mut app, KeyCode::Char('e'));
+    drain_pending_brief_edit(&mut app, |_| anyhow::bail!("editor broke"));
+    assert_eq!(app.status, "task editor failed: editor broke");
+    assert_eq!(
+        app.schedule.form.as_ref().unwrap().form.goal.as_str(),
+        "read the failures first",
+        "a failure never destroys what was typed"
+    );
+
+    // A one-line save says so without the join count.
+    chord(&mut app, KeyCode::Char('e'));
+    drain_pending_brief_edit(&mut app, |_| Ok(Some("read the failures first".into())));
+    assert_eq!(app.status, "task updated");
+
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(on_disk(&app).len(), 1, "edited, not added");
+    assert_eq!(selected_task(&app), "read the failures first");
+
+    // The form is gone by the time the editor returns: report it, do not panic.
+    app.pending_brief_edit = Some(BriefEdit {
+        goal: "x".into(),
+        target: BriefEditTarget::ScheduleForm,
+    });
+    drain_pending_brief_edit(&mut app, |_| Ok(Some("late".into())));
+    assert_eq!(app.status, "task not updated: the form closed");
+    assert!(app.schedule.form.is_none(), "no form is reopened");
+}
+
+/// A SAVE MUST NOT REWRITE WHAT IT DID NOT CHANGE. The flattening used to run
+/// `sanitize_control_bytes`, which collapses every whitespace run, so opening the editor on
+/// `check "a  b"` and saving a byte-identical file edited the task.
+#[test]
+fn a_no_op_save_keeps_the_spaces_inside_the_line() {
+    let (dir, mut app) = scheduler_app();
+    create(&mut app, dir.path().to_str().unwrap(), "09:00", "x");
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    app.schedule.form.as_mut().unwrap().form.goal = Field::from(r#"check "a  b""#.to_string());
+
+    chord(&mut app, KeyCode::Char('e'));
+    // What a `VISUAL=/bin/true` save returns: the seed, unchanged, with the editor's newline.
+    drain_pending_brief_edit(&mut app, |seed| Ok(Some(format!("{seed}\n"))));
+    assert_eq!(
+        app.schedule.form.as_ref().unwrap().form.goal.as_str(),
+        r#"check "a  b""#,
+        "two spaces in, two spaces out"
+    );
+    assert_eq!(app.status, "task updated");
+}
+
+/// A buffer that cleans to nothing is an EMPTY SAVE. It used to report "task updated" and leave
+/// the draft empty, so the next Enter refused with "describe the task" — the typed text gone.
+#[test]
+fn a_save_of_only_control_bytes_keeps_the_typed_task() {
+    let (dir, mut app) = scheduler_app();
+    let folder = dir.path().to_str().unwrap().to_string();
+    create(&mut app, &folder, "09:00", "triage");
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+
+    chord(&mut app, KeyCode::Char('e'));
+    drain_pending_brief_edit(&mut app, |_| Ok(Some("\u{5}".into())));
+    assert_eq!(app.status, "task unchanged (empty save keeps it)");
+    assert_eq!(
+        app.schedule.form.as_ref().unwrap().form.goal.as_str(),
+        "triage",
+        "a buffer of control bytes never empties the draft"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(selected_task(&app), "triage", "and Enter still saves it");
+}
+
+/// REFUSED AT THE SAVE. An over-long task saved happily, pmd latched the day as spent, and the
+/// broker then refused the request file for being over `spawn::MAX_REQUEST_BYTES`.
+#[test]
+fn an_over_long_save_is_refused_and_keeps_the_typed_task() {
+    let (dir, mut app) = scheduler_app();
+    create(&mut app, dir.path().to_str().unwrap(), "09:00", "triage");
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+
+    chord(&mut app, KeyCode::Char('e'));
+    let huge = "a".repeat(agent_manager::scheduler::MAX_TASK_BYTES + 1);
+    drain_pending_brief_edit(&mut app, move |_| Ok(Some(huge)));
+    assert!(
+        app.status
+            .starts_with("task not updated: the task is 4097 bytes"),
+        "{}",
+        app.status
+    );
+    assert_eq!(
+        app.schedule.form.as_ref().unwrap().form.goal.as_str(),
+        "triage",
+        "the draft is what the human can still fix"
+    );
+
+    // And the same cap refuses a form the human typed into, not only an editor save.
+    app.schedule.form.as_mut().unwrap().form.goal =
+        Field::from("a".repeat(agent_manager::scheduler::MAX_TASK_BYTES + 1));
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        app.status
+            .starts_with("could not save: the task is 4097 bytes"),
+        "{}",
+        app.status
+    );
+    assert_eq!(selected_task(&app), "triage", "nothing was written");
 }
 
 #[test]

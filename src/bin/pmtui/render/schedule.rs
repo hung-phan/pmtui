@@ -357,6 +357,10 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
     // host, which this form does not ask, so offering `↑↓ pick` there names keys that do nothing.
     } else if open.form.field == ScheduleForm::FOLDER && open.form.host.is_none() {
         "\u{2191}\u{2193} pick \u{b7} \u{2192} complete \u{b7} tab field \u{b7} enter save \u{b7} esc cancel"
+    // THE EDITOR WORDS ONLY ON THE ROW THAT HAS ONE: `^E` is gated on the Task row, so naming it
+    // over Folder or Time would offer a key that does nothing.
+    } else if open.form.field == ScheduleForm::TASK {
+        "^E $EDITOR \u{b7} tab field \u{b7} enter save \u{b7} esc cancel"
     } else {
         "tab field \u{b7} enter save \u{b7} esc cancel"
     };

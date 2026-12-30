@@ -750,7 +750,8 @@ pub(crate) const BINDINGS: &[Binding] = &[
     Binding {
         key: "^E",
         label: "Edit goal",
-        help: "Create form: compose the Standard Message or Autopilot Goal in $EDITOR",
+        help: "Create form: compose the Standard Message or Autopilot Goal in $EDITOR; the same key \
+               on the Scheduler form's Task row",
         group: KeyGroup::Overlays,
         scope: Scope::Create,
         applies: Applies::Always,

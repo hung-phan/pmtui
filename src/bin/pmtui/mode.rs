@@ -392,8 +392,8 @@ pub(crate) enum Confirmable {
 /// A request to compose a session brief in the user's external editor. Handled by
 /// `run()` because — like the chat launchers — it must suspend the TUI (leave raw
 /// mode / the alternate screen), hand the tty to a child process, then restore. Set
-/// by the create form's Ctrl+E handler on the Goal field, or by `g` on a Normal-mode
-/// row (which edits that session's LIVE goal).
+/// by the create form's Ctrl+E handler on the Goal field, by the same key on the Scheduler
+/// form's Task row, or by `g` on a Normal-mode row (which edits that session's LIVE goal).
 pub(crate) struct BriefEdit {
     /// The goal text used to seed the editor buffer — the create form's current goal,
     /// or the selected session's `brief.md` as it stands on disk.
@@ -407,6 +407,10 @@ pub(crate) enum BriefEditTarget {
     /// The create form's Goal field — nothing is written to disk (the session does
     /// not exist yet; `submit_create` seeds `brief.md`).
     CreateForm,
+    /// The Scheduler form's Task row. Nothing is written either: the form stays open over the
+    /// handoff, so `Enter` still saves through `submit_schedule` with the owner and the `--op-id`
+    /// the form was opened with.
+    ScheduleForm,
     /// A LIVE session's on-disk `brief.md`. `JobScheduler::nudge` re-reads that file
     /// on every heartbeat, so replacing it re-aims the agent from the next nudge on;
     /// nothing else is touched (emphatically NOT `state.json` — pmtui never writes

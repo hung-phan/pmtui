@@ -116,3 +116,31 @@ fn pane_hash_is_stable_and_byte_sensitive() {
     assert_ne!(text_hash("pane a"), text_hash("pane b"));
     assert_ne!(text_hash(""), text_hash(" "));
 }
+
+/// The difference from [`sanitize_control_bytes`] is the whole point: a buffer a human saved joins
+/// onto one line WITHOUT its interior spaces being rewritten.
+#[test]
+fn flattening_joins_lines_and_keeps_the_spaces_inside_one() {
+    use super::super::flatten_to_one_line;
+
+    assert_eq!(flatten_to_one_line("check \"a  b\"\n"), "check \"a  b\"");
+    assert_eq!(flatten_to_one_line("one\ntwo"), "one two");
+    assert_eq!(flatten_to_one_line("one\r\ntwo"), "one two");
+    assert_eq!(flatten_to_one_line("one\n\n\n  two  "), "one two");
+    assert_eq!(
+        flatten_to_one_line("a\u{1b}[Zb"),
+        "a [Zb",
+        "control bytes still go"
+    );
+    assert_eq!(
+        flatten_to_one_line("\u{5}"),
+        "",
+        "a buffer of control bytes is nothing"
+    );
+    assert_eq!(flatten_to_one_line("   \n\t\n"), "", "and so is whitespace");
+    assert_eq!(
+        sanitize_control_bytes("check \"a  b\""),
+        "check \"a b\"",
+        "the collapsing one is unchanged, and still right for pane text"
+    );
+}

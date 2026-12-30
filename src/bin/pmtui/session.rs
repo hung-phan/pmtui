@@ -545,8 +545,18 @@ pub(crate) fn editor_command() -> String {
     editor_command_from(std::env::var("VISUAL").ok(), std::env::var("EDITOR").ok())
 }
 
+/// AN EMPTY VARIABLE IS NOT A CHOICE OF EDITOR. A shell that exports `VISUAL=` hands us
+/// `Some("")`, which used to beat `$EDITOR` AND the `vi` fallback, so EVERY handoff in the product
+/// — brief, goal, directive, send and the scheduled task — died with `could not launch editor ""`.
+/// Hit live under real tmux by the agent that added the scheduled task's own handoff.
+/// → `docs/decisions.md`, "the scheduled task is composed in $EDITOR, by the create form's own key".
 pub(crate) fn editor_command_from(visual: Option<String>, editor: Option<String>) -> String {
-    visual.or(editor).unwrap_or_else(|| "vi".to_string())
+    // Trimmed, not just tested: the name goes straight to `Command::new`, which would look for a
+    // program literally called `" vim "`.
+    let named = |var: Option<String>| var.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    named(visual)
+        .or_else(|| named(editor))
+        .unwrap_or_else(|| "vi".to_string())
 }
 
 struct EditorTemp<'a>(&'a Path);
