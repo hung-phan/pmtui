@@ -81,13 +81,14 @@ because each widens the lock's scope, and that is a design question.
   different paths each take their own lock and both broker. **Fix:** canonicalise the registry path
   before deriving the lock, or refuse a registry argument that is a symlink. Weigh against the
   blast radius: every lock path in the product is derived this way, not only this one.
-- [ ] **`remove` decides whether it needs the lease from its pre-lock snapshot.**
-  `src/bin/pmtui/session_ops.rs:1155-1167` reads the registry, then takes the lease only when THAT
-  read saw a job. A row absent or not-a-job at that read, reused as a job before the kill, reaches
-  the rowless or unbound kill path without a lease; the launch is revalidated later, at `:1346`,
-  under `drop_row`'s registry lease. **Fix:** re-read under the lease and refuse on disagreement.
-  Not: take the lease for every removal — that would refuse an ordinary session's `d` whenever a
-  broker runs, which is the cost the decision entry already rejected.
+- [x] **`remove` decides whether it needs the lease from its pre-lock snapshot.** FIXED, and NOT by
+  the fix this row proposed. "Re-read under the lease" cannot apply: in the branch that matters the
+  lease is never taken, because the pre-lease read deciding to take it fires only when it ALREADY
+  saw a job. My own replacement — take the BROKER lock first — was refuted too: the broker lock
+  never excludes the staging broker, since the remover that loses the probe reads the row absent and
+  kills anyway. The fence is the REGISTRY WRITE LEASE, taken before the decisive read and held
+  across the kill and the deletions. → `docs/decisions.md`, "a removal's fence is the registry write
+  lease, not the broker lock" (2026-12-30).
 
 ## observed, not yet diagnosed (4)
 

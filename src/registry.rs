@@ -397,6 +397,20 @@ pub struct WriteLease<'a> {
 }
 
 impl WriteLease<'_> {
+    /// WHETHER THIS LEASE ACTUALLY HOLDS ITS LOCK. `false` means the lock file could not be
+    /// created, and [`Registry::lease`] handed back an unlocked lease ON PURPOSE: an ordinary
+    /// mutation proceeds, because a dashboard that cannot pause a session on a read-only mount is
+    /// worse than one unserialised write.
+    /// → `docs/decisions.md`, "Every registry mutation takes a write lease".
+    ///
+    /// THAT TRADE IS FOR A MUTATION, NOT FOR A DELETION. A caller whose leased scope DELETES files
+    /// — a resume marker, a worktree, a state subtree — asks this and refuses, because the row it
+    /// re-reads cannot protect files a concurrent writer is re-creating underneath it. The retain
+    /// closure in `session_ops::drop_row` is the belt for the ROW alone; nothing guards the files.
+    pub fn is_locked(&self) -> bool {
+        self._lease.is_some()
+    }
+
     /// The read-MODIFY-write under the lease already held — the ONE load → `f` → save every
     /// mutation goes through. Consumes the lease, so the hold ends with the save.
     pub fn update(self, f: impl FnOnce(&mut Registry)) -> std::result::Result<(), UpdateError> {

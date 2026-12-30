@@ -217,6 +217,85 @@ fn a_contended_lease_is_retryable_and_writes_nothing() {
     assert_eq!(set_enabled(&reg, "alpha", false).unwrap(), Done::Changed);
 }
 
+/// A REMOVAL WHOSE WRITE LOCK CANNOT BE CREATED KILLS NOTHING AND DELETES NOTHING.
+///
+/// `Registry::lease` hands back an UNLOCKED lease in that case, deliberately, so an ordinary
+/// mutation still works on a read-only mount (`docs/decisions.md`, "Every registry mutation takes a
+/// write lease"). A removal is not an ordinary mutation: its scope deletes a resume marker, a
+/// worktree and a state subtree, and the launch re-check in the final write is a belt for the ROW
+/// alone. A directory at the lock path is how this forces the open to fail — `try_acquire` opens it
+/// for writing, which is `EISDIR`.
+#[test]
+fn a_removal_refuses_an_unlocked_lease_rather_than_deleting_unserialised() {
+    let (_d, reg, root) = fixture();
+    std::fs::create_dir_all(agent_manager::lease::write_lock_path(&reg)).unwrap();
+    let marker = ProjectPaths::new(&root).session();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, "resume-me").unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> idle");
+
+    let why = remove(&reg, "alpha", &session, &pane).expect_err("refused");
+
+    assert!(why.is_retryable(), "the next attempt opens the lock again");
+    assert!(
+        why.message().contains("write lock could not be created"),
+        "{}",
+        why.message()
+    );
+    assert!(pane.terminated().is_empty(), "{:?}", pane.terminated());
+    assert!(marker.exists(), "and the resume marker is left alone");
+    assert_eq!(Registry::load(&reg).unwrap().projects.len(), 1);
+}
+
+/// THE RULE THE LEASED RE-READ ENFORCES. A hint that saw no job took no broker lease; if the truth
+/// under the lease is a job, the removal stops before any kill, because a job is ended under the
+/// broker lease and reaching for it here would invert the lock order.
+#[test]
+fn a_job_the_hint_missed_stops_a_take_and_never_a_held() {
+    use super::{Broker, a_job_the_hint_missed};
+
+    let stopped = a_job_the_hint_missed(Broker::Take, false, true, "kid")
+        .expect("the hint missed a job and nothing holds the broker lease");
+    assert!(stopped.is_retryable(), "the next attempt hints correctly");
+    // IT SAYS NOTHING WAS KILLED, because nothing was: this returns before the kill. A removal that
+    // refuses after killing is the mistake the fence exists to stop.
+    assert!(
+        stopped.message().contains("became a job")
+            && stopped
+                .message()
+                .contains("Nothing was killed and nothing was deleted"),
+        "{}",
+        stopped.message()
+    );
+
+    for (why, broker, held, is_job) in [
+        (
+            "the lease is in hand, which is the ordinary job removal",
+            Broker::Take,
+            true,
+            true,
+        ),
+        (
+            "an ordinary session needs no broker lease",
+            Broker::Take,
+            false,
+            false,
+        ),
+        (
+            "Held means the CALLER holds it, so no lease of our own is expected",
+            Broker::Held,
+            false,
+            true,
+        ),
+    ] {
+        assert!(
+            a_job_the_hint_missed(broker, held, is_job, "kid").is_none(),
+            "{why}"
+        );
+    }
+}
+
 /// A rename on a MISSING row is terminal, and the normaliser's trimming is what is stored.
 #[test]
 fn rename_refuses_a_missing_row() {
@@ -694,7 +773,8 @@ fn a_cleanup_whose_launch_no_longer_matches_writes_and_deletes_nothing() {
         // see that ordering — which is how the write came to sit above the gate.
         ("a person's removal", Some("pm-test"), true),
     ] {
-        let why = super::drop_row(&reg, &snapshot, &row, "kid", answer, by_a_person)
+        let lease = Registry::lease(&reg).expect("the lease is free in this test");
+        let why = super::drop_row(&reg, &snapshot, &row, "kid", answer, by_a_person, lease)
             .expect_err("refused");
         assert!(
             why.message().contains("no longer the session"),
@@ -1440,9 +1520,14 @@ fn a_contended_lease_is_retryable_for_rename_and_remove_too() {
     let pane = FakePane::live(&session, "> idle");
     let removed = remove(&reg, "alpha", &session, &pane).expect_err("refused while held");
     assert!(removed.is_retryable(), "{}", removed.message());
-    // THE TERMINAL STILL DIED. It happens before the row is even read, so a contended registry
-    // cannot leave a pane nobody will ever reap.
-    assert_eq!(pane.terminated(), vec![session]);
+    // AND NOTHING WAS KILLED, which is the opposite of what this asserted before the registry write
+    // lease became the removal's fence. The kill is INSIDE the leased scope now, so a refusal
+    // saying "nothing was changed" is true: it used to kill the agent and then say that.
+    // Retryable, so the next attempt reaps the pane; the rule the old order protected — a MISSING
+    // row still has its terminal reaped rather than returning early — is untouched, because that
+    // kill happens under the lease too.
+    // → `docs/decisions.md`, "a removal's fence is the registry write lease, not the broker lock".
+    assert!(pane.terminated().is_empty(), "{:?}", pane.terminated());
 
     drop(held);
     assert_eq!(rename(&reg, "alpha", "Build").unwrap(), Done::Changed);

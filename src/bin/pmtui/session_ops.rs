@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use agent_manager::registry::{Registry, UpdateError};
+use agent_manager::registry::{Registry, UpdateError, WriteLease};
 use agent_manager::state::{self, ProjectPaths, Tier};
 
 /// `AlreadyThere` is a SUCCESS: it is the outcome the caller asked for, and failing on it would
@@ -1119,7 +1119,60 @@ pub(crate) fn retire(reg_path: &Path, id: &str, request_id: &str) -> Result<Remo
             "{id} is no longer the launch that finished, so nothing was cleared"
         )));
     }
-    drop_row(reg_path, &reg, &row, id, None, false)
+    // A RETIREMENT DELETES FILES TOO, so it takes the same leased scope. It kills nothing — the
+    // exit is already proved — so the lease is taken here rather than around a kill.
+    let lease = Registry::lease(reg_path).map_err(refuse)?;
+    refuse_an_unlocked_deletion(&lease, id)?;
+    drop_row(reg_path, &reg, &row, id, None, false, lease)
+}
+
+/// WHETHER THE LEASED READ DISAGREES WITH THE HINT THAT CHOSE NOT TO TAKE THE BROKER LEASE — a job
+/// about to be ended with no broker lease in hand, which is the one thing the ordering cannot fix in
+/// place (reaching for the broker lease here is the forbidden order).
+///
+/// `Broker::Held` is never this: the caller holds the lease already, so `false` for it is the point
+/// rather than an omission.
+///
+/// Pure, AND IT CARRIES ITS OWN WORDING, so the rule and the sentence a human reads are tested
+/// together. The race that reaches it needs a writer to stage a job between the hint read and the
+/// lease: `pmtui-codex` reproduced that interleaving with a scratch flock harness, and re-staging it
+/// here with threads would pin a timing window rather than the decision. Returning the refusal
+/// rather than a `bool` is what keeps the message reachable from a test at all — as a predicate, the
+/// `format!` in the caller was dead code no test could run.
+fn a_job_the_hint_missed(
+    broker: Broker,
+    broker_lease_held: bool,
+    is_job: bool,
+    id: &str,
+) -> Option<Refusal> {
+    (broker == Broker::Take && !broker_lease_held && is_job).then(|| {
+        Refusal::Retryable(format!(
+            "{id} was not changed: it became a job while this removal was deciding, and a job is \
+             ended under the spawn-broker lease. Nothing was killed and nothing was deleted; \
+             remove it again."
+        ))
+    })
+}
+
+/// A LEASE THAT HOLDS NO LOCK DOES NOT AUTHORISE A DELETION.
+///
+/// `Registry::lease` hands back an unlocked lease when the lock file cannot be created, and for an
+/// ordinary mutation that is the measured choice — a dashboard that cannot pause a session on a
+/// read-only mount is worse than one unserialised write
+/// (`docs/decisions.md`, "Every registry mutation takes a write lease").
+///
+/// A removal is not an ordinary mutation. Its scope deletes a resume marker, a worktree and a state
+/// subtree, and the launch re-check inside the final write is a belt for the ROW only: nothing can
+/// hold back a writer re-creating a session at this id and root while the files go. So this path
+/// alone refuses, and it refuses as RETRYABLE, because the next attempt opens the lock again.
+fn refuse_an_unlocked_deletion(lease: &WriteLease<'_>, id: &str) -> Result<(), Refusal> {
+    if lease.is_locked() {
+        return Ok(());
+    }
+    Err(Refusal::Retryable(format!(
+        "{id} was not changed: its registry write lock could not be created, so nothing was \
+         killed and no files were deleted."
+    )))
 }
 
 /// Whether the caller of [`remove`] already holds the spawn-broker lease.
@@ -1156,8 +1209,12 @@ pub(crate) fn remove(
     // against, the caller's own server is all there is, and reaping that pane is the only thing
     // `d` would ever do for it.
     // → `docs/superpowers/specs/2026-12-21-broker-host-port.md`.
-    let reg = read(reg_path)?;
-    let row = reg.projects.iter().find(|p| p.id == id).cloned();
+    // A HINT, AND ONLY A HINT: it decides whether to reach for the BROKER lease, and the broker
+    // lease must be taken before the registry one. Never the other way round — waiting on the
+    // broker while holding the registry is the deadlock, because a broker mid-harvest holds the
+    // broker lease and reaches for the registry.
+    let hint = read(reg_path)?;
+    let hinted = hint.projects.iter().find(|p| p.id == id).cloned();
     // A JOB IS THE BROKER'S TO END, AND THE LEASE IS HELD ACROSS THE WHOLE REMOVAL — the kill, the
     // receipt and the checkout. The harvest writes a finished job's answer and prunes its worktree,
     // and `harvesting` serializes those two only INSIDE one process. The dashboard's `d` carried
@@ -1165,7 +1222,7 @@ pub(crate) fn remove(
     // broker` turned a second brokering process into a routine thing to have running. The gate
     // belongs at the shared boundary, under the lease, and not at one key's handler.
     // → `docs/decisions.md`, "a job is removed under the broker lease, whoever asked".
-    let _broker = match row.as_ref() {
+    let broker_lease = match hinted.as_ref() {
         Some(row) if row.is_job() && broker == Broker::Take => {
             let path = agent_manager::lease::spawn_broker_lock_path(reg_path);
             match agent_manager::lease::try_acquire(&path) {
@@ -1190,6 +1247,33 @@ pub(crate) fn remove(
         }
         _ => None,
     };
+    // THE FENCE, AND IT IS THE REGISTRY WRITE LEASE — NOT THE BROKER LOCK. Every staging write goes
+    // through `Registry::update`, so this is the one thing a remover and a broker both pass
+    // through. Held from here through the kill and every deletion.
+    //
+    // THE BROKER LOCK CANNOT BE THE FENCE, and reasoning from the code said otherwise until
+    // `pmtui-codex` built the counterexample: broker B holds the broker lock, this removal's probe
+    // fails, the read above finds NO ROW — and a row that is gone legitimately falls through to the
+    // kill — then B stages and launches a job at this id and root, and the kill lands on B's fresh
+    // child. Winning the broker lock was never the dangerous case.
+    // → `docs/decisions.md`, "a removal's fence is the registry write lease, not the broker lock".
+    let lease = Registry::lease(reg_path).map_err(refuse)?;
+    refuse_an_unlocked_deletion(&lease, id)?;
+    // AND THE DECISIVE READ IS THE LEASED ONE. The hint above is already stale by this line.
+    let reg = read(reg_path)?;
+    let row = reg.projects.iter().find(|p| p.id == id).cloned();
+    // A ROW THE HINT MISSED CAN STILL BE A JOB, which is the whole hazard above: the hint decided
+    // not to reach for the broker lease, and under the lease the truth is a job. Refuse before
+    // anything is killed. RETRYABLE, because the next attempt hints correctly and takes the broker
+    // lease first — rather than reaching for it HERE, which would be the forbidden order.
+    if let Some(refusal) = a_job_the_hint_missed(
+        broker,
+        broker_lease.is_some(),
+        row.as_ref().is_some_and(|row| row.is_job()),
+        id,
+    ) {
+        return Err(refusal);
+    }
     let reach = match row.as_ref() {
         // A row that is GONE leaves nothing to compare against, the caller's own server is all
         // there is, and reaping that pane is the only thing `d` would ever do for it.
@@ -1284,6 +1368,7 @@ pub(crate) fn remove(
         // the socket the answer should record.
         Some(driver.socket().unwrap_or_default()),
         true,
+        lease,
     )
 }
 
@@ -1331,17 +1416,21 @@ fn drop_row(
     // version dropped the row either way while this file claimed the opposite; `pmtui-codex` read
     // the code and said so.
     asked_by_a_person: bool,
+    // ONE LEASED SCOPE OVER THE DELETIONS AND THE ROW, taken by the CALLER. The identity check
+    // below protects the registry ENTRY; it cannot protect the FILES unless no other writer can run
+    // between it and the row's removal, because a session re-created at this id and root owns the
+    // same resume marker, the same worktree path and the same state subtree.
+    //
+    // THE CALLER'S, because the kill is inside the scope too: `remove` used to kill a terminal
+    // before this function took the lease, so a row read as absent before the kill could be staged
+    // and launched as a job in that gap and have its fresh child killed. `pmtui-codex` reproduced
+    // that interleaving with a scratch flock harness.
+    // → `docs/decisions.md`, "the files a row names are deleted under its lease" and "a removal's
+    // fence is the registry write lease, not the broker lock".
+    lease: WriteLease<'_>,
 ) -> Result<Removed, Refusal> {
     let mut out = Removed::default();
     let expected = row.launch.as_ref().map(|launch| launch.request_id.clone());
-
-    // ONE LEASED SCOPE OVER THE DELETIONS AND THE ROW. The identity check below protects the
-    // registry ENTRY; it cannot protect the FILES unless no other writer can run between it and the
-    // row's removal, because a session re-created at this id and root owns the same resume marker,
-    // the same worktree path and the same state subtree. Taken HERE rather than inside the final
-    // write, which is why `Registry::lease` exists.
-    // → `docs/decisions.md`, "the files a row names are deleted under its lease".
-    let lease = Registry::lease(reg_path).map_err(refuse)?;
 
     // FIRST OF ALL, BEFORE THE RECEIPT TOO. A receipt is a WRITE, and a final one at that: a stale
     // snapshot could publish `cancelled` for a session this process is no longer deciding about and
