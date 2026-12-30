@@ -142,6 +142,21 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     this as a release availability RISK, not as a procedure with known odds.
     #235's artifact pins do not touch this: they change steps that run AFTER allocation
     (`release.yml:155,219,227`), and a leg that never receives a runner never reaches them.
+  - **THE ONE IN-REPO FIX, AND WHAT IT COSTS (read 2026-12-30, not applied).** Nothing in this repo
+    can retry GitHub's allocator, so the only lever is to stop needing the scarce runner: build
+    `aarch64-apple-darwin` ON the Intel leg, which the Xcode toolchain cross-compiles without a
+    second allocation. THE PRICE IS THE ONLY ARTIFACT CHECK THERE IS. `release.yml:199-212` states
+    it plainly — "Every matrix entry builds natively, so what ships can be run where it was made"
+    — and the smoke test extracts the tarball as a human would, asks `pmd --version` to match the
+    tag and `pmtui --help` to start. The comment also says "nothing else in either workflow looks at
+    the artifact at all", so cross-compiling would ship the arm64 binary with NOTHING having run it.
+    That trades a guarantee for queue luck, so it is the owner's call and not a quiet workflow edit.
+    A variant that keeps both — cross-compile, then smoke-test on an arm64 runner — still needs that
+    runner, so it buys nothing unless that check is allowed to be non-blocking.
+  - Also recorded by the annotations above and not to be conflated: on at least one attempt
+    `release` itself failed with an Internal server error rather than skipping. Recovery for the
+    SKIP case is already written down — re-run CI for the tagged SHA, then re-run the release
+    workflow (`AGENTS.md`, "AFTER TAGGING A RELEASE").
   - **The asymmetry is the lead** — `macos-15-intel` allocated and built in under five minutes on the
     same run where `macos-15` arm64 got nothing, twice. So this is arm64 capacity for that image
     generation, not the workflow's own configuration. The pairing is deliberate and documented: both
