@@ -60,6 +60,35 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   FIXED. → `docs/decisions.md`, "a deleted task stays deleted, because an entry cannot be its own
   replay record" (2026-12-30).
 
+  **`session --message` OFF THE RENDER THREAD — SPECIFIED (2026-12-30), not written.** Traced by
+  `pmtui-codex` at my request, because this path is NOT the scheduler's shape:
+  - **`None` MEANS LOCAL.** `deliver` (`app/sending.rs`) falls through to `write_to_pane` on it, so
+    a dispatched send answering `Ok(None)` would type a human's prose into the LOCAL pane and call
+    it delivered. Split at remote submission; the local write stays synchronous.
+  - **`--answer` DOES NOT ride this path**, though the comment at `remote_ops.rs` said so until this
+    was written. `submit_answer` delegates through `delegate_for_id`. `deliver_remote` has ONE
+    invocation, with no `--start-pmd` and NO skew continuation — so `:318`/`:956`'s
+    one-operation rule does not apply here.
+  - **REFUSE a second submit** for the same ssh target, registry and session while the first is out,
+    and retain the second exactly as typed. NOT FIFO: enqueuing even after the first succeeds can
+    deliver the second after the conversation, the pane or the human's intent has changed. An ssh
+    loss is outcome unknown — preserve the first for inspection, never auto-retry, and say to check
+    the far pane before sending either.
+  - **`RowKey` ALONE CANNOT DO THE CLEANUP.** `begin_send` REMOVES the cached draft into the
+    composer, `Esc` moves it back, and `restore_send_draft` replaces its map entry blindly. So a
+    dispatch must carry the submitted text or a composer revision AND its form tag: the first send's
+    success may consume only itself — never close a reopened or edited second, change its
+    board-return flag, overwrite its status or clear its draft — and its failure must not restore
+    the first over the second, nor recreate it for a row since removed. `submit_send` does all the
+    success effects in one arm today, so this needs an explicit Pending path.
+  - **DECIDE WHAT "CONFIRMED" MEANS** before writing it: exit 0 is accepted today even with no
+    parseable detail, so either that exit-code contract stands or a valid far document is required —
+    and the draft clears only on whichever is chosen.
+  - **Regression it suggested:** stall the first send, `Esc` and reopen the same row, type a second,
+    submit while the first is pending, then complete the first as success, refused and unknown in
+    turn. Assert ONE ssh call, the second surviving intact, no local write, and no ack for a mere
+    dispatch.
+
   **THE SCHEDULER'S WRITES ARE DONE (2026-12-30).** `dispatch_schedule` + `drain_sent_schedules`
   carry the key, the tag, the landing spot and the duplicate refusal, and the measured 40.2 s freeze
   is gone for tab 3. → `docs/decisions.md`, "a delegated write runs off the render thread, under a

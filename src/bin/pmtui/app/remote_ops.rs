@@ -789,7 +789,12 @@ impl App {
         // THE SAME RESOLVER, and this is the site that matters most: `s` carries prose a human
         // typed, and `plan_send` routes a remote target here BEFORE every local gate, so this
         // never passes through `remote_target`. A `find` typed that prose into whichever host was
-        // configured first and then reported it delivered. `--answer` rides the same path.
+        // configured first and then reported it delivered.
+        //
+        // `--answer` DOES NOT ride this path, whatever this comment used to say: `submit_answer`
+        // delegates `--answer`/`--stop` through `delegate_for_id` (`app/prompts.rs`). Found by
+        // `pmtui-codex` tracing the callers, after the stale claim sent me looking for a shared
+        // constraint that is not there.
         let Some(host) = self.remote.host_by_label(&host_label).cloned() else {
             anyhow::bail!(match self.remote.hosts_labelled(&host_label) {
                 0 => format!("{host_label} is no longer configured"),
