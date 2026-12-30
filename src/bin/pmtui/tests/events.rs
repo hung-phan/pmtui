@@ -1173,6 +1173,7 @@ fn startup_covers_help_singleton_lock_fault_and_dashboard_result_paths() {
         registry,
         socket: "pm-events".into(),
         help,
+        drain: false,
     };
 
     let calls = Cell::new(0);

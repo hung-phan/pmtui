@@ -132,6 +132,8 @@ struct Args {
     registry: PathBuf,
     socket: String,
     help: bool,
+    /// `pmtui broker --drain` only: stop once this broker owes the registry nothing.
+    drain: bool,
 }
 
 fn parse_args_from(argv: &[String]) -> Result<Args> {
@@ -139,6 +141,7 @@ fn parse_args_from(argv: &[String]) -> Result<Args> {
         registry: default_registry_path(),
         socket: "pmd".to_string(),
         help: false,
+        drain: false,
     };
     let mut i = 0;
     while i < argv.len() {
@@ -156,6 +159,10 @@ fn parse_args_from(argv: &[String]) -> Result<Args> {
                     .cloned()
                     .with_context(|| "--socket needs a value")?;
                 i += 2;
+            }
+            "--drain" => {
+                out.drain = true;
+                i += 1;
             }
             "-h" | "--help" => {
                 out.help = true;
@@ -272,6 +279,12 @@ fn parse_action(argv: &[String]) -> std::result::Result<Action, spawn_cli::Usage
         Ok(args) if args.help && broker => Ok(Action::BrokerHelp),
         Ok(args) if args.help => Ok(Action::Help),
         Ok(args) if broker => Ok(Action::Broker(args)),
+        // NOT A DASHBOARD FLAG. Parsing is shared, so without this a dashboard would accept
+        // `--drain` and quietly ignore it.
+        Ok(args) if args.drain => Err(spawn_cli::UsageError {
+            message: "--drain is only for `pmtui broker`".to_string(),
+            json: spawn_cli::wants_json(argv),
+        }),
         Ok(args) => Ok(Action::Dashboard(args)),
         Err(error) => Err(spawn_cli::UsageError {
             message: error.to_string(),
@@ -287,7 +300,7 @@ const HELP: &str = concat!(
     "       pmtui message --to <session-id> --message <text>\n",
     "       pmtui session --id <session-id> <verb>\n",
     "       pmtui schedule --list\n",
-    "       pmtui broker [--registry <path>] [--socket <name>]\n",
+    "       pmtui broker [--drain] [--registry <path>] [--socket <name>]\n",
     "       pmtui --version\n\n",
     "--registry <path>  registry JSON (default: ~/.config/pmd/registry.json)\n",
     "--socket <name>    private tmux server socket (default: pmd)\n",
@@ -303,9 +316,13 @@ const HELP: &str = concat!(
 
 const BROKER_HELP: &str = concat!(
     "pmtui broker \u{2014} run the spawn broker with no dashboard and no terminal\n\n",
-    "Usage: pmtui broker [--registry <path>] [--socket <name>]\n\n",
+    "Usage: pmtui broker [--drain] [--registry <path>] [--socket <name>]\n\n",
     "Starts each requested child and records its result until it is stopped. One process at a\n",
     "time brokers a registry: it waits while a dashboard or another broker does it.\n\n",
+    "--drain            stop once nothing is outstanding, instead of running until stopped. It\n",
+    "                   also stops at once when another process holds the broker lease. This is\n",
+    "                   the form pmd starts, so a scheduled task runs with no dashboard open and\n",
+    "                   the lease is free again for a dashboard's `d`.\n",
     "--registry <path>  registry JSON (default: ~/.config/pmd/registry.json)\n",
     "--socket <name>    private tmux server socket (default: pmd)\n",
 );
@@ -338,7 +355,10 @@ fn dispatch(
             Ok(0)
         }
         Ok(Action::Broker(args)) => {
-            start_broker(args, pause);
+            // EXIT 0 FOR EVERY STOP, including contention: a drain that found the lease held did
+            // nothing wrong, and pmd must not read it as a failure to back off from.
+            let stopped = start_broker(args, pause);
+            emit(err, &format!("broker stopped: {stopped:?}\n"));
             Ok(0)
         }
         Ok(Action::BrokerHelp) => {
@@ -910,10 +930,11 @@ fn start_app(args: Args, dashboard: &mut dyn FnMut(&mut App) -> Result<()>) -> R
 
 /// No singleton claim and no `pmd`: a broker drives no dashboard, and the spawn-broker lease is
 /// what keeps two of them off one registry.
-fn start_broker(args: Args, pause: &mut dyn FnMut(Duration) -> bool) {
+fn start_broker(args: Args, pause: &mut dyn FnMut(Duration) -> bool) -> broker_loop::Stopped {
+    let drain = args.drain;
     let mut app = App::headless(args.registry, args.socket);
     let origin = std::time::Instant::now();
-    broker_loop::run(&mut app, &|| origin.elapsed().as_millis(), pause);
+    broker_loop::run(&mut app, &|| origin.elapsed().as_millis(), drain, pause)
 }
 
 fn start_app_with_takeover(

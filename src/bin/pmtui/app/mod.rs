@@ -7,6 +7,7 @@ mod autopilot;
 mod board;
 mod create;
 mod decisions;
+pub(crate) mod drain;
 mod enter;
 pub(crate) mod forking;
 mod lifecycle;

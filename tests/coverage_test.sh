@@ -20,6 +20,11 @@ else
     enter_routing --ignored --test-threads=1
   cargo llvm-cov --no-clean --test integration --json --output-path "$REPORT" -- \
     confirmed_takeover_replaces_only_the_dashboard --ignored --test-threads=1
+  # THE ONLY WITNESS FOR THE REAL pmd BINARY'S LAUNCHER. `drain_command` is compiled into `pmd`
+  # itself, so the pmd TEST binary's coverage of it says nothing about the shipped one; without
+  # this profile the file sat at 75% functions with every unit test passing.
+  cargo llvm-cov --no-clean --test integration --json --output-path "$REPORT" -- \
+    a_due_task_runs_with_no_dashboard --ignored --test-threads=1
   cargo llvm-cov report --json --output-path "$REPORT" \
     --fail-under-lines 95 \
     --fail-under-functions 95 \

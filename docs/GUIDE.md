@@ -209,7 +209,8 @@ In the form, `Tab` changes field, the arrows pick a folder the completer offers,
 A scheduled job runs only in the folder of a task that is on. If you switch a task off or delete it, a
 request that already waits for that folder is refused, unless another task that is on names the folder.
 
-**A scheduled task needs two processes: `pmd` and a broker.** With the dashboard open you have both,
+**A scheduled task needs two processes: `pmd` and a broker.** `pmd` starts a headless broker when a
+request waits, so a running `pmd` is all you need. With the dashboard open you have both,
 and nothing else to do: saving a task starts `pmd`, and the dashboard is itself a broker. They do
 NOT have to run at the same time. `pmd` can publish the request and exit, and a broker started later
 still runs the job.
@@ -222,13 +223,13 @@ still runs the job.
 | What has run by the set time | What happens |
 |---|---|
 | `pmd`, and a broker at any time after | the job starts when the broker reads the request |
-| `pmd` only | the request waits, and nothing runs until some broker starts |
+| `pmd` only | `pmd` starts a broker, and the job starts |
 | a broker only | nothing is published, so there is nothing to run |
 | neither | nothing happens |
 
 When you close the dashboard, its broker stops, and the header says `pmd UP` or `pmd DOWN` so you
-can see whether the other half is there. To run tasks with no dashboard, keep `pmd` running and also
-run `pmtui broker`. It runs in the
+can see whether the other half is there. To run tasks with no dashboard, keep `pmd` running. You can
+also run `pmtui broker` yourself. It runs in the
 foreground and does not start `pmd`. Give both the same `--registry` and `--socket` as your
 dashboard. One broker at a time holds the lock, and while a headless broker HOLDS it a dashboard
 cannot delete a job row. A second broker that is only standing by takes nothing, so it blocks

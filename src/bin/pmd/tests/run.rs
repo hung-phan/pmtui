@@ -101,6 +101,7 @@ fn run_for_test(args: Args, socket: &TestSocket, deadline: Option<Instant>) -> R
             driver: TestDriver,
             reap_owned_sessions: reap_no_sessions,
             sweep_orphan_loops: sweep_no_orphans,
+            resolve_pmtui: || None,
         },
     )
 }
@@ -309,4 +310,40 @@ fn continuous_run_removes_a_stale_stop_then_consumes_a_new_request() {
     );
     result.unwrap();
     assert!(!stop.exists());
+}
+
+static DRAIN_RESOLVES: AtomicU64 = AtomicU64::new(0);
+
+fn count_drain_resolve() -> Option<PathBuf> {
+    DRAIN_RESOLVES.fetch_add(1, Ordering::Relaxed);
+    None
+}
+
+/// The loop itself reconciles the request directory, `--once` included.
+#[test]
+fn a_one_shot_run_reconciles_a_waiting_scheduled_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("registry.json");
+    Registry::default().save(&registry).unwrap();
+    let requests =
+        agent_manager::spawn::requests_dir(&agent_manager::scheduler::request_root(&registry));
+    std::fs::create_dir_all(&requests).unwrap();
+    let id = "00000000-0000-4000-8000-000000000000";
+    std::fs::write(agent_manager::spawn::request_path(&requests, id), "{}").unwrap();
+    let socket = TestSocket::new("drain", dir.path());
+
+    run_with_control(
+        args(registry, &socket, true),
+        socket.owner_lock().to_path_buf(),
+        None,
+        RunControl {
+            driver: TestDriver,
+            reap_owned_sessions: reap_no_sessions,
+            sweep_orphan_loops: sweep_no_orphans,
+            resolve_pmtui: count_drain_resolve,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(DRAIN_RESOLVES.load(Ordering::Relaxed), 1);
 }

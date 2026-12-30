@@ -16,6 +16,53 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
+## `d` still waits while a scheduled job runs, because the lease is held for a process life (1)
+
+- [ ] **Named by `pmtui-codex` 2026-12-30**, confirmed from `src/bin/pmtui/app/spawning.rs:94` and
+  `src/bin/pmtui/session_ops.rs:1169`. The spawn-broker lease is taken on the first frame it is
+  free and HELD FOR THE PROCESS LIFE, so a `--drain` broker harvesting an hour-long job blocks a
+  dashboard opened meanwhile: that dashboard is not the broker, and `d` on the job row is refused.
+  Draining frees the IDLE case only, which is half of what the owner asked for.
+  **Fix:** a cooperative hand-over, and codex named its constraints. It needs a REGISTRY-scoped
+  signal, because `src/bin/pmtui/takeover.rs:223,255` is socket-scoped. The drain must finish the
+  current synchronous frame or harvest and then exit to release; the dashboard must actually
+  ACQUIRE before it acts. It must never be signal-killed, and must never drop the lease inside a
+  harvest or between `Attempted` and the launch. Codex ran a live two-process control: a job
+  reached `Ready`, the holder was stopped between frames, the standby wrote `Done` and retired the
+  row with exactly one launch — which proves hand-over for a long-running job, not for every phase.
+
+## a scheduled job sometimes gets no worktree in CI, and nothing says why (1)
+
+- [ ] **Measured in CI 2026-12-30.** `scheduler_server::a_finished_job_whose_server_cannot_be_reached_keeps_its_row_log_and_checkout`
+  failed on `main` at `6f2b88e` with `row.launch.branch == None` — the job ran in the project
+  directory instead of its own checkout. 80 passed, 1 failed. RE-RUNNING THE SAME COMMIT PASSED, and
+  the devbox passes 82 of 82, so it is intermittent and CI-only. It is not a regression from the
+  commit it failed on: #246 touches no worktree code and nothing this test exercises.
+  The test has since been changed to print `row.launch` and the job log on this failure, because
+  `src/bin/pmtui/app/spawn_phases.rs:482` RECORDS the reason — either a `git worktree add` that
+  failed or a worktree it could not record — and a bare `expect` threw it away.
+  **Fix:** wait for the next occurrence and read the reason it now prints. The two causes need
+  different fixes. The "could not be recorded" branch is a registry write, which is the kind of
+  thing that fails under filesystem contention on a shared runner and not on a devbox — a
+  hypothesis, not a finding. CI git is 2.56.1 and the devbox's is 2.50.1, which is worth checking
+  against `git worktree add -b` before anything else is blamed.
+
+## a scheduled-CLI lease test fails about 1 run in 19, but only under the whole suite (1)
+
+- [ ] **Measured 2026-12-30.** `schedule_cli::tests::a_held_write_lease_asks_again_and_writes_nothing`
+  panicked at `src/bin/pmtui/tests/schedule_cli.rs:687` once in 19 whole-suite runs, and 0 times in
+  40 runs of the `schedule_cli` group alone. So it is load-dependent and not a fault in that test's
+  own logic. It predates the drain work and nothing in that change touches it.
+  The panic message is `called Option::unwrap() on a None value`, so `try_acquire` answered
+  `Ok(None)`: ANOTHER OPEN FILE DESCRIPTION HOLDS THE FLOCK. It is not descriptor exhaustion —
+  `ulimit -n` on the devbox is 524288 — and it is not a shared path, because `fixture()` puts the
+  registry in its own `tempfile::tempdir()`.
+  **Fix:** find the leaked `ProjectLease`. Within one process an `flock` conflicts across two fds
+  of the same file, and a deleted lock file's inode can be reused by a later tempdir once every fd
+  on it closes — so a lease leaked by ANY test in the suite can block a later test that has every
+  right to its own lock. Look for a `ProjectLease` kept alive past its scope, or stored in a
+  structure a test leaks, before changing this test. Making the test retry would hide the leak.
+
 ## `$EDITOR` with arguments launches nothing, in all five hand-offs (1)
 
 - [ ] **Measured on the real dashboard 2026-12-30** by `pmtui-codex`, reviewing `6b19287`. All

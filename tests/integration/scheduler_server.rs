@@ -369,11 +369,21 @@ fn a_finished_job_whose_server_cannot_be_reached_keeps_its_row_log_and_checkout(
     let row = fleet.row();
     let session = agent_manager::tmux::session_name(&row.id, &row.root);
     let paths = ProjectPaths::for_session(&row.root, &row.id);
+    // THE LOG IS WHY, AND THIS USED TO THROW IT AWAY. `prepare_worktree` records its reason for
+    // falling back to the project directory — a `git worktree add` that failed, or a worktree it
+    // could not record — and a bare `expect` reported only `None`. CI failed here once on
+    // `6f2b88e` with nothing to go on, while the devbox passed 82 of 82.
     let worktree = row
         .launch
         .as_ref()
         .and_then(|l| l.branch.clone())
-        .expect("a job in a repository gets its own checkout");
+        .unwrap_or_else(|| {
+            panic!(
+                "a job in a repository gets its own checkout; row {:?}; log: {}",
+                row.launch,
+                fleet.log()
+            )
+        });
     let checkout = paths.state_dir().join("worktree");
     assert!(
         wait_until(Duration::from_secs(60), || tmux(
@@ -471,5 +481,105 @@ fn a_finished_job_whose_server_cannot_be_reached_keeps_its_row_log_and_checkout(
     assert!(
         String::from_utf8_lossy(&clients.stdout).contains("C:"),
         "and the client was never disturbed"
+    );
+}
+
+/// Make the fleet's one entry DUE right now, so a real pmd sweep fires it.
+///
+/// `at_sod` is seconds after LOCAL midnight, and `keep_schedules` fires an entry at or after its
+/// time within a one-hour grace. A minute ago is inside that grace at every hour of the day, which
+/// a hard-coded `09:00` is not — that would pass only between 09:00 and 10:00.
+fn make_due(registry: &Path, folder: &Path) {
+    use agent_manager::clock::Clock as _;
+    let now = agent_manager::clock::SystemClock.now();
+    let offset = agent_manager::clock::local_utc_offset_secs();
+    let sod = (now + offset).rem_euclid(86_400);
+    let at_sod = u32::try_from((sod - 60).rem_euclid(86_400)).expect("seconds of day");
+    agent_manager::state::write_json_atomic(
+        &scheduler::schedules_path(registry),
+        &Schedules {
+            entries: vec![ScheduleEntry {
+                id: ENTRY.into(),
+                folder: folder.to_path_buf(),
+                at_sod,
+                task: "sweep the logs".into(),
+                enabled: true,
+            }],
+        },
+    )
+    .expect("schedules");
+}
+
+/// THE WHOLE POINT OF THE FEATURE, end to end with no dashboard anywhere: a real `pmd` sweep finds
+/// a due task, publishes it, and STARTS A REAL `pmtui broker --drain`, which claims the request,
+/// runs the job and then exits on its own.
+///
+/// Nothing here is faked but the engine. The unit tests on both sides assert the launcher's argv
+/// and the drain's stopping rule separately; only this one proves pmd and the broker it starts
+/// agree — `pmtui_bin_for_current_process` resolving pmd's sibling included, which no unit test
+/// can exercise because it reads the running executable's own path.
+/// → `docs/decisions.md`, "a headless broker drains, and absence has to be proven".
+#[test]
+#[ignore]
+fn a_due_task_runs_with_no_dashboard_because_pmd_starts_a_draining_broker() {
+    if !tmux_available() {
+        eprintln!("skipping drain test: tmux not available");
+        return;
+    }
+    let fleet = Fleet::new(false);
+    make_due(&fleet.registry, &fleet.folder);
+
+    // `--once` fires the schedule and reconciles in the same pass, then returns. The drain it
+    // starts is detached, so it OUTLIVES this call — which is the behaviour being tested.
+    let out = Command::new(env!("CARGO_BIN_EXE_pmd"))
+        .arg("--registry")
+        .arg(&fleet.registry)
+        .args(["--socket", fleet.agent.name(), "--once"])
+        .env("PATH", &fleet.path)
+        .env("ECC_GATEGUARD", "off")
+        .output()
+        .expect("run pmd --once");
+    assert!(
+        out.status.success(),
+        "pmd --once failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // READ BY WHATEVER ID PMD CHOSE. The request id is derived from (entry, local day), so the
+    // fixture's own constant names nothing here — looking it up found no receipt while the job had
+    // in fact run, which is how this assertion first lied about a working feature.
+    let answered = || {
+        spawn::list_requests(&fleet.requests())
+            .into_iter()
+            .filter_map(|listed| match listed {
+                spawn::Listed::Request(id) => spawn::read_receipt(&fleet.requests(), &id).ok()?,
+                spawn::Listed::Skipped { .. } => None,
+            })
+            .find(|receipt| receipt.state.is_job_terminal())
+    };
+    assert!(
+        wait_until(Duration::from_secs(90), || answered().is_some()),
+        "no drain ever finished the task; pmd said {:?}; log: {}",
+        String::from_utf8_lossy(&out.stderr),
+        fleet.log()
+    );
+    let receipt = answered().expect("a terminal receipt");
+    assert_eq!(receipt.state, ReceiptState::Done, "{receipt:?}");
+    assert!(
+        fleet.log().contains(SUMMARY),
+        "the job's own word is what was recorded; log: {}",
+        fleet.log()
+    );
+
+    // AND THE DRAIN LET GO. A broker that kept the lease would be the thing draining exists to
+    // avoid, so this is asserted rather than assumed: the lock is free to take again.
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            agent_manager::lease::try_acquire(&agent_manager::lease::spawn_broker_lock_path(
+                &fleet.registry,
+            ))
+            .is_ok_and(|held| held.is_some())
+        }),
+        "the drain never released the broker lease"
     );
 }

@@ -97,7 +97,7 @@ pub(crate) struct SpawnBroker {
     /// Job terminals already sent SIGTERM for a cancel, each with the monotonic millisecond the ask
     /// went out. A frame that finds one still alive past [`CANCEL_GRACE_MS`] kills it, which is how
     /// "polite first, then a kill" happens without the dashboard ever sleeping on a process.
-    pub(super) asked_to_stop: HashMap<String, u128>,
+    pub(crate) asked_to_stop: HashMap<String, u128>,
     /// A harvest is running. Retiring a row ends in [`App::refresh`], which calls the harvest again,
     /// so without this ONE sweep of five finished children re-enters itself four levels deep, each
     /// level holding a snapshot that still lists rows the deeper ones already retired and purged.
