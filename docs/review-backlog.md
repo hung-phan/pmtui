@@ -29,56 +29,65 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   is a new dependency. Whichever is chosen applies to brief, goal, directive, send and the
   scheduled task together. Pre-existing — it is not a regression from the scheduled-task hand-off.
 
-## a lost reply to an edit is refused in words that blame somebody else (1)
+## the scheduler across hosts: what is not built, and what cannot be told apart (5)
 
-- [x] **FIXED 2026-12-30.** `--edit` answers `already there`; `--delete` deliberately still refuses,
-  because absence cannot tell a landed delete from a typo'd id. → `docs/decisions.md`, "a
-  confirmation states what this row's action does, and a write whose reply was lost is answered by
-  its own outcome". Originally measured 2026-12-30 by the far pmtui host, cutting ssh on a real
-  fleet. An edit whose
-  reply was lost HAD landed; pressing Enter again was refused with "has changed since you read it;
-  read it again and repeat the change" — true, safe, and about the caller's OWN first attempt. The
-  form also stays open behind it. `apply`'s `Verb::Edit` arm compares the entry with `--expect` and
-  refuses before it ever compares it with the DESIRED next state.
-  **Fix:** when the entry already equals `next`, answer `Applied::Already` instead of the stale
-  refusal — the same idempotency `--create` gets from `--op-id`, and `--enable`/`--disable` get from
-  being absolute. Decide first what `--expect` is FOR: it exists to catch a lost update, and "the
-  change I wanted is already the change on disk" is not one. Everything else on this surface is
-  already safe to repeat, so this is the one verb where a lost reply reads as a conflict.
+- [ ] **A delegated write blocks the dashboard, and the freeze is LOAD-BEARING.** It runs inline, so
+  a keypress aimed at a slow host stalls the UI for up to ssh's `ConnectTimeout`. **MEASURED
+  2026-12-30** on a far host's laptop: ssh stalled 40 s by a wrapper, and `Esc` took effect 40.2 s
+  after `Enter`. A real dead link can be longer, since the keepalive settings decide it.
 
-## the remove confirmation warns about a live agent on every row (1)
+  NOT a deadline on the write — `run_delegated_read`'s doc has the reason and the far host reached it
+  independently: a timeout does not undo the far write, and reporting one as "could not reach"
+  invites a duplicate. It is the KEYS that must stop waiting.
 
-- [x] **FIXED 2026-12-30.** The overlay takes a `live` argument read from the current frame, as the
-  restart arm's `driven` already was. → `docs/decisions.md`, "a confirmation states what this row's
-  action does, and a write whose reply was lost is answered by its own outcome". Originally found
-  2026-12-30 while fixing the scheduled job's `offline` row. `render/confirm.rs:56`
-  draws "The agent is still live — this kills its tmux session." for EVERY `Confirmable::Remove`,
-  and `begin_remove` (`app/lifecycle.rs:362-388`) gates on a row existing, never on its liveness.
-  So `d` on an offline row warns about killing a session that is not there. The far host read the
-  opposite pair — an `offline` row whose `d` said live — and that half is fixed: the row now asks
-  its own server. → `docs/decisions.md`, "a row's liveness is asked of the server the row names".
-  **Fix:** the overlay renders from `Confirmable` and an id with no view, so the liveness has to be
-  threaded in — either on the `Confirming` mode or by looking the row up at render. Small, but it
-  touches a destructive path's only warning, so the wording for each case wants deciding first: an
-  offline row still deletes state, which is the part the second line already names.
+  **But the stall is also an in-flight gate**, because a blocked dashboard cannot fire the same verb
+  twice. I claimed the surface's own idempotency made that gate cosmetic. `pmtui-codex` REFUTED that
+  on 2026-12-30, by call site:
+  - `remote_ops.rs:809` is `session --message`: two accepted sends type TWO TURNS.
+  - `:946` is session CREATION, not schedule creation, and `create_core.rs:122` reserves a fresh id
+    per call — a duplicate makes a second session. Remote `--fork` reserves a fresh id too
+    (`fork_core.rs:161`).
+  - A repeated `--restart` can stop the REPLACEMENT (`session_ops.rs:473`).
+  - `:318` and `:956` are compatibility continuations: they must stay in the SAME operation, fire
+    only on an affirmative `usage_error`, and never on an unknown transport outcome.
+  - Even schedule create dedupes only WHILE THE ENTRY EXISTS — see the next row.
 
-## the scheduler across hosts: what is not built, and what cannot be told apart (2)
+  Ordering is a second hazard, not a detail: **the far lease orders ARRIVALS, not keypresses.** Two
+  edits from one read can commit the FIRST intent and refuse the second as stale, and an old enable
+  can arrive after a new disable and turn a task back ON. `submit_remote_goal` also requires
+  CONFIRMED goal success before it enables Autopilot (`app/prompts.rs:460-477`), so a queued write
+  must never masquerade as `Delegation::Sent`.
 
-- [x] **Tab `3` is local-only and does not say so.** FIXED: the list now covers this machine and
-  every configured host, the title names the scope, and each row carries its owner. My framing of
-  this row was wrong — the header's counts were already fleet-wide and the LIST was the
-  single-machine half. → `docs/decisions.md`, "the Scheduler tab names the machines it covers, and
-  the list was the liar" (2026-12-29).
-- [ ] **A delegated schedule write blocks the dashboard.** It runs inline, so a keypress aimed at a
-  slow host stalls the UI for up to ssh's `ConnectTimeout`. Every delegated verb already pays this;
-  `Space` on the Scheduler tab now pays it too, and `Space` feels like a local toggle.
-  **MEASURED 2026-12-30** on a far host's laptop: with ssh stalled 40 s by a wrapper, `Esc` took
-  effect 40.2 s after `Enter` — the keys wait for the whole write. A real dead link can be longer
-  than that, since the keepalive settings decide it. **Fix:** move delegated writes off the render
-  thread, which is a change to every delegated verb and not just this one. NOT a deadline on the
-  write: `run_delegated_read`'s doc has the reason, and the far host agreed independently — a
-  timeout does not undo the far write, and reporting one as "could not reach" invites a duplicate.
-  The keys are what must stop waiting, not the write.
+  **Fix, as specified by that review:** one operation in flight per captured target, keyed by
+  `(ssh target, registry, resource kind, id)` — not per host, because an unbounded stall on row A
+  would then block every write to B on that host — with total parallel ssh bounded separately.
+  Reject a duplicate submit; refuse a second edit visibly, or queue it only with explicit
+  reconciliation. An ssh loss after dispatch is OUTCOME UNKNOWN: release the worker, imply nothing
+  about the file, and never auto-retry a non-idempotent verb. `Esc` and navigation may dismiss the
+  UI but never the outstanding operation, and a completion must be TAGGED so a late result cannot
+  close a newer form or clear a newer draft. Session create has no id yet, so it needs a stable
+  pending-submission token held across re-entry, or a conservative per-host create slot.
+
+  This serialises THIS dashboard only; cross-dashboard concurrency still needs far-side
+  preconditions. Sequencing: the next row is a PREREQUISITE, because going async is what makes it
+  reachable from a single dashboard.
+
+- [ ] **A delayed duplicate create resurrects a deleted task, because there is no tombstone.**
+  REPRODUCED 2026-12-30 by `pmtui-codex` on a scratch registry: `create(X)`, `delete(X)`, then a
+  delayed identical `create(X)` — all three exit 0 with `changed: true`, and the entry is back. The
+  comment at `schedule_cli.rs:513` says "THE OPERATION ID IS THE RECORD", but the record it reads is
+  the ENTRY (`:519`, `:526`), which a delete removes, so the `None` arm creates it again. The harm is
+  concrete: a task the human deleted comes back and FIRES on schedule.
+  **Fix:** needs a decision, not a patch. A spent-op-id tombstone is a schema change to
+  `<registry>.schedules.json`, needing a retention bound (`spawn::RETENTION_SECS` is the precedent at
+  7 days) and a `serde(default)` for back-compat. Weigh against doing nothing: today one dashboard
+  cannot reach this, because the inline write freezes the UI between dispatch and landing — but two
+  CLI callers or two hosts can, and so can one dashboard the moment writes go async.
+
+- [ ] **Remote audit and steering reads also run inline.** `remote_ops.rs:397` and `:451` execute on
+  the render thread (bounded, unlike the writes). Scope correction from the same review: moving the
+  WRITES off the thread does not make every remote key non-blocking, so a change claiming that is
+  incomplete.
 - [ ] **A far schedule changed by somebody else does not appear while you watch it.** The far list is
   read once per tab-open plus once after each delegated write, matching the local cache's shortcut.
   **Fix:** fold the schedule read into the 2s fleet poll. Weigh it: that is a third ssh round trip
@@ -93,12 +102,16 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   public project and would print differently from a tarball build. Asked for by the far machine,
   which needs it before ssh-drop, slow-host and skew tests can name their two sides.
 
-## found by inspection, not reproduced (2) — the spawn-broker lock's edges
+## found by inspection, not reproduced (1) — the spawn-broker lock's edge
 
-Both found by `pmtui-codex` on 2026-12-29, reviewing "a job is removed under the broker lease,
-whoever asked" (`docs/decisions.md`, 2026-12-29). It states it did NOT reproduce either one, and
-that neither defeats the ordinary same-path test for an extant job row. Recorded rather than fixed
-because each widens the lock's scope, and that is a design question.
+Found by `pmtui-codex` on 2026-12-29, reviewing "a job is removed under the broker lease, whoever
+asked" (`docs/decisions.md`, 2026-12-29). It states it did NOT reproduce it, and that it does not
+defeat the ordinary same-path test for an extant job row. Recorded rather than fixed because it
+widens the lock's scope, and that is a design question.
+
+Its sibling — `remove` deciding whether it needs the lease from its pre-lock snapshot — is FIXED, and
+by neither proposed fix: the fence is the registry write lease. → `docs/decisions.md`, "a removal's
+fence is the registry write lease, not the broker lock" (2026-12-30).
 
 - [ ] **A symlink alias to the registry is a second lock.** The broker lock path is derived from the
   registry's SPELLING (`src/lease.rs:133`), `session_cli.rs:571` returns that spelling verbatim, and
@@ -106,15 +119,6 @@ because each widens the lock's scope, and that is a design question.
   different paths each take their own lock and both broker. **Fix:** canonicalise the registry path
   before deriving the lock, or refuse a registry argument that is a symlink. Weigh against the
   blast radius: every lock path in the product is derived this way, not only this one.
-- [x] **`remove` decides whether it needs the lease from its pre-lock snapshot.** FIXED, and NOT by
-  the fix this row proposed. "Re-read under the lease" cannot apply: in the branch that matters the
-  lease is never taken, because the pre-lease read deciding to take it fires only when it ALREADY
-  saw a job. My own replacement — take the BROKER lock first — was refuted too: the broker lock
-  never excludes the staging broker, since the remover that loses the probe reads the row absent and
-  kills anyway. The fence is the REGISTRY WRITE LEASE, taken before the decisive read and held
-  across the kill and the deletions. → `docs/decisions.md`, "a removal's fence is the registry write
-  lease, not the broker lock" (2026-12-30).
-
 ## observed, not yet diagnosed (4)
 
 - [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a
