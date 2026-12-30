@@ -68,7 +68,7 @@ To install the skills into one project only, remove `-g` and run the command in 
 That command takes the skills from `main`. To pin them to a release, add the tag:
 
 ```bash
-npx skills add hung-phan/pmtui#v0.4.12 -g -y -a claude-code -a codex
+npx skills add hung-phan/pmtui#v0.5.0 -g -y -a claude-code -a codex
 ```
 
 The installer uses the pinned form, so your skills match the binary you run. You never type these
