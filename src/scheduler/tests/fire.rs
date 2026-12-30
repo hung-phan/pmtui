@@ -364,9 +364,18 @@ fn watching_counts_the_enabled_entries_through_every_early_return() {
     assert_eq!(quiet.watching, 1, "a quiet sweep still has to stay");
 
     // And a contended sweep, which returns before the latch is even read.
-    let held = crate::lease::try_acquire(&crate::lease::write_lock_path(&state_path(&registry)))
-        .unwrap()
-        .unwrap();
+    // RETRIED, NOT SINGLE-SHOT. A sibling test's fork inherits every open fd until it execs
+    // (CLOEXEC fires at exec, not fork), so a lock that is genuinely free can read as held for the
+    // fork→exec window. Measured: this line failed 1 whole-lib run in 4 on the devbox with
+    // `Ok(None)` against its own tempdir path. A REAL owner holds for life and loses every retry,
+    // so this stays honest. Same false positive `acquire_with_retry` filters for pmd.
+    let held = crate::lease::acquire_with_retry(
+        &crate::lease::write_lock_path(&state_path(&registry)),
+        50,
+        std::time::Duration::from_millis(10),
+    )
+    .unwrap()
+    .expect("the state lock is this test's own tempdir path");
     let blocked = keep_schedules(&registry, at(2, NINE), 0);
     drop(held);
     assert_eq!(

@@ -31,22 +31,6 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   reached `Ready`, the holder was stopped between frames, the standby wrote `Done` and retired the
   row with exactly one launch — which proves hand-over for a long-running job, not for every phase.
 
-## a scheduled-CLI lease test fails about 1 run in 19, but only under the whole suite (1)
-
-- [ ] **Measured 2026-12-30.** `schedule_cli::tests::a_held_write_lease_asks_again_and_writes_nothing`
-  panicked at `src/bin/pmtui/tests/schedule_cli.rs:687` once in 19 whole-suite runs, and 0 times in
-  40 runs of the `schedule_cli` group alone. So it is load-dependent and not a fault in that test's
-  own logic. It predates the drain work and nothing in that change touches it.
-  The panic message is `called Option::unwrap() on a None value`, so `try_acquire` answered
-  `Ok(None)`: ANOTHER OPEN FILE DESCRIPTION HOLDS THE FLOCK. It is not descriptor exhaustion —
-  `ulimit -n` on the devbox is 524288 — and it is not a shared path, because `fixture()` puts the
-  registry in its own `tempfile::tempdir()`.
-  **Fix:** find the leaked `ProjectLease`. Within one process an `flock` conflicts across two fds
-  of the same file, and a deleted lock file's inode can be reused by a later tempdir once every fd
-  on it closes — so a lease leaked by ANY test in the suite can block a later test that has every
-  right to its own lock. Look for a `ProjectLease` kept alive past its scope, or stored in a
-  structure a test leaks, before changing this test. Making the test retry would hide the leak.
-
 ## `$EDITOR` with arguments launches nothing, in all five hand-offs (1)
 
 - [ ] **Measured on the real dashboard 2026-12-30** by `pmtui-codex`, reviewing `6b19287`. All

@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use agent_manager::scheduler::{ScheduleEntry, schedules_path};
 
 use super::{Args, Output, ScheduleDeps, Verb, exit_code, parse, render, usage};
+// From the DASHBOARD's test tree, because this file is a submodule of `schedule_cli` rather than
+// of `tests`: its `super` is the command, not the test tree.
+use crate::tests::acquire_free_lease;
 
 fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
@@ -680,11 +683,14 @@ fn a_start_waits_for_a_committed_write_that_leaves_a_task_on() {
 fn a_held_write_lease_asks_again_and_writes_nothing() {
     let (_d, reg, folder) = fixture();
     create(&reg, &folder, "09:00", "sweep", "op-1");
-    let held = agent_manager::lease::try_acquire(&agent_manager::lease::write_lock_path(
-        &schedules_path(&reg),
-    ))
-    .unwrap()
-    .unwrap();
+    // `acquire_free_lease`, not a single-shot `try_acquire`: a sibling test's fork inherits every
+    // open fd until it execs, so a lock that is genuinely free reads as held for that window.
+    // Measured: this line failed 1 whole-suite run in 19 with `Ok(None)`, and 0 of 40 runs of this
+    // group alone. See its doc comment in `tests/mod.rs`.
+    let held = acquire_free_lease(&agent_manager::lease::write_lock_path(&schedules_path(
+        &reg,
+    )))
+    .expect("the schedules write lock is this test's own tempdir path");
 
     let out = run_verb(&reg, &["--disable", "sched-op-1"]);
     assert_eq!(out.state, "busy");
