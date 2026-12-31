@@ -24,6 +24,25 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-31 — one stub script, two stubs, one live reader
+
+**What changed** — `stub_host` in `src/bin/pmtui/tests/schedule.rs` writes a UNIQUE script path per
+call.
+
+**Why** — `an_older_far_pmtui_and_an_unreachable_one_are_both_reported_and_neither_is_a_success`
+failed intermittently in full runs and never in isolation. Every `stub_host` call wrote the same
+`ssh-schedule` filename, and the test swaps one stub for another mid-test — so a far listing, which
+runs on a THREAD, could exec the next phase's script, or a half-written one, and answer the first
+phase with the second's document. Only a full run is slow enough for that thread to still be in
+flight at the swap, which is exactly the shape the failure had.
+
+**Evidence** — reproduced twice in three full runs before the change (the failing test named both
+times), then nine consecutive clean full runs after it. Nine clean runs is not proof; it is one
+mechanism removed, and the mechanism explains the isolation-passes/full-run-fails signature that the
+flake always had.
+
+**Follow-ups** — none. Any other test that re-stubs a host now gets its own path for free.
+
 ## 2026-12-31 — a scheduled time knows which clock it is on
 
 **What changed** — `ScheduleEntry.tz_offset_secs`; per-entry zone and per-entry day index in

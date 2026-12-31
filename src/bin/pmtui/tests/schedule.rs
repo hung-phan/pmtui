@@ -807,7 +807,17 @@ fn listed(entries: Vec<ScheduleEntry>) -> RemoteSchedules {
 /// A host whose `ssh` is a STUB SCRIPT: it logs every remote command line, answers `--list` from
 /// `list_doc`, and answers every write with `write_doc` and `code`. Nothing reaches a network.
 fn stub_host(dir: &Path, list_doc: &str, write_doc: &str, code: i32) -> RemoteHost {
-    let path = dir.join("ssh-schedule");
+    // A PATH PER STUB, because a test that swaps one stub for another swaps it UNDER A LIVE READER.
+    // A far listing runs on a thread, so re-`stub_host`ing the same filename let that thread exec
+    // the next test phase's script — or a half-written one — and answer the first phase with the
+    // second's document. That is the recorded Linux flake in
+    // `an_older_far_pmtui_and_an_unreachable_one_are_both_reported_and_neither_is_a_success`: it
+    // failed only in full runs, never alone, because only a full run is slow enough for the
+    // listing thread to still be in flight at the swap.
+    // → `docs/progress.md`, "one stub script, two stubs, one live reader".
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir.join(format!("ssh-schedule-{n}"));
     std::fs::write(
         &path,
         format!(
