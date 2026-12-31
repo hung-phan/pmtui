@@ -990,12 +990,20 @@ fn a_refused_remote_restart_does_not_restart_a_local_namesake() {
     super::schedule::let_writes_answer(&held);
 }
 
-/// `p` — the pause switch is in the far registry, so the far pmtui flips it.
+/// `p` — the pause switch is in the far registry, so the far pmtui flips it, and the keypress does
+/// not wait for the ssh. The answer arrives on a later frame through the drain.
 #[test]
 fn pausing_is_delegated() {
     let (mut app, _d) = remote_app();
     app.pause_session();
-    assert!(app.status.starts_with(DELEGATED));
+    app.drain_sent_writes();
+    // THE HOST IS NAMED, as it is for every dispatched verb: the answer can land after the
+    // selection moved, so "alpha" alone would not say which alpha.
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{}",
+        app.status
+    );
 }
 
 /// `d` — removing a remote session is delegated WITH `--yes`: there is nobody to ask over ssh,
@@ -1043,7 +1051,12 @@ fn the_autonomy_dial_is_delegated_in_both_directions() {
     let (mut app, _d) = remote_app();
     app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
     app.cycle_tier();
-    assert!(app.status.starts_with(DELEGATED));
+    app.drain_sent_writes();
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{}",
+        app.status
+    );
 }
 
 /// `R` — the label lives in the far registry. The prompt is LOCAL, so the human renames a remote
@@ -2802,7 +2815,12 @@ fn a_paused_remote_row_is_resumed_rather_than_attached() {
         .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
 
     app.request_attach();
-    assert!(app.status.starts_with(DELEGATED), "the host resumed it");
+    app.drain_sent_writes();
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "the host resumed it: {}",
+        app.status
+    );
     assert!(
         app.pending_remote_attach.is_none(),
         "and no ssh attach was queued"
@@ -2836,7 +2854,12 @@ fn p_on_a_paused_remote_row_resumes_it_too() {
         crossterm::event::KeyCode::Char('p'),
         crossterm::event::KeyModifiers::NONE,
     );
-    assert!(app.status.starts_with(DELEGATED));
+    app.drain_sent_writes();
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{}",
+        app.status
+    );
     assert!(app.pending_remote_attach.is_none());
 }
 
@@ -4263,4 +4286,49 @@ fn a_far_steering_read_that_fails_or_floods_opens_the_field_empty() {
         gone.fetch_remote_steering(&(None, "alpha".into()))
             .is_none()
     );
+}
+
+/// THE THREE KEYS A PERSON FEELS NO LONGER WAIT FOR SSH. `p`, `Enter` on a paused row and `m` out
+/// of autopilot each ran inline, so a keypress aimed at a slow host stalled the whole dashboard for
+/// up to `ConnectTimeout` — measured at 40 s on a real far host, with `Esc` taking effect 40.2 s
+/// after `Enter`.
+///
+/// IT DRIVES THE REAL ENTRY POINTS, not `dispatch_for_id`. Calling the dispatcher directly tests the
+/// dispatcher, which was already converted — a first version of this test passed with `--pause` put
+/// back on the inline path. With the writes HELD, an inline verb runs its ssh inside the keypress
+/// and reaches the wire; a dispatched one cannot, and that is the difference a person feels.
+#[test]
+fn pause_resume_and_the_dial_dispatch_rather_than_blocking() {
+    // `p` on a running far row.
+    let (mut app, dir) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    app.pause_session();
+    assert_eq!(
+        sent_writes(dir.path()).lines().count(),
+        0,
+        "p returned before the ssh ran: {}",
+        app.status
+    );
+    super::schedule::let_writes_answer(&held);
+    app.drain_sent_writes();
+    assert_eq!(
+        sent_writes(dir.path()).lines().count(),
+        1,
+        "and then it ran"
+    );
+
+    // `m` out of autopilot, which needs no goal and so acts at once.
+    let (mut app, dir) = remote_app();
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    let held = super::schedule::hold_writes(&mut app);
+    app.cycle_tier();
+    assert_eq!(
+        sent_writes(dir.path()).lines().count(),
+        0,
+        "m returned before the ssh ran: {}",
+        app.status
+    );
+    super::schedule::let_writes_answer(&held);
+    app.drain_sent_writes();
+    assert_eq!(sent_writes(dir.path()).lines().count(), 1);
 }

@@ -37,7 +37,7 @@ impl App {
                 Tier::Autopilot => "autopilot",
                 Tier::Standard => "standard",
             };
-            if self.delegate_if_remote(&["--tier", word]).is_remote() {
+            if self.dispatch_if_remote(&["--tier", word]).is_remote() {
                 return;
             }
         }

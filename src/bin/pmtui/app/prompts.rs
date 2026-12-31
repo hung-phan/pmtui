@@ -204,7 +204,7 @@ impl App {
             match resolve_answer(input, choice, stop.options.as_slice(), false) {
                 AnswerResolution::Answer(answer) => {
                     // THE ROW THE STOP CAME FROM, not the selection a third time.
-                    // `delegate_if_remote` re-reads `selected_view()`, so the id, the host, the
+                    // `dispatch_if_remote` re-reads `selected_view()`, so the id, the host, the
                     // stop and the delegation target were four separate reads of a selection
                     // `refresh` can move — and the stop id was the only thing keeping them on one
                     // machine. `src/job_engine/marker.rs` mints a stop id with no uuid, so two
