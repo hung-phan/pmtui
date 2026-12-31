@@ -81,6 +81,47 @@ registry selector, so it could make successive NEW drains stand down for a waite
 the role; it cannot reach a pre-waiter-protocol drain at all; and `flock(1)` is util-linux, which
 macOS does not ship.
 
+**A BROKEN REPLACEMENT IS NOT RETRIED EVERY FRAME (added 2026-12-31, same day).** `refresh_or_log`
+returns only on failure and writes TWO lines per attempt, and the check sat on the frame cadence, so
+`pmtui-codex` measured 18 attempts — and so 36 lines — in one failed-exec drain, into `pmd.log` for a
+pmd-launched broker. (I first wrote that as "inside one 8s drain": the 8.13s was codex's whole
+four-case run, not that drain alone.) Asking `replaced` FIRST separates "nothing changed" from "the
+exec failed", and only the failure backs off 60s, matching pmd's own drain backoff. The same inode is
+retried after that delay on purpose, and codex measured the repair working: a `chmod` fix of the SAME
+inode was loaded 60.06s later with engine starts=1, `Done`, zero rows.
+
+**AND THE CHEAP CASE DELAYS NOTHING, which took a second attempt.** My first version made an
+unchanged check wait `REFRESH_MS`, on the stated grounds that this "keeps the frame cadence". It does
+not: phases advance at `READINESS_GAP_MS`, five times faster. codex replaced the executable while
+`Claimed` and polled the receipt against `/proc/PID/exe`: `Staged` at +120ms and `Launching` at
++440ms BOTH ran on the old inode, the new image appearing only at +631ms — which is precisely the
+stale-code staging the frame-top check exists to prevent, reintroduced by the delay meant to quieten
+it. My test had pinned that 500ms as if it were the contract. An unchanged check now returns `now`,
+so the next frame is eligible.
+
+**AND THE EVERY-FRAME CHECK IS MEASURED, NOT ASSUMED.** I had called it cheap twice without a
+number, which is the same move that produced the regression above, so I asked. It is ONE metadata
+lookup, not the two I kept writing: `build` caches the baseline at startup, and only a DETECTED
+replacement goes on to look again. `pmtui-codex` compiled that function optimized and timed the
+canonical installed `pmtui` path on local XFS at one call per 100ms over 200 samples — ambient
+median/p99 13.02/21.68us, and with two busy workers pinned to the probe's own logical CPU
+13.15/17.84us. The loaded p99 is 0.018% of the 100ms frame interval; 500,000 tight calls minus an
+empty-loop control came to 3.08us ambient and 3.03us loaded, about 0.003% of one core for a drain at
+ten calls a second. That is call latency once scheduled, and does not cover a cold cache, a network
+filesystem or macOS — but there is no performance reason to reintroduce a delay.
+
+**All three remaining states are now measured, by codex on merged `12b3cc8`**, using a private COPY
+of the broker under the existing `scheduler_server` fixture so the test runner never replaced
+itself — four scenarios in 8.13s. Swapped at `Claimed` and at `Staged`: same pid, new inode, exactly
+one engine invocation each, `Done`, zero rows. At `Ready` with a non-executable replacement: after
+the first `EACCES` the old broker still held the lease, then harvested `Done` with one launch. Under
+contention: it exited `Contended` with `Ready` and one launch, and an explicitly started successor
+then harvested `Done` with still one launch — which checks durable recovery, not automatic pmd
+respawn. The cheap in-process halves are
+`a_successor_at_claimed_launches_once`/`a_successor_at_staged_launches_once`, parameterised as codex
+suggested, and `next_refresh_attempt_after`, which is the only part of the backoff a runner that
+cannot replace itself can reach.
+
 **Consequence, and a caution `pmtui-codex` added.** pmd only replaces a drain conditionally — an
 ongoing pmd, a readable registry, a resolvable sibling, outstanding debt, and a 60s backoff; `--once`
 exits — so an unclaimed ordinary parent request alone cannot wake a new one. And not every process

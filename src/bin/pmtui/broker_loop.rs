@@ -6,6 +6,38 @@ use crate::app::App;
 use crate::app::spawning::READINESS_GAP_MS;
 use crate::event_dispatch::REFRESH_MS;
 
+/// How long a draining broker waits before trying a replacement that would not exec AGAIN.
+///
+/// The check itself is ONE metadata lookup and runs EVERY frame; only a FAILED exec backs off, because
+/// `refresh_or_log` writes two lines per attempt and a per-frame retry buries `pmd.log`.
+/// `pmtui-codex` measured 18 attempts, and so 36 lines, in one failed-exec drain.
+///
+/// Matched to pmd's own drain backoff rather than invented, and deliberately not longer: the same
+/// inode has to be retried so a missing exec bit someone fixes is picked up.
+const FAILED_REFRESH_BACKOFF_MS: u128 = 60_000;
+
+/// When a draining broker may look for a new build again.
+///
+/// UNCHANGED MEANS THE NEXT FRAME, not the next refresh. The first version of this delayed the
+/// cheap case by `REFRESH_MS` on the grounds that it "keeps the frame cadence" — which it does not:
+/// phases advance at `READINESS_GAP_MS`, five times faster. `pmtui-codex` measured the hole that
+/// left, replacing the executable while `Claimed` and polling the receipt against
+/// `/proc/PID/exe`: `Staged` at +120ms and `Launching` at +440ms both ran on the OLD inode, with
+/// the new image only at +631ms. That is exactly the stale-code staging the check was moved to the
+/// top of the frame to prevent, reintroduced by the delay meant to quieten it.
+///
+/// So the delay applies ONLY to a failure. Two stats a frame is the price of the guarantee.
+///
+/// Split out because it is the only part of this a test can reach: whether the exec FAILED depends
+/// on this process's own binary being replaced, which a test runner cannot do to itself.
+/// → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+pub(crate) fn next_refresh_attempt_after(now: u128, exec_failed: bool) -> u128 {
+    match exec_failed {
+        true => now + FAILED_REFRESH_BACKOFF_MS,
+        false => now,
+    }
+}
+
 /// Why the loop stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Stopped {
@@ -62,11 +94,25 @@ pub(crate) fn run(
     // baseline taken later would compare the new build against itself.
     let exe = agent_manager::selfexec::current_exe();
     let build = agent_manager::selfexec::identity(&exe);
+    let mut next_refresh_attempt = 0u128;
     loop {
-        if drain {
-            // Returns unless it became the new image, and logs either way — one statement with no
-            // branch a test cannot reach, exactly as pmd's call is.
-            agent_manager::selfexec::refresh_or_log(&exe, build, "broker");
+        if drain && now_ms() >= next_refresh_attempt {
+            // SPLIT, so a replacement that cannot be exec'd is not retried every frame.
+            // `refresh_or_log` returns ONLY on failure — a success replaces this image — and it logs
+            // two lines each time, which at the frame rate is a flood: `pmtui-codex` measured 18
+            // failed attempts and 36 lines in one failed-exec drain, landing in `pmd.log` for a
+            // broker. Asking `replaced` first tells the two cases apart, so the cheap recheck keeps
+            // the frame cadence and only a FAILURE backs off.
+            //
+            // THE SAME INODE IS RETRIED after the backoff, deliberately: a replacement that arrived
+            // without its exec bit becomes runnable the moment somebody fixes it, and refusing to
+            // look again would make that repair invisible.
+            // → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+            let exec_failed = agent_manager::selfexec::replaced(&exe, build);
+            if exec_failed {
+                agent_manager::selfexec::refresh_or_log(&exe, build, "broker");
+            }
+            next_refresh_attempt = next_refresh_attempt_after(now_ms(), exec_failed);
         }
         app.step_spawns();
         // CONTENTION IS NOT DRAINAGE. Without the lease this process advances nothing, so waiting

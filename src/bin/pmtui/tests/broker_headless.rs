@@ -597,3 +597,44 @@ fn a_waiters_probe_that_cannot_run_keeps_the_lease_and_is_reported() {
         "and the reason is on the shared log: {log}"
     );
 }
+
+/// A REPLACEMENT THAT WILL NOT EXEC IS NOT RETRIED EVERY FRAME — AND NOTHING ELSE IS DELAYED.
+///
+/// `refresh_or_log` returns only on failure and writes TWO lines each time, so at the frame cadence
+/// a broken replacement floods the log: `pmtui-codex` measured 18 attempts, and so 36 lines, in one
+/// failed-exec drain, landing in `pmd.log` for a pmd-launched broker.
+///
+/// The delay is ONLY for that case. Making the cheap case wait `REFRESH_MS` was the first version
+/// and was a regression: phases advance at `READINESS_GAP_MS`, five times faster, so a replacement
+/// arriving in that gap got `Staged` at +120ms and `Launching` at +440ms on the OLD inode.
+///
+/// This is the decision, not the plumbing — whether an exec failed depends on this process's own
+/// binary being replaced, which a test runner cannot do to itself, and one attempt is already
+/// covered in `selfexec/tests.rs`.
+/// → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+#[test]
+fn a_failed_refresh_backs_off_and_an_unchanged_one_is_eligible_next_frame() {
+    use crate::broker_loop::next_refresh_attempt_after;
+
+    let unchanged = next_refresh_attempt_after(1_000, false);
+    let failed = next_refresh_attempt_after(1_000, true);
+
+    // THE NEXT FRAME, NOT THE NEXT REFRESH. This pinned `REFRESH_MS` and so pinned a REGRESSION:
+    // phases advance at `READINESS_GAP_MS`, five times faster, and `pmtui-codex` measured `Staged`
+    // at +120ms and `Launching` at +440ms running on the OLD inode inside that delay — the very
+    // stale-code staging the frame-top check exists to prevent.
+    assert_eq!(
+        unchanged, 1_000,
+        "an unchanged check is one metadata lookup and must not delay the next one"
+    );
+    assert!(
+        failed >= 1_000 + 60_000,
+        "a failed exec waits at least a minute, not a frame: {failed}"
+    );
+    // AND IT IS A DELAY, NOT A GIVE-UP: the same inode is retried, so a replacement that arrived
+    // without its exec bit is picked up once somebody fixes it.
+    assert!(
+        failed < 1_000 + 10 * 60_000,
+        "a delay rather than an abandonment: {failed}"
+    );
+}

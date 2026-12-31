@@ -108,29 +108,16 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
   API is deleted. → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by
   describing itself".
 
-- [ ] **`src/bin/pmtui/broker_loop.rs`** · `a draining broker's self-refresh is measured in ONE state,
-  and the other three were named rather than tested`
-  - **Claim** — the frame-top `refresh_or_log` is exercised against a replacement at `Ready` only.
-    `pmtui-codex` measured that case on a real `--drain` (same pid, new inode, the job's argv ran
-    exactly once, receipt `Done`, clean exit) and then named three states nobody has run.
-  - **The three** — a replacement while a request is `Claimed` or `Staged`; a replacement with a
-    competing dashboard or CLI contending for the lease; and a FAILED exec, which must leave the old
-    image holding the lease and still working. The third has a measured partial: codex saw an
-    un-exec'able replacement return an error with the old image still holding the lease, but not with
-    work in flight behind it.
-  - **Why it is not covered here** — the true path needs a REAL broker whose binary is atomically
-    replaced mid-run, which no unit test can reach: a test binary cannot replace itself without
-    breaking the runner. That is an ignored integration profile of its own, with its own fixture, and
-    it is listed in `tests/coverage_test.sh` only once it exists.
-    → `AGENTS.md`, "A BINARY'S OWN CODE IS NOT COVERED BY ITS TEST BINARY".
-  - **Fix** — one ignored integration test that starts a real `--drain` against a scratch registry,
-    stages a second binary, renames it into place at each of the three states, and asserts the pid,
-    the inode, the receipt and the argv count. The `Ready` case doubles as its own control, since
-    codex's result is the expected answer.
-  - **Not a blocker on the change** — the call is gated to `--drain` and the failure direction is
-    benign: an un-exec'able replacement keeps the old image working, and a lost lease race is the
-    ordinary `Contended` exit. → `docs/decisions.md`, "a draining broker becomes the new build at a
-    frame boundary".
+- [x] **`src/bin/pmtui/broker_loop.rs`** · `a draining broker's self-refresh is measured in ONE state`
+  — **CLOSED 2026-12-31, the same day it was opened.** `pmtui-codex` ran all three on merged
+  `12b3cc8` using a private COPY of the broker under the existing `scheduler_server` fixture, so the
+  test runner never replaced itself: four scenarios in 8.13s. `Claimed` and `Staged` each gave the
+  same pid, a new inode, exactly one engine invocation, `Done` and zero rows; a non-executable
+  replacement at `Ready` left the old broker holding the lease and harvesting `Done` with one launch;
+  under contention it exited `Contended` and a successor harvested `Done` with still one launch.
+  It also found a real defect doing it — 18 failed exec attempts and 36 log lines in one drain — now
+  fixed by backing off only on failure. The cheap in-process halves landed too.
+  → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
 
 - [ ] **`src/bin/pmtui/session_ops.rs`** · `a row whose tmux server is genuinely gone still needs a
   person, and there is no way for them to say so`

@@ -605,3 +605,55 @@ fn an_unreadable_schedule_list_says_what_was_wrong_with_it() {
         "missing field",
     );
 }
+
+/// A SUCCESSOR IMAGE RESUMES AT EITHER DURABLE STATE, AND LAUNCHES ONCE.
+///
+/// This is the in-process half of what a self-refresh does: the broker that comes back is a
+/// different image with an empty queue, and whatever the durable receipt says, the job must run
+/// exactly once. `pmtui-codex` measured the real thing on merged `12b3cc8` by swapping a private
+/// copy of the broker binary — same pid, new inode, one engine invocation, `Done`, zero rows — at
+/// `Claimed` and at `Staged` separately. One `step` leaves `Claimed`; two leave `Staged`.
+///
+/// The binary swap itself cannot be reached from a test runner that would have to replace itself,
+/// so this covers the part that is cheap: the resumption, parameterised exactly as codex suggested.
+/// → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+fn a_successor_resumes_and_launches_once(steps_before_the_swap: usize, expected: ReceiptState) {
+    let mut b = broker();
+    let folder = folder();
+    authorise(&b, folder.path());
+    publish(&b, Some(folder.path()));
+    for _ in 0..steps_before_the_swap {
+        b.step();
+    }
+    // The DURABLE state is the receipt, not the row: a row only exists from `Staged` on, which is
+    // itself the difference between the two cases.
+    assert_eq!(
+        receipt(&b).expect("a receipt exists once claimed").state,
+        expected,
+        "the swap happens at {expected:?}: {}",
+        b.app.status
+    );
+
+    // The successor: the same durable state, none of the in-memory queue.
+    b.app.spawn.jobs.clear();
+    b.app.spawn.recovered = false;
+    b.app.refresh();
+    b.settle();
+
+    assert_eq!(scheduled_rows(&b).len(), 1, "{}", b.app.status);
+    assert_eq!(
+        b.pane.steps().len(),
+        1,
+        "exactly one launch across the handover, not one per image"
+    );
+}
+
+#[test]
+fn a_successor_at_claimed_launches_once() {
+    a_successor_resumes_and_launches_once(1, ReceiptState::Claimed);
+}
+
+#[test]
+fn a_successor_at_staged_launches_once() {
+    a_successor_resumes_and_launches_once(2, ReceiptState::Staged);
+}
