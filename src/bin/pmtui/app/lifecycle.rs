@@ -20,6 +20,23 @@ impl App {
         if self.refuse_if_job() {
             return;
         }
+        // A PAUSED REMOTE ROW IS ANSWERED HERE, not over ssh. The refusal below reads the LOCAL
+        // REGISTRY, and a remote row is not in it — so a paused far row skipped it and sent a
+        // second `--pause` across the network, which pauses what is already paused and says
+        // "done over there" instead of naming the key that lifts it.
+        //
+        // REMOTE ONLY, deliberately. The local arm hands `refuse_unstartable` the first say, and a
+        // staged or incomplete row has something more specific to be told than "already paused";
+        // gating on `!enabled` alone preempted that and broke three tests. A far row has no local
+        // entry, so there is nothing more specific to say about it.
+        // → `docs/decisions.md`, "already paused is not a far write".
+        if let Some(v) = self.selected_view()
+            && v.host.is_some()
+            && !v.enabled
+        {
+            self.status = format!("{} is already paused — Enter resumes it", v.label());
+            return;
+        }
         // A REMOTE row is paused by the host that owns it, through its own `pmtui session`.
         if self.dispatch_if_remote(&["--pause"]).is_remote() {
             return;

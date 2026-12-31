@@ -40,82 +40,22 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   bytes itself with no `pmtui session` in between.
   → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
 
-## the scheduler across hosts: what is not built, and what cannot be told apart (4)
+## the scheduler across hosts: what is not built, and what cannot be told apart (0)
 
-- [ ] **A delegated write blocks the dashboard, and the freeze is LOAD-BEARING.** It runs inline, so
-  a keypress aimed at a slow host stalls the UI for up to ssh's `ConnectTimeout`. **MEASURED
-  2026-12-30** on a far host's laptop: ssh stalled 40 s by a wrapper, and `Esc` took effect 40.2 s
-  after `Enter`. A real dead link can be longer, since the keepalive settings decide it.
+- [x] **A delegated write blocks the dashboard, and the freeze is LOAD-BEARING.** **FIXED
+  2026-12-31.** Every far write now dispatches off the render thread, and the INLINE PATH IS
+  DELETED — `delegate_for_id`, `send_session_verb`, `session_write_in_flight` and
+  `Delegation::Sent` are gone, so there is one door and one gate per far session. The verbs went
+  in this order: `--message` (#263), `--pause`/`--resume`/`--tier` (#284), `--remove` and the
+  queued `--fork` (#289), the create slot (#291), `--answer`/`--stop` (#293).
 
-  NOT a deadline on the write — `run_delegated_read`'s doc has the reason and the far host reached it
-  independently: a timeout does not undo the far write, and reporting one as "could not reach"
-  invites a duplicate. It is the KEYS that must stop waiting.
-
-  **But the stall is also an in-flight gate**, because a blocked dashboard cannot fire the same verb
-  twice. I claimed the surface's own idempotency made that gate cosmetic. `pmtui-codex` REFUTED that
-  on 2026-12-30, by call site:
-  - `remote_ops.rs:809` is `session --message`: two accepted sends type TWO TURNS.
-  - `:946` is session CREATION, not schedule creation, and `create_core.rs:122` reserves a fresh id
-    per call — a duplicate makes a second session. Remote `--fork` reserves a fresh id too
-    (`fork_core.rs:161`).
-  - A repeated `--restart` can stop the REPLACEMENT (`session_ops.rs:473`).
-  - `:318` and `:956` are compatibility continuations: they must stay in the SAME operation, fire
-    only on an affirmative `usage_error`, and never on an unknown transport outcome.
-  - Even schedule create dedupes only WHILE THE ENTRY EXISTS — see the next row.
-
-  Ordering is a second hazard, not a detail: **the far lease orders ARRIVALS, not keypresses.** Two
-  edits from one read can commit the FIRST intent and refuse the second as stale, and an old enable
-  can arrive after a new disable and turn a task back ON. `submit_remote_goal` also requires
-  CONFIRMED goal success before it enables Autopilot (`app/prompts.rs:460-477`), so a queued write
-  must never masquerade as `Delegation::Sent`.
-
-  **Fix, as specified by that review:** one operation in flight per captured target, keyed by
-  `(ssh target, registry, resource kind, id)` — not per host, because an unbounded stall on row A
-  would then block every write to B on that host — with total parallel ssh bounded separately.
-  Reject a duplicate submit; refuse a second edit visibly, or queue it only with explicit
-  reconciliation. An ssh loss after dispatch is OUTCOME UNKNOWN: release the worker, imply nothing
-  about the file, and never auto-retry a non-idempotent verb. `Esc` and navigation may dismiss the
-  UI but never the outstanding operation, and a completion must be TAGGED so a late result cannot
-  close a newer form or clear a newer draft. Session create has no id yet, so it needs a stable
-  pending-submission token held across re-entry, or a conservative per-host create slot.
-
-  This serialises THIS dashboard only; cross-dashboard concurrency still needs far-side
-  preconditions. Its prerequisite — a delayed duplicate create resurrecting a deleted task — is
-  FIXED. → `docs/decisions.md`, "a deleted task stays deleted, because an entry cannot be its own
-  replay record" (2026-12-30).
-
-  **`session --message` OFF THE RENDER THREAD — DONE (#263, 2026-12-31).** `deliver_remote`
-  returns `Delivered::Dispatched(tag)`, a send is refused while one is out for the same far session,
-  and a composer closes only on a tag AND text match so a late answer cannot close a reopened or
-  edited one. Every clause the 2026-12-30 specification listed — `None` meaning local, `--answer`
-  not riding this path, refuse-not-queue, the draft surviving an unknown outcome — is implemented.
-  → `docs/decisions.md`, "a remote send leaves the render thread".
-
-  **WHAT IS ACTUALLY LEFT, as of 2026-12-31.** Every verb but one dispatches off the render thread,
-  and `session_write_in_flight` gates them per far SESSION, which is what stops an inline verb
-  overtaking a dispatched one.
-
-  - ~~`--pause`~~, ~~`--resume`~~, ~~`--tier`~~ — **DONE (#284, 2026-12-31)**, all three now
-    `dispatch_if_remote`, and `delegate_if_remote` was deleted as dead.
-  - ~~`--remove`~~ — **DONE (2026-12-31)**. `dispatch_removal` names the row whose draft an APPLIED
-    answer retires, and the drain is where that happens. Two mutations pin the placement.
-  - ~~`--fork`'s queued path~~ — **DONE (2026-12-31)**. `request_fork` had been converted and
-    `fork_for_row` had not, so the same verb froze the dashboard through one entry point and not
-    the other.
-
-  ~~`--answer`/`--stop`~~ — **DONE (2026-12-31)**, and the inline path went with it:
-  `delegate_for_id`, `send_session_verb`, `session_write_in_flight` and `Delegation::Sent` are
-  deleted. THIS ROW WAS WRONG about why it was hard: the far reply is NOT read back. The remote arm
-  of `submit_answer` ignores the `Delegation`, because the overlay closes on the keypress and the
-  answer is resolved locally over the listing's options. Reading the code settled in minutes what
-  this row had deferred three times.
-  → `docs/decisions.md`, "the last inline write leaves the render thread".
-
-  ~~The CREATE slot~~ — **DONE (2026-12-31)**. Keyed by a CONSTANT within `(ssh, registry)`, not the
-  host label, which two hosts can share; the form goes read-only under a submission tag, so a late
-  answer cannot act on a form opened after it. The gate is one create in flight, not idempotency: it
-  says nothing after an unknown answer or between two dashboards on one registry.
-  → `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+  The measurement that justified it — ssh stalled 40 s by a wrapper, `Esc` taking effect 40.2 s
+  after `Enter` — and the refutation that made the in-flight gate load-bearing rather than
+  cosmetic are both in `docs/decisions.md`; this row is not their home.
+  → `docs/decisions.md`, "a delegated write runs off the render thread, under a key",
+  "a dispatched removal retires its draft in the drain, not at the call",
+  "a far create holds its form read-only, under a submission tag", and
+  "the last inline write leaves the render thread".
 
 ## confirmed by measurement, FIXED (2026-12-31, the Scheduler form's tag-only closure)
 
@@ -134,24 +74,19 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   true stale `--expect` correctly preserves both the competing rule and the typed form. Fix is the
   composer's comparison: close only when the tag matches AND the text is the text that was sent.
 
-## found by inspection, not reproduced (1) — a test whose name may promise a path it does not take
+## found by inspection, not reproduced (0) — a test whose name may promise a path it does not take
 
-- [ ] **`p_on_a_paused_remote_row_resumes_it_too` may not take the path its name claims.**
-  Converting `--resume` to dispatch on 2026-12-31, I mutated it back to the inline call to check the
-  tests caught it. `a_paused_remote_row_is_resumed_rather_than_attached` FAILED, as it should. This
-  one PASSED, which it could only do if `p` reached `pause_session` rather than the resume arm — and
-  `keys.rs:460` routes `p` to `request_attach` exactly when `selected_view()` reads the row as
-  disabled, while the fixture does set `"enabled":false` in the listing it parses.
+- [x] **`p_on_a_paused_remote_row_resumes_it_too` may not take the path its name claims.**
+  **SETTLED 2026-12-31, and it was a real defect.** The premise HELD — the listing's
+  `enabled:false` does reach the view — so the doubt about `remote_view` was wrong. The test was
+  weak for a different reason: it asserted only that SOMETHING reached the host, never which verb.
+  Asserting the verb showed `--pause` crossing to a row that was already paused, because the
+  already-paused refusal reads the LOCAL registry and a remote row is not in it.
 
-  **Not reproduced further, and not guessed at.** Either `remote_view` does not carry the listing's
-  `enabled` onto the view the selection reads, in which case this test has exercised the pause path
-  since it was written and its sibling is the only cover for `p`-resumes, or the mutation run was
-  reading a stale build. Both are cheap to settle: assert `selected_view().unwrap().enabled` is
-  `false` at the top of the test, and mutate `--resume` again.
-
-  **Why it is worth settling rather than deleting:** the sibling test covers the conversion, so
-  nothing is uncovered today. What is at risk is a test whose NAME promises a path it does not take,
-  which is the kind of thing that reads as cover and is not.
+  Fixed in `pause_session`, remote only. The test is now
+  `p_on_a_paused_remote_row_is_refused_here_rather_than_paused_again` and asserts
+  `nothing_in_flight` rather than a wording.
+  → `docs/decisions.md`, "already paused is not a far write".
 
 ## found by inspection, not reproduced (1) — the spawn-broker lock's edge
 

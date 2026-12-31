@@ -2857,11 +2857,18 @@ fn a_paused_remote_row_is_resumed_rather_than_attached() {
     );
 }
 
-/// `p` ON A PAUSED REMOTE ROW goes through the same route, because `p` is bound to the attach
-/// action on a paused row — through the real key handler, since that binding is the whole reason
-/// the defect was reachable.
+/// `p` ON A PAUSED REMOTE ROW IS ANSWERED HERE, and sends NOTHING. This test used to be called
+/// `p_on_a_paused_remote_row_resumes_it_too` and asserted only that something reached the host; a
+/// mutation of `--resume` passed under it, which is what put it on the backlog. Settling it found
+/// the real behaviour: `p` reached `pause_session`, whose already-paused refusal reads the LOCAL
+/// registry, so a far row skipped it and a second `--pause` went over ssh.
+///
+/// The refusal is what a human needs — it names the key that lifts the pause — and a far write that
+/// pauses what is already paused is worse than nothing. `Enter` is the resume route, covered by
+/// `a_paused_remote_row_is_resumed_rather_than_attached` above.
+/// → `docs/decisions.md`, "already paused is not a far write".
 #[test]
-fn p_on_a_paused_remote_row_resumes_it_too() {
+fn p_on_a_paused_remote_row_is_refused_here_rather_than_paused_again() {
     let doc = LISTING.replace("\"enabled\":true", "\"enabled\":false");
     let s = parse_listing(&doc).unwrap().remove(0);
     let dir = tempfile::tempdir().unwrap();
@@ -2879,15 +2886,30 @@ fn p_on_a_paused_remote_row_resumes_it_too() {
     app.remote
         .seed_for_test(&host.ssh, "/r/registry.json", vec![s]);
 
+    // THE PREMISE, asserted rather than assumed: the listing's `enabled:false` has to reach the
+    // view, or this exercises a running row and proves nothing about a paused one.
+    assert!(
+        !app.selected_view().expect("a row is selected").enabled,
+        "the fixture's paused row must read as paused"
+    );
+
     crate::keys::handle_key(
         &mut app,
         crossterm::event::KeyCode::Char('p'),
         crossterm::event::KeyModifiers::NONE,
     );
     app.drain_sent_writes();
+
     assert!(
-        app.status.starts_with(DELEGATED_WITH_HOST),
-        "{}",
+        app.status.contains("already paused") && app.status.contains("Enter"),
+        "the refusal names the key that lifts it: {}",
+        app.status
+    );
+    // NOTHING CROSSED. The durable form: a status assertion about absence goes vacuous the moment
+    // the wording changes, and that is exactly how three of these rotted earlier today.
+    assert!(
+        nothing_in_flight(&app),
+        "a paused row must not be paused again over ssh: {}",
         app.status
     );
     assert!(app.pending_remote_attach.is_none());
