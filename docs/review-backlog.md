@@ -103,9 +103,13 @@ question with its own evidence to gather; each says so in its own `Fix` line.
     `fork_for_row` had not, so the same verb froze the dashboard through one entry point and not
     the other.
 
-  `--answer`/`--stop` (`app/prompts.rs:213`) is the one verb left inline, and the last caller of
-  `delegate_for_id`. It is harder than the rest: the far reply is READ BACK, so converting it means
-  moving that read into the drain, not just the call.
+  ~~`--answer`/`--stop`~~ — **DONE (2026-12-31)**, and the inline path went with it:
+  `delegate_for_id`, `send_session_verb`, `session_write_in_flight` and `Delegation::Sent` are
+  deleted. THIS ROW WAS WRONG about why it was hard: the far reply is NOT read back. The remote arm
+  of `submit_answer` ignores the `Delegation`, because the overlay closes on the keypress and the
+  answer is resolved locally over the listing's options. Reading the code settled in minutes what
+  this row had deferred three times.
+  → `docs/decisions.md`, "the last inline write leaves the render thread".
 
   ~~The CREATE slot~~ — **DONE (2026-12-31)**. Keyed by a CONSTANT within `(ssh, registry)`, not the
   host label, which two hosts can share; the form goes read-only under a submission tag, so a late

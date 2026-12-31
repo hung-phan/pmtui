@@ -201,15 +201,13 @@ impl App {
 pub(crate) enum Delegation {
     /// Not a remote row. The caller's own local path is the one that must run.
     Local,
-    /// The verb reached the owning host AND it answered that the write applied. Nothing local may
-    /// act on this row.
-    Sent,
     /// HANDED TO THE OWNING HOST AND NOT YET ANSWERED. Nothing local may act on this row, and
     /// nothing may be reported as done: the answer arrives through `drain_sent_writes`.
     ///
-    /// A fourth state and not a reuse of `Sent`, for the reason `Delivered::Dispatched` exists: a
-    /// caller that reads "sent" as "it happened" would decorate a status, drop a row or chain a
-    /// second write on a verb that has not run yet.
+    /// THE ONLY "it reached the host" state there is, since the inline twin was deleted. It was
+    /// deliberately never merged with the old `Sent`, for the reason `Delivered::Dispatched`
+    /// exists: a caller that reads "sent" as "it happened" would decorate a status, drop a row or
+    /// chain a second write on a verb that has not run yet.
     Dispatched,
     /// A remote row, and nothing was attempted — no row under that key, the host is no longer
     /// configured, or it has not answered yet. The status line says which. The caller must not
@@ -219,7 +217,7 @@ pub(crate) enum Delegation {
 
 impl Delegation {
     /// Did this keypress belong to another machine? `true` for both remote outcomes, which is the
-    /// question every caller except `remove_project` is asking.
+    /// question every caller is asking.
     pub(crate) fn is_remote(self) -> bool {
         !matches!(self, Delegation::Local)
     }
@@ -486,63 +484,6 @@ impl App {
             return Delegation::Local;
         };
         self.dispatch_for_id(&key, verb)
-    }
-
-    /// The INLINE twin of [`App::dispatch_if_remote`], for a row named by ID rather than by the
-    /// selection. Still inline because its remaining callers BRANCH ON SUCCESS: `--remove`
-    /// decides whether the row's draft goes by the answer, and a dispatched verb has no answer
-    /// yet — so converting it means moving that decision into the drain, not just the call.
-    ///
-    /// A CONFIRMATION CAPTURES ITS ROW. `r` and `d` open an overlay and act when the human
-    /// answers it, and a poll between those two moments can drop that row from the listing and
-    /// leave the selection clamped onto a DIFFERENT one — which would delegate the verb to the
-    /// wrong session, on the wrong host. The confirmed ROW is the authority.
-    ///
-    /// AND THAT ROW IS `(host, id)`, NEVER THE ID ALONE. This used to take `&str` and find the
-    /// first row of that name; `row_order` sorts `None` before `Some(_)`, so on a collision it
-    /// found the LOCAL row every time, read `host: None`, and answered "not remote" — silently,
-    /// with no status. Every delegated verb then ran its LOCAL path against the local namesake:
-    /// `d` purged that session's state and dropped it from this registry while the remote session
-    /// it was aimed at went untouched. Live where one id exists on two machines. See
-    /// `docs/decisions.md`.
-    pub(crate) fn delegate_for_id(&mut self, key: &RowKey, verb: &[&str]) -> Delegation {
-        let (host, registry, id, label) = match self.remote_target(key) {
-            Target::Local => return Delegation::Local,
-            Target::Refused => return Delegation::Refused,
-            Target::Remote {
-                host,
-                registry,
-                id,
-                label,
-            } => (host, registry, id, label),
-        };
-        let host_label = host.display().to_string();
-        self.send_session_verb(&host, &registry, &id, &label, &host_label, verb)
-    }
-
-    /// IS A WRITE TO THIS SESSION ALREADY OUT? One gate for the whole far session, asked by the
-    /// dispatching path AND by the inline one.
-    ///
-    /// AN INLINE VERB CAN OVERTAKE A DISPATCHED ONE, and that is not a theoretical ordering worry:
-    /// `pmtui-codex` held a dispatched `--directive`, pressed `f`, and recorded the wire order as
-    /// `--fork` then `--directive` — so `fork_core` read the OLD directive and gave it to the child,
-    /// which keeps it permanently. Before any verb dispatched, the keypress order was the wire order
-    /// and nothing could overtake anything.
-    ///
-    /// So the resource is THE SESSION, not one verb family within it. A gate per verb would reopen
-    /// exactly this, which is why a converted verb must keep `kind: "session"` rather than take one
-    /// of its own; `kind` tells the DRAIN which tail to run and nothing more.
-    /// → `docs/decisions.md`, "an inline verb must not overtake a dispatched one".
-    fn session_write_in_flight(&self, ssh: &str, registry: &str, id: &str) -> bool {
-        let key = crate::app::schedule::WriteKey {
-            ssh: ssh.to_string(),
-            registry: registry.to_string(),
-            kind: "session",
-            id: id.to_string(),
-        };
-        self.sending_writes
-            .lock()
-            .is_ok_and(|map| map.contains_key(&key))
     }
 
     /// DISPATCH one `pmtui session` verb to its owning host, off the render thread.
@@ -887,69 +828,6 @@ impl App {
         };
         let host_label = host.display().to_string();
         self.dispatch_session_verb(&host, &registry, &id, &label, &host_label, verb, None)
-    }
-
-    /// Run one `pmtui session` verb on `host` and turn its exit code into a [`Delegation`].
-    #[allow(clippy::too_many_arguments)]
-    fn send_session_verb(
-        &mut self,
-        host: &agent_manager::remote::RemoteHost,
-        registry: &str,
-        id: &str,
-        label: &str,
-        host_label: &str,
-        verb: &[&str],
-    ) -> Delegation {
-        // THE SAME GATE THE DISPATCHING PATH TAKES. An inline verb that ran while a dispatched one
-        // was still out would reach the far host FIRST, and `f` overtaking `--directive` hands the
-        // child the instruction the human had just replaced.
-        if self.session_write_in_flight(&host.ssh, registry, id) {
-            self.status = format!(
-                "already sending a change to {label} on {host_label}. This one was not sent"
-            );
-            return Delegation::Refused;
-        }
-        let (run, skewed) = run_verb_with_start_pmd_fallback(host, registry, id, verb);
-        let run = run.map_err(|e| e.why);
-        // THE EXIT CODE DECIDES, not the fact that ssh returned — the same rule `deliver_remote`
-        // states below, and this was the one remote caller that did not follow it. Exit 3 is "the
-        // far registry lease was contended, NOTHING was written", 1 is "will not work by
-        // retrying", 2 is an older pmtui's `unknown argument "session"`, 255 is ssh itself: none
-        // of them did the verb, and `remove_project` read `Sent` as "removed" and discarded the
-        // row's unsent draft. See `docs/decisions.md`.
-        let (status, outcome) = match run {
-            Err(e) => (
-                format!("{label}: could not reach {host_label} ({e})"),
-                Delegation::Refused,
-            ),
-            Ok(out) => {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let done = out.code == Some(0);
-                let status = match parse_remote_result(&stdout) {
-                    Some(detail) => lead_with_name(&detail, id, label),
-                    // No `command: "session"` ⇒ that pmtui predates this surface. Told apart by
-                    // the CONTRACT, never the wording: a new build's usage error also exits 2.
-                    None => format!("{label}: {host_label} {}", out.no_document_reason()),
-                };
-                (
-                    status,
-                    if done {
-                        Delegation::Sent
-                    } else {
-                        Delegation::Refused
-                    },
-                )
-            }
-        };
-        self.status = if skewed && outcome == Delegation::Sent {
-            format!("{status} — {host_label} could not start its pmd (needs a pmtui update)")
-        } else {
-            status
-        };
-        // The row is LEFT ALONE until the next poll. Dropping the reading to force a re-read was
-        // reverted: it made every row from that host vanish for seconds, which reads as a session
-        // that ended.
-        outcome
     }
 }
 

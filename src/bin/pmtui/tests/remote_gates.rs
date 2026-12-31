@@ -185,21 +185,32 @@ pub(super) fn stub_ssh_refusing(dir: &std::path::Path) -> String {
 }
 
 /// The status line the stub produces, so each delegation asserts it REACHED the host.
-const DELEGATED: &str = "alpha: done over there";
-
-/// A DISPATCHED verb's receipt, which names the host as well as the row.
 ///
-/// Two hosts can each hold an `alpha` labelled the same way, and a dispatched answer is sometimes
-/// the only record it leaves — `record_status` drops a repeat of the newest line, so two identical
-/// details collapse into one. The one INLINE verb left, `--answer`/`--stop`, still answers
-/// [`DELEGATED`], naming the row alone, because its status is composed on the keypress that a human
-/// is watching.
+/// IT NAMES THE HOST AS WELL AS THE ROW, and there is no row-only twin any more: every far write
+/// dispatches, and a dispatched answer is sometimes the only record it leaves — `record_status`
+/// drops a repeat of the newest line, so two identical details collapse into one, and two hosts can
+/// each hold an `alpha` labelled the same way.
+///
+/// The row-only `"alpha: done over there"` was deleted with the inline path. Asserting the ABSENCE
+/// of a delegation against it had gone vacuous: a host-named status does not start with it, so
+/// `!starts_with(DELEGATED)` passed for free. Use [`nothing_in_flight`] for that question instead.
+/// → `docs/decisions.md`, "the last inline write leaves the render thread".
 const DELEGATED_WITH_HOST: &str = "alpha on devbox: done over there";
 
 /// The status a DISPATCHED verb leaves once the drain has read the far host's answer. The stub
 /// echoes its own argv into the detail, so this asserts WHICH verb crossed the wire.
 fn delegated_with_host(verb: &str) -> impl Fn(&str) -> bool + '_ {
     move |status: &str| status.starts_with(DELEGATED_WITH_HOST) && status.contains(verb)
+}
+
+/// WHETHER ANY FAR WRITE IS OUT. The durable form of "nothing was sent": a status assertion about
+/// it goes vacuous the moment the wording changes, which is exactly what happened when every verb
+/// started naming its host and `!starts_with(DELEGATED)` began passing for free.
+fn nothing_in_flight(app: &crate::app::App) -> bool {
+    app.sending_writes
+        .lock()
+        .map(|map| map.is_empty())
+        .unwrap_or(false)
 }
 
 /// `s`, through the real key handler: a pointer and a keybar chip reach the same place.
@@ -1045,7 +1056,7 @@ fn the_autonomy_dial_is_delegated_in_both_directions() {
         other => panic!("into autopilot must ask for the goal first: {other:?}"),
     }
     assert!(
-        !app.status.starts_with(DELEGATED),
+        nothing_in_flight(&app),
         "nothing is sent until the goal is typed: {}",
         app.status
     );
@@ -1196,7 +1207,7 @@ fn forking_a_busy_remote_row_is_refused_without_a_round_trip() {
         app.status
     );
     assert!(
-        !app.status.starts_with(DELEGATED),
+        nothing_in_flight(&app),
         "no round trip was made: {}",
         app.status
     );
@@ -1339,7 +1350,7 @@ fn a_remote_row_neither_prefills_the_create_form_nor_shares_a_preview_cache() {
     );
 }
 
-/// THE DESTRUCTIVE ONE. `delegate_for_id` took an id and `row_order` sorts `None` before `Some(_)`,
+/// THE DESTRUCTIVE ONE. The by-id delegation took an id and `row_order` sorts `None` before `Some(_)`,
 /// so on a collision it found the LOCAL row, read `host: None`, answered "not remote" — silently —
 /// and every delegated verb ran its LOCAL path. For `d` that purged the local namesake's state and
 /// dropped it from this registry while the remote session went untouched. Live where one id exists
@@ -1357,13 +1368,14 @@ fn a_delegated_verb_on_a_collision_reaches_the_host_and_not_the_namesake() {
     // The remote row's own key. Before the fix this returned false and fell through to the local
     // path with no status at all.
     assert!(
-        app.delegate_for_id(&(Some("devbox".into()), "alpha".into()), &["--pause"])
+        app.dispatch_for_id(&(Some("devbox".into()), "alpha".into()), &["--pause"])
             .is_remote(),
         "the verb was not delegated: {:?}",
         app.status
     );
+    app.drain_sent_writes();
     assert!(
-        app.status.starts_with(DELEGATED),
+        app.status.starts_with(DELEGATED_WITH_HOST),
         "it reached the host: {:?}",
         app.status
     );
@@ -1783,9 +1795,15 @@ fn a_remote_goal_is_edited_here_and_written_there() {
         input.insert_str("ship the thing");
     }
     app.submit_goal_edit();
+    app.drain_sent_writes();
+    // THIS WORKER WRITES ITS OWN SENTENCE, not the shared receipt: it names the row and the host in
+    // the order every goal save uses. Asserted by content rather than by a prefix constant, so it
+    // cannot pass on a wording it does not mean.
     assert!(
-        app.status.starts_with(DELEGATED) || app.status.contains("devbox"),
-        "the save must go to the owning host: {:?}",
+        app.status.contains("alpha")
+            && app.status.contains("devbox")
+            && app.status.contains("goal saved"),
+        "the save must go to the owning host, and say so: {:?}",
         app.status
     );
 }
@@ -2720,11 +2738,15 @@ fn a_remote_decision_is_answered_by_its_host() {
         app.mode
     );
     app.submit_answer();
-    assert!(
-        app.status.starts_with(DELEGATED),
-        "the host wrote the answer"
-    );
+    // THE OVERLAY CLOSES ON THE KEYPRESS, not on the answer: `submit_answer` sets the mode before
+    // the write goes out, and a dispatched write cannot hold it open.
     assert!(matches!(app.mode, UiMode::Normal));
+    app.drain_sent_writes();
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "the host wrote the answer: {:?}",
+        app.status
+    );
 }
 
 /// TYPED TEXT BEATS THE HIGHLIGHTED OPTION, the same precedence the local path keeps: "none of
@@ -2739,7 +2761,12 @@ fn a_typed_remote_answer_is_sent_instead_of_the_option() {
         }
     }
     app.submit_answer();
-    assert!(app.status.starts_with(DELEGATED));
+    app.drain_sent_writes();
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{:?}",
+        app.status
+    );
 }
 
 /// A DECISION ONLY THE PANE CAN TAKE still refuses, and names the attach — the far dashboard
