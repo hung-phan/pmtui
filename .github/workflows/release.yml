@@ -190,12 +190,21 @@ jobs:
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]
           ver="${RELEASE_TAG#v}"
-          name="agent-manager_${ver}_${{ matrix.asset_os }}_${{ matrix.asset_arch }}"
+          name="pmtui_${ver}_${{ matrix.asset_os }}_${{ matrix.asset_arch }}"
           echo "ASSET_NAME=$name" >>"$GITHUB_ENV"
           mkdir -p "dist/$name"
           cp "target/${{ matrix.target }}/release/pmd" "dist/$name/"
           cp "target/${{ matrix.target }}/release/pmtui" "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
+          # THE OLD ASSET NAME, SAME BINARIES. An installed copy that predates the rename fetches
+          # its asset BY NAME and has no way to learn a new one until its own script is refreshed,
+          # which happens AFTER the fetch in that run — so a release without this name answers 404
+          # and that install stops updating with no error. Published until a release can state
+          # that no such install remains.
+          # → `docs/decisions.md`, "the installed name becomes the project name, in two releases".
+          legacy="agent-manager_${ver}_${{ matrix.asset_os }}_${{ matrix.asset_arch }}"
+          cp -r "dist/$name" "dist/$legacy"
+          tar -C dist -czf "dist/$legacy.tar.gz" "$legacy"
       # THE TARBALL, not the build tree. Every matrix entry builds natively, so what ships can be run
       # where it was made: extract it exactly as a human would and ask both binaries to speak. A
       # release whose archive is missing a binary, or holds one that cannot start, or whose `pmd`

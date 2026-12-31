@@ -34,7 +34,7 @@ const LATEST: &str = "v9.9.9";
 /// be asserted on the argv the dashboard actually chose rather than on the status line alone.
 fn stub_installer(root: &Path, log: &Path) -> std::path::PathBuf {
     let data = root.join("data");
-    let dir = data.join("agent-manager");
+    let dir = data.join("pmtui");
     std::fs::create_dir_all(&dir).expect("create the installer directory");
     let script = dir.join("install.sh");
     std::fs::write(
@@ -229,6 +229,10 @@ fn the_updates_row_checks_a_real_installer_and_hands_it_the_terminal() {
 
 /// An `install.sh` from before `--check` existed, verbatim in behaviour: it rejects the argument on
 /// stderr and exits 1 — the SAME exit as "could not reach GitHub".
+///
+/// ON THE LEGACY ROOT DELIBERATELY, and it is the one surface that proves the fallback end to end:
+/// a script this old is exactly what sits at `agent-manager/install.sh` on a machine the rename has
+/// not reached, so finding it there is the behaviour, not an artefact of the fixture.
 fn old_installer(root: &Path) -> std::path::PathBuf {
     let data = root.join("old-data");
     let dir = data.join("agent-manager");
@@ -419,7 +423,7 @@ fn a_build_with_no_installer_says_so_rather_than_failing_a_check() {
     );
     let said = driver.capture_tail("ui", 40).expect("capture the status");
     assert!(
-        said.contains("agent-manager/install.sh"),
+        said.contains("pmtui/install.sh"),
         "the message must name the path it looked in: {said}"
     );
 }

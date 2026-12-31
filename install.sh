@@ -28,7 +28,7 @@
 # Auto-update: unless installed with --no-wrapper, the `pmd`/`pmtui` commands are
 # thin wrappers that, at most once a day, kick off a background update check and
 # then run the real binary immediately (opening is never blocked). Opt out with
-# AGENT_MANAGER_NO_UPDATE=1 in your environment.
+# PMTUI_NO_UPDATE=1 in your environment.
 #
 # This whole script is wrapped in main() so `curl | bash` reads it fully before
 # running — a half-read pipe can otherwise execute a truncated script.
@@ -37,24 +37,31 @@ set -uo pipefail
 
 # ------------------------------------------------------------------ constants
 REPO="hung-phan/pmtui"
-# NOT "pmtui", and not a leftover. This name is the RELEASE ASSET name
-# ("${APP}_${ver}_${OS}_${ARCH}.tar.gz") and the libexec/state/cache directory name. An installed
-# copy self-updates by fetching that asset, so renaming it here makes every already-installed
-# version look for a file no release publishes, and they stop updating silently. The directories
-# are worse: the dashboard's single-instance lock lives under them, so two pmtui builds with
-# different names would not see each other's lock. A rename needs a release that publishes BOTH
-# asset names and a dual-path read, not an edit here. The project is called pmtui everywhere a
-# person reads it. → docs/review-backlog.md, "the installed name is not the project name".
-APP="agent-manager"
+# This name is the RELEASE ASSET name ("${APP}_${ver}_${OS}_${ARCH}.tar.gz") and the
+# libexec/state/cache directory name, so it is not prose and a text replace is not a rename.
+APP="pmtui"
+# WHAT EVERY INSTALL BEFORE THE RENAME USED, kept because an installed copy self-updates by
+# fetching its asset BY NAME: publishing only the new name would send every such install to a 404
+# and stop it updating with no error at all. `install_prebuilt` falls back to this asset and
+# `release.yml` keeps publishing it, so an old script reaches a new release and a new script
+# reaches an old one. The directories move forward instead: `adopt_legacy_state` carries the
+# version marker over so `--check` keeps answering across the move.
+# → `docs/decisions.md`, "the installed name becomes the project name, in two releases".
+LEGACY_APP="agent-manager"
 BINS="pmd pmtui"
 
 # Overridable install locations (env wins over defaults; --dir wins over env).
+# `AGENT_MANAGER_*` IS STILL READ: it is a documented surface that people have in shell profiles
+# and CI, and a rename that silently ignores it would move an override'd install back to $HOME.
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
-BIN_DIR="${AGENT_MANAGER_BIN_DIR:-$HOME/.local/bin}"
-LIBEXEC_DIR="${AGENT_MANAGER_LIBEXEC:-$HOME/.local/libexec/$APP}"
+BIN_DIR="${PMTUI_BIN_DIR:-${AGENT_MANAGER_BIN_DIR:-$HOME/.local/bin}}"
+LIBEXEC_DIR="${PMTUI_LIBEXEC:-${AGENT_MANAGER_LIBEXEC:-$HOME/.local/libexec/$APP}}"
 STATE_DIR="$DATA_HOME/$APP"
 CACHE_DIR="$CACHE_HOME/$APP"
+LEGACY_LIBEXEC_DIR="$HOME/.local/libexec/$LEGACY_APP"
+LEGACY_STATE_DIR="$DATA_HOME/$LEGACY_APP"
+LEGACY_CACHE_DIR="$CACHE_HOME/$LEGACY_APP"
 
 # ------------------------------------------------------------------ arg state
 ACTION="install"
@@ -319,19 +326,33 @@ install_binary() { # install_binary <src> <dest>
 # Try prebuilt binaries from GitHub Releases. Echoes the installed tag on success;
 # returns 1 (no output) to signal "fall back to source".
 install_prebuilt() { # install_prebuilt <tag>
-  local tag="$1" ver asset url tar sums
+  local tag="$1" ver asset url tar sums name got_asset=""
   ver="${tag#v}"
-  asset="${APP}_${ver}_${OS}_${ARCH}.tar.gz"
-  url="https://github.com/$REPO/releases/download/$tag/$asset"
   TMPDIR_INSTALL="$(mktemp -d)"
-  tar="$TMPDIR_INSTALL/$asset"
   sums="$TMPDIR_INSTALL/checksums.txt"
 
-  info "Downloading $asset ($tag)…" >&2
-  if ! download "$url" "$tar"; then
+  # EVERY RELEASE A TAG COULD BE, newest name first. A tag published before the rename carries
+  # only `$LEGACY_APP`, and asking for `$APP` there answers 404 — which `download` reports as "no
+  # prebuilt binary for this platform", a true statement about the wrong thing that would send a
+  # perfectly good install to a source build. So the absence of one name is not an answer until
+  # both are missing.
+  for name in "$APP" "$LEGACY_APP"; do
+    asset="${name}_${ver}_${OS}_${ARCH}.tar.gz"
+    url="https://github.com/$REPO/releases/download/$tag/$asset"
+    tar="$TMPDIR_INSTALL/$asset"
+    info "Downloading $asset ($tag)…" >&2
+    if download "$url" "$tar"; then
+      got_asset="$asset"
+      break
+    fi
+    rm -f "$tar" 2>/dev/null || true
+  done
+  if [ -z "$got_asset" ]; then
     info "No prebuilt binary for ${OS}/${ARCH} at $tag." >&2
     return 10
   fi
+  asset="$got_asset"
+  tar="$TMPDIR_INSTALL/$asset"
 
   # Fail closed: we must be able to fetch checksums.txt AND match this asset.
   if ! download "https://github.com/$REPO/releases/download/$tag/checksums.txt" "$sums"; then
@@ -429,7 +450,10 @@ build_from_source() { # build_from_source [tag]  -> echoes the installed version
   local tag="${1:-}" src here
   here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 
-  if [ -n "$here" ] && [ -f "$here/Cargo.toml" ] && grep -q "$APP" "$here/Cargo.toml" 2>/dev/null; then
+  # `$REPO`, not `$APP`: this asks "is this OUR checkout", and the crate's package name is not
+  # `$APP` — it is `agent-manager`, which is exactly the string the rename is retiring. Matching
+  # the repository URL cannot drift with either name.
+  if [ -n "$here" ] && [ -f "$here/Cargo.toml" ] && grep -q "$REPO" "$here/Cargo.toml" 2>/dev/null; then
     src="$here"
     if [ -n "$tag" ]; then
       local head wanted
@@ -483,14 +507,14 @@ write_wrappers() {
     cat > "$staged" <<EOF
 #!/usr/bin/env bash
 # pmtui launcher for '$b' — throttled, non-blocking auto-update on open.
-# Opt out entirely with: AGENT_MANAGER_NO_UPDATE=1
+# Opt out entirely with: PMTUI_NO_UPDATE=1 (AGENT_MANAGER_NO_UPDATE=1 still works)
 SELF="$b"
 LIBEXEC="$LIBEXEC_DIR"
 STATE="$STATE_DIR"
 CACHE="$CACHE_DIR"
 REAL="\$LIBEXEC/\$SELF"
 
-if [ -z "\${AGENT_MANAGER_NO_UPDATE:-}" ] && [ -f "\$STATE/install.sh" ]; then
+if [ -z "\${PMTUI_NO_UPDATE:-\${AGENT_MANAGER_NO_UPDATE:-}}" ] && [ -f "\$STATE/install.sh" ]; then
   stamp="\$CACHE/last-update-check"
   now="\$(date +%s 2>/dev/null || echo 0)"
   last=0; [ -f "\$stamp" ] && last="\$(cat "\$stamp" 2>/dev/null || echo 0)"
@@ -537,6 +561,32 @@ EOF
     chmod +x "$staged" && mv -f "$staged" "$w" \
       || { rm -f "$staged" 2>/dev/null; die "failed to install wrapper $w"; }
   done
+}
+
+# Carry a pre-rename install's version marker into the new state directory.
+#
+# COPY, NEVER MOVE, and never touch the legacy cache. A legacy launcher may be mid-update right
+# now, holding `$LEGACY_CACHE_DIR/update.lock` and about to write `$LEGACY_STATE_DIR/install.sh`;
+# moving those directories out from under it is how a half-finished update becomes an install with
+# no script. Copying costs two small files and cannot lose anything.
+#
+# WHY IT RUNS AT ALL: `--check` and `--update --if-newer` read `$STATE_DIR/version` to learn what
+# is installed, so a fresh new-path state directory reads as "not installed by this installer" on
+# a machine that very much is. That answer is wrong on the dashboard's Updates row and it makes
+# `--if-newer` reinstall the version already running.
+#
+# Idempotent and FAIL-OPEN: an existing new-path marker is never overwritten, and a failed copy
+# leaves the old install working.
+adopt_legacy_state() {
+  [ -f "$STATE_DIR/version" ] && return 0
+  [ -f "$LEGACY_STATE_DIR/version" ] || return 0
+  mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+  local f
+  for f in version install-manifest; do
+    [ -f "$LEGACY_STATE_DIR/$f" ] || continue
+    cp -f "$LEGACY_STATE_DIR/$f" "$STATE_DIR/$f" 2>/dev/null || true
+  done
+  return 0
 }
 
 # Record what we installed so --uninstall can remove exactly that.
@@ -673,7 +723,7 @@ do_install() {
   write_manifest "$marker"
 
   ok "Installed ${C_BLD}$marker${C_RST} → $BIN_DIR/{pmd,pmtui}"
-  [ "$NO_WRAPPER" -eq 1 ] || info "Auto-update-on-open is on (opt out with AGENT_MANAGER_NO_UPDATE=1)."
+  [ "$NO_WRAPPER" -eq 1 ] || info "Auto-update-on-open is on (opt out with PMTUI_NO_UPDATE=1)."
   path_advice
   verify_install
   case "$marker" in
@@ -796,14 +846,18 @@ do_uninstall() {
   # LIBEXEC_DIR may be an env override pointing at a shared dir (AGENT_MANAGER_LIBEXEC
   # is used verbatim), so only remove it if our binaries left it empty — never rm -rf
   # a directory we don't own.
-  rm -rf "$STATE_DIR" "$CACHE_DIR" 2>/dev/null || true
-  rmdir "$LIBEXEC_DIR" 2>/dev/null || true
+  # BOTH ROOTS, because an install that predates the rename left the legacy ones and an uninstall
+  # that leaves them behind is the one case where "uninstalled" is a false statement: the legacy
+  # launcher's own copy of this script is in there, still able to reinstall on the next open.
+  rm -rf "$STATE_DIR" "$CACHE_DIR" "$LEGACY_STATE_DIR" "$LEGACY_CACHE_DIR" 2>/dev/null || true
+  rmdir "$LIBEXEC_DIR" "$LEGACY_LIBEXEC_DIR" 2>/dev/null || true
   ok "pmtui uninstalled."
   info "The pmtui skills stay installed; remove them with: npx skills remove -g -y $SKILLS"
 }
 
 main() {
   parse_args "$@"
+  adopt_legacy_state
   case "$ACTION" in
     install)   do_install ;;
     update)    do_update ;;
