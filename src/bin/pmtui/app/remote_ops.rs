@@ -597,6 +597,7 @@ impl App {
                     tag: self.next_send_tag,
                     select_on_success: None,
                     clear_draft_on_success: clear_draft,
+                    pending_detail: None,
                     done: None,
                 },
             );
@@ -741,6 +742,7 @@ impl App {
                     select_on_success: None,
                     // A GOAL AND A TIER CHANGE LEAVE A DRAFT MEANINGFUL: the session stays.
                     clear_draft_on_success: None,
+                    pending_detail: None,
                     done: None,
                 },
             );
@@ -1605,25 +1607,59 @@ pub(crate) struct RemoteCreate {
     pub(crate) detail: String,
 }
 
+/// The [`WriteKey::id`] every far create shares, so one registry holds ONE create in flight.
+///
+/// A constant rather than anything about the session: the far side mints the id, so at dispatch
+/// time there is nothing else to name it by.
+pub(crate) const CREATE_SLOT: &str = "create";
+
 impl App {
-    /// The far create RAN and its answer was lost, so it may or may not have made a session.
+    /// Settle one dispatched create, acting on the form ONLY while it is still that submission's.
     ///
-    /// THE FORM DOES NOT COME BACK. Every other refusal hands it over for one more try, because
-    /// nothing was written; here a second try can make a SECOND session, and `create_core` reserves
-    /// a fresh id per call, so there is no id to recognise the first by. The human is told to read
-    /// the far list, which is the only thing that can answer the question.
-    /// → `docs/decisions.md`, "a create that may have happened is not a create that failed".
-    fn create_fate_unknown(
+    /// A late answer must not reach a form the human opened afterwards, so every navigation here is
+    /// gated on the open form still carrying this submission's tag. If it does not — dismissed with
+    /// `Esc`, or replaced by a second form — the answer is REPORTED and nothing else: no close, no
+    /// `select_when_listed`, no destination change. That is why `id` arms the selection inside the
+    /// gate rather than beside it.
+    /// → `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+    pub(crate) fn finish_remote_create(
         &mut self,
-        form: crate::create_form::CreateForm,
+        tag: u64,
         label: &str,
-        why: &str,
+        detail: String,
+        id: Option<String>,
+        form_returns: bool,
     ) {
-        self.mode = UiMode::Normal;
-        self.status = format!(
-            "{label} may or may not have created the session {why} — read its list before \
-             creating another"
+        self.status = detail;
+        let ours = matches!(
+            &self.mode,
+            UiMode::Creating(form) if form.submitted == Some(tag)
         );
+        if !ours {
+            // The form this answer belongs to is gone. Saying so is the whole of the job.
+            self.record_status();
+            return;
+        }
+        if form_returns {
+            // UNLOCK IN PLACE. The far side provably wrote nothing, so the human gets their own
+            // text back exactly as the inline path handed it over — not a fresh form.
+            if let UiMode::Creating(form) = &mut self.mode {
+                form.submitted = None;
+            }
+            self.record_status();
+            return;
+        }
+        let Some(form) = (match &self.mode {
+            UiMode::Creating(form) => Some(form.clone()),
+            _ => None,
+        }) else {
+            self.record_status();
+            return;
+        };
+        self.mode = UiMode::Normal;
+        if let Some(id) = id {
+            self.select_when_listed = Some((Some(label.to_string()), id));
+        }
         self.finish_create_destination(true, form);
         self.refresh();
     }
@@ -1672,86 +1708,169 @@ impl App {
         // invited a human to create a SECOND session over one that had already been made. A create
         // is the least idempotent verb there is — `create_core` reserves a fresh id per call.
         // → `docs/decisions.md`, "a create that may have happened is not a create that failed".
-        let mut run = agent_manager::remote::fleet::run_delegated_write(
-            &host.create_argv(&registry, &json, start_pmd),
-        );
-        // An older far pmtui refuses `--start-pmd` as a usage error; send the create once more
-        // without it, as `send_session_verb` does.
-        if start_pmd
-            && let Ok(out) = &run
-            && out.code == Some(2)
-            && is_usage_error(&String::from_utf8_lossy(&out.stdout))
-        {
-            run = agent_manager::remote::fleet::run_delegated_write(
-                &host.create_argv(&registry, &json, false),
-            );
-        }
-        let out = match run {
-            // SSH'S OWN 255 LEAVES THE FATE UNKNOWN, not undone (`Answer::ssh_itself_failed`), so the
-            // words must not promise nothing happened. The form still comes BACK, because 255 is
-            // usually a host that is simply down and losing a filled-in form to that is the common
-            // cost; only a proven post-spawn loss below takes it away.
-            Ok(out) if out.ssh_itself_failed() => {
+        // ONE CREATE IN FLIGHT PER (SSH TARGET, REGISTRY). The id is FIXED, not the host label:
+        // a label is presentation and two configured hosts can share one, which would split a
+        // single far registry's gate in two. A create cannot be made idempotent — the far side
+        // mints the id — so the gate refusing the second press is the whole of the protection.
+        // → `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+        let key = crate::app::schedule::WriteKey {
+            ssh: host.ssh.clone(),
+            registry: registry.clone(),
+            kind: "create",
+            id: CREATE_SLOT.to_string(),
+        };
+        let writes = std::sync::Arc::clone(&self.sending_writes);
+        let tag = {
+            let Ok(mut map) = writes.lock() else {
                 return keep(
                     self,
                     form,
-                    format!(
+                    format!("{label}: the sending list could not be read, so nothing was sent"),
+                );
+            };
+
+            if map.contains_key(&key) {
+                return keep(
+                    self,
+                    form,
+                    format!("already creating a session on {label}. This one was not sent"),
+                );
+            }
+            self.next_send_tag = self.next_send_tag.wrapping_add(1);
+            map.insert(
+                key.clone(),
+                crate::app::schedule::WriteSlot {
+                    tag: self.next_send_tag,
+                    select_on_success: None,
+                    clear_draft_on_success: None,
+                    // WHAT IS BEING MADE, for the quit-time report: the generic line reads
+                    // `"{key.id} on {key.ssh}"`, and this key's id is a constant.
+                    pending_detail: Some(format!("a session in {dir} on {label}")),
+                    done: None,
+                },
+            );
+            self.next_send_tag
+        };
+        // READ-ONLY UNDER ITS TAG from here: the create has crossed and cannot be recalled.
+        if let UiMode::Creating(open) = &mut self.mode {
+            open.submitted = Some(tag);
+        }
+        self.status = format!("creating a session on {label}\u{2026}");
+        let shown_name = (!spec.name.trim().is_empty()).then(|| spec.name.trim().to_string());
+        let label_owned = label.clone();
+        (self.spawn_write)(Box::new(move || {
+            let mut run = agent_manager::remote::fleet::run_delegated_write(
+                &host.create_argv(&registry, &json, start_pmd),
+            );
+            // An older far pmtui refuses `--start-pmd` as a usage error; send the create once more
+            // without it, as `send_session_verb` does. INSIDE THIS ONE WORKER, so the pair is one
+            // dispatched unit and the gate covers both halves.
+            if start_pmd
+                && let Ok(out) = &run
+                && out.code == Some(2)
+                && is_usage_error(&String::from_utf8_lossy(&out.stdout))
+            {
+                run = agent_manager::remote::fleet::run_delegated_write(
+                    &host.create_argv(&registry, &json, false),
+                );
+            }
+            let label = label_owned;
+            let done = match run {
+                // SSH'S OWN 255 LEAVES THE FATE UNKNOWN, not undone
+                // (`Answer::ssh_itself_failed`), so the words must not promise nothing happened.
+                // The form still comes BACK, because 255 is usually a host that is simply down and
+                // losing a filled-in form to that is the common cost; only a proven post-spawn loss
+                // takes it away.
+                Ok(out) if out.ssh_itself_failed() => crate::app::schedule::WriteDone::Created {
+                    detail: format!(
                         "{label} {} — it may or may not have created the session; read its list \
                          before trying again",
                         out.no_document_reason()
                     ),
-                );
+                    id: None,
+                    form_returns: true,
+                },
+                // NOTHING RAN, so the form is safe to hand back for one more try.
+                Err(e) if !e.after_spawn => crate::app::schedule::WriteDone::Created {
+                    detail: format!("could not reach {label} ({e})"),
+                    id: None,
+                    form_returns: true,
+                },
+                // IT RAN AND THE ANSWER WAS LOST, so it may already have made a session and the
+                // form must NOT come back: a second try makes a second one.
+                Err(e) => crate::app::schedule::WriteDone::Created {
+                    detail: format!(
+                        "{label} may or may not have created the session ({e}) — read its list \
+                         before creating another"
+                    ),
+                    id: None,
+                    form_returns: false,
+                },
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    match parse_remote_create(&stdout) {
+                        // EXIT 0 IS A SUCCESS WITHOUT A NAME, not a failure. The exit code is the
+                        // contract, so a far build that created the session and printed no document
+                        // still created it; giving the form back here invited a duplicate. Nothing
+                        // is selected, because no id was read.
+                        None if out.code == Some(0) => crate::app::schedule::WriteDone::Created {
+                            detail: format!(
+                                "{label} created the session, but did not say which — read \
+                                     its list"
+                            ),
+                            id: None,
+                            form_returns: false,
+                        },
+                        None => crate::app::schedule::WriteDone::Created {
+                            detail: format!("{label} {}", out.no_document_reason()),
+                            id: None,
+                            form_returns: true,
+                        },
+                        Some(RemoteCreate {
+                            usage_error: true,
+                            detail,
+                            ..
+                        }) => crate::app::schedule::WriteDone::Created {
+                            detail: format!(
+                                "{label} needs a pmtui update to create sessions (Settings → \
+                                 Host updates): {detail}"
+                            ),
+                            id: None,
+                            form_returns: true,
+                        },
+                        Some(RemoteCreate { detail, .. }) if out.code != Some(0) => {
+                            crate::app::schedule::WriteDone::Created {
+                                detail: format!("{label}: {detail}"),
+                                id: None,
+                                form_returns: true,
+                            }
+                        }
+                        Some(RemoteCreate { id, detail, .. }) => {
+                            // NAMED AS THE SCREEN WILL DRAW IT once the next poll lists it.
+                            let shown = shown_name.unwrap_or_else(|| id.clone());
+                            crate::app::schedule::WriteDone::Created {
+                                detail: format!(
+                                    "{label}: {}",
+                                    detail.replacen(
+                                        &format!("created {id}"),
+                                        &format!("created {shown}"),
+                                        1
+                                    )
+                                ),
+                                id: Some(id),
+                                form_returns: false,
+                            }
+                        }
+                    }
+                }
+            };
+            if let Ok(mut map) = writes.lock()
+                && let Some(slot) = map.get_mut(&key)
+                && slot.tag == tag
+            {
+                slot.done = Some(done);
             }
-            Ok(out) => out,
-            // NOTHING RAN, so the form is safe to hand back for one more try.
-            Err(e) if !e.after_spawn => {
-                return keep(self, form, format!("could not reach {label} ({e})"));
-            }
-            Err(e) => return self.create_fate_unknown(form, &label, &format!("({e})")),
-        };
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let Some(RemoteCreate {
-            id,
-            usage_error,
-            detail,
-        }) = parse_remote_create(&stdout)
-        else {
-            // EXIT 0 IS A SUCCESS WITHOUT A NAME, not a failure. The exit code is the contract, so
-            // a far build that created the session and printed no document still created it; giving
-            // the form back here invited a duplicate. Nothing is selected, because no id was read.
-            if out.code == Some(0) {
-                self.mode = UiMode::Normal;
-                self.status =
-                    format!("{label} created the session, but did not say which — read its list");
-                self.finish_create_destination(true, form);
-                self.refresh();
-                return;
-            }
-            return keep(self, form, format!("{label} {}", out.no_document_reason()));
-        };
-        if usage_error {
-            return keep(
-                self,
-                form,
-                format!(
-                    "{label} needs a pmtui update to create sessions (Settings → Host updates): {detail}"
-                ),
-            );
-        }
-        if out.code != Some(0) {
-            return keep(self, form, format!("{label}: {detail}"));
-        }
-        // NAMED AS THE SCREEN WILL DRAW IT once the next poll lists it.
-        let name = (!spec.name.trim().is_empty()).then(|| spec.name.trim().to_string());
-        let shown = name.unwrap_or_else(|| id.clone());
-        self.mode = UiMode::Normal;
-        self.select_when_listed = Some((Some(host.display().to_string()), id.clone()));
-        self.status = format!(
-            "{label}: {}",
-            detail.replacen(&format!("created {id}"), &format!("created {shown}"), 1)
-        );
-        self.finish_create_destination(true, form);
-        self.refresh();
+        }));
     }
 }
 

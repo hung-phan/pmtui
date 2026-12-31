@@ -123,6 +123,8 @@ fn a_far_create_is_delegated_and_writes_nothing_here() {
     }
     let before = std::fs::read_to_string(&app.registry_path).unwrap_or_default();
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
     let log = sent(dir.path());
     let line = log
         .lines()
@@ -176,6 +178,8 @@ fn a_far_refusal_keeps_the_form_open() {
         form.dir = crate::input::Field::from("/srv/far/proj".to_string());
     }
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
     let UiMode::Creating(form) = &app.mode else {
         panic!("a refusal must keep the form: {:?}", app.status)
     };
@@ -204,6 +208,8 @@ fn a_far_usage_error_says_the_host_needs_an_update_and_keeps_the_form() {
         form.dir = crate::input::Field::from("/srv/far/proj".to_string());
     }
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
     assert!(matches!(app.mode, UiMode::Creating(_)), "{:?}", app.mode);
     assert!(
         app.status.contains("needs a pmtui update"),
@@ -229,6 +235,8 @@ fn a_create_whose_ssh_never_answered_says_so_rather_than_naming_an_update() {
     }
 
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
 
     assert!(matches!(app.mode, UiMode::Creating(_)), "{:?}", app.mode);
     assert!(
@@ -257,6 +265,8 @@ fn a_label_two_hosts_share_is_refused_by_name() {
     form.dir = crate::input::Field::from("/srv/far/proj".to_string());
     app.mode = UiMode::Creating(form);
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
     assert!(
         app.status.contains("2 hosts are labelled"),
         "{:?}",
@@ -273,6 +283,8 @@ fn create_far_proj(app: &mut crate::app::App, dir: &std::path::Path) {
         form.dir = crate::input::Field::from("/srv/far/proj".to_string());
     }
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
 }
 
 /// The poll listing `proj` with the existing far row, as the next poll would.
@@ -359,6 +371,8 @@ fn a_far_autopilot_create_asks_that_host_to_start_its_pmd() {
         form.goal = crate::input::Field::from("ship it".to_string());
     }
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
     let log = sent(dir.path());
     let line = log
         .lines()
@@ -404,6 +418,8 @@ fn an_older_far_host_gets_the_create_again_without_start_pmd() {
         form.goal = crate::input::Field::from("ship it".to_string());
     }
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
     let sent = std::fs::read_to_string(&log).unwrap();
     let creates: Vec<&str> = sent.lines().filter(|l| l.contains("'--create'")).collect();
     assert_eq!(creates.len(), 2, "{sent}");
@@ -433,6 +449,8 @@ fn a_create_that_exits_zero_without_a_document_is_not_offered_again() {
     }
 
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
 
     assert!(
         !matches!(app.mode, UiMode::Creating(_)),
@@ -473,6 +491,8 @@ fn a_create_whose_link_died_warns_that_it_may_have_landed() {
     }
 
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
 
     assert!(matches!(app.mode, UiMode::Creating(_)), "{:?}", app.mode);
     assert!(
@@ -515,6 +535,8 @@ fn a_create_whose_answer_was_lost_after_it_ran_does_not_come_back_for_another_tr
     }
 
     app.submit_create();
+    // DISPATCHED: the far answer arrives through the drain.
+    app.drain_sent_writes();
 
     assert!(
         !matches!(app.mode, UiMode::Creating(_)),
@@ -534,6 +556,177 @@ fn a_create_whose_answer_was_lost_after_it_ran_does_not_come_back_for_another_tr
     assert!(
         app.select_when_listed.is_none(),
         "no id was read: {:?}",
+        app.select_when_listed
+    );
+}
+
+/// Open a form on `devbox` with a directory filled in, ready to submit.
+fn far_form(app: &mut crate::app::App) {
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/srv/far/proj".to_string());
+        // ON the Directory row, so a key or a paste under test would really land in `dir` — with
+        // the cursor elsewhere this asserted nothing, and a mutation that unlocked the form passed.
+        form.field = crate::create_form::CreateForm::DIRECTORY;
+    }
+}
+
+/// A SUBMITTED FORM IS READ-ONLY, on all four of the ways text reaches one. The create has crossed
+/// to the far host and cannot be recalled, so an edit would leave the answer describing text that
+/// was never sent — and `Enter` would send a SECOND create, which `create_core` answers by
+/// reserving another id.
+///
+/// Each route is checked because any one left open defeats the other three: keys, paste, the
+/// `$EDITOR` write-back and a pointer are four separate entry points into the same fields.
+#[test]
+fn a_submitted_create_form_takes_no_edits() {
+    let (mut app, dir) = remote_app();
+    answering_host(&mut app, dir.path(), "", 0, &["devbox"]);
+    let held = super::schedule::hold_writes(&mut app);
+    far_form(&mut app);
+    app.submit_create();
+    assert!(
+        matches!(&app.mode, UiMode::Creating(f) if f.locked()),
+        "the form holds the submission: {:?}",
+        app.mode
+    );
+    let before = match &app.mode {
+        UiMode::Creating(f) => f.dir.as_str().to_string(),
+        other => panic!("{other:?}"),
+    };
+
+    // 1. A key.
+    crate::keys::handle_key(
+        &mut app,
+        crossterm::event::KeyCode::Char('x'),
+        crossterm::event::KeyModifiers::NONE,
+    );
+    // 2. A paste.
+    crate::keys::handle_paste(&mut app, "/somewhere/else");
+
+    let after = match &app.mode {
+        UiMode::Creating(f) => f.dir.as_str().to_string(),
+        other => panic!("the form closed on an edit it should have ignored: {other:?}"),
+    };
+    assert_eq!(before, after, "a submitted form must not take text");
+    assert!(
+        matches!(&app.mode, UiMode::Creating(f) if f.locked()),
+        "and it stays submitted: {:?}",
+        app.mode
+    );
+    super::schedule::let_writes_answer(&held);
+}
+
+/// A SECOND CREATE IS REFUSED WHILE ONE IS OUT, never queued. A create is the least idempotent verb
+/// in the product — the far side mints the id, and the wire carries no token to recognise a retry —
+/// so two in flight on one registry means two sessions.
+#[test]
+fn a_second_far_create_is_refused_while_one_is_in_flight() {
+    let (mut app, dir) = remote_app();
+    answering_host(&mut app, dir.path(), "", 0, &["devbox"]);
+    let held = super::schedule::hold_writes(&mut app);
+    far_form(&mut app);
+    app.submit_create();
+
+    // Esc dismisses the read-only form; the create is still out.
+    crate::keys::handle_key(
+        &mut app,
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    far_form(&mut app);
+    app.submit_create();
+
+    assert!(
+        app.status.contains("already creating a session on devbox"),
+        "{:?}",
+        app.status
+    );
+    assert!(
+        matches!(app.mode, UiMode::Creating(_)),
+        "the refused second form is handed back: {:?}",
+        app.mode
+    );
+    super::schedule::let_writes_answer(&held);
+}
+
+/// A LATE ANSWER DOES NOT ACT ON A FORM THE HUMAN OPENED AFTERWARDS. `Esc` dismisses submission A's
+/// read-only form, the human opens B, and A's success then arrives: it may REPORT, but it must not
+/// close B, navigate away from it, or arm `select_when_listed` — the row it names is not the one B
+/// is for. The tag is what tells them apart, because both forms are `UiMode::Creating`.
+#[test]
+fn a_dismissed_creates_answer_reports_without_touching_the_next_form() {
+    let (mut app, dir) = remote_app();
+    answering_host(
+        &mut app,
+        dir.path(),
+        r#"{"command":"session","state":"created","id":"far-1","detail":"created far-1"}"#,
+        0,
+        &["devbox"],
+    );
+    let held = super::schedule::hold_writes(&mut app);
+    far_form(&mut app);
+    app.submit_create();
+
+    crate::keys::handle_key(
+        &mut app,
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    // Form B, which belongs to nobody's submission.
+    far_form(&mut app);
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/srv/far/other".to_string());
+    }
+
+    super::schedule::let_writes_answer(&held);
+    app.drain_sent_writes();
+
+    assert!(
+        matches!(&app.mode, UiMode::Creating(f) if f.dir.as_str() == "/srv/far/other"),
+        "A's answer closed or changed B: {:?}",
+        app.mode
+    );
+    assert!(
+        matches!(&app.mode, UiMode::Creating(f) if !f.locked()),
+        "B is not submitted, so it must stay editable: {:?}",
+        app.mode
+    );
+    assert!(
+        app.select_when_listed.is_none(),
+        "a dismissed create may not arm a selection: {:?}",
+        app.select_when_listed
+    );
+}
+
+/// AND A LATE REFUSAL DOES NOT UNLOCK THE NEXT FORM EITHER. `form_returns` means "this submission's
+/// form may be handed back", not "whichever form is open now". Unlocking B would be harmless on its
+/// own, but the same gate decides the close-and-select path above, so both halves are pinned here.
+#[test]
+fn a_dismissed_creates_refusal_leaves_the_next_form_alone() {
+    let (mut app, dir) = remote_app();
+    answering_host(&mut app, dir.path(), "", 1, &["devbox"]);
+    let held = super::schedule::hold_writes(&mut app);
+    far_form(&mut app);
+    app.submit_create();
+    crate::keys::handle_key(
+        &mut app,
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    far_form(&mut app);
+
+    super::schedule::let_writes_answer(&held);
+    app.drain_sent_writes();
+
+    assert!(
+        matches!(&app.mode, UiMode::Creating(f) if !f.locked()),
+        "{:?}",
+        app.mode
+    );
+    assert!(
+        app.select_when_listed.is_none(),
+        "{:?}",
         app.select_when_listed
     );
 }

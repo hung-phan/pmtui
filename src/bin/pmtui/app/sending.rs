@@ -368,10 +368,17 @@ impl App {
                 for (key, slot) in map.iter() {
                     match &slot.done {
                         Some(crate::app::schedule::WriteDone::Answered { detail, .. })
+                        | Some(crate::app::schedule::WriteDone::Created { detail, .. })
                         | Some(crate::app::schedule::WriteDone::Unknown { detail }) => {
                             answered.push(detail.clone());
                         }
-                        None => pending.push(format!("{} on {}", key.id, key.ssh)),
+                        // A CREATE'S KEY ID IS A CONSTANT, so it names nothing a human would
+                        // recognise; the slot carries the destination for exactly this line.
+                        None => pending.push(
+                            slot.pending_detail
+                                .clone()
+                                .unwrap_or_else(|| format!("{} on {}", key.id, key.ssh)),
+                        ),
                     }
                 }
             }

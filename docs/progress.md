@@ -10,6 +10,20 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — `n` on a far host leaves the render thread
+
+The last create path that blocked on ssh now dispatches. While it is out the form is READ-ONLY under
+a submission tag, and `Esc` dismisses it; the drain closes, navigates and selects only while that
+tag is still the open form's, so a late answer cannot act on a form the human opened afterwards. One
+create in flight per `(ssh target, registry)`, keyed by a constant rather than the host label.
+
+`pmtui-codex` specified the read-only rule, the fixed key and the tag on review of the first design,
+which had the form editable and keyed on the label. Four mutations pin the result; one of them
+passed at first because the test left the cursor off the Directory row, so the keystroke it sent
+landed nowhere.
+
+→ `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+
 ## 2026-12-31 — a lost answer no longer invites a duplicate session
 
 `submit_remote_create` used `run_delegated`, which discards `Unreached::after_spawn`, so an answer

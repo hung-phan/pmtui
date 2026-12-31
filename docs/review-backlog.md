@@ -107,10 +107,11 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   `delegate_for_id`. It is harder than the rest: the far reply is READ BACK, so converting it means
   moving that read into the drain, not just the call.
 
-  The CREATE slot is still unbuilt: a session create has no id to key a gate on, so it needs a
-  stable pending-submission token held across re-entry or a conservative per-host create slot.
-  Until then a duplicate create makes a second session (`create_core.rs` reserves a fresh id per
-  call), which is why `n` on a far host stays inline.
+  ~~The CREATE slot~~ — **DONE (2026-12-31)**. Keyed by a CONSTANT within `(ssh, registry)`, not the
+  host label, which two hosts can share; the form goes read-only under a submission tag, so a late
+  answer cannot act on a form opened after it. The gate is one create in flight, not idempotency: it
+  says nothing after an unknown answer or between two dashboards on one registry.
+  → `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
 
 ## confirmed by measurement, FIXED (2026-12-31, the Scheduler form's tag-only closure)
 

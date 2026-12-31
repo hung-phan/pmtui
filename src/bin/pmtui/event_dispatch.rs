@@ -130,6 +130,7 @@ pub(crate) fn handle_event(app: &mut App, ev: Event, handled_key: &mut bool) -> 
                     .map(|(_, field)| *field);
                 if let Some(field) = create_field
                     && let UiMode::Creating(form) = &mut app.mode
+                    && !form.locked()
                     && form.shows_field(field)
                 {
                     form.field = field;

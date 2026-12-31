@@ -625,8 +625,11 @@ fn finish_pending_brief_edit(app: &mut App, req: BriefEdit, edited: Result<Optio
         BriefEditTarget::CreateForm => match edited {
             Ok(Some(goal)) => {
                 let n = goal.lines().count();
-                if let UiMode::Creating(form) = &mut app.mode {
+                if let UiMode::Creating(form) = &mut app.mode
+                    && !form.locked()
+                {
                     // Caret at the end of the composed goal, ready to extend inline.
+                    // NOT ONTO A SUBMITTED FORM: the goal it would replace has already been sent.
                     form.goal = Field::from(goal);
                 }
                 app.status = if n > 1 {
