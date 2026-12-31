@@ -10,6 +10,22 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — the search bound was the defect, not its size
+
+Third `pmtui-codex` round on the cron branch. `0 0 29 feb */7` is leap-day Sundays, and its
+consecutive occurrences are 10,227 days apart — past an eight-year bound, so both finders answered
+`None` and the tab drew `?`.
+
+- `SEARCH_DAYS` is now 146,097, one Gregorian cycle, which is a COMPLETE bound rather than a third
+  guess fitted to the latest failing case.
+- `Cron::scan` skips an excluded month whole, which is what keeps that span cheap: 0.1us for
+  `0 9 * * *`, 3.6us for the leap-day Sundays, 216us for a rule that can never match.
+- Both finders saturate at the integer extremes instead of panicking in debug.
+
+Five mutations, each killing a test, and this time the mutation harness ASSERTS ITS PATCH APPLIED —
+last round two probes reported "not caught" when the patch had silently missed fmt-reflowed text.
+→ `docs/decisions.md`, "the occurrence search is bounded by the Gregorian cycle, not by a guess".
+
 ## 2026-12-31 — the same peer broke the fix
 
 `pmtui-codex` re-ran against `f9b8363` and found the OR-rule fix wrong in the other direction, plus

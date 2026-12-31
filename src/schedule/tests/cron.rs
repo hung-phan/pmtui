@@ -441,3 +441,87 @@ fn civil(at: i64) -> (i64, u32, u32) {
         day as u32,
     )
 }
+
+/// THE SEARCH BOUND IS THE GREGORIAN CYCLE, because the AND rule on the date pair makes long gaps
+/// ordinary. `0 0 29 feb */7` is leap-day Sundays: 2004-02-29 and 2032-02-29 are CONSECUTIVE
+/// occurrences, 10,227 days apart. `0 0 */31 jan mon` gaps 4,018 days, 2007 to 2018.
+///
+/// REGRESSION, found by `pmtui-codex` with an independent Python `datetime` oracle over 1900-2150.
+/// An eight-year bound cleared a plain leap day and answered `None` for both of these, which the
+/// Scheduler tab draws as `?` and `due` reads as nothing owed.
+#[test]
+fn the_search_bound_covers_a_gap_the_date_pair_can_make() {
+    let zone = 5 * 3_600 + 45 * 60;
+    let leap_sundays = parse("0 0 29 feb */7").expect("parses");
+    let in_2004 = days_from_civil(2004, 2, 29) * 86_400 - zone;
+    let in_2032 = days_from_civil(2032, 2, 29) * 86_400 - zone;
+    assert_eq!(
+        in_2032 - in_2004,
+        10_227 * 86_400,
+        "the gap this test exists for"
+    );
+
+    assert_eq!(leap_sundays.next_after(in_2004 + 60, zone), Some(in_2032));
+    assert_eq!(
+        leap_sundays.last_at_or_before(in_2032 - 60, zone),
+        Some(in_2004)
+    );
+    // And the occurrence itself is found from its own minute.
+    assert_eq!(
+        leap_sundays.last_at_or_before(in_2032 + 30, zone),
+        Some(in_2032)
+    );
+
+    let january_mondays = parse("0 0 */31 jan mon").expect("parses");
+    let in_2007 = days_from_civil(2007, 1, 1) * 86_400;
+    let in_2018 = days_from_civil(2018, 1, 1) * 86_400;
+    assert_eq!(january_mondays.next_after(in_2007 + 60, 0), Some(in_2018));
+}
+
+/// A RULE THAT CAN NEVER MATCH STILL TERMINATES, and pays the full span once per sweep rather than
+/// hanging. 216us measured in release for `0 0 30 2 *`, which `due` asks for at most once because
+/// `last_at_or_before` answering `None` ends the decision.
+#[test]
+fn a_rule_that_never_matches_walks_the_whole_cycle_and_stops() {
+    let never = parse("0 0 30 2 *").expect("parses");
+    assert_eq!(never.next_after(1_767_000_000, 0), None);
+    assert_eq!(never.last_at_or_before(1_767_000_000, 0), None);
+}
+
+/// THE MONTH SKIP MUST NOT STEP OVER A MATCH. Walking to a month boundary is only safe when the
+/// month is excluded, so this pins the day either side of one in both directions.
+#[test]
+fn skipping_an_excluded_month_lands_on_its_neighbours() {
+    let februaries = parse("0 0 1 feb *").expect("parses");
+    let feb_2024 = days_from_civil(2024, 2, 1) * 86_400;
+    let feb_2025 = days_from_civil(2025, 2, 1) * 86_400;
+
+    assert_eq!(februaries.next_after(feb_2024, 0), Some(feb_2025));
+    assert_eq!(
+        februaries.last_at_or_before(feb_2025 - 1, 0),
+        Some(feb_2024)
+    );
+    // The last day of an excluded month, stepping forward into an included one.
+    let jan_31 = days_from_civil(2025, 1, 31) * 86_400 + 23 * 3_600;
+    assert_eq!(februaries.next_after(jan_31, 0), Some(feb_2025));
+    // The first day of an excluded month, stepping back into an included one.
+    let mar_1 = days_from_civil(2024, 3, 1) * 86_400;
+    assert_eq!(februaries.last_at_or_before(mar_1, 0), Some(feb_2024));
+}
+
+/// NEITHER FINDER PANICS AT THE INTEGER EXTREMES. No operational date comes near `i64::MAX`, but a
+/// supervisor that panics on a hand-edited clock does matter. Found by `pmtui-codex`.
+#[test]
+fn the_finders_saturate_rather_than_overflowing() {
+    let leap_sundays = parse("0 0 29 feb */7").expect("parses");
+    let odd = 5 * 3_600 + 45 * 60;
+    assert!(leap_sundays.next_after(i64::MIN + 8, odd).is_some());
+    assert!(
+        leap_sundays
+            .last_at_or_before(i64::MAX - 19_808, 14 * 3_600)
+            .is_some()
+    );
+    let every_minute = parse("* * * * *").expect("parses");
+    assert!(every_minute.next_after(i64::MAX - 1, 0).is_some());
+    assert!(every_minute.last_at_or_before(i64::MIN + 1, 0).is_some());
+}

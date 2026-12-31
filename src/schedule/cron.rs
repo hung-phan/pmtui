@@ -9,12 +9,17 @@
 use crate::clock::{Epoch, local_day_index, local_seconds_of_day};
 use std::fmt;
 
-/// How far a search walks before it gives up.
+/// How far a search walks before it gives up: ONE FULL GREGORIAN CYCLE.
 ///
-/// EIGHT YEARS AND SLACK, not four. A century year divisible by 100 but not 400 is NOT a leap year,
-/// so `29 2` skips from 2096 to 2104 — 2,920 days. At four years `last_at_or_before` answered `None`
-/// for every instant between those two, and `due` then read that as `Idle` for ever.
-const SEARCH_DAYS: i64 = 2_940;
+/// A COMPLETE BOUND, NOT A GUESS. The calendar repeats exactly every 146,097 days, so an expression
+/// that matches nothing in that span matches nothing ever — and every shorter bound is arbitrary.
+/// Eight years was the second guess, after four: it cleared a plain leap day, and `pmtui-codex` then
+/// found `0 0 29 feb */7` (leap-day Sundays) gapping 10,227 days and `0 0 */31 jan mon` gapping
+/// 4,018. The AND rule on the date pair makes such gaps ordinary, not exotic.
+///
+/// [`Cron::scan`] skips an excluded month whole, so the span costs a few thousand steps rather than
+/// 146,097 for any rule that names some months.
+const SEARCH_DAYS: i64 = 146_097;
 
 const MONTH_NAMES: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
@@ -89,12 +94,8 @@ impl Cron {
             local_day_index(at, offset_secs),
             local_seconds_of_day(at, offset_secs),
         );
-        (0..SEARCH_DAYS).find_map(|back| {
-            let day = day - back;
-            if !self.date_matches(day) {
-                return None;
-            }
-            let ceiling = if back == 0 { sod } else { 86_399 };
+        self.scan(day, false, |day, first| {
+            let ceiling = if first { sod } else { 86_399 };
             self.minute_sods()
                 .rev()
                 .find(|&m| m <= ceiling)
@@ -108,16 +109,56 @@ impl Cron {
             local_day_index(at, offset_secs),
             local_seconds_of_day(at, offset_secs),
         );
-        (0..SEARCH_DAYS).find_map(|ahead| {
-            let day = day + ahead;
-            if !self.date_matches(day) {
-                return None;
-            }
-            let floor = if ahead == 0 { sod + 1 } else { 0 };
+        self.scan(day, true, |day, first| {
+            let floor = if first { sod + 1 } else { 0 };
             self.minute_sods()
                 .find(|&m| m >= floor)
                 .map(|m| instant(day, m, offset_secs))
         })
+    }
+
+    /// Walk days from `start` until `on_match` answers, skipping an excluded month WHOLE.
+    ///
+    /// THE MONTH SKIP IS WHAT MAKES A FULL-CYCLE BOUND AFFORDABLE. `0 0 29 feb */7` names one month
+    /// in twelve, so stepping day by day would test 146,097 dates on every 500ms sweep; skipping to
+    /// the month boundary costs about sixteen thousand. A rule that names every month pays the full
+    /// span, and only a rule whose date pair almost never agrees ever reaches it.
+    ///
+    /// `on_match` is given the day and whether it is the STARTING day, which is what decides the
+    /// bounding minute. Answering `None` continues: a matching date whose minutes are all spent is
+    /// not a match.
+    fn scan<T>(
+        &self,
+        start: i64,
+        forward: bool,
+        mut on_match: impl FnMut(i64, bool) -> Option<T>,
+    ) -> Option<T> {
+        let (mut day, mut walked) = (start, 0_i64);
+        while walked < SEARCH_DAYS {
+            let (year, month, dom) = civil_from_days(day);
+            let step = if bit(self.month, month) {
+                if self.date_names(day, month, dom)
+                    && let Some(found) = on_match(day, walked == 0)
+                {
+                    return Some(found);
+                }
+                1
+            } else if forward {
+                // To the first day of the next month.
+                i64::from(days_in_month(year, month) - dom + 1)
+            } else {
+                // To the last day of the previous one.
+                i64::from(dom)
+            };
+            // Saturating, so an absurd instant stops the walk rather than wrapping it: a corrupt
+            // clock near `i64::MAX` panicked both finders in debug.
+            day = match forward {
+                true => day.saturating_add(step),
+                false => day.saturating_sub(step),
+            };
+            walked += step;
+        }
+        None
     }
 
     /// Whether the date fields name `day`.
@@ -131,11 +172,7 @@ impl Cron {
     /// hand the decision to the other one made `0 0 */2 * *` fire daily, because day-of-week was
     /// `*` and matched everything — the step was discarded. `pmtui-codex` measured it against
     /// `cronnext`, which answers the next odd day of the month.
-    fn date_matches(&self, day: i64) -> bool {
-        let (_, month, dom) = civil_from_days(day);
-        if !bit(self.month, month) {
-            return false;
-        }
+    fn date_names(&self, day: i64, _month: u32, dom: u32) -> bool {
         // 1970-01-01 was a Thursday.
         let dow_hit = bit(self.dow, (day + 4).rem_euclid(7) as u32);
         let dom_hit = bit(self.dom, dom);
@@ -206,8 +243,12 @@ fn full(lo: u32, hi: u32) -> u64 {
     (lo..=hi).fold(0, |mask, v| mask | 1 << v)
 }
 
+/// Saturating, because a corrupt clock can put `day` near `i64::MAX` and the multiply panicked in
+/// debug. No operational date comes close; a supervisor that panics on a hand-edited file does.
 fn instant(day: i64, sod: u32, offset_secs: i64) -> Epoch {
-    day * 86_400 + i64::from(sod) - offset_secs
+    day.saturating_mul(86_400)
+        .saturating_add(i64::from(sod))
+        .saturating_sub(offset_secs)
 }
 
 /// One field: `*`, `n`, `a-b`, a comma list of those, or any of them with a `/step`.
@@ -283,6 +324,18 @@ fn value(
         Err(_) => Err(format!(
             "{term:?} is not a {name}; write a number in {lo}-{hi}, a name, or *, a-b, a,b or */n"
         )),
+    }
+}
+
+/// How many days `month` has in `year`. A century year is a leap year only when 400 divides it.
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => match (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+            true => 29,
+            false => 28,
+        },
     }
 }
 
