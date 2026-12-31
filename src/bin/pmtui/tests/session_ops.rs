@@ -3007,3 +3007,80 @@ fn a_join_contended_at_first_still_registers_once_the_file_frees() {
         why.message()
     );
 }
+
+/// ONE BUDGET, NOT TWO. A waiter that registers LATE must not then be given a fresh allowance to
+/// wait on the broker lock: `pmtui-codex` measured exit 3 at 7.314s where a permanently blocked
+/// join took 3.909s, because joining and waiting were separate loops with separate budgets.
+///
+/// The waiters file frees part-way through, so this registers late and then waits \u2014 exactly the
+/// path that doubled. The assertion is on the TOTAL, which is what a caller experiences.
+/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+#[test]
+fn a_late_registration_does_not_restart_the_wait_budget() {
+    let (_d, reg, _root) = with_child(LaunchKind::Job);
+    let _broker = hold_the_broker_lock(&reg);
+    let waiters = agent_manager::lease::broker_waiters_path(&reg);
+    let blocked =
+        crate::tests::acquire_free_lease(&waiters).expect("the waiters file is free to hold");
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        drop(blocked);
+    });
+    let pane = FakePane::default();
+
+    let started = std::time::Instant::now();
+    let why = remove(&reg, "kid", &pane_name(&reg, "kid"), &pane).expect_err("the broker kept it");
+    let took = started.elapsed();
+    releaser.join().unwrap();
+
+    assert!(
+        why.message().contains("within the wait"),
+        "it registered late and then waited: {}",
+        why.message()
+    );
+    // The whole allowance is 40 attempts of 100ms. Two budgets would be ~8s; one is ~4s. The bound
+    // is generous enough to survive a loaded machine and still fail the doubled shape.
+    assert!(
+        took < std::time::Duration::from_millis(6_000),
+        "one budget covers the join AND the wait, but this took {took:?}"
+    );
+}
+
+/// A BROKER LOCK THAT BREAKS MID-WAIT BLAMES THE LOCK, NOT THE HOLDER. codex turned the broker path
+/// into a directory with both locks held, released the waiters lock at 250ms, and got exit 3 at
+/// 304ms saying the holder "had not handed over within the wait" \u2014 while the remaining attempts
+/// could not open the lock at all. The first attempt already had the right wording; every later one
+/// now shares it.
+#[test]
+fn a_broker_lock_that_cannot_be_opened_mid_wait_names_the_lock() {
+    let (_d, reg, _root) = with_child(LaunchKind::Job);
+    let broker_path = agent_manager::lease::spawn_broker_lock_path(&reg);
+    let held = hold_the_broker_lock(&reg);
+    // BREAKS MID-WAIT, NOT BEFORE IT. Breaking the path up front returns through the FIRST
+    // `try_acquire`, which already had the right wording, so a mutation swallowing the IN-LOOP
+    // `Err` left that version of this test green — it proved nothing about the arm it names. The
+    // fault has to arrive once the loop is already running.
+    let breaker = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        drop(held);
+        std::fs::remove_file(&broker_path).ok();
+        std::fs::create_dir_all(&broker_path).unwrap();
+    });
+    let pane = FakePane::default();
+
+    let why = remove(&reg, "kid", &pane_name(&reg, "kid"), &pane).expect_err("refused");
+    breaker.join().unwrap();
+
+    assert!(
+        why.message().contains("spawn-broker lock")
+            && why.message().contains("could not be opened"),
+        "it names the lock: {}",
+        why.message()
+    );
+    assert!(
+        !why.message().contains("within the wait"),
+        "and does not blame a holder that was never the problem: {}",
+        why.message()
+    );
+    assert!(pane.terminated().is_empty(), "and nothing was killed");
+}
