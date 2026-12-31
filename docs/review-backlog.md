@@ -39,25 +39,116 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   not resume a paused row"), but it reorders a file write that `Daemon` reads, so it wants its own
   test. Do not fix it inside a dispatch change.
 
-## remove cannot dispatch until the wire carries an identity (1)
+## a guarded verb needs a row-instance token, and the derivable fields cannot supply one (2)
 
-- [ ] **`--remove --yes` sends only an id, so a dispatched removal could kill a replacement.**
-  `lifecycle.rs` sends `["--remove", "--yes"]` and the far side resolves the row when the command
-  runs. A session recreated between the human's confirmation and the first far lookup passes every
-  later tmux check, because every check is against the row as it then stands.
+- [ ] **`session --message` and `session --remove` carry only a row id, so a row recreated between
+  the human's intent and the execution receives the message or the kill.** The side that acts
+  resolves the row when the command runs, and every later check is against the row as it then stands.
 
-  Raised by `pmtui-codex` on 2026-12-31 when asked whether `remove` should dispatch at all. Its
-  answer: yes to off-thread execution, but ONLY once the far side checks the identity the human
-  confirmed, BEFORE the kill or the prune — and the far lease, the attestation and the bound kill
-  stay together, which `docs/DESIGN.md`'s
-  [Lifecycle](DESIGN.md#4-lifecycle) already requires of a destructive step.
+  **THE WINDOW IS `d` -> `y`, NOT THE DISPATCH.** I argued the guard could cover a DELEGATED remove
+  alone, on the reasoning that the gap needs a far host and an ssh round trip. **MEASURED 2026-12-31**
+  by `pmtui-codex` at `814659a` with NO ssh and NO async dispatch: open the real delete confirmation
+  on a local Standard row, independently remove it and create a replacement at the same root and id,
+  then press `y` through `handle_key`. Status said `removed alpha`; the REPLACEMENT's driver recorded
+  the termination, its state directory was gone, and the board held zero rows. Production create,
+  registry, state and remove code; only tmux was faked. So a local-only exemption accepts a measured
+  loss — it is not the absence of a window.
 
-  **Fix, in order:** carry an expected identity on `session --remove`, refuse an older host that
-  cannot enforce it (never fall back to the unguarded form), and on an UNKNOWN outcome retain the
-  draft, reconcile by READ, and never replay the kill. On confirmed success scope the draft cleanup to
-  the ORIGINAL row and draft generation, so a replacement's draft or a freshly typed one survives.
-  This shares the identity-on-the-wire work with the `session --message` row above, so the two should
-  land together.
+  **MEASURED 2026-12-31** by `pmtui-codex`, with production create/remove and registry and a fake
+  tmux: `create(Standard) -> remove -> create(Standard, a different assignment)` in the SAME folder
+  produced two rows with EXACTLY the same `(id, root, session, conversation_id)` —
+  `(alpha, same root, pm-alpha-447f6d19, None)`.
+
+  **So comparing the derivable fields cannot work, and this is not a matter of thoroughness.**
+  `tmux::session_name` is a pure function of `(id, root)` (`src/tmux/session_names.rs`), so a
+  replacement at the same id and root gets the IDENTICAL terminal name. Ordinary create sets
+  `conversation_id: None` (`create_core.rs`), so comparing it distinguishes nothing — and refusing
+  two `None`s would refuse every genuine fresh row. An `--expect-root` guard is worth having as an
+  incremental fix for the MESSAGE case, which is the hole that was measured first; it is not the
+  identity guarantee for a guarded remove.
+
+  **The fix is one opaque ROW-INSTANCE TOKEN**, minted at registration, stable across rename and
+  restart, FRESH on re-create and fork, exposed in the listing, and accepted as `--expect-instance`
+  on the guarded verbs only. Specified by `pmtui-codex`.
+
+- [ ] **The token lives on `ProjectEntry`, and it is an equality precondition — NOT a credential.**
+  An optional `instance_id`, persisted in the SAME write that registers each new row: ordinary
+  create, fork, and broker staging.
+
+  I had asked whether it should hide somewhere a human cannot edit, on the reasoning that a token a
+  person can copy is one the far side cannot trust. `pmtui-codex` corrected the classification: it
+  guards against a STALE REQUEST, not against a forger. Moving it into pmd-owned state buys nothing
+  against the same OS user, and would make an ordinary Standard row depend on an optional pmd. A
+  human who deletes the field makes old confirmations FAIL CLOSED, which is the safe direction;
+  copying or restoring a complete old identity is outside the guarantee and should be stated as such.
+
+- [ ] **Existing rows get tokens from an explicit, idempotent MIGRATION — never from a read.**
+  Runnable headless against a named registry, and a write-capable dashboard startup invokes the same
+  operation for its own. The installer does not know every registry, and a remote-only host may never
+  open a dashboard at all.
+
+  Under an ACTUALLY held lease (`WriteLease::is_locked`, `src/registry.rs`), reload the current rows,
+  assign fresh ids ONLY to missing entries, save together, and preserve every existing id. **No mint
+  in deserialize, in `--list`, or in evaluating the guard** — which answers the objection that made me
+  ask: minting on first read would be pmtui writing to a row during a READ.
+
+  A tokenless listing or an already-open confirmation cannot inherit a token. The sequence is:
+  migrate on the host, refresh, reopen, confirm. Guarded actions stay refused until then; unrelated
+  reads keep working.
+
+- [ ] **A refusal says WHICH fact refused it, and NEVER discards the human's draft.** I proposed two
+  refusals — absent and mismatched — and described the absent one as "this row predates the guard".
+  `pmtui-codex` corrected both halves: a missing id does NOT establish age, because an older writer
+  erases one (the same measurement as the row below), and a mismatch establishes that the recorded id
+  CHANGED, not why. Four distinct cases, checked in this order — **row absence first, then the
+  CURRENT row's token, then the mismatch**, so two missing tokens never read as a replacement:
+
+  1. no row at that address: "The session is no longer listed."
+  2. the current row has no id: "This session has no instance ID. Complete the registry migration,
+     then reopen the confirmation."
+  3. the row has one and the confirmation does not: "This confirmation was opened without an instance
+     ID. Reopen it to review the current session." — no migration needed.
+  4. both present and different: "The session identity changed since you opened this confirmation.
+     Review the current row before removing it."
+
+  All four say that this action removed nothing, and none of them routes to the rowless cleanup path.
+
+  **The draft survives every one of them.** `lifecycle.rs`'s `Err` arm calls `message_drafts.remove`
+  unconditionally today, which is right for a row that is genuinely gone and wrong for a refusal:
+  a missing or mismatched identity is no authority to throw away typed text. Keep the
+  row-vanished policy separate from the refused action, and never seed the REPLACEMENT's composer
+  from the old `(host, id)` draft or send it there.
+
+- [ ] **An OLD registry writer erases the field, so migration cannot be a once-per-version stamp.**
+  **MEASURED 2026-12-31** by `pmtui-codex` against the INSTALLED v0.5.0: `session --rename` exited 0
+  on a scratch row and dropped a seeded `instance_id` on save. That is a statement about builds that
+  predate the field rather than a defect in current code — but it is the deployment constraint:
+
+  - every active registry WRITER must be upgraded, not only the dashboard;
+  - rerunning the migration after an old writer erased ids must mint NEW ones;
+  - and a previously captured id then refuses, which is correct.
+
+  **Test:** an old dialog, then migrate, then `y` refuses; a fresh dialog works; a second migration
+  preserves every token.
+
+- [ ] **The captured target must come from the CONFIRMATION, not the dispatch — and today's capture
+  is not evidence.** `d` opens a confirmation and the human takes however long they take; `y` must
+  authorize the target captured when the confirmation OPENED and never substitute the latest
+  snapshot. The same holds for `s` at composer open.
+
+  `App::confirm_target` falls back to the bare id when no remote root is known
+  (`app/remote_ops.rs`, the `unwrap_or_else(|| id.clone())`), which cannot stand as an identity for a
+  guarded verb.
+
+  **Refusal rules, all before any kill, receipt or prune:** a missing row or token, a mismatch, or a
+  far version that cannot enforce the guard must REFUSE. Never fall through to the existing rowless
+  cleanup path, and never retry without the guard. Check at the far mutation boundary under
+  serialization with row replacement, and keep the tmux attestation
+  (`docs/DESIGN.md`, [Lifecycle](DESIGN.md#4-lifecycle)).
+
+  **Acceptance:** hold A's confirmation open, remove and recreate B at the same id and root, then
+  confirm — B's pane, state and row all survive. Testable BEFORE the render-thread caller is
+  converted, which is the order to do it in.
 
 ## a second flaky test, on Linux this time (1)
 
