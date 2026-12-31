@@ -597,3 +597,38 @@ fn a_waiters_probe_that_cannot_run_keeps_the_lease_and_is_reported() {
         "and the reason is on the shared log: {log}"
     );
 }
+
+/// A REPLACEMENT THAT WILL NOT EXEC IS NOT RETRIED EVERY FRAME.
+///
+/// `refresh_or_log` returns only on failure and writes TWO lines each time, so at the frame cadence
+/// a broken replacement floods the log: `pmtui-codex` measured 18 attempts and 36 lines inside one
+/// 8s drain, landing in `pmd.log` for a pmd-launched broker. The cheap recheck keeps the frame
+/// cadence; only a failure backs off.
+///
+/// This is the decision, not the plumbing — whether an exec failed depends on this process's own
+/// binary being replaced, which a test runner cannot do to itself, and one attempt is already
+/// covered in `selfexec/tests.rs`.
+/// → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+#[test]
+fn a_failed_refresh_backs_off_and_an_unchanged_one_keeps_the_frame_cadence() {
+    use crate::broker_loop::next_refresh_attempt_after;
+
+    let unchanged = next_refresh_attempt_after(1_000, false);
+    let failed = next_refresh_attempt_after(1_000, true);
+
+    assert_eq!(
+        unchanged,
+        1_000 + crate::event_dispatch::REFRESH_MS,
+        "nothing changed, so the recheck stays at the refresh cadence"
+    );
+    assert!(
+        failed >= 1_000 + 60_000,
+        "a failed exec waits at least a minute, not a frame: {failed}"
+    );
+    // AND IT IS A DELAY, NOT A GIVE-UP: the same inode is retried, so a replacement that arrived
+    // without its exec bit is picked up once somebody fixes it.
+    assert!(
+        failed < 1_000 + 10 * 60_000,
+        "a delay rather than an abandonment: {failed}"
+    );
+}

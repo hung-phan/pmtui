@@ -10,6 +10,35 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — codex ran the three acceptance states I had just filed, and found a defect doing it
+
+I closed #298 having written a backlog row for three states nobody had run: a replacement at
+`Claimed`, at `Staged`, and a failed exec with work in flight. `pmtui-codex` ran all three on the
+merged commit within the hour, using a private COPY of the broker under the existing
+`scheduler_server` fixture — so the test runner never had to replace itself, which is the obstacle I
+had treated as the reason it needed a whole new integration profile. Four scenarios, 8.13s.
+
+All three hold. `Claimed` and `Staged` each gave the same pid, a new inode, exactly one engine
+invocation, `Done`, zero rows. A non-executable replacement at `Ready` left the OLD broker holding
+the lease and harvesting `Done` with one launch. Under contention it exited `Contended` with one
+launch, and a successor harvested `Done` with still one launch.
+
+And it found a real defect in the thing I had just shipped: **18 failed exec attempts, 36 log lines,
+inside one 8s drain.** `refresh_or_log` returns only on failure and writes two lines per attempt,
+and I had put it on the frame cadence — so a replacement that would not exec buries `pmd.log`, which
+for a pmd-launched broker is the file a person reads when something is wrong. Asking `replaced`
+first separates "nothing changed" (two stats, frame cadence) from "the exec failed" (back off 60s).
+The same inode is still retried, because a missing exec bit someone fixes has to be picked up.
+
+Two things I took from this beyond the fix. The private-copy trick means the cheap in-process halves
+were always available — `a_successor_at_claimed_launches_once` and its `Staged` twin exist now, and
+writing them took minutes, so "a test binary cannot replace itself" was true but was not the whole
+answer. And `next_refresh_attempt_after` is extracted purely so the backoff decision is reachable at
+all, which is the same shape as the `unlinked_image` split earlier today: where a function's real arm
+needs the process replaced, the DECISION has to be somewhere a test can stand.
+
+→ `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+
 ## 2026-12-31 — a draining broker picks up a new build itself, so installing IS the trigger
 
 The human asked whether `install.sh` could install AND trigger a refresh of a running broker. The

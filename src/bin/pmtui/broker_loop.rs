@@ -6,6 +6,30 @@ use crate::app::App;
 use crate::app::spawning::READINESS_GAP_MS;
 use crate::event_dispatch::REFRESH_MS;
 
+/// How long a draining broker waits before trying a replacement that would not exec AGAIN.
+///
+/// The check itself is two stats and keeps the frame cadence; only a FAILED exec backs off, because
+/// `refresh_or_log` writes two lines per attempt and a per-frame retry buries `pmd.log`.
+/// `pmtui-codex` measured 18 attempts and 36 lines inside one 8s drain.
+///
+/// Matched to pmd's own drain backoff rather than invented, and deliberately not longer: the same
+/// inode has to be retried so a missing exec bit someone fixes is picked up.
+const FAILED_REFRESH_BACKOFF_MS: u128 = 60_000;
+
+/// When a draining broker may look for a new build again.
+///
+/// Split out because it is the whole of the fix and the only part a test can reach: whether the
+/// exec FAILED depends on this process's own binary being replaced, which a test runner cannot do
+/// to itself. `selfexec/tests.rs` already covers one attempt; what it could not see was the loop
+/// repeating that attempt every frame.
+pub(crate) fn next_refresh_attempt_after(now: u128, exec_failed: bool) -> u128 {
+    now + if exec_failed {
+        FAILED_REFRESH_BACKOFF_MS
+    } else {
+        REFRESH_MS
+    }
+}
+
 /// Why the loop stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Stopped {
@@ -62,11 +86,25 @@ pub(crate) fn run(
     // baseline taken later would compare the new build against itself.
     let exe = agent_manager::selfexec::current_exe();
     let build = agent_manager::selfexec::identity(&exe);
+    let mut next_refresh_attempt = 0u128;
     loop {
-        if drain {
-            // Returns unless it became the new image, and logs either way — one statement with no
-            // branch a test cannot reach, exactly as pmd's call is.
-            agent_manager::selfexec::refresh_or_log(&exe, build, "broker");
+        if drain && now_ms() >= next_refresh_attempt {
+            // SPLIT, so a replacement that cannot be exec'd is not retried every frame.
+            // `refresh_or_log` returns ONLY on failure — a success replaces this image — and it logs
+            // two lines each time, which at the frame rate is a flood: `pmtui-codex` measured 18
+            // failed attempts and 36 lines in one 8s drain, landing in `pmd.log` for a pmd-launched
+            // broker. Asking `replaced` first tells the two cases apart, so the cheap recheck keeps
+            // the frame cadence and only a FAILURE backs off.
+            //
+            // THE SAME INODE IS RETRIED after the backoff, deliberately: a replacement that arrived
+            // without its exec bit becomes runnable the moment somebody fixes it, and refusing to
+            // look again would make that repair invisible.
+            // → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+            let exec_failed = agent_manager::selfexec::replaced(&exe, build);
+            if exec_failed {
+                agent_manager::selfexec::refresh_or_log(&exe, build, "broker");
+            }
+            next_refresh_attempt = next_refresh_attempt_after(now_ms(), exec_failed);
         }
         app.step_spawns();
         // CONTENTION IS NOT DRAINAGE. Without the lease this process advances nothing, so waiting

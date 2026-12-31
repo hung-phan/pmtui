@@ -81,6 +81,26 @@ registry selector, so it could make successive NEW drains stand down for a waite
 the role; it cannot reach a pre-waiter-protocol drain at all; and `flock(1)` is util-linux, which
 macOS does not ship.
 
+**A BROKEN REPLACEMENT IS NOT RETRIED EVERY FRAME (added 2026-12-31, same day).** `refresh_or_log`
+returns only on failure and writes TWO lines per attempt, and the check sat on the frame cadence, so
+`pmtui-codex` measured 18 attempts and 36 lines inside one 8s drain — into `pmd.log` for a
+pmd-launched broker. Asking `replaced` FIRST separates "nothing changed" (two stats, keep the frame
+cadence) from "the exec failed" (back off 60s, matching pmd's own drain backoff). The same inode is
+retried after the backoff on purpose: a replacement that arrived without its exec bit becomes
+runnable the moment somebody fixes it, and refusing to look again would make that repair invisible.
+
+**All three remaining states are now measured, by codex on merged `12b3cc8`**, using a private COPY
+of the broker under the existing `scheduler_server` fixture so the test runner never replaced
+itself — four scenarios in 8.13s. Swapped at `Claimed` and at `Staged`: same pid, new inode, exactly
+one engine invocation each, `Done`, zero rows. At `Ready` with a non-executable replacement: after
+the first `EACCES` the old broker still held the lease, then harvested `Done` with one launch. Under
+contention: it exited `Contended` with `Ready` and one launch, and an explicitly started successor
+then harvested `Done` with still one launch — which checks durable recovery, not automatic pmd
+respawn. The cheap in-process halves are
+`a_successor_at_claimed_launches_once`/`a_successor_at_staged_launches_once`, parameterised as codex
+suggested, and `next_refresh_attempt_after`, which is the only part of the backoff a runner that
+cannot replace itself can reach.
+
 **Consequence, and a caution `pmtui-codex` added.** pmd only replaces a drain conditionally — an
 ongoing pmd, a readable registry, a resolvable sibling, outstanding debt, and a 60s backoff; `--once`
 exits — so an unclaimed ordinary parent request alone cannot wake a new one. And not every process
