@@ -755,7 +755,13 @@ pub(crate) fn run(args: &Args, deps: &ScheduleDeps<'_>) -> Output {
 
     let mut applied = None;
     let written = update_schedules(&reg, |schedules| {
-        applied = Some(apply(&args.verb, schedules, folder.as_deref()));
+        let outcome = apply(&args.verb, schedules, folder.as_deref());
+        // ONLY A REAL CHANGE EARNS A WRITE. `Already` and `Refused` both leave the file's bytes
+        // alone, which is what stops a refused edit migrating an `at_sod` file to `cron` behind a
+        // caller that was just told nothing happened.
+        let changed = matches!(outcome, Applied::Changed);
+        applied = Some(outcome);
+        changed
     });
     match written {
         // CONTENDED OR UNOPENABLE, and nothing was committed either way, so this is the family

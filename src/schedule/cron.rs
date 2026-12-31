@@ -184,6 +184,26 @@ impl Cron {
         }
     }
 
+    /// The one seconds-of-day this expression names EVERY day, if that is all it names.
+    ///
+    /// WHAT A PRE-CRON BUILD CAN STILL READ. `M H * * *` is exactly an `at_sod`, so an entry
+    /// spelling a plain daily time can carry both fields and stay legible to a build that knows
+    /// only the old one. Anything else has no honest `at_sod`, and such a build must refuse the
+    /// entry rather than fire it at a time nobody asked for.
+    /// → `docs/decisions.md`, "a refused write leaves the file exactly as it found it".
+    pub fn daily_sod(&self) -> Option<u32> {
+        let every_day =
+            self.dom == full(1, 31) && self.month == full(1, 12) && self.dow == full(0, 6);
+        if !every_day || !self.dom_star || !self.dow_star {
+            return None;
+        }
+        let mut minutes = self.minute_sods();
+        match (minutes.next(), minutes.next()) {
+            (Some(only), None) => Some(only),
+            _ => None,
+        }
+    }
+
     /// The earliest seconds-of-day this expression names, on any day it runs at all.
     ///
     /// FOR ORDERING A LIST WITHOUT A CLOCK. Sorting by the next occurrence would need `now`, and the

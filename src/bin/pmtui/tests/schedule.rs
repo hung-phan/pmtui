@@ -469,7 +469,11 @@ fn saving_an_edit_of_a_task_deleted_elsewhere_does_not_bring_it_back() {
     let (dir, mut app) = scheduler_app();
     create(&mut app, dir.path().to_str().unwrap(), "09:00", "x");
     press(&mut app, KeyCode::Char('e'));
-    update_schedules(&app.registry_path, |s| s.entries.clear()).unwrap();
+    update_schedules(&app.registry_path, |s| {
+        s.entries.clear();
+        true
+    })
+    .unwrap();
     press(&mut app, KeyCode::Enter);
     assert!(on_disk(&app).is_empty());
     assert!(app.status.contains("was deleted"), "{}", app.status);
@@ -565,7 +569,7 @@ fn a_held_write_lease_refuses_the_write() {
     let held = agent_manager::lease::try_acquire(&agent_manager::lease::write_lock_path(&path))
         .unwrap()
         .unwrap();
-    let error = update_schedules(&app.registry_path, |_| {}).unwrap_err();
+    let error = update_schedules(&app.registry_path, |_| true).unwrap_err();
     assert!(
         error.to_string().contains("another process is writing"),
         "{error}"

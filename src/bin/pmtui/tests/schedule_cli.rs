@@ -1272,3 +1272,65 @@ fn a_zone_without_a_rule_is_a_usage_error() {
     assert_eq!(exit_code(&out), 2);
     assert!(out.detail.contains("--cron"), "{}", out.detail);
 }
+
+/// A REFUSED WRITE LEAVES THE FILE EXACTLY AS IT FOUND IT, byte for byte.
+///
+/// REGRESSION, measured by `pmtui-codex` against the INSTALLED pre-cron v0.5.3 binary. A refused
+/// `--edit` still serialized, so a legacy `at_sod` file became a `cron` file and that CLI answered
+/// exit 1 "missing field at_sod" on its own registry — for a write it had just been told did not
+/// happen. The same held for `Already`, where a retry rewrote the file it was reporting as unchanged.
+#[test]
+fn a_refused_or_noop_write_does_not_touch_the_file() {
+    let (_d, reg, folder) = fixture();
+    let legacy = r#"{"entries":[{"id":"sched-a","folder":"FOLDER","at_sod":32400,"task":"sweep","enabled":true}]}"#
+        .replace("FOLDER", &folder.replace('\\', "\\\\"));
+    std::fs::write(schedules_path(&reg), &legacy).expect("seed a legacy file");
+
+    // A STALE --expect is refused, and the bytes must be the ones seeded.
+    let stale = serde_json::to_string(&ScheduleEntry {
+        tz_offset_secs: None,
+        id: "sched-a".into(),
+        folder: PathBuf::from(&folder),
+        cron: "0 11 * * *".into(),
+        task: "something else".into(),
+        enabled: true,
+    })
+    .unwrap();
+    let refused = run_verb(
+        &reg,
+        &["--edit", "sched-a", "--expect", &stale, "--task", "late"],
+    );
+    assert_eq!(exit_code(&refused), 1, "{}", refused.detail);
+    assert_eq!(
+        std::fs::read_to_string(schedules_path(&reg)).expect("still there"),
+        legacy,
+        "a refused edit rewrote the file"
+    );
+
+    // AND `Already` writes nothing either: disabling a task that is already off.
+    run_verb(&reg, &["--disable", "sched-a"]);
+    let after_first = std::fs::read_to_string(schedules_path(&reg)).expect("written once");
+    let again = run_verb(&reg, &["--disable", "sched-a"]);
+    assert_eq!(exit_code(&again), 0, "{}", again.detail);
+    assert!(!again.changed, "the second disable changed nothing");
+    assert_eq!(
+        std::fs::read_to_string(schedules_path(&reg)).expect("still there"),
+        after_first,
+        "a no-op disable rewrote the file"
+    );
+}
+
+/// WHAT A PRE-CRON BUILD READS BACK. The file this build writes for a plain daily rule still carries
+/// `at_sod`, so an older pmtui or pmd on the same registry keeps working.
+#[test]
+fn a_written_daily_rule_stays_readable_by_the_old_field() {
+    let (_d, reg, folder) = fixture();
+    let out = create(&reg, &folder, "09:00", "sweep", "op-1");
+    assert_eq!(out.state, "done");
+
+    // The file is written pretty-printed, so match on the key and value rather than on spacing.
+    let raw = std::fs::read_to_string(schedules_path(&reg)).expect("written");
+    let packed: String = raw.split_whitespace().collect();
+    assert!(packed.contains(r#""at_sod":32400"#), "{raw}");
+    assert!(packed.contains(r#""cron":"09***""#), "{raw}");
+}

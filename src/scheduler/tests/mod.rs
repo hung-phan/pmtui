@@ -229,3 +229,66 @@ fn a_typed_time_and_a_typed_rule_both_become_a_rule() {
     assert!(when_to_cron("9am").unwrap_err().contains("HH:MM"));
     assert!(when_to_cron("0 9 * *").unwrap_err().contains("five"));
 }
+
+/// A PLAIN DAILY RULE CARRIES BOTH FIELDS, so one registry can be shared with a build that predates
+/// `cron`. `M H * * *` means exactly what `at_sod` meant, so neither build is lied to.
+///
+/// REGRESSION, measured by `pmtui-codex`: a new dashboard sent `--expect` in the new shape and the
+/// installed pre-cron v0.5.3 CLI refused it with exit 2, "missing field at_sod", on a task-only edit
+/// with NO competing write at all. Cross-version edit and delete were simply impossible.
+#[test]
+fn a_daily_rule_serializes_the_legacy_field_too() {
+    let entry = ScheduleEntry {
+        tz_offset_secs: Some(25_200),
+        id: "e1".into(),
+        folder: PathBuf::from("/tmp/proj"),
+        cron: "0 9 * * *".into(),
+        task: "sweep".into(),
+        enabled: true,
+    };
+
+    let json = serde_json::to_string(&entry).expect("serialises");
+    assert!(json.contains(r#""cron":"0 9 * * *""#), "{json}");
+    assert!(json.contains(r#""at_sod":32400"#), "{json}");
+    assert_eq!(
+        serde_json::from_str::<ScheduleEntry>(&json).expect("round trips"),
+        entry
+    );
+}
+
+/// A RULE WITH NO HONEST `at_sod` OMITS IT, and an older build then refuses that entry rather than
+/// firing it once a day at an hour nobody chose.
+#[test]
+fn a_rule_that_is_not_a_daily_time_omits_the_legacy_field() {
+    for cron in [
+        "*/15 * * * *",
+        "0 9 * * mon-fri",
+        "30 6,18 * * *",
+        "0 0 1 * *",
+    ] {
+        let entry = ScheduleEntry {
+            tz_offset_secs: None,
+            id: "e1".into(),
+            folder: PathBuf::from("/tmp/proj"),
+            cron: cron.into(),
+            task: "sweep".into(),
+            enabled: true,
+        };
+        let json = serde_json::to_string(&entry).expect("serialises");
+        assert!(
+            !json.contains("at_sod"),
+            "{cron:?} has no daily time, so it must not claim one: {json}"
+        );
+    }
+}
+
+/// `daily_sod` IS EXACTLY THE INVERSE OF `daily_at`, for every minute of the day.
+#[test]
+fn every_daily_time_round_trips_through_the_rule_and_back() {
+    for minute in 0..1_440_u32 {
+        let sod = minute * 60;
+        let rule = crate::scheduler::daily_at(sod);
+        let parsed = crate::schedule::cron::parse(&rule).expect("daily_at always parses");
+        assert_eq!(parsed.daily_sod(), Some(sod), "{rule} did not invert");
+    }
+}

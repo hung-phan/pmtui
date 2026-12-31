@@ -291,7 +291,10 @@ pub(crate) fn load_schedules(registry: &Path) -> Result<Schedules> {
 
 /// The one read-modify-write of the schedules file, with [`Registry::update`]'s discipline: a held
 /// lease refuses, an unlockable filesystem proceeds, and a corrupt file is never overwritten.
-pub(crate) fn update_schedules(registry: &Path, f: impl FnOnce(&mut Schedules)) -> Result<()> {
+pub(crate) fn update_schedules(
+    registry: &Path,
+    f: impl FnOnce(&mut Schedules) -> bool,
+) -> Result<()> {
     let path = schedules_path(registry);
     let _lease = match lease::acquire_with_retry(
         &lease::write_lock_path(&path),
@@ -305,7 +308,14 @@ pub(crate) fn update_schedules(registry: &Path, f: impl FnOnce(&mut Schedules)) 
         Err(error) => anyhow::bail!("could not lock {}: {error}", path.display()),
     };
     let mut schedules = load_schedules(registry)?;
-    f(&mut schedules);
+    // A REFUSED OPERATION LEAVES THE FILE'S BYTES ALONE. This used to serialize unconditionally, so
+    // a refused `--edit` still rewrote the file in whatever shape THIS build serializes — which
+    // migrated an `at_sod` file to `cron` and made the installed pre-cron CLI answer exit 1 on its
+    // own registry, for a write it had just been told did not happen. Measured by `pmtui-codex`.
+    // → `docs/decisions.md`, "a refused write leaves the file exactly as it found it".
+    if !f(&mut schedules) {
+        return Ok(());
+    }
     agent_manager::state::write_json_atomic(&path, &schedules)
 }
 
@@ -504,7 +514,9 @@ impl App {
     }
 
     /// Write THIS machine's file, then show what it now holds. Returns whether the write happened.
-    fn write_schedules(&mut self, f: impl FnOnce(&mut Schedules)) -> bool {
+    ///
+    /// `f` reports whether it CHANGED anything; answering `false` leaves the bytes untouched.
+    fn write_schedules(&mut self, f: impl FnOnce(&mut Schedules) -> bool) -> bool {
         let written = update_schedules(&self.registry_path, f);
         if let Err(error) = &written {
             self.status = format!("could not save schedules: {error:#}");
@@ -880,8 +892,10 @@ impl App {
                 // would put a stale value back over another dashboard's change to a field this
                 // human never touched.
                 Some(e) => {
+                    let mut touched = false;
                     if base.as_ref().is_none_or(|b| b.folder != folder) {
                         e.folder = folder;
+                        touched = true;
                     }
                     // A PLAIN TEXT COMPARISON, because the form holds the rule in the entry's own
                     // zone rather than the viewer's. An untouched rule is therefore byte-identical
@@ -892,24 +906,35 @@ impl App {
                         // A TYPED RULE MEANS THE ZONE IT WAS TYPED IN, so changing it also records
                         // whose clock it is now on.
                         e.tz_offset_secs = Some(zone);
+                        touched = true;
                     }
                     if base.as_ref().is_none_or(|b| b.task != task) {
                         e.task = task;
+                        touched = true;
                     }
+                    // A SAVE THAT CHANGED NO FIELD WRITES NOTHING, so re-saving an untouched form
+                    // cannot rewrite the file in this build's shape behind an older one.
+                    touched
                 }
-                None if !editing => schedules.entries.push(ScheduleEntry {
-                    id: id.clone(),
-                    folder,
-                    cron: cron.clone(),
-                    // THE ZONE THE PERSON TYPED IN, which is this dashboard's, not the destination
-                    // machine's. A time typed here means a time here; the far machine fires it at
-                    // that instant and the tab renders it back.
-                    // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
-                    tz_offset_secs: Some(zone),
-                    task,
-                    enabled: true,
-                }),
-                None => gone = true,
+                None if !editing => {
+                    schedules.entries.push(ScheduleEntry {
+                        id: id.clone(),
+                        folder,
+                        cron: cron.clone(),
+                        // THE ZONE THE PERSON TYPED IN, which is this dashboard's, not the destination
+                        // machine's. A time typed here means a time here; the far machine fires it at
+                        // that instant and the tab renders it back.
+                        // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+                        tz_offset_secs: Some(zone),
+                        task,
+                        enabled: true,
+                    });
+                    true
+                }
+                None => {
+                    gone = true;
+                    false
+                }
             }
         });
         if !written {
@@ -1063,7 +1088,12 @@ impl App {
             // moves in the drain rather than here.
             false
         } else {
-            let written = self.write_schedules(|s| s.entries.retain(|e| e.id != owner.id));
+            // A DELETE THAT FINDS NOTHING WRITES NOTHING, so a double `y` cannot rewrite the file.
+            let written = self.write_schedules(|s| {
+                let before = s.entries.len();
+                s.entries.retain(|e| e.id != owner.id);
+                s.entries.len() != before
+            });
             if written {
                 self.status = "scheduled task deleted".into();
             }
@@ -1093,8 +1123,14 @@ impl App {
         }
         let id = row.owner.id.clone();
         if self.write_schedules(|s| {
-            if let Some(e) = s.entries.iter_mut().find(|e| e.id == id) {
-                e.enabled = on;
+            // ALREADY IN THAT STATE WRITES NOTHING: `Space` is absolute, and re-asserting a value
+            // the file already holds must not rewrite it in this build's shape.
+            match s.entries.iter_mut().find(|e| e.id == id) {
+                Some(e) if e.enabled != on => {
+                    e.enabled = on;
+                    true
+                }
+                _ => false,
             }
         }) {
             self.status = format!("scheduled task {}", if on { "on" } else { "off" });

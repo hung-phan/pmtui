@@ -18,7 +18,7 @@ use crate::clock::Epoch;
 
 /// One scheduled task, as the human wrote it. pmtui is the only writer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "Wire")]
+#[serde(from = "Wire", into = "Wire")]
 pub struct ScheduleEntry {
     /// Stable across edits, so pmd's spent-occurrence latch survives a retimed entry.
     pub id: String,
@@ -60,25 +60,58 @@ pub struct ScheduleEntry {
     pub enabled: bool,
 }
 
+impl ScheduleEntry {
+    /// The `at_sod` a build that predates `cron` would read, when the rule has an honest one.
+    ///
+    /// SERIALIZED ALONGSIDE `cron`, so one registry can be shared with an older pmtui or pmd. A
+    /// plain daily rule means exactly what `at_sod` meant, so both fields describe one intent and
+    /// neither build is lied to. A rule naming anything else has NO such value, the field is
+    /// omitted, and the older build refuses that entry — which is the honest outcome, because
+    /// firing `*/15` once a day at some invented hour is worse than refusing it.
+    /// → `docs/decisions.md`, "a refused write leaves the file exactly as it found it".
+    pub fn legacy_at_sod(&self) -> Option<u32> {
+        crate::schedule::cron::parse(&self.cron)
+            .ok()
+            .and_then(|cron| cron.daily_sod())
+    }
+}
+
 /// [`ScheduleEntry`] as it may appear ON DISK, so a file written before `cron` existed still loads.
 ///
 /// A legacy `at_sod` IS a cron expression — `M H * * *` names exactly the same daily rule — so the
 /// migration is lossless and needs no file rewrite. An entry carrying NEITHER field gets the empty
 /// string, which fails [`cron_refusal`] and refuses only itself, rather than defaulting to a
 /// midnight no one asked for.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct Wire {
     id: String,
     folder: PathBuf,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     cron: Option<String>,
-    #[serde(default)]
+    /// WRITTEN AS WELL AS READ, whenever the rule has an honest one. See
+    /// [`ScheduleEntry::legacy_at_sod`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     at_sod: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     tz_offset_secs: Option<i64>,
     task: String,
     #[serde(default = "enabled_by_default")]
     enabled: bool,
+}
+
+impl From<ScheduleEntry> for Wire {
+    fn from(entry: ScheduleEntry) -> Self {
+        let at_sod = entry.legacy_at_sod();
+        Self {
+            id: entry.id,
+            folder: entry.folder,
+            cron: Some(entry.cron),
+            at_sod,
+            tz_offset_secs: entry.tz_offset_secs,
+            task: entry.task,
+            enabled: entry.enabled,
+        }
+    }
 }
 
 impl From<Wire> for ScheduleEntry {
