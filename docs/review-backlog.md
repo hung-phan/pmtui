@@ -125,6 +125,13 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     `rustix::fs::FlockOperation` already has both operations and `src/lease.rs` already wraps them.
     The work is that the DASHBOARD must hold its lock across frames — `take_broker_role` asks once
     per frame today — so this is its own change with its own review.
+  - **THE PRIMITIVE IS MEASURED, not assumed (2026-12-31).** `pmtui-codex` ran it on this Linux host:
+    two independent processes holding SHARED locks on one persistent inode, a third probing with
+    `LOCK_EX|LOCK_NB`. The probe acquired with no waiters, BLOCKED with both A and B, stayed blocked
+    after A exited normally, and acquired once B was `SIGKILL`ed and reaped. So it answers "at least
+    one waiter lives" through both an ordinary exit and a kill, which is exactly the pair the marker
+    cannot. That run verifies the PRIMITIVE only — the 428ms/3908ms/3805ms figures above are the
+    marker implementation.
   - **Also** — the four-second wait is a BUDGET, not a progress guarantee: 40 attempts carry 39
     sleeps. Measured 3908ms to exit 3 against a stopped drain, with the retry succeeding once it was
     back.
