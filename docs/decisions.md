@@ -83,11 +83,21 @@ macOS does not ship.
 
 **A BROKEN REPLACEMENT IS NOT RETRIED EVERY FRAME (added 2026-12-31, same day).** `refresh_or_log`
 returns only on failure and writes TWO lines per attempt, and the check sat on the frame cadence, so
-`pmtui-codex` measured 18 attempts and 36 lines inside one 8s drain — into `pmd.log` for a
-pmd-launched broker. Asking `replaced` FIRST separates "nothing changed" (two stats, keep the frame
-cadence) from "the exec failed" (back off 60s, matching pmd's own drain backoff). The same inode is
-retried after the backoff on purpose: a replacement that arrived without its exec bit becomes
-runnable the moment somebody fixes it, and refusing to look again would make that repair invisible.
+`pmtui-codex` measured 18 attempts — and so 36 lines — in one failed-exec drain, into `pmd.log` for a
+pmd-launched broker. (I first wrote that as "inside one 8s drain": the 8.13s was codex's whole
+four-case run, not that drain alone.) Asking `replaced` FIRST separates "nothing changed" from "the
+exec failed", and only the failure backs off 60s, matching pmd's own drain backoff. The same inode is
+retried after that delay on purpose, and codex measured the repair working: a `chmod` fix of the SAME
+inode was loaded 60.06s later with engine starts=1, `Done`, zero rows.
+
+**AND THE CHEAP CASE DELAYS NOTHING, which took a second attempt.** My first version made an
+unchanged check wait `REFRESH_MS`, on the stated grounds that this "keeps the frame cadence". It does
+not: phases advance at `READINESS_GAP_MS`, five times faster. codex replaced the executable while
+`Claimed` and polled the receipt against `/proc/PID/exe`: `Staged` at +120ms and `Launching` at
++440ms BOTH ran on the old inode, the new image appearing only at +631ms — which is precisely the
+stale-code staging the frame-top check exists to prevent, reintroduced by the delay meant to quieten
+it. My test had pinned that 500ms as if it were the contract. An unchanged check now returns `now`,
+so the next frame is eligible, and two stats a frame is the price of the guarantee.
 
 **All three remaining states are now measured, by codex on merged `12b3cc8`**, using a private COPY
 of the broker under the existing `scheduler_server` fixture so the test runner never replaced

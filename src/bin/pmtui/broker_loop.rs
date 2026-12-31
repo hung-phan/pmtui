@@ -8,9 +8,9 @@ use crate::event_dispatch::REFRESH_MS;
 
 /// How long a draining broker waits before trying a replacement that would not exec AGAIN.
 ///
-/// The check itself is two stats and keeps the frame cadence; only a FAILED exec backs off, because
+/// The check itself is two stats and runs EVERY frame; only a FAILED exec backs off, because
 /// `refresh_or_log` writes two lines per attempt and a per-frame retry buries `pmd.log`.
-/// `pmtui-codex` measured 18 attempts and 36 lines inside one 8s drain.
+/// `pmtui-codex` measured 18 attempts, and so 36 lines, in one failed-exec drain.
 ///
 /// Matched to pmd's own drain backoff rather than invented, and deliberately not longer: the same
 /// inode has to be retried so a missing exec bit someone fixes is picked up.
@@ -18,15 +18,23 @@ const FAILED_REFRESH_BACKOFF_MS: u128 = 60_000;
 
 /// When a draining broker may look for a new build again.
 ///
-/// Split out because it is the whole of the fix and the only part a test can reach: whether the
-/// exec FAILED depends on this process's own binary being replaced, which a test runner cannot do
-/// to itself. `selfexec/tests.rs` already covers one attempt; what it could not see was the loop
-/// repeating that attempt every frame.
+/// UNCHANGED MEANS THE NEXT FRAME, not the next refresh. The first version of this delayed the
+/// cheap case by `REFRESH_MS` on the grounds that it "keeps the frame cadence" — which it does not:
+/// phases advance at `READINESS_GAP_MS`, five times faster. `pmtui-codex` measured the hole that
+/// left, replacing the executable while `Claimed` and polling the receipt against
+/// `/proc/PID/exe`: `Staged` at +120ms and `Launching` at +440ms both ran on the OLD inode, with
+/// the new image only at +631ms. That is exactly the stale-code staging the check was moved to the
+/// top of the frame to prevent, reintroduced by the delay meant to quieten it.
+///
+/// So the delay applies ONLY to a failure. Two stats a frame is the price of the guarantee.
+///
+/// Split out because it is the only part of this a test can reach: whether the exec FAILED depends
+/// on this process's own binary being replaced, which a test runner cannot do to itself.
+/// → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
 pub(crate) fn next_refresh_attempt_after(now: u128, exec_failed: bool) -> u128 {
-    now + if exec_failed {
-        FAILED_REFRESH_BACKOFF_MS
-    } else {
-        REFRESH_MS
+    match exec_failed {
+        true => now + FAILED_REFRESH_BACKOFF_MS,
+        false => now,
     }
 }
 
