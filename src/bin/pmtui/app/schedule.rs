@@ -716,6 +716,17 @@ impl App {
         (hosts, here)
     }
 
+    /// The zone this dashboard types and draws scheduled times in, east of UTC.
+    ///
+    /// ONE READER for the setting and the system fallback, so the form cannot stamp one zone while
+    /// the tab draws another — which would show a person a time they did not type.
+    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    pub(crate) fn viewer_utc_offset_secs(&self) -> i64 {
+        self.settings
+            .tz_offset_secs
+            .unwrap_or_else(agent_manager::clock::local_utc_offset_secs)
+    }
+
     pub(crate) fn begin_schedule_create(&mut self) {
         let (hosts, host) = self.schedule_destinations();
         // A FAR DESTINATION SEEDS A FAR PATH. `CreateForm::new` fills the folder with THIS
@@ -820,6 +831,8 @@ impl App {
         };
         let editing = base.is_some();
         let id = owner.id.clone();
+        // READ BEFORE THE CLOSURE, which borrows `self` mutably.
+        let zone = self.viewer_utc_offset_secs();
         let mut gone = false;
         let written = self.write_schedules(|schedules| {
             match schedules.entries.iter_mut().find(|e| e.id == id) {
@@ -841,6 +854,11 @@ impl App {
                     id: id.clone(),
                     folder,
                     at_sod,
+                    // THE ZONE THE PERSON TYPED IN, which is this dashboard's, not the destination
+                    // machine's. A time typed here means a time here; the far machine fires it at
+                    // that instant and the tab renders it back.
+                    // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+                    tz_offset_secs: Some(zone),
                     task,
                     enabled: true,
                 }),

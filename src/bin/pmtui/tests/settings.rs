@@ -53,6 +53,7 @@ fn preferences_default_when_absent_round_trip_when_written_and_report_when_broke
     );
 
     let mine = Settings {
+        tz_offset_secs: None,
         theme: "tokyo-night".into(),
         hosts: Vec::new(),
     };

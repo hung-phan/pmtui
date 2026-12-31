@@ -786,6 +786,7 @@ use agent_manager::remote::{RemoteHost, RemoteSchedules, fleet::RemoteFleet};
 /// A far entry as `schedule --list` prints one.
 fn far_entry(id: &str, at_sod: u32, task: &str, enabled: bool) -> ScheduleEntry {
     ScheduleEntry {
+        tz_offset_secs: None,
         id: id.into(),
         folder: PathBuf::from("/home/far/work/platform"),
         at_sod,

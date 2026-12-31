@@ -826,6 +826,7 @@ fn a_scheduled_task_alone_starts_the_daemon() {
         &agent_manager::scheduler::schedules_path(&reg_path),
         &agent_manager::scheduler::Schedules {
             entries: vec![agent_manager::scheduler::ScheduleEntry {
+                tz_offset_secs: None,
                 id: "e1".into(),
                 folder: dir.path().to_path_buf(),
                 at_sod: 9 * 3_600,
@@ -861,6 +862,7 @@ fn a_disabled_scheduled_task_leaves_the_daemon_alone() {
         &agent_manager::scheduler::schedules_path(&reg_path),
         &agent_manager::scheduler::Schedules {
             entries: vec![agent_manager::scheduler::ScheduleEntry {
+                tz_offset_secs: None,
                 id: "e1".into(),
                 folder: dir.path().to_path_buf(),
                 at_sod: 9 * 3_600,

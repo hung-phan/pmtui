@@ -95,6 +95,7 @@ fn every_verb_parses() {
         ])
         .verb,
         Verb::Create {
+            tz_offset_secs: None,
             folder: "/tmp".into(),
             at_sod: 32_400,
             task: "sweep".into(),
@@ -116,6 +117,7 @@ fn every_verb_parses() {
         }
     );
     let seen = ScheduleEntry {
+        tz_offset_secs: None,
         id: "sched-1".into(),
         folder: "/tmp".into(),
         at_sod: 32_400,
@@ -140,6 +142,7 @@ fn every_verb_parses() {
         ])
         .verb,
         Verb::Edit {
+            tz_offset_secs: None,
             id: "sched-1".into(),
             expect: Box::new(seen),
             folder: None,
@@ -216,6 +219,7 @@ fn the_arguments_each_verb_needs_are_required() {
 #[test]
 fn an_expectation_for_another_entry_is_refused() {
     let other = ScheduleEntry {
+        tz_offset_secs: None,
         id: "sched-2".into(),
         folder: "/tmp".into(),
         at_sod: 0,
@@ -634,6 +638,7 @@ fn a_verb_for_an_unknown_entry_is_terminal() {
     let (_d, reg, _folder) = fixture();
     assert_eq!(exit_code(&run_verb(&reg, &["--enable", "sched-gone"])), 1);
     let seen = ScheduleEntry {
+        tz_offset_secs: None,
         id: "sched-gone".into(),
         folder: "/tmp".into(),
         at_sod: 0,
@@ -964,6 +969,7 @@ fn a_document_that_cannot_be_serialized_still_names_the_command() {
         detail: "1 scheduled task".into(),
         registry: None,
         entries: Some(vec![ScheduleEntry {
+            tz_offset_secs: None,
             id: "sched-1".into(),
             folder: PathBuf::from(std::ffi::OsString::from_vec(vec![0x66, 0xff])),
             at_sod: 0,

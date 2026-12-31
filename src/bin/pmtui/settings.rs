@@ -38,6 +38,17 @@ pub(crate) struct Settings {
     /// anyway, where `ControlPersist` and the port and the user already live. Empty by default,
     /// so a local-only dashboard starts no threads and opens no connections.
     pub(crate) hosts: Vec<agent_manager::remote::RemoteHost>,
+    /// The zone this dashboard reads and writes scheduled times in, as seconds EAST OF UTC.
+    ///
+    /// `None` reads the system, which is what every dashboard did before there was a setting, and
+    /// is the right answer for a laptop that stays in one place. Set it when the machine's clock is
+    /// not the zone you think in — a devbox kept on UTC that you drive from elsewhere.
+    ///
+    /// It changes what a time MEANS when you type one and how one is DRAWN. It does not change when
+    /// anything fires: each entry carries the offset it was written with.
+    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tz_offset_secs: Option<i64>,
 }
 
 impl Default for Settings {
@@ -45,6 +56,7 @@ impl Default for Settings {
         Self {
             theme: agent_manager::theme::DEFAULT_THEME.to_string(),
             hosts: Vec::new(),
+            tz_offset_secs: None,
         }
     }
 }

@@ -27,6 +27,7 @@ fn fixture(entries: Vec<ScheduleEntry>) -> (tempfile::TempDir, PathBuf) {
 
 fn entry(id: &str, folder: &Path, at_sod: u32) -> ScheduleEntry {
     ScheduleEntry {
+        tz_offset_secs: None,
         id: id.into(),
         folder: folder.to_path_buf(),
         at_sod,
@@ -410,4 +411,64 @@ fn nothing_enabled_is_no_reason_to_keep_the_daemon() {
     let fired = keep_schedules(&empty.path().join("registry.json"), at(1, NINE), 0);
     assert_eq!(fired.watching, 0);
     assert!(!fired.keeps_the_daemon());
+}
+
+/// AN ENTRY FIRES IN THE ZONE IT WAS WRITTEN IN, not the one the machine happens to keep.
+///
+/// This is the whole point of the field: a person seven hours east of a UTC devbox types 09:00
+/// meaning their own morning, and the entry records that it means 09:00 at +0700 — so the UTC
+/// machine must fire it at 02:00 UTC and must NOT fire it at 09:00 UTC.
+#[test]
+fn an_entry_fires_at_its_own_offset_and_not_the_machines() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut row = entry("dawn", folder.path(), 9 * 3_600);
+    row.tz_offset_secs = Some(7 * 3_600);
+    let (_dir, registry) = fixture(vec![row]);
+
+    // 02:00 UTC on day 0 — 09:00 at +0700, so it is due. The MACHINE is on UTC.
+    let at_02_utc = 2 * 3_600;
+    let fired = keep_schedules(&registry, at_02_utc, 0);
+    assert_eq!(fired.problems, Vec::<String>::new());
+    assert_eq!(
+        requests(&registry).len(),
+        1,
+        "it fired at the entry's own 09:00, which is 02:00 here"
+    );
+}
+
+/// AND IT DOES NOT FIRE AT THE MACHINE'S 09:00. Same entry, same day, the hour a reader of the bare
+/// `at_sod` would have expected — by then the latch has it, and before it the time has not come.
+#[test]
+fn an_entry_with_its_own_offset_is_idle_at_the_machines_version_of_that_hour() {
+    let folder = tempfile::tempdir().unwrap();
+    // 23:00 at +0700 is 16:00 UTC the SAME day, so at 09:00 UTC the time has not come yet.
+    let mut row = entry("late", folder.path(), 23 * 3_600);
+    row.tz_offset_secs = Some(7 * 3_600);
+    let (_dir, registry) = fixture(vec![row]);
+
+    let at_09_utc = 9 * 3_600;
+    let fired = keep_schedules(&registry, at_09_utc, 0);
+    assert_eq!(fired.problems, Vec::<String>::new());
+    assert!(
+        requests(&registry).is_empty(),
+        "the machine's 09:00 is not the entry's 23:00"
+    );
+
+    // And it does fire once that zone reaches 23:00.
+    let fired = keep_schedules(&registry, 16 * 3_600, 0);
+    assert_eq!(fired.problems, Vec::<String>::new());
+    assert_eq!(requests(&registry).len(), 1);
+}
+
+/// AN ENTRY WITH NO OFFSET STILL MEANS THIS MACHINE, which is what every entry written before the
+/// field meant — so an existing schedules file fires at exactly the same moment as before.
+#[test]
+fn an_entry_without_an_offset_keeps_meaning_this_machine() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_dir, registry) = fixture(vec![entry("here", folder.path(), 9 * 3_600)]);
+
+    // The machine is seven hours east: its 09:00 is 02:00 UTC.
+    let fired = keep_schedules(&registry, 2 * 3_600, 7 * 3_600);
+    assert_eq!(fired.problems, Vec::<String>::new());
+    assert_eq!(requests(&registry).len(), 1);
 }

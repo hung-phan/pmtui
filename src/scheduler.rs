@@ -22,8 +22,26 @@ pub struct ScheduleEntry {
     /// Stable across edits, so pmd's spent-day latch survives a retimed entry.
     pub id: String,
     pub folder: PathBuf,
-    /// Seconds after local midnight, `0..86_400`.
+    /// Seconds after midnight, `0..86_400`, IN THE ZONE [`ScheduleEntry::tz_offset_secs`] names.
     pub at_sod: u32,
+    /// Seconds EAST OF UTC that [`ScheduleEntry::at_sod`] is a wall-clock time in.
+    ///
+    /// WITHOUT IT A TIME MEANT WHATEVER THE OWNING MACHINE MEANT BY IT. The dashboard drew a bare
+    /// `09:00` for a row on a UTC host beside a `09:00` on a laptop seven hours east, in one
+    /// column, and the form sent a typed time as typed — so a person asking for their own morning
+    /// got the far machine's. The pair `(at_sod, tz_offset_secs)` is a wall-clock rule that
+    /// converts to an instant on demand; any viewer can render it in any zone.
+    ///
+    /// `None` MEANS THE OWNING MACHINE'S CURRENT OFFSET, which is exactly what every entry written
+    /// before this field meant, so an existing schedules file keeps firing at the same moment.
+    ///
+    /// shortcut: a FIXED offset, chosen over a zone name — so an entry in a zone that observes DST
+    /// fires an hour out after a transition until it is re-saved. Correct all year for UTC and for
+    /// any zone with no transitions. Upgrade to an IANA zone name, resolved per day, if a daily
+    /// task ever matters to the minute across one.
+    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tz_offset_secs: Option<i64>,
     /// The job's prompt.
     pub task: String,
     #[serde(default = "enabled_by_default")]

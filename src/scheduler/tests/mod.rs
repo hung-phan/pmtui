@@ -81,6 +81,7 @@ fn an_absent_entry_list_reads_as_no_entries() {
 fn both_files_round_trip_through_json() {
     let schedules = Schedules {
         entries: vec![ScheduleEntry {
+            tz_offset_secs: None,
             id: "e1".into(),
             folder: PathBuf::from("/tmp/proj"),
             at_sod: 9 * 3_600,

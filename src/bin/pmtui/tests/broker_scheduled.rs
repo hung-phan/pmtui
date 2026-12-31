@@ -41,6 +41,7 @@ fn authorise(b: &Broker, folder: &Path) {
         &scheduler::schedules_path(&b.registry),
         &scheduler::Schedules {
             entries: vec![scheduler::ScheduleEntry {
+                tz_offset_secs: None,
                 id: "entry-1".into(),
                 folder: folder.to_path_buf(),
                 at_sod: 9 * 3_600,
