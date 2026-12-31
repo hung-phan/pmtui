@@ -414,3 +414,126 @@ fn an_older_far_host_gets_the_create_again_without_start_pmd() {
         app.status
     );
 }
+
+/// EXIT 0 WITH NO DOCUMENT IS A SUCCESS WITHOUT A NAME. The exit code is the contract, so a far
+/// build that created the session and printed nothing a parser recognises still created it. Handing
+/// the form back here read as "needs a pmtui update" and invited the human to press Enter again,
+/// which `create_core` answers by reserving ANOTHER id — a second session over the first.
+///
+/// Nothing is selected, because no id was read: `select_when_listed` would otherwise match whatever
+/// the next poll lists under that label.
+/// → `docs/decisions.md`, "a create that may have happened is not a create that failed".
+#[test]
+fn a_create_that_exits_zero_without_a_document_is_not_offered_again() {
+    let (mut app, dir) = remote_app();
+    answering_host(&mut app, dir.path(), "not a document", 0, &["devbox"]);
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/srv/far/proj".to_string());
+    }
+
+    app.submit_create();
+
+    assert!(
+        !matches!(app.mode, UiMode::Creating(_)),
+        "exit 0 created it; the form must not come back: {:?}",
+        app.mode
+    );
+    assert!(
+        app.status.contains("created the session"),
+        "{:?}",
+        app.status
+    );
+    assert!(
+        !app.status.contains("needs a pmtui update"),
+        "exit 0 is not version skew: {:?}",
+        app.status
+    );
+    assert!(
+        app.select_when_listed.is_none(),
+        "no id was read, so nothing may be selected: {:?}",
+        app.select_when_listed
+    );
+}
+
+/// A DEAD LINK DOES NOT PROMISE THE CREATE DID NOT HAPPEN. `Answer::ssh_itself_failed` says in as
+/// many words that for a WRITE a dropped link leaves the fate UNKNOWN rather than undone, and a
+/// create is the least idempotent verb there is. The old wording stopped at "could not be reached",
+/// which reads as "nothing happened" and sends a human straight back to Enter.
+///
+/// The form still comes back: 255 is usually a host that is simply down, and losing a filled-in
+/// form to that is the common cost.
+#[test]
+fn a_create_whose_link_died_warns_that_it_may_have_landed() {
+    let (mut app, dir) = remote_app();
+    answering_host(&mut app, dir.path(), "", 255, &["devbox"]);
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/srv/far/proj".to_string());
+    }
+
+    app.submit_create();
+
+    assert!(matches!(app.mode, UiMode::Creating(_)), "{:?}", app.mode);
+    assert!(
+        app.status.contains("may or may not have created"),
+        "the fate is unknown, and the words must say so: {:?}",
+        app.status
+    );
+    assert!(
+        app.status.contains("read its list"),
+        "a human needs to be told how to settle it: {:?}",
+        app.status
+    );
+}
+
+/// A POST-SPAWN LOSS TAKES THE FORM AWAY. The far `pmtui session --create` RAN — the answer was
+/// lost afterwards (`Unreached::after_spawn`), here by answering past `SSH_ANSWER_MAX` — so it may
+/// already have made the session. Every other refusal hands the form back for one more try, and a
+/// second try makes a SECOND session: `create_core` reserves a fresh id per call, so there is no id
+/// to recognise the first by. The only thing that can settle it is the far list, which is what the
+/// human is told to read.
+/// → `docs/decisions.md`, "a create that may have happened is not a create that failed".
+#[test]
+fn a_create_whose_answer_was_lost_after_it_ran_does_not_come_back_for_another_try() {
+    let (mut app, dir) = remote_app();
+    answering_host(&mut app, dir.path(), "", 0, &["devbox"]);
+    // Answer past the read ceiling, which `run_within` reports as a loss AFTER spawn: the far
+    // command is already running when the ceiling is hit.
+    std::fs::write(
+        dir.path().join("ssh-create"),
+        format!(
+            "#!/bin/sh\nyes pad | head -c {}\n",
+            agent_manager::remote::fleet::SSH_ANSWER_MAX + 4096
+        ),
+    )
+    .unwrap();
+    crate::tests::make_executable(&dir.path().join("ssh-create"));
+    app.begin_create();
+    if let UiMode::Creating(form) = &mut app.mode {
+        form.dir = crate::input::Field::from("/srv/far/proj".to_string());
+    }
+
+    app.submit_create();
+
+    assert!(
+        !matches!(app.mode, UiMode::Creating(_)),
+        "a create that may have landed must not be one Enter away from a duplicate: {:?}",
+        app.mode
+    );
+    assert!(
+        app.status.contains("may or may not have created"),
+        "{:?}",
+        app.status
+    );
+    assert!(
+        app.status.contains("read its list before creating another"),
+        "{:?}",
+        app.status
+    );
+    assert!(
+        app.select_when_listed.is_none(),
+        "no id was read: {:?}",
+        app.select_when_listed
+    );
+}

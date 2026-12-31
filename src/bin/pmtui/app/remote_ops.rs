@@ -1606,6 +1606,28 @@ pub(crate) struct RemoteCreate {
 }
 
 impl App {
+    /// The far create RAN and its answer was lost, so it may or may not have made a session.
+    ///
+    /// THE FORM DOES NOT COME BACK. Every other refusal hands it over for one more try, because
+    /// nothing was written; here a second try can make a SECOND session, and `create_core` reserves
+    /// a fresh id per call, so there is no id to recognise the first by. The human is told to read
+    /// the far list, which is the only thing that can answer the question.
+    /// → `docs/decisions.md`, "a create that may have happened is not a create that failed".
+    fn create_fate_unknown(
+        &mut self,
+        form: crate::create_form::CreateForm,
+        label: &str,
+        why: &str,
+    ) {
+        self.mode = UiMode::Normal;
+        self.status = format!(
+            "{label} may or may not have created the session {why} — read its list before \
+             creating another"
+        );
+        self.finish_create_destination(true, form);
+        self.refresh();
+    }
+
     /// `n` aimed at ANOTHER host: that host's own pmtui creates the row (`session --create`),
     /// because one pmtui owns a registry. The form stays open on any refusal, as a local one does,
     /// so a far path is one edit from fixed.
@@ -1645,7 +1667,12 @@ impl App {
         // and this keypress is the human's. → `docs/decisions.md`, "a dashboard may ask a far host
         // to start its pmd".
         let start_pmd = spec.tier == Tier::Autopilot;
-        let mut run = agent_manager::remote::fleet::run_delegated(
+        // A WRITE, so the answer-loss distinction matters: `run_delegated` maps `Unreached` to its
+        // message and DISCARDS `after_spawn`, which reported a lost answer as "could not reach" and
+        // invited a human to create a SECOND session over one that had already been made. A create
+        // is the least idempotent verb there is — `create_core` reserves a fresh id per call.
+        // → `docs/decisions.md`, "a create that may have happened is not a create that failed".
+        let mut run = agent_manager::remote::fleet::run_delegated_write(
             &host.create_argv(&registry, &json, start_pmd),
         );
         // An older far pmtui refuses `--start-pmd` as a usage error; send the create once more
@@ -1655,13 +1682,32 @@ impl App {
             && out.code == Some(2)
             && is_usage_error(&String::from_utf8_lossy(&out.stdout))
         {
-            run = agent_manager::remote::fleet::run_delegated(
+            run = agent_manager::remote::fleet::run_delegated_write(
                 &host.create_argv(&registry, &json, false),
             );
         }
         let out = match run {
+            // SSH'S OWN 255 LEAVES THE FATE UNKNOWN, not undone (`Answer::ssh_itself_failed`), so the
+            // words must not promise nothing happened. The form still comes BACK, because 255 is
+            // usually a host that is simply down and losing a filled-in form to that is the common
+            // cost; only a proven post-spawn loss below takes it away.
+            Ok(out) if out.ssh_itself_failed() => {
+                return keep(
+                    self,
+                    form,
+                    format!(
+                        "{label} {} — it may or may not have created the session; read its list \
+                         before trying again",
+                        out.no_document_reason()
+                    ),
+                );
+            }
             Ok(out) => out,
-            Err(e) => return keep(self, form, format!("could not reach {label} ({e})")),
+            // NOTHING RAN, so the form is safe to hand back for one more try.
+            Err(e) if !e.after_spawn => {
+                return keep(self, form, format!("could not reach {label} ({e})"));
+            }
+            Err(e) => return self.create_fate_unknown(form, &label, &format!("({e})")),
         };
         let stdout = String::from_utf8_lossy(&out.stdout);
         let Some(RemoteCreate {
@@ -1670,6 +1716,17 @@ impl App {
             detail,
         }) = parse_remote_create(&stdout)
         else {
+            // EXIT 0 IS A SUCCESS WITHOUT A NAME, not a failure. The exit code is the contract, so
+            // a far build that created the session and printed no document still created it; giving
+            // the form back here invited a duplicate. Nothing is selected, because no id was read.
+            if out.code == Some(0) {
+                self.mode = UiMode::Normal;
+                self.status =
+                    format!("{label} created the session, but did not say which — read its list");
+                self.finish_create_destination(true, form);
+                self.refresh();
+                return;
+            }
             return keep(self, form, format!("{label} {}", out.no_document_reason()));
         };
         if usage_error {
