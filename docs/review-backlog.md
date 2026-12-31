@@ -110,9 +110,13 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   Until then a duplicate create makes a second session (`create_core.rs` reserves a fresh id per
   call), which is why `n` on a far host stays inline.
 
-## confirmed by measurement, unfixed (2026-12-31, the Scheduler form's tag-only closure)
+## confirmed by measurement, FIXED (2026-12-31, the Scheduler form's tag-only closure)
 
-- [ ] **A still-open Scheduler form loses text typed AFTER a successful write.** `pmtui-codex`
+- [x] **A still-open Scheduler form loses text typed AFTER a successful write.** **FIXED
+  2026-12-31.** `ScheduleForm` records the three fields as SENT, and a completion closes the form
+  only when the tag matches AND the form still holds that text — the rule the message composer has
+  required since "a remote send leaves the render thread". The original defect, below, is kept for
+  the measurement. `pmtui-codex`
   held a successful edit, typed more into the SAME open form, and let the answer arrive: the draft
   read `base first UNSENT`, the field closed, and the disk held `base first` — the later text was
   dropped. `app/schedule.rs:714` closes on a TAG match alone, where the composer's own rule

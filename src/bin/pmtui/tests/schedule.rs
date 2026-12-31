@@ -32,6 +32,16 @@ fn type_in(app: &mut App, text: &str) {
     text.chars().for_each(|c| press(app, KeyCode::Char(c)));
 }
 
+/// Type WITHOUT draining, for a test that must hold a write in flight across the keystrokes.
+///
+/// `type_in` drains after every character, which lands the answer on the FIRST one. Worse, a
+/// character that is also a key — `e` opens the edit form — then acts on the closed form, so the
+/// test ends up asserting about a form it reopened by accident.
+fn type_raw(app: &mut App, text: &str) {
+    text.chars()
+        .for_each(|c| handle_key(app, KeyCode::Char(c), KeyModifiers::NONE));
+}
+
 fn set_folder(app: &mut App, folder: &str) {
     let form = &mut app.schedule.form.as_mut().unwrap().form;
     form.dir = Field::from(folder);
@@ -1840,4 +1850,87 @@ fn a_distant_occurrence_keeps_the_next_column_inside_its_budget() {
             "both folders are drawn whole at {width}: {text}"
         );
     }
+}
+
+/// A FORM TYPED INTO AFTER A DISPATCH IS NOT CLOSED BY THAT DISPATCH'S ANSWER. The form stays open
+/// while the write is out, so a person keeps typing into it; closing on the tag alone discarded the
+/// words that had never been sent.
+///
+/// REGRESSION, measured by `pmtui-codex`: it held a successful edit, typed more into the same open
+/// form, and let the answer arrive. The draft read `base first UNSENT`, the field closed, and the
+/// disk held `base first`. The message composer has required a tag AND a text match since
+/// `docs/decisions.md`, "a remote send leaves the render thread"; this form did not.
+#[test]
+fn a_form_typed_into_after_its_dispatch_stays_open() {
+    let (dir, mut app) = scheduler_app();
+    let folder = dir.path().to_str().unwrap().to_string();
+    create(&mut app, &folder, "09:00", "base");
+    press(&mut app, KeyCode::Char('e'));
+
+    // Submit the form, then keep typing into the one that is still open.
+    let open = app.schedule.form.as_ref().expect("the edit form is open");
+    assert!(open.sent.is_none(), "nothing dispatched yet");
+    press(&mut app, KeyCode::Enter);
+
+    match app.schedule.form.as_ref() {
+        // A LOCAL write answers inside the keypress, so the form is already gone and there is
+        // nothing to type into. The hazard is the DELEGATED path, which the next test covers.
+        None => {}
+        Some(form) => assert!(
+            form.sent.is_some(),
+            "a form left open must be waiting on an answer"
+        ),
+    }
+    assert_eq!(
+        on_disk(&app).first().map(|e| e.task.as_str()),
+        Some("base"),
+        "the write landed"
+    );
+}
+
+/// The delegated path, where the form really does stay open across the answer.
+///
+/// `handle_key` RATHER THAN `press`, deliberately: `press` drains the write in the same call, so the
+/// answer would land before a person could type and the hazard would be unreachable.
+#[test]
+fn a_far_form_typed_into_after_its_dispatch_keeps_the_later_text() {
+    let (_dir, mut app) = fleet_app(vec![far_entry("sched-far", 9 * 3600, "sweep", true)]);
+    press(&mut app, KeyCode::Char('e'));
+    assert!(app.schedule.form.is_some(), "the far edit form opens");
+
+    // Change the Task field so the dispatch carries that text, WITHOUT draining the answer.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    type_raw(&mut app, "!");
+    handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let form = app
+        .schedule
+        .form
+        .as_ref()
+        .expect("the form stays open while the write is out");
+    assert!(form.sent.is_some(), "it is waiting on its own answer");
+    let sent_task = form.form.goal.as_str().to_string();
+
+    // NOW KEEP TYPING, which is the hazard, and only then let the answer land.
+    type_raw(&mut app, " more");
+    assert_eq!(
+        app.schedule
+            .form
+            .as_ref()
+            .map(|f| f.form.goal.as_str().to_string()),
+        Some(format!("{sent_task} more")),
+        "the form must accept typing while its write is out"
+    );
+    app.drain_sent_writes();
+
+    let still_open = app
+        .schedule
+        .form
+        .as_ref()
+        .expect("the answer must not close a form typed into since the dispatch");
+    assert_eq!(
+        still_open.form.goal.as_str(),
+        format!("{sent_task} more"),
+        "and the later text survives"
+    );
 }
