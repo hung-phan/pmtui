@@ -84,60 +84,32 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   FIXED. → `docs/decisions.md`, "a deleted task stays deleted, because an entry cannot be its own
   replay record" (2026-12-30).
 
-  **`session --message` OFF THE RENDER THREAD — SPECIFIED (2026-12-30), not written.** Traced by
-  `pmtui-codex` at my request, because this path is NOT the scheduler's shape:
-  - **`None` MEANS LOCAL.** `deliver` (`app/sending.rs`) falls through to `write_to_pane` on it, so
-    a dispatched send answering `Ok(None)` would type a human's prose into the LOCAL pane and call
-    it delivered. Split at remote submission; the local write stays synchronous.
-  - **`--answer` DOES NOT ride this path**, though the comment at `remote_ops.rs` said so until this
-    was written. `submit_answer` delegates through `delegate_for_id`. `deliver_remote` has ONE
-    invocation, with no `--start-pmd` and NO skew continuation — so `:318`/`:956`'s
-    one-operation rule does not apply here.
-  - **REFUSE a second submit** for the same ssh target, registry and session while the first is out,
-    and retain the second exactly as typed. NOT FIFO: enqueuing even after the first succeeds can
-    deliver the second after the conversation, the pane or the human's intent has changed. An ssh
-    loss is outcome unknown — preserve the first for inspection, never auto-retry, and say to check
-    the far pane before sending either.
-  - **`RowKey` ALONE CANNOT DO THE CLEANUP.** `begin_send` REMOVES the cached draft into the
-    composer, `Esc` moves it back, and `restore_send_draft` replaces its map entry blindly. So a
-    dispatch must carry the submitted text or a composer revision AND its form tag: the first send's
-    success may consume only itself — never close a reopened or edited second, change its
-    board-return flag, overwrite its status or clear its draft — and its failure must not restore
-    the first over the second, nor recreate it for a row since removed. `submit_send` does all the
-    success effects in one arm today, so this needs an explicit Pending path.
-  - **DECIDE WHAT "CONFIRMED" MEANS** before writing it: exit 0 is accepted today even with no
-    parseable detail, so either that exit-code contract stands or a valid far document is required —
-    and the draft clears only on whichever is chosen.
-  - **Regression it suggested:** stall the first send, `Esc` and reopen the same row, type a second,
-    submit while the first is pending, then complete the first as success, refused and unknown in
-    turn. Assert ONE ssh call, the second surviving intact, no local write, and no ack for a mere
-    dispatch.
+  **`session --message` OFF THE RENDER THREAD — DONE (#263, 2026-12-31).** `deliver_remote`
+  returns `Delivered::Dispatched(tag)`, a send is refused while one is out for the same far session,
+  and a composer closes only on a tag AND text match so a late answer cannot close a reopened or
+  edited one. Every clause the 2026-12-30 specification listed — `None` meaning local, `--answer`
+  not riding this path, refuse-not-queue, the draft surviving an unknown outcome — is implemented.
+  → `docs/decisions.md`, "a remote send leaves the render thread".
 
-  **THE SCHEDULER'S WRITES ARE DONE (2026-12-30).** `dispatch_schedule` + `drain_sent_schedules`
-  carry the key, the tag, the landing spot and the duplicate refusal, and the measured 40.2 s freeze
-  is gone for tab 3. → `docs/decisions.md`, "a delegated write runs off the render thread, under a
-  key". WHAT IS LEFT is the five `remote_ops.rs` call sites, each needing its own duplicate rejection
-  before it moves — `session --message` (`:809`) types TWO turns on a duplicate and is the one that
-  most needs the gate, while `:318` and `:956` are compatibility continuations that must stay inside
-  one operation. Session create still has no id to key on.
+  **WHAT IS ACTUALLY LEFT, as of 2026-12-31.** Seven verbs dispatch off the render thread
+  (`--message`, `--restart`, `--fork`, `--rename`, `--directive`, `--rescind-directive`,
+  `--cadence`, and the goal-then-tier pair), and `session_write_in_flight` gates them per far
+  SESSION, which is what stops an inline verb overtaking a dispatched one. FOUR STILL RUN INLINE and
+  still freeze the dashboard for up to ssh's `ConnectTimeout`:
 
-- [ ] **Remote audit and steering reads also run inline.** `remote_ops.rs:397` and `:451` execute on
-  the render thread (bounded, unlike the writes). Scope correction from the same review: moving the
-  WRITES off the thread does not make every remote key non-blocking, so a change claiming that is
-  incomplete.
-- [ ] **A far schedule changed by somebody else does not appear while you watch it.** The far list is
-  read once per tab-open plus once after each delegated write, matching the local cache's shortcut.
-  **Fix:** fold the schedule read into the 2s fleet poll. Weigh it: that is a third ssh round trip
-  per host per interval.
-- [ ] **Two builds cannot name themselves in a skew test.** `Cargo.toml` is 0.4.12 and the scheduler
-  did not bump it, so the merged scheduler and the released build both print `pmtui 0.4.12`. A far
-  host older than `pmtui schedule` answers that word with exit 2, which a bad argument also answers.
-  A caller can tell them apart today only by reading the `command` field in the `--json` document,
-  which every document carries for this reason. **Fix:** a release bumps it, which is this project's
-  convention (a bump is its own `Release vX.Y.Z` commit touching `Cargo.toml` and `Cargo.lock`
-  alone). Rejected: a `build.rs` stamping the commit, which adds a build-time git dependency to a
-  public project and would print differently from a tarball build. Asked for by the far machine,
-  which needs it before ssh-drop, slow-host and skew tests can name their two sides.
+  - `--pause` (`app/lifecycle.rs:24`)
+  - `--resume` (`app/enter.rs:66`)
+  - `--tier` (`app/autopilot.rs:40`)
+  - `--remove` (`app/lifecycle.rs:579`)
+
+  `--remove` is the one to leave for last: its caller branches on the answer to decide whether the
+  row's draft goes, and `Delegation::Dispatched` deliberately clears nothing — so converting it
+  needs the draft decision to move to the drain, not just the call.
+
+  The CREATE slot is still unbuilt: a session create has no id to key a gate on, so it needs a
+  stable pending-submission token held across re-entry or a conservative per-host create slot.
+  Until then a duplicate create makes a second session (`create_core.rs` reserves a fresh id per
+  call), which is why `n` on a far host stays inline.
 
 ## found by inspection, not reproduced (1) — the spawn-broker lock's edge
 
