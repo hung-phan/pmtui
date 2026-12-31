@@ -704,12 +704,6 @@ pub(crate) fn set_tier(
         }
     };
     let dial_moves = cfg.autonomy != tier;
-    if dial_moves {
-        cfg.autonomy = tier;
-        state::write_json_atomic(&config, &cfg).map_err(|e| {
-            Refusal::Terminal(format!("could not write {}: {e:#}", config.display()))
-        })?;
-    }
     // ARMING AUTOPILOT CLEARS THE PAUSE, which is the mirror of `pause` disarming autopilot — and
     // without it this surface reported "autopilot on" over a row the daemon skips. `pause` writes
     // BOTH switches (`enabled:false` and the dial back to Standard), so after `p` a row is paused
@@ -725,6 +719,29 @@ pub(crate) fn set_tier(
     } else {
         false
     };
+    // THE DIAL IS WRITTEN LAST, AFTER THE HALF THAT CAN BE REFUSED. It used to be written first and
+    // `set_enabled`'s `?` returned past it, so a contended registry lease left `config.json` saying
+    // autopilot while the row stayed `enabled:false` — and `Daemon`'s sweep returns on `!p.enabled`
+    // before it reads the tier, so nothing drove that row and nothing said so.
+    //
+    // MEASURED 2026-12-31 by `pmtui-codex` on a real scratch registry: pause `alpha`, hold
+    // `registry.json.write.lock`, then `session --tier autopilot` answered exit 3 `busy`
+    // `changed:false` with the dial already on disk.
+    //
+    // THE REMAINING FAILURE IS THE BENIGN ONE. If this write fails after the pause was lifted, the
+    // row is enabled and Standard: a running session its human drives, which is an ordinary visible
+    // state and is what pressing again fixes. The reverse order can only produce a row that looks
+    // driven and is not.
+    //
+    // ONLY the Autopilot direction has a half before it; turning the dial to Standard writes this
+    // and nothing else, so its ordering is unchanged.
+    // → `docs/decisions.md`, "a refused tier write must not leave the dial moved".
+    if dial_moves {
+        cfg.autonomy = tier;
+        state::write_json_atomic(&config, &cfg).map_err(|e| {
+            Refusal::Terminal(format!("could not write {}: {e:#}", config.display()))
+        })?;
+    }
     if dial_moves || lifted {
         Ok(Done::Changed)
     } else {

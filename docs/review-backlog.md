@@ -16,28 +16,13 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
-## a refused tier write can still have moved the dial (1)
+## a refused tier write can still have moved the dial (0)
 
-- [ ] **`session --tier autopilot` writes `config.json` BEFORE the resume that can fail, so exit 3
-  `changed:false` can leave the dial set and the row still paused.** `session_ops.rs` writes
-  `cfg.autonomy` and then calls `set_enabled(reg_path, id, true)?` — and the `?` is the problem: a
-  contended registry lease fails there, after the dial is already on disk.
-
-  **MEASURED 2026-12-31** by `pmtui-codex` on a real scratch registry: it paused `alpha`, saved its
-  goal, held `registry.json.write.lock`, and invoked `session --tier autopilot`. The answer was exit
-  3, `busy`, `changed:false` — and `config.json` said autopilot while the registry still said
-  `enabled:false`. A row in exactly that state is one `Daemon` sweep returns on before it reads the
-  tier, so nothing drives it and nothing says so.
-
-  **Found because a status lied about it.** The dispatched goal-then-tier path said "autopilot is NOT
-  on" for a refused dial, which the exit code cannot support. That WORDING is fixed — every refused or
-  unknown dial now says "the autopilot change did not complete … read the row" — but the partial write
-  itself is untouched and pre-existing.
-
-  **Fix:** make the pair atomic under the registry write lease, or write the dial only AFTER the
-  resume succeeds. The second is smaller and keeps the one-direction rule ("turning autopilot off must
-  not resume a paused row"), but it reorders a file write that `Daemon` reads, so it wants its own
-  test. Do not fix it inside a dispatch change.
+- [x] **DONE 2026-12-31.** The dial is written AFTER the half that can be refused, so a contended
+  registry lease leaves `config.json` untouched. The remaining failure is the benign one: a dial
+  write that fails after the pause was lifted leaves the row enabled and Standard, which is a
+  running session its human drives rather than one that looks driven and is not.
+  → `docs/decisions.md`, "a refused tier write must not leave the dial moved".
 
 ## a guarded verb needs a row-instance token, and the derivable fields cannot supply one (0)
 
