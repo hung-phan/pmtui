@@ -76,8 +76,9 @@ fn a_far_hosts_detail_is_renamed_to_the_label() {
         0,
     );
     let mut app = remote_app(&stub);
-    assert!(app.delegate_if_remote(&["--pause"]).is_remote());
-    assert_eq!(app.status, "Release Gate: paused");
+    assert!(app.dispatch_if_remote(&["--pause"]).is_remote());
+    app.drain_sent_writes();
+    assert_eq!(app.status, "Release Gate on devbox: paused");
 }
 
 #[test]

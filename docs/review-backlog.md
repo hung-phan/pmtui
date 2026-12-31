@@ -111,6 +111,25 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   Until then a duplicate create makes a second session (`create_core.rs` reserves a fresh id per
   call), which is why `n` on a far host stays inline.
 
+## found by inspection, not reproduced (1) — a test whose name may promise a path it does not take
+
+- [ ] **`p_on_a_paused_remote_row_resumes_it_too` may not take the path its name claims.**
+  Converting `--resume` to dispatch on 2026-12-31, I mutated it back to the inline call to check the
+  tests caught it. `a_paused_remote_row_is_resumed_rather_than_attached` FAILED, as it should. This
+  one PASSED, which it could only do if `p` reached `pause_session` rather than the resume arm — and
+  `keys.rs:460` routes `p` to `request_attach` exactly when `selected_view()` reads the row as
+  disabled, while the fixture does set `"enabled":false` in the listing it parses.
+
+  **Not reproduced further, and not guessed at.** Either `remote_view` does not carry the listing's
+  `enabled` onto the view the selection reads, in which case this test has exercised the pause path
+  since it was written and its sibling is the only cover for `p`-resumes, or the mutation run was
+  reading a stale build. Both are cheap to settle: assert `selected_view().unwrap().enabled` is
+  `false` at the top of the test, and mutate `--resume` again.
+
+  **Why it is worth settling rather than deleting:** the sibling test covers the conversion, so
+  nothing is uncovered today. What is at risk is a test whose NAME promises a path it does not take,
+  which is the kind of thing that reads as cover and is not.
+
 ## found by inspection, not reproduced (1) — the spawn-broker lock's edge
 
 Found by `pmtui-codex` on 2026-12-29, reviewing "a job is removed under the broker lease, whoever

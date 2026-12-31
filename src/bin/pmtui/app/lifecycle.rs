@@ -21,7 +21,7 @@ impl App {
             return;
         }
         // A REMOTE row is paused by the host that owns it, through its own `pmtui session`.
-        if self.delegate_if_remote(&["--pause"]).is_remote() {
+        if self.dispatch_if_remote(&["--pause"]).is_remote() {
             return;
         }
         let Some(v) = self.selected_view() else {

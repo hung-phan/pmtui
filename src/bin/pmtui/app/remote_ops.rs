@@ -461,22 +461,37 @@ impl App {
         }
     }
 
-    /// Delegate one lifecycle verb to the host that owns the row. See [`Delegation`] for what the
-    /// three answers oblige the caller to do.
+    /// Dispatch one lifecycle verb to the host that owns the SELECTED row, off the render thread.
+    /// See [`Delegation`] for what the three answers oblige the caller to do.
     ///
-    /// Run INLINE: one round trip is ~300ms and this answers a keypress, so pausing briefly is
-    /// honest feedback. The poll is threaded because it runs unbidden; this does not.
-    pub(crate) fn delegate_if_remote(&mut self, verb: &[&str]) -> Delegation {
+    /// THERE IS NO INLINE TWIN OF THIS ANY MORE. `dispatch_if_remote` ran the ssh inside the
+    /// keypress on the reasoning that a round trip is ~300 ms and a brief pause is honest feedback.
+    /// A round trip is ~300 ms when the host answers: measured on a real far host whose link was
+    /// wrapped, `Esc` took effect 40.2 s after `Enter`. Its last three callers converted together
+    /// and clippy then called it dead, which is how a rule outlives its reason.
+    ///
+    /// For a verb whose caller asks only `is_remote()`. A caller that branches on SUCCESS cannot use
+    /// this: a dispatched verb has not happened yet, so `Dispatched` must mean "not my business any
+    /// more", never "done".
+    ///
+    /// THE SELECTION IS RESOLVED NOW, not when the answer lands. `refresh` moves it, so the row this
+    /// reads is the row the keypress was aimed at — the same capture rule `delegate_for_id`'s doc
+    /// states, and the reason that function takes a key at all.
+    /// → `docs/decisions.md`, "a delegated verb that only reports leaves the render thread".
+    pub(crate) fn dispatch_if_remote(&mut self, verb: &[&str]) -> Delegation {
         let Some(key) = self
             .selected_view()
             .map(|view| (view.host.clone(), view.id.clone()))
         else {
             return Delegation::Local;
         };
-        self.delegate_for_id(&key, verb)
+        self.dispatch_for_id(&key, verb)
     }
 
-    /// [`App::delegate_if_remote`] for a row named by ID rather than by the selection.
+    /// The INLINE twin of [`App::dispatch_if_remote`], for a row named by ID rather than by the
+    /// selection. Still inline because its remaining callers BRANCH ON SUCCESS: `--remove`
+    /// decides whether the row's draft goes by the answer, and a dispatched verb has no answer
+    /// yet — so converting it means moving that decision into the drain, not just the call.
     ///
     /// A CONFIRMATION CAPTURES ITS ROW. `r` and `d` open an overlay and act when the human
     /// answers it, and a poll between those two moments can drop that row from the listing and

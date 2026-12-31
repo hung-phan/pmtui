@@ -63,7 +63,7 @@ impl App {
                 if self.refuse_if_job() {
                     return;
                 }
-                self.delegate_if_remote(&["--resume"]);
+                self.dispatch_if_remote(&["--resume"]);
                 return;
             }
             self.attach_remote();
