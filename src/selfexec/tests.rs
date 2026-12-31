@@ -121,14 +121,13 @@ fn a_refresh_is_silent_until_there_is_a_new_build_and_survives_a_failed_one() {
 }
 
 /// A PROCESS THAT PREDATES ITS FILE SAYS SO, AND ONLY THEN. The test runner's own binary is intact,
-/// so the honest answer here is `false` — the arm that must never fire, because a false positive
-/// would tell every healthy fleet to restart its broker.
+/// so the honest answer is `false` — the arm that must never fire, because a false positive would
+/// tell every healthy fleet to restart its broker.
 ///
 /// The TRUE arm cannot be reached in-process: it needs this test's own executable replaced on disk,
-/// which would break the runner. It is verified instead by the mechanism it rests on, measured with
-/// a real replaced binary: running `33:33669057` against on-disk `33:33669062`, while
-/// `readlink /proc/<pid>/exe` reported `(deleted)`. `identity` is the same function both sides use, and
-/// `a_renamed_binary_is_a_different_file` already pins that a rename into place is a new inode.
+/// which would break the runner. It rests on `identity`, measured with a really-replaced binary
+/// (`33:33669057` running against `33:33669062` on disk) and already pinned by
+/// `a_renamed_binary_is_a_different_file`.
 /// → `docs/decisions.md`, "a process that predates its file should say so".
 #[test]
 fn an_intact_binary_is_not_reported_as_replaced() {

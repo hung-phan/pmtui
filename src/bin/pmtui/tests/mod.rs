@@ -230,10 +230,6 @@ pub(crate) struct PaneInner {
     /// is the one distinction a bool cannot carry. Named for the fact rather than for the method,
     /// because the method that used to express it (`Driver::liveness`) was superseded and removed.
     unanswered: bool,
-    /// NO SERVER IS AT THAT ADDRESS, and tmux said so: `observe_server` answers `NoServer`. Distinct
-    /// from `unanswered`, which is tmux refusing to answer at all — the difference decides whether a
-    /// human's removal may treat the terminal as proved gone.
-    serverless: bool,
     /// WHICH SERVER PROCESS THIS FAKE IS. One notional server per fake, so a launch and a later
     /// observation name the same incarnation without a test arming anything; set it to arm a
     /// REPLACEMENT — a different process answering at the same address, which is the case a socket
@@ -570,13 +566,6 @@ impl FakePane {
         self.with(|inner| inner.unanswered = true)
     }
 
-    /// TMUX SAYS NO SERVER IS AT THIS ADDRESS, which is an answer rather than a silence — the state a
-    /// row records after its tmux server has been killed. `observe_server` answers `NoServer`, and
-    /// the pane is left alive so a test cannot pass by the fake also forgetting it.
-    pub(crate) fn serverless(self) -> Self {
-        self.with(|inner| inner.serverless = true)
-    }
-
     /// A kill that returns `Ok` having killed NOTHING, with the pane left alive and the server still
     /// answering. The cancel path only reaches its kill on a `StillRunning` verdict, so `unanswered`
     /// cannot express this state.
@@ -616,9 +605,6 @@ impl Driver for FakePane {
     }
 
     fn observe_server(&self, session: &str) -> Result<agent_manager::tmux::ServerAnswer> {
-        if self.0.serverless {
-            return Ok(agent_manager::tmux::ServerAnswer::NoServer);
-        }
         if self.0.unanswered {
             return Ok(agent_manager::tmux::ServerAnswer::Unasked);
         }

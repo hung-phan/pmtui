@@ -209,13 +209,7 @@ pub(crate) enum Attested {
     AnotherServer { answered: String },
     /// A server answered but could not be identified, or the row records no identity to compare.
     Unverifiable { reason: &'static str },
-    /// tmux answered that there is NO SERVER at that address. A pane cannot outlive its server, so
-    /// this launch's terminal is gone — but the row's own server is not thereby identified, so this
-    /// never stands in for `ThisLaunchIsGone`: it cannot tell a server that died from one that was
-    /// never started, and `may_prune` stays false for it.
-    /// → `docs/decisions.md`, "a dead server is an answer, not a silence".
-    NoServerThere,
-    /// Nothing answered at all, and nothing said why.
+    /// Nothing answered at all.
     NobodyAnswered,
 }
 
@@ -245,10 +239,7 @@ pub(crate) fn attest(
 ) -> Attested {
     use agent_manager::tmux::ServerAnswer;
     let ServerAnswer::Answered { identity, present } = answer else {
-        return match answer {
-            ServerAnswer::NoServer => Attested::NoServerThere,
-            _ => Attested::NobodyAnswered,
-        };
+        return Attested::NobodyAnswered;
     };
     // IDENTITY FIRST, PRESENCE SECOND. A session of that name on a server that is NOT this launch's
     // is a NAMESAKE — the tmux name comes from the row's id and root alone, so every server can have
@@ -972,11 +963,11 @@ pub(super) fn schedule_refusal(
         Ok(schedules) => schedules.unwrap_or_default(),
         // `{error:#}` RATHER THAN `{error}`: the outermost context here is only `parse <path>`, so a
         // plain `{error}` printed the path and threw serde's own reason away. Measured on a live
-        // fleet: four consecutive firings failed with `the schedule list could not be read (parse
+        // fleet: five consecutive firings failed with `the schedule list could not be read (parse
         // …/registry.json.schedules.json)` and NOTHING else, against a file that was valid JSON —
-        // the real reason was a field the reading process was too old to know, and the receipt
-        // could not say so. → `docs/decisions.md`, "a refusal that hides its reason is a refusal
-        // nobody can act on".
+        // the real reason was a field the reading process was too old to know, and the receipt could
+        // not say so. The hint names that case, which is why the two shipped together.
+        // → `docs/decisions.md`, "a refusal that hides its reason is a refusal nobody can act on".
         Err(error) => {
             return Some(format!(
                 "the schedule list could not be read ({error:#}).{}",

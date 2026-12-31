@@ -615,30 +615,6 @@ fn arm_parent_death(c: &mut Command) {
 #[cfg(not(target_os = "linux"))]
 fn arm_parent_death(_c: &mut Command) {}
 
-/// What a FAILED `observe_server` learned, read out of tmux's own stderr.
-///
-/// WHY THE TEXT. tmux exits 1 for "there is no server here" and for "I could not ask", and nothing
-/// but the message separates them. The distinction is load-bearing for removal: a dead server
-/// proves the terminal is gone, and an unaskable tmux proves nothing. tmux has no translations, so
-/// its own wording is a stable signal — but it is still a STRING, so anything unrecognised stays
-/// `Unasked`, which is the answer that refuses.
-///
-/// shortcut: the two forms tmux 3.x prints. Revisit if a tmux release renames them, which a failing
-/// `a_dead_socket_answers_that_no_server_is_there` would catch.
-/// → `docs/decisions.md`, "a dead server is an answer, not a silence".
-pub(super) fn server_absence(stderr: &str) -> crate::tmux::ServerAnswer {
-    use crate::tmux::ServerAnswer;
-    let gone = stderr.contains("no server running on")
-        || (stderr.contains("error connecting to")
-            && (stderr.contains("No such file or directory")
-                || stderr.contains("Connection refused")));
-    if gone {
-        ServerAnswer::NoServer
-    } else {
-        ServerAnswer::Unasked
-    }
-}
-
 /// The `ID:<pid>:<start_time>` line out of a tmux format response, or `None` when it is absent or
 /// not two NUMBERS. An identity that cannot be read is UNVERIFIABLE, which is not the same as a
 /// mismatch and must never compare equal to anything.
@@ -983,10 +959,11 @@ impl Driver for TmuxDriver {
             .arg("list-sessions")
             .arg("-F")
             .arg("S:#{session_name}")
+            .stderr(Stdio::null())
             .output()
             .context("run tmux display-message and list-sessions")?;
         if !out.status.success() {
-            return Ok(server_absence(&String::from_utf8_lossy(&out.stderr)));
+            return Ok(ServerAnswer::Unasked);
         }
         let text = String::from_utf8_lossy(&out.stdout);
         let identity = parse_server_identity(&text);
@@ -1157,12 +1134,6 @@ impl Driver for TmuxDriver {
         // → `docs/decisions.md`, "a live but empty server is not a failed kill".
         match self.observe_server(session)? {
             crate::tmux::ServerAnswer::Answered { present: false, .. } => Ok(Killed::AlreadyGone),
-            // NO SERVER THERE AT ALL, which is the same claim one step stronger: a session cannot
-            // sit on a server that is not running. Reached when the server died between the
-            // pre-check that cleared it and this kill. Classed `Unasked` before, which left a row
-            // whose terminal had genuinely ended stuck as unsettled.
-            // → `docs/decisions.md`, "a dead server is an answer, not a silence".
-            crate::tmux::ServerAnswer::NoServer => Ok(Killed::AlreadyGone),
             // Nothing answered the listing either, so nothing about this address settles a kill.
             crate::tmux::ServerAnswer::Unasked => Ok(Killed::Unconfirmed {
                 detail: stderr.trim().to_string(),

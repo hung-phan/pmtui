@@ -1934,3 +1934,117 @@ fn a_far_form_typed_into_after_its_dispatch_keeps_the_later_text() {
         "and the later text survives"
     );
 }
+
+/// THE CELLS OF A DISABLED ROW, which a text-only assertion cannot see.
+///
+/// Returns `(style of the first char of "off", style of the task's first char, the whole line)` for
+/// the row holding `task`.
+fn cells_of(app: &App, task: &str, width: u16) -> (Style, Style, String) {
+    let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+    terminal.draw(|f| render(f, app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let y = (0..20)
+        .find(|y| {
+            (0..width)
+                .map(|x| buf[(x, *y)].symbol())
+                .collect::<String>()
+                .contains(task)
+        })
+        .expect("the row is on screen");
+    // BY CELL, NOT BY BYTE. `str::find` returns a byte offset, and this line carries box-drawing and
+    // em-dash glyphs, so that offset lands several columns past the text it named: it read the
+    // wrong cell's style, which made the assertion pass against anything.
+    let cells: Vec<String> = (0..width)
+        .map(|x| buf[(x, y)].symbol().to_string())
+        .collect();
+    let line: String = cells.concat();
+    let at = |needle: &str| {
+        let col = (0..cells.len())
+            .find(|&i| cells[i..].concat().starts_with(needle))
+            .expect("the cell is on this line") as u16;
+        buf[(col, y)].style()
+    };
+    (at("off"), at(task), line)
+}
+
+/// A DISABLED TASK IS A LABEL, NOT FADED TEXT. The whole row used to take one dim style, so the one
+/// row a person had deliberately changed became the hardest text on the page to read, and `off`
+/// said "unimportant" when it means "this will never fire".
+///
+/// Three separate claims, none of which a text assertion can check: the state cell carries its OWN
+/// style, the task keeps the row's ordinary ink, and the schedule columns — the part that no longer
+/// applies — are the only thing dimmed.
+/// → `docs/decisions.md`, "a disabled task is a label, not faded text".
+#[test]
+fn a_disabled_task_keeps_its_text_readable_and_labels_its_state() {
+    let (dir, mut app) = scheduler_app();
+    create(
+        &mut app,
+        dir.path().to_str().unwrap(),
+        "09:00",
+        "triage the failures",
+    );
+    // Through the real key, which is what a person presses.
+    press(&mut app, KeyCode::Char(' '));
+    assert!(!on_disk(&app)[0].enabled, "the task is off: {}", app.status);
+
+    let (off, task, line) = cells_of(&app, "triage the failures", 120);
+
+    assert_ne!(
+        off, task,
+        "the state cell must not share the body's style, or it is not a label: {line}"
+    );
+    assert!(
+        !task.add_modifier.contains(Modifier::DIM),
+        "the task of a disabled row stays readable: {line}"
+    );
+    assert!(
+        off.add_modifier.contains(Modifier::REVERSED),
+        "`off` is a filled chip, which is what survives the selection highlight: {line}"
+    );
+    // A DISABLED RULE HAS NO NEXT RUN, so the column must not name an instant that never arrives.
+    assert!(
+        line.contains('\u{2014}'),
+        "NEXT shows an em dash rather than a time that will never come: {line}"
+    );
+}
+
+/// AND AN ENABLED ONE IS THE RESTING CASE. Hueing it measured WORSE: `theme::live()` as text falls
+/// to 1.42:1 against the backgrounds on `gruvbox-light`, where the ordinary ink holds 3.64:1 across
+/// all 39 themes. Only the exceptional state gets a colour, so `on` shares the body's style exactly.
+#[test]
+fn an_enabled_task_draws_its_state_in_the_rows_own_ink() {
+    let (dir, mut app) = scheduler_app();
+    create(
+        &mut app,
+        dir.path().to_str().unwrap(),
+        "09:00",
+        "triage the failures",
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+    terminal.draw(|f| render(f, &app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let y = (0..20)
+        .find(|y| {
+            (0..120)
+                .map(|x| buf[(x, *y)].symbol())
+                .collect::<String>()
+                .contains("triage the failures")
+        })
+        .unwrap();
+    let cells: Vec<String> = (0..120).map(|x| buf[(x, y)].symbol().to_string()).collect();
+    let line: String = cells.concat();
+    // By cell, not by byte: see `cells_of`.
+    let col = |needle: &str| {
+        (0..cells.len())
+            .find(|&i| cells[i..].concat().starts_with(needle))
+            .unwrap() as u16
+    };
+
+    assert_eq!(
+        buf[(col("on"), y)].style(),
+        buf[(col("triage the failures"), y)].style(),
+        "an enabled row is one ink throughout: {line}"
+    );
+}

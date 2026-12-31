@@ -1021,13 +1021,7 @@ impl App {
                 }
             }
             Ok(tmux::ServerAnswer::Answered { present: false, .. }) => ChildPlace::Gone,
-            // `NoServer` IS a definitive absence, and it is deliberately not read as one HERE. This
-            // answer finalizes a receipt with no human asking for anything, and the rule it would
-            // relax was measured rather than reasoned. A human's `--remove` is where a dead server
-            // became a proof. → `docs/decisions.md`, "a dead server is an answer, not a silence".
-            Ok(tmux::ServerAnswer::NoServer | tmux::ServerAnswer::Unasked) | Err(_) => {
-                ChildPlace::Unanswered
-            }
+            Ok(tmux::ServerAnswer::Unasked) | Err(_) => ChildPlace::Unanswered,
         }
     }
 

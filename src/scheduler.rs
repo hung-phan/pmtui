@@ -404,7 +404,7 @@ mod tests;
 /// silently: it parses the new file with the old structs and every occurrence fails. Measured on a
 /// live fleet — five scheduled firings failed against a valid file, and the message named only the
 /// path, so the cause took an hour to find. Asked only WHERE A READ ALREADY FAILED, which is rare,
-/// so this is never a poll.
+/// so this is never a poll and never decides anything.
 /// → `docs/decisions.md`, "a process that predates its file should say so".
 pub fn stale_code_hint() -> &'static str {
     if crate::selfexec::running_a_replaced_binary() {

@@ -73,7 +73,7 @@ const YIELD_GRACE_SECS: i64 = 60;
 /// `pmtui session --remove` has no dashboard and no broker loop, so it had no way to ask — it
 /// refused a job row outright and TOLD THE HUMAN TO STOP THE HOLDER. That instruction is what made
 /// a live fleet lose its broker: the holder was already willing to hand over, and the only thing
-/// missing was the request. One write, then the caller retries.
+/// missing was the request.
 /// → `docs/decisions.md`, "a refusal that says stop a process must have tried asking it first".
 pub(crate) fn ask_for_the_broker_lease_at(registry: &std::path::Path) -> anyhow::Result<()> {
     let request = YieldRequest {
@@ -81,6 +81,13 @@ pub(crate) fn ask_for_the_broker_lease_at(registry: &std::path::Path) -> anyhow:
         requested_at: SystemClock.now(),
     };
     agent_manager::state::write_json_atomic(&lease::broker_yield_path(registry), &request)
+}
+
+/// Whether `pid` still names a process, used ONLY to ignore an abandoned yield request.
+///
+/// See the call site for why a wrong answer here is harmless in both directions.
+fn requester_still_running(pid: u32) -> bool {
+    std::path::Path::new("/proc").join(pid.to_string()).exists()
 }
 
 impl App {
@@ -109,6 +116,20 @@ impl App {
             .is_some_and(|request| {
                 request.requested_by_pid != std::process::id()
                     && SystemClock.now() - request.requested_at <= YIELD_GRACE_SECS
+                    // AND THE REQUESTER IS STILL THERE. Age alone let an ABANDONED marker move an
+                    // unrelated later broker: `pmtui-codex` started two fresh `--drain` brokers
+                    // after both requesters had exited and BOTH printed `broker stopped:
+                    // HandedOver` with the receipt still `Ready`. A dashboard clears its own
+                    // request on acquiring, so a surviving one usually means a crash — and once
+                    // `session --remove` writes these too, a request outliving its short-lived CLI
+                    // process is the ordinary case rather than the rare one.
+                    //
+                    // A HINT, NOT EVIDENCE: a pid this process cannot see reads as gone, which only
+                    // means the marker is ignored and the asker retries. Nothing is destroyed
+                    // either way, which is the only reason reading `/proc` is acceptable at all.
+                    // → `docs/decisions.md`, "proc is a hint about this process, never evidence
+                    // about another".
+                    && requester_still_running(request.requested_by_pid)
             })
     }
 

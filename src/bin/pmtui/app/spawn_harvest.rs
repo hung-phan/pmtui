@@ -604,9 +604,7 @@ impl App {
         let name = self.shown_name(None, &row.id);
         let (key, detail) = match verdict {
             Attested::ThisLaunchIsGone | Attested::StillRunning => return,
-            // `NoServerThere` joins the silences here: the harvest keeps the row either way, and a
-            // dead server is not a DOUBT about which terminal is whose.
-            Attested::NobodyAnswered | Attested::NoServerThere => return,
+            Attested::NobodyAnswered => return,
             // `pmtui-codex`'s own wording, because it wrote it after watching an operator — itself
             // — act on the previous version and delete a live job's checkout.
             Attested::AnotherServer { answered } => (

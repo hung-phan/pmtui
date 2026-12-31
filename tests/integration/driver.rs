@@ -728,15 +728,10 @@ fn observe_server_names_the_process_behind_the_socket() {
     let socket = TmuxSocket::new("pm-ident");
     let agent = TmuxDriver::with_socket(socket.name());
 
-    // AND REAL TMUX SAYS SO, which is the whole basis of `NoServer`: the classifier reads tmux's own
-    // wording, so only a real socket can prove it still prints what the fixture assumes. This used to
-    // expect `Unasked`, and reading an empty address as a silence made a row whose server had been
-    // killed unremovable by anything. → `docs/decisions.md`, "a dead server is an answer, not a
-    // silence".
     assert_eq!(
         agent.observe_server("here").unwrap(),
-        ServerAnswer::NoServer,
-        "a socket with no server on it answers that there is no server, not nothing at all"
+        ServerAnswer::Unasked,
+        "a socket with no server names nobody"
     );
     // THE DISTINCTION `is_alive` CANNOT MAKE: did anyone answer? `has-session` exits non-zero both
     // for a session a live server does not have and for a socket no server is on, so the exit code

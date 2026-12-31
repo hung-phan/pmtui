@@ -10,118 +10,62 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
-## 2026-12-31 — and a fifth: the process that could not know it was out of date
+## 2026-12-31 — two of my fixes were destructive, and codex proved it with running code
 
-The last half of the stale-broker story, which the human asked to be closed rather than carried.
+I shipped five fixes for a row a user could not remove. Two were wrong in the dangerous direction,
+and `pmtui-codex` broke both against real tmux rather than arguing about them.
 
-A role holder keeps its lease for a process life, so an upgrade plus a schema change wedges it
-silently. `selfexec::running_a_replaced_binary()` now answers that with no baseline and no clock:
-`identity(/proc/self/exe)` against `identity(current_exe())`. `/proc/self/exe` is a magic link the
-kernel resolves to the RUNNING image even after that file is unlinked, so the two stats say "what I
-am" and "what is there now". Verified against a really-replaced binary first, before any code was
-written: `33:33669057` running against `33:33669062` on disk.
+- A MOVED SOCKET answers "no server" while the child is untouched. codex ran a real scheduled job in
+  a clean worktree, renamed its private socket, and removed the row: exit 0, rows 0, checkout gone,
+  receipt `Cancelled` — with server pid 1091105 and pane pid 1091360 alive and `pane_dead=0` through
+  the moved path. I had ASKED whether that hazard was acceptable because the human types
+  `--remove --yes`, and talked myself into yes. It is not: the confirmation authorises ending the
+  job, and the receipt then claims that happened while the pane still ran.
+- `/proc` ANSWERED WRONGLY across a pid namespace — a live server read as gone — and the pid string
+  was never canonicalised: for live pid 322, `322` answered false and `0322` answered true, because
+  the lookup used the raw text. I reproduced that second half here in a minute.
 
-`scheduler::stale_code_hint()` appends it to the three read-failure messages and nowhere else. On
-the failure path, never on a timer, which is what the backlog row asked for. It returns `false`
-whenever either stat fails, so no healthy fleet is ever told to restart its broker — and that arm,
-the one that must not fire, is what the test pins, since the true arm would need the test runner's
-own executable replaced.
+Per the standing rule, I REVERTED the commit to its parent rather than patching on top, then
+re-applied only what was not destructive: `{error:#}` at the three read-failure sites, the
+broker-lease ask with exit 3, and the stale-binary hint. `ServerAnswer::NoServer`,
+`Attested::NoServerThere` and `recorded_server_pid_is_gone` are gone entirely.
 
-That closes the backlog row opened earlier today with this evidence. Five fixes now sit on
-`fix/codex-six` for #295.
+Codex's fourth finding also landed: the yield request was age-only for 60s, so an ABANDONED marker
+moved unrelated later brokers — two fresh drains both printed `broker stopped: HandedOver` with the
+receipt still `Ready`. It now requires the requester to still exist, which is a hint and never
+evidence. Two tests used `std::process::id() + 1` as "somebody else", a coin toss once liveness is
+read; they now use pid 1 and a pid above any `pid_max`.
 
-→ `docs/decisions.md`, "a process that predates its file should say so".
+The user's original problem is therefore still open in the product, though their row is gone: a row
+whose server is genuinely dead needs a person taking responsibility, or a `forget` that drops the
+row without claiming the child is dead. That is a new capability, not a relaxed guard.
 
-## 2026-12-31 — the unremovable row took four fixes, and three were in the refusals
+→ `docs/decisions.md`, "an address proves nothing about a server, and /proc proves nothing about
+another namespace".
 
-With the human's consent I stopped their wedged `pmtui broker --drain` (pid 3962037, identity
-re-checked immediately before: same start time, same argv, still holding the lock on fd 3). It
-exited on SIGTERM; `STAT Z` was a zombie their pmd had not reaped, which holds no descriptors, so
-the lock was released. pmd started a fresh broker (921911) on the current binary, and the 19:40
-firing produced a `ready` receipt — their scheduled task runs again after five failed occurrences.
+## 2026-12-31 — the scheduler's off state is a label now, and measuring it changed the design twice
 
-Removing the row then needed two more fixes, both found by just trying it:
+On the user's report that the colours were "not good" when a task is turned off.
 
-1. `pmtui session --remove` refused a job row with exit **1** and `Stop it, then remove again`,
-   having never asked for the lease. `broker_loop` honours a yield request BEFORE its own debt, so
-   retrying is what helps and the dashboard's `d` had been asking all along. Now it asks and returns
-   exit **3**. Confirmed live: attempt 1 exited 3, attempt 2 held the lease.
-2. Then `AnotherServer` refused — `941706:1798746001` answered that socket, because
-   `scheduler::job_socket` reuses one socket name per schedule entry with `exit-empty off`, so the
-   next firing reoccupies the address permanently. The row recorded `3962112:1798736400` and
-   `/proc/3962112` did not exist. Absence of the PID is evidence the socket cannot give, and it is
-   the independent death evidence the backlog has wanted since the harvest-strand row.
+The whole row took one `text_dim()` style, so the one row they had deliberately changed became the
+hardest text on the page to read, and `off` said "unimportant" when it means "this will never fire".
+NEXT also showed an occurrence for a rule that cannot fire. Now the state cell is its own span with a
+muted filled chip, the task and folder keep ordinary ink, only the schedule columns dim, and NEXT
+shows an em dash.
 
-`blackbolt-2: removed`. Verified afterwards that the live `941706` server and its pane are
-untouched and that only that row's own state directory was purged.
+Measuring it changed the design twice. Hueing the ENABLED label looked symmetric and is worse —
+across all 39 themes `theme::live()` as text falls to 1.42:1 on `gruvbox-light`, where ordinary ink
+holds 3.64:1 everywhere — so only the exceptional state is coloured. And I nearly dropped the chip
+too, reading its 3.00:1 on a selected row against a 4.5 bar; the product's own shipped chips measure
+1.14 to 1.80 by that metric, and the figure that matters for a REVERSED chip is the field against the
+glyphs showing through, 7.37:1 unselected. The bar was mine, not the codebase's.
 
-Four fixes this session, and the first — `ServerAnswer::NoServer` — turned out NOT to be what
-blocked the human at all. It is still correct, and the real-tmux suite passed 84/0 on it. The
-lesson worth keeping: I reproduced a refusal I had inferred instead of asking what their screen
-said, and the answer was a different refusal entirely.
+Rendered under real tmux at 120x20 before and after, not only asserted. The tests read buffer CELLS,
+and must index by cell rather than `str::find`: a byte offset lands several columns past its glyph on
+a line carrying box-drawing and em-dash characters, which made my first assertion pass against
+anything.
 
-→ `docs/decisions.md`, "a refusal that says stop a process must have tried asking it first", and
-"a dead pid is evidence a socket cannot give".
-
-## 2026-12-31 — one stale broker was breaking two different things
-
-The human answered what their dashboard actually said on `d`, and it was NOT the refusal I had spent
-the afternoon reproducing: `this pmtui does not hold the spawn-broker lock, so the one that does
-(pmtui broker or another dashboard) may be finishing it — stop that one, then remove again`
-(`app/lifecycle.rs`). My server-identity diagnosis was of a real bug they had not reached yet.
-
-One process explains both symptoms. `pmtui broker --drain` pid 3962037:
-
-- started 16:59:59 and holds `registry.json.spawn-broker.lock` on fd 3, which is why `d` refuses;
-- could not exit, because the receipt it claimed (`blackbolt-2`, state `ready`) names tmux server
-  `3962112:1798736400` — the server I killed, so the finish it waits for can never be observed;
-- predates the binary replaced at 19:09:59, so it runs PRE-CRON code against the schedules file the
-  dashboard rewrote in cron form at 19:12:56. Firings at 19:15, 19:20, 19:25 and 19:30 all failed.
-
-So their scheduled task has not run since 19:15, and nothing said why: the receipt carried only `the
-schedule list could not be read (parse …/registry.json.schedules.json)`, against a file that is
-valid JSON and that the installed binary parses correctly on demand. `{error}` had dropped serde's
-own sentence. Fixed at all three read-failure sites with `{error:#}`, pinned by a test whose fixture
-is valid JSON of the wrong shape — the exact case the old message could not distinguish from a
-truncated write.
-
-What is NOT fixed, and is now a backlog row with this evidence: nothing detects that a role holder
-predates the file format it is reading, and a drain broker whose claimed receipt can never go final
-has no deadline.
-
-→ `docs/decisions.md`, "a refusal that hides its reason is a refusal nobody can act on".
-
-## 2026-12-31 — a row whose tmux server I killed could be removed by nothing
-
-The user reported a finished `blackbolt-2` scheduled-task row they could not remove. The cause was
-mine: their row records `socket: pm-sched-1de390641014d42f`, `server: 3962112:1798736400`, and I
-killed that server earlier the same day during a stray-process sweep that matched on the
-`pm-sched-` prefix alone and called three servers "strays from my own runs". Only one of them was.
-
-The bug it exposed is general. `observe_server` answered `ServerAnswer::Unasked` for BOTH "tmux says
-there is no server here" and "tmux could not be asked", because it discarded stderr. Removal read
-that as a doubt about which terminal a kill would hit and refused. Reproduced on a faithful scratch
-copy, then proved there was no way out at all: `--launched-on` gave the same refusal (it is read
-only for a row whose records name NO socket), and a fresh server at the recorded socket name was
-refused on the identity comparison — `tmux server 768967:1798744551 answers at that socket, not the
-one it was launched on`.
-
-`ServerAnswer::NoServer` is now a separate answer, classified from tmux's own wording, with
-`Attested::NoServerThere` behind it. A human's `--remove --yes` treats it as proof the terminal
-ended, because a pane cannot outlive its server. Confirmed both ways over real tmux: a stranger
-server at the same socket still refuses and keeps the row; no server there removes it and kills
-nothing. The automatic paths were left alone on purpose — `may_prune` stays `ThisLaunchIsGone`-only
-and `child_terminal_place` still reads `NoServer` as `Unanswered`.
-
-`docs/review-backlog.md`'s `spawn_harvest.rs` strand row claimed "`d` still clears it, with full
-authority, because a human asked". `pmtui-codex` refuted that on 2026-12-23 and it was true as
-refuted; it is now true as originally written, and the row records both.
-
-One real-tmux assertion had to change: `observe_server_names_the_process_behind_the_socket` expected
-`Unasked` for an empty socket. That test is the only thing that can catch a future tmux renaming its
-own message, so the wording stays pinned there rather than only in a fixture.
-
-→ `docs/decisions.md`, "a dead server is an answer, not a silence".
+→ `docs/decisions.md`, "a disabled task is a label, not faded text".
 
 ## 2026-12-31 — an adversarial review found six, and reversed two of the day's own decisions
 

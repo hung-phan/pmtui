@@ -1818,35 +1818,3 @@ fn an_absence_that_names_no_target_is_unconfirmed_and_an_unknown_failure_is_an_e
         "and it carries both the target and what tmux said: {unknown}"
     );
 }
-
-/// A DEAD SERVER IS AN ANSWER, AND AN UNASKABLE TMUX IS NOT. Both exit 1, and only the message tells
-/// them apart — which is load-bearing, because a human's `--remove` treats the first as proof the
-/// terminal is gone and the second as a question it must refuse. Both forms tmux 3.x prints are
-/// here, verbatim from a real socket; anything unrecognised must stay the refusing answer.
-/// → `docs/decisions.md`, "a dead server is an answer, not a silence".
-#[test]
-fn only_tmuxs_own_no_server_wording_reads_as_an_absence() {
-    use crate::tmux::{ServerAnswer, real::server_absence};
-    for said in [
-        "error connecting to /tmp/tmux-1000/pm-gone (No such file or directory)\n",
-        "error connecting to /tmp/tmux-1000/pm-gone (Connection refused)\n",
-        "no server running on /tmp/tmux-1000/pm-gone\n",
-    ] {
-        assert_eq!(
-            server_absence(said),
-            ServerAnswer::NoServer,
-            "tmux said there is no server: {said:?}"
-        );
-    }
-    for said in [
-        "error connecting to /tmp/tmux-0/pm-gone (Permission denied)\n",
-        "lost server\n",
-        "",
-    ] {
-        assert_eq!(
-            server_absence(said),
-            ServerAnswer::Unasked,
-            "nothing here says the address is empty, so it stays a question: {said:?}"
-        );
-    }
-}

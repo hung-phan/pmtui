@@ -138,11 +138,7 @@ pub enum ServerAnswer {
         identity: Option<String>,
         present: bool,
     },
-    /// tmux reached the address and found NO SERVER there. A definitive answer, not a silence: a
-    /// pane cannot outlive its server, so every session that server held is gone. Still not a
-    /// launch identity — a server that died and one that was never started look alike here.
-    NoServer,
-    /// Nothing answered and nothing said why: this process could not ask tmux at all.
+    /// Nothing answered: no server at that address, or this process cannot reach it.
     Unasked,
 }
 

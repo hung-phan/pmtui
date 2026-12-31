@@ -211,14 +211,6 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   session recreated on that same server is not distinguished. A caller with no recorded identity (a
   chat child, by design) passes `None` and keeps the unbound path.
   → `docs/decisions.md`, "a kill reaches the server the probe cleared".
-- AN EMPTY ADDRESS IS AN ANSWER; AN UNASKABLE TMUX IS NOT. `ServerAnswer` distinguishes the two,
-  classified from tmux's own stderr (`real::server_absence`), because tmux exits 1 for both.
-  `NoServer` carries `Attested::NoServerThere`, which a PERSON'S `remove` reads as
-  `Reach::AlreadyEnded`: a pane cannot outlive its server, so the terminal is proved gone and nothing
-  is killed. Only that one path reads it so. `Attested::may_prune` stays `ThisLaunchIsGone`-only and
-  `child_terminal_place` keeps `NoServer` as `Unanswered`, because those finalize with nobody asking.
-  An unrecognised message stays `Unasked`, which refuses.
-  → `docs/decisions.md`, "a dead server is an answer, not a silence".
 - A GUARDED VERB COMPARES A ROW INSTANCE, NOT A ROW ADDRESS. `ProjectEntry.instance_id` is minted by
   the three writes that REGISTER a row — create, fork, broker staging — and carried unchanged by
   rename, restart and every tier change. `d` and `s` capture it when the confirmation or composer

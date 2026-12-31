@@ -40,18 +40,22 @@ pub fn replaced(exe: &Path, baseline: Option<(u64, u64)>) -> bool {
 ///
 /// Needs no baseline, unlike [`replaced`]: `/proc/self/exe` is a magic link the kernel resolves to
 /// the RUNNING image — even after that file is unlinked — so stat'ing it and stat'ing the path give
-/// "what I am" and "what is there now". Measured: a replaced binary reads `33:33669057` running
-/// against `33:33669062` on disk.
+/// "what I am" and "what is there now". Measured against a really-replaced binary: `33:33669057`
+/// running against `33:33669062` on disk, with `readlink` reporting `(deleted)`.
 ///
-/// WHY IT MATTERS, AND WHERE IT IS USED. A role holder keeps its lease for a process life, so an
-/// upgrade plus a file-format change wedges it: it parses a new file with the old structs and every
-/// firing fails. Measured on a live fleet — a `pmtui broker --drain` from 16:59:59 against a binary
-/// replaced at 19:09:59 and a schedules file rewritten at 19:12:56, where five scheduled
-/// occurrences failed with a message that named only the file. So this is asked ON A READ FAILURE,
-/// never on a timer: it turns "cannot parse" into "this process predates the file".
+/// WHY IT EXISTS. A role holder keeps its lease for a process life, so an upgrade plus a
+/// file-format change wedges it: it parses a new file with the old structs and every firing fails.
+/// Measured on a live fleet — a `pmtui broker --drain` from 16:59:59 against a binary replaced at
+/// 19:09:59 and a schedules file rewritten at 19:12:56, where five scheduled occurrences failed with
+/// a message naming only the file. So this is asked ON A READ FAILURE, never on a timer.
+///
+/// DIAGNOSTIC ONLY, and that bound is deliberate. It decides no cleanup and ends no process: an
+/// answer of `false` costs a person nothing but the hint. `/proc` visibility is not a reliable fact
+/// about another namespace — `pmtui-codex` measured a live server reading as absent across one — so
+/// nothing destructive may ever read this. → `docs/decisions.md`, "proc is a hint about this
+/// process, never evidence about another".
 ///
 /// `false` whenever either stat fails, so a permissions error is never read as a replacement.
-/// → `docs/decisions.md`, "a process that predates its file should say so".
 pub fn running_a_replaced_binary() -> bool {
     let (Some(running), Some(on_disk)) = (
         identity(Path::new("/proc/self/exe")),

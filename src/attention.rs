@@ -173,6 +173,27 @@ pub fn chip_brand() -> Style {
     crate::theme::fill(crate::theme::brand())
 }
 
+/// A scheduled task that will NOT run: a muted filled chip. 7.37 on `catppuccin-mocha`.
+///
+/// FILLED, because this is the one state a reader can be wrong about for free. `off` drawn as dim
+/// text inside an already-dim row said "unimportant" when it means "this will never fire", and the
+/// whole row dimming left the task itself the hardest text on the page to read.
+///
+/// MUTED RATHER THAN A SEVERITY HUE: nothing is broken, so it must not read as an alarm — and
+/// [`fill_hard`] and [`fill_soft`] are the two that may.
+///
+/// `theme::fill` is REVERSED rather than `.bg()`, so the chip survives the list's `highlight_style`
+/// instead of flipping under it, which is exactly what a SELECTED disabled row needs.
+///
+/// There is no `state_on` beside this. An enabled task is the resting case and keeps the row's
+/// ordinary ink: hueing it measured WORSE, not better — `theme::live()` as text falls to 1.42:1
+/// against the backgrounds on `gruvbox-light`, where ordinary ink holds 3.64:1 across all 39
+/// themes. Only the exceptional state gets a colour.
+/// → `docs/decisions.md`, "a disabled task is a label, not faded text".
+pub fn state_off() -> Style {
+    crate::theme::fill(crate::theme::muted())
+}
+
 /// The dashboard's own base pair: the theme's canvas and its ordinary ink.
 ///
 /// Repainted over any rect a widget `Clear`s. `Clear` resets cells to the TERMINAL's default

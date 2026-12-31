@@ -940,28 +940,6 @@ enum Reach {
     Refuse(Refusal),
 }
 
-/// Whether the `<pid>:<start_time>` in a launch record names a process that NO LONGER EXISTS.
-///
-/// ABSENCE OF THE PID ONLY, deliberately. A pid that is absent cannot be any process, so the
-/// recorded server is gone whatever its start time — a claim needing no unit conversion and no
-/// clock. A pid that EXISTS answers `false` even when its start time differs, so pid reuse costs a
-/// refusal rather than a wrong removal, and a refusal here is safe.
-///
-/// shortcut: one pid namespace. pmtui starts these servers itself, as the same user on the same
-/// host, so a `/proc` miss is a real absence. Upgrade this if a server is ever launched into a
-/// namespace this process cannot see, where the miss would be a blind spot rather than a death.
-/// → `docs/decisions.md`, "a dead pid is evidence a socket cannot give".
-fn recorded_server_pid_is_gone(recorded: &str) -> bool {
-    let Some((pid, _start)) = recorded.split_once(':') else {
-        return false;
-    };
-    // An unparseable record proves nothing, so it must not read as a death.
-    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    !std::path::Path::new("/proc").join(pid).exists()
-}
-
 /// How far this process may go in removing `row`, read through the SAME row-then-receipt identity
 /// rule the harvest uses. An earlier version read the row alone, so it let the legacy case through
 /// and killed a namesake on the wrong server with no human asking for anything.
@@ -1090,35 +1068,6 @@ fn reach_for_removal(
                     // AND IT SAYS THE PANE IS GONE, so nothing is killed. This used to share the arm
                     // above and issue the kill anyway.
                     Attested::ThisLaunchIsGone => Reach::AlreadyEnded,
-                    // THE WHOLE SERVER IS GONE, which ends every pane it held, this launch's
-                    // included — a pane cannot outlive its server. So the terminal is proved dead
-                    // by the strongest fact available and there is nothing to kill.
-                    //
-                    // This arm used to fall into the refusal below, and that made a row whose
-                    // recorded server had died UNREMOVABLE BY ANYTHING: `--launched-on` is read
-                    // only for a row whose records name NO socket, and starting a fresh server at
-                    // the recorded name is refused on the identity comparison. Measured on a
-                    // faithful copy of a real row whose server I had killed, where every route
-                    // returned the same refusal. The guard this relaxes exists to stop a kill
-                    // landing on a STRANGER; with no server there is no pane to land on, and
-                    // `AnotherServer` and `Unverifiable` still refuse.
-                    // → `docs/decisions.md`, "a dead server is an answer, not a silence".
-                    Attested::NoServerThere => Reach::AlreadyEnded,
-                    // A STRANGER AT THE ADDRESS, AND THE RECORDED SERVER PROVABLY GONE. The socket
-                    // comparison cannot settle this, so the proof comes from somewhere the socket
-                    // is not: the recorded `<pid>:<start_time>`'s PID does not exist on this
-                    // machine, so no process is that server and its panes went with it.
-                    //
-                    // This is the "independent evidence that a server ENDED, which is not a reread
-                    // of its socket" that `docs/review-backlog.md` has asked for. It is needed
-                    // rather than nice: `scheduler::job_socket` gives every scheduled job of one
-                    // entry the SAME socket name and sets `exit-empty off`, so the next firing
-                    // reoccupies the address permanently and `AnotherServer` becomes forever.
-                    // Measured on the user's fleet — `941706:1798746001` answering the socket of a
-                    // row that recorded `3962112:1798736400`, whose pid had no `/proc` entry.
-                    Attested::AnotherServer { .. } if recorded_server_pid_is_gone(recorded) => {
-                        Reach::AlreadyEnded
-                    }
                     verdict => Reach::Refuse(Refusal::Terminal(format!(
                         "{} was not changed: {}, so nothing here can prove the terminal it would \
                          kill is its own. Kept: its row, its log and state under {}{}, and its \
@@ -1130,8 +1079,7 @@ fn reach_for_removal(
                                  launched on"
                             ),
                             Attested::Unverifiable { reason } => (*reason).to_string(),
-                            _ => "tmux could not be asked whether a server is at its socket"
-                                .to_string(),
+                            _ => "no tmux server answered at its socket".to_string(),
                         },
                         row.root.display(),
                         row.launch
