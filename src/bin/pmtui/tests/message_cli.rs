@@ -157,6 +157,7 @@ impl Fx {
         let mut reg = Registry::default();
         for (id, root, name) in rows {
             reg.projects.push(ProjectEntry {
+                instance_id: None,
                 id: (*id).to_string(),
                 display_name: name.map(str::to_string),
                 root: dir.path().join(root),
@@ -1146,6 +1147,7 @@ fn the_session_list_comes_from_this_session_unless_a_human_names_another() {
     let other = fx.dir.path().join("another-dashboard.json");
     Registry {
         projects: vec![ProjectEntry {
+            instance_id: None,
             id: "elsewhere".into(),
             display_name: None,
             root: fx.dir.path().join("elsewhere"),

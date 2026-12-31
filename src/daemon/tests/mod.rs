@@ -79,6 +79,7 @@ fn seed_agent_loop_config(root: &std::path::Path, id: &str, tier: Tier) {
 
 fn agent_loop_entry(id: &str, root: &std::path::Path) -> ProjectEntry {
     ProjectEntry {
+        instance_id: None,
         id: id.into(),
         display_name: None,
         root: root.to_path_buf(),

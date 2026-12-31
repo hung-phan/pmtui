@@ -169,6 +169,7 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     let reg_path = dir.path().join("registry.json");
     let mut reg = Registry::default();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: "alpha".into(),
         display_name: None,
         root,
@@ -726,6 +727,7 @@ fn a_remove_that_keeps_state_is_reported_as_unchanged() {
     let reg = dir.path().join("registry.json");
     let mut r = Registry::default();
     let mut row = ProjectEntry {
+        instance_id: None,
         id: "alpha".into(),
         display_name: None,
         root: root.clone(),

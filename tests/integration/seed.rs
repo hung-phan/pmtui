@@ -65,6 +65,7 @@ pub(crate) fn seed_standard_loop_session_at(
 ) {
     let mut reg = Registry::load(reg_path).unwrap_or_default();
     reg.projects.push(agent_manager::registry::ProjectEntry {
+        instance_id: None,
         id: id.to_string(),
         display_name: None,
         root: root.to_path_buf(),

@@ -33,6 +33,7 @@ fn make_scheduled(registry: &Path) -> String {
 /// A row with `launch`, as the registry holds one.
 fn row_with(launch: Option<LaunchRecord>, parent: Option<&str>) -> ProjectEntry {
     ProjectEntry {
+        instance_id: None,
         id: "kid".into(),
         display_name: None,
         root: PathBuf::from("/tmp/kid"),

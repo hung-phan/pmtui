@@ -38,6 +38,7 @@ pub(crate) fn fixture(
 
     let row =
         |id: &str, root: &Path, launch: Option<LaunchRecord>, parent: Option<&str>| ProjectEntry {
+            instance_id: None,
             id: id.into(),
             display_name: None,
             root: root.to_path_buf(),

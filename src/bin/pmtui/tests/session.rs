@@ -184,6 +184,7 @@ fn reserved_id_disambiguates_registry_entries() {
     let dir = tempfile::tempdir().unwrap();
     let mut reg = Registry::default();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: "proj".into(),
         display_name: None,
         root: PathBuf::from("/a"),

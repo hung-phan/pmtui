@@ -4,6 +4,7 @@ use super::*;
 
 fn entry(root: &Path, id: &str) -> ProjectEntry {
     ProjectEntry {
+        instance_id: None,
         id: id.into(),
         display_name: None,
         root: root.to_path_buf(),

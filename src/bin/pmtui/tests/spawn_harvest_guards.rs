@@ -13,6 +13,7 @@ use crate::mode::UiMode;
 /// A spawned child of `mum`, in `root`.
 fn child(root: &std::path::Path, engine: Engine) -> ProjectEntry {
     ProjectEntry {
+        instance_id: None,
         id: "kid".into(),
         display_name: None,
         root: root.to_path_buf(),

@@ -152,6 +152,7 @@ fn the_wording_is_shared() {
 /// A plain Standard row, the shape every test here starts from.
 fn row(id: &str, root: &std::path::Path) -> ProjectEntry {
     ProjectEntry {
+        instance_id: None,
         id: id.into(),
         display_name: None,
         root: root.to_path_buf(),

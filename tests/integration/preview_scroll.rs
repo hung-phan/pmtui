@@ -57,6 +57,7 @@ fn autopilot_preview_scrolls_an_alternate_screen_pane() {
     let registry_path = root.join("registry.json");
     Registry {
         projects: vec![ProjectEntry {
+            instance_id: None,
             id: id.into(),
             display_name: None,
             root: root.into(),

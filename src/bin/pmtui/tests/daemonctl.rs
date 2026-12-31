@@ -278,6 +278,7 @@ fn startup_does_not_ensure_the_daemon_when_nothing_is_on_autopilot() {
     let paused_root = dir.path().join("paused");
     let mut reg = Registry::load(&reg_path).unwrap();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: "paused".into(),
         display_name: None,
         root: paused_root.clone(),

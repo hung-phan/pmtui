@@ -1575,6 +1575,7 @@ fn seed_local_namesake(
     app.registry_path = dir.path().join("registry.json");
     let mut reg = Registry::default();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: id.into(),
         display_name: None,
         root: root.clone(),
@@ -2235,6 +2236,7 @@ fn a_refresh_merges_every_hosts_rows_into_the_one_list() {
     std::fs::create_dir_all(&root).unwrap();
     let mut r = agent_manager::registry::Registry::default();
     r.projects.push(agent_manager::registry::ProjectEntry {
+        instance_id: None,
         id: "here".into(),
         display_name: None,
         root,
@@ -2277,6 +2279,7 @@ fn the_selection_survives_a_tick_by_host_and_id() {
     let mut r = agent_manager::registry::Registry::default();
     // The SAME id as the remote row, which is the case an id-only key gets wrong.
     r.projects.push(agent_manager::registry::ProjectEntry {
+        instance_id: None,
         id: "alpha".into(),
         display_name: None,
         root,

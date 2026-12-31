@@ -164,6 +164,7 @@ fn task_summary_prefers_task_title_then_goal_then_initial_message() {
     std::fs::create_dir_all(paths.state_dir()).unwrap();
     std::fs::write(paths.brief(), "Goal from brief\nmore").unwrap();
     let mut entry = ProjectEntry {
+        instance_id: None,
         id: "task".into(),
         display_name: None,
         root,

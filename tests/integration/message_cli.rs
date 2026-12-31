@@ -20,6 +20,7 @@ fn write_registry(path: &Path, rows: &[(&str, &Path)]) {
     let mut registry = Registry::default();
     for (id, root) in rows {
         registry.projects.push(ProjectEntry {
+            instance_id: None,
             id: (*id).to_string(),
             display_name: None,
             root: root.to_path_buf(),

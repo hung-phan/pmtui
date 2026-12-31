@@ -163,6 +163,7 @@ pub(crate) fn fork(deps: &ForkDeps<'_>, source_id: &str) -> Result<Forked, ForkR
     })?;
     let child_paths = ProjectPaths::for_session(&source.root, &child_id);
     let child = ProjectEntry {
+        instance_id: Some(agent_manager::registry::mint_instance_id()),
         id: child_id.clone(),
         display_name: None,
         root: source.root.clone(),

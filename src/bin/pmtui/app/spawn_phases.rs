@@ -269,6 +269,7 @@ impl App {
             }
         };
         let row = ProjectEntry {
+            instance_id: Some(agent_manager::registry::mint_instance_id()),
             id: id.clone(),
             display_name: plan.name,
             root: plan.dir,

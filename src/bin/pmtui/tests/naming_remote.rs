@@ -231,6 +231,7 @@ fn a_retired_child_is_named_by_label() {
     let root = dir.path().join("kid");
     let mut reg = Registry::default();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: "kid".into(),
         display_name: Some(LABEL.into()),
         root: root.clone(),

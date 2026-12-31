@@ -226,6 +226,37 @@ pub struct ProjectEntry {
     /// harness default. Two sessions in one folder may set different cadences.
     #[serde(default)]
     pub cadence_s: Option<u64>,
+    /// THIS ROW INSTANCE, as opposed to this address. Minted by the write that REGISTERS the row —
+    /// ordinary create, fork, and broker staging — and carried unchanged by rename, restart and
+    /// every tier change, because none of those makes a different session.
+    ///
+    /// It exists because the derivable fields cannot tell two instances apart.
+    /// [`crate::tmux::session_name`] is a pure function of `(id, root)`, so a row recreated at the
+    /// same id and root gets the IDENTICAL terminal name, and ordinary create leaves
+    /// `conversation_id` `None` — measured: `create -> remove -> create` in one folder yields two
+    /// rows agreeing on `(id, root, session, conversation_id)` exactly.
+    ///
+    /// AN EQUALITY PRECONDITION, NOT A CREDENTIAL. It answers "is the row in front of me the one
+    /// that confirmation was opened against", which is a question about staleness and not about
+    /// forgery; nothing here resists someone who can write this file, and nothing needs to. A row
+    /// whose field a person deleted makes old confirmations FAIL CLOSED, which is the safe
+    /// direction.
+    ///
+    /// `Option` because a registry written before the field existed has none, and a writer that
+    /// predates it DROPS it on save. It is filled by an explicit migration, never by a read.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+}
+
+/// A fresh row-instance token.
+///
+/// A UUID, so two machines and two processes cannot collide: the registering write holds the lease,
+/// but a fork on one host and a create on another are two leases, and an id encoding time or a
+/// counter would eventually agree across them. The value is OPAQUE — nothing parses it, and the
+/// only operation on it is equality.
+pub fn mint_instance_id() -> String {
+    crate::job_engine::mint_uuid_v4()
 }
 
 impl ProjectEntry {
@@ -409,6 +440,53 @@ impl WriteLease<'_> {
     /// closure in `session_ops::drop_row` is the belt for the ROW alone; nothing guards the files.
     pub fn is_locked(&self) -> bool {
         self._lease.is_some()
+    }
+
+    /// Stamp a row-instance token onto every row that has none, under THIS lease.
+    ///
+    /// Returns how many rows were stamped. Zero does NOT write: a migration that rewrites the file
+    /// on every dashboard start would touch the mtime of a file other processes watch, for nothing.
+    ///
+    /// NEVER FROM A READ. Deserialize, `--list` and the guard evaluation all leave a missing token
+    /// missing, because minting during a read is pmtui writing to a row nobody asked it to change —
+    /// and because a mint at guard time would hand the confirmation exactly the token it is meant to
+    /// be comparing against.
+    ///
+    /// IT REFUSES AN UNHELD LEASE. `Registry::lease` yields a lease with no lock when the lock file
+    /// itself could not be used, and a read-modify-write under that can lose a concurrent writer's
+    /// row. Losing a row is worse than refusing to stamp one, and the refusal is not retryable
+    /// because a broken lock path does not fix itself.
+    ///
+    /// RERUNNABLE BY DESIGN, and that is not only about crashes: a writer that predates the field
+    /// DROPS it on save, so a machine can go from stamped back to unstamped. A later run mints a
+    /// NEW token for such a row, which correctly refuses any confirmation captured before it.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    pub fn migrate_instance_ids(self) -> std::result::Result<usize, UpdateError> {
+        if !self.is_locked() {
+            return Err(UpdateError::Unreadable(anyhow::anyhow!(
+                "could not lock {} — refusing to stamp row identities without the write lease",
+                self.path.display()
+            )));
+        }
+        let missing = Registry::load(self.path)
+            .map_err(UpdateError::Unreadable)?
+            .projects
+            .iter()
+            .filter(|p| p.instance_id.is_none())
+            .count();
+        if missing == 0 {
+            return Ok(0);
+        }
+        let mut stamped = 0;
+        self.update(|reg| {
+            for row in &mut reg.projects {
+                if row.instance_id.is_none() {
+                    row.instance_id = Some(mint_instance_id());
+                    stamped += 1;
+                }
+            }
+        })?;
+        Ok(stamped)
     }
 
     /// The read-MODIFY-write under the lease already held — the ONE load → `f` → save every

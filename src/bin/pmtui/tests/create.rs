@@ -459,6 +459,7 @@ fn submit_create_selects_the_new_session_and_resets_its_preview_scroll() {
     .unwrap();
     Registry {
         projects: vec![ProjectEntry {
+            instance_id: None,
             id: "existing".into(),
             display_name: None,
             root: existing_root,
