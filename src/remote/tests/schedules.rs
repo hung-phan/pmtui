@@ -34,8 +34,8 @@ const OLD_BINARY: &str = r#"{
 }"#;
 
 /// One entry, as the far side prints it.
-fn entry(id: &str, at_sod: u32) -> String {
-    format!(r#"{{"id":"{id}","folder":"/w","at_sod":{at_sod},"task":"t","enabled":true}}"#)
+fn entry(id: &str, cron: &str) -> String {
+    format!(r#"{{"id":"{id}","folder":"/w","cron":"{cron}","task":"t","enabled":true}}"#)
 }
 
 fn listed(entries: &[String]) -> String {
@@ -60,7 +60,10 @@ fn a_real_schedule_document_yields_its_entries_and_registry() {
     assert_eq!(registry, "/home/me/.config/pmd/registry.json");
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].id, "sched-1");
-    assert_eq!(entries[0].at_sod, 32_400);
+    assert_eq!(
+        entries[0].cron, "0 9 * * *",
+        "a far host on an older build sends at_sod, and it reads as the rule it always was"
+    );
     assert_eq!(entries[0].folder, std::path::Path::new("/w/alpha"));
     assert!(
         !entries[0].enabled,
@@ -166,28 +169,34 @@ fn a_transport_failure_is_reported_as_one() {
 }
 
 /// THE READER BOUNDS AND VALIDATES WHAT THE FAR HOST SENT, because the answer is that machine's
-/// choice: an id that is not one plain path component is dropped, a time outside the day is
-/// dropped, a repeated id makes ONE row, and past `SCHEDULES_MAX` the rest is left.
+/// choice: an id that is not one plain path component is dropped, an absurdly long rule is dropped,
+/// a repeated id makes ONE row, and past `SCHEDULES_MAX` the rest is left.
+///
+/// A RULE THIS BUILD CANNOT PARSE IS KEPT, deliberately, because it can still be drawn honestly as
+/// its own text with no next occurrence beside it. Only the length is bounded here.
 #[test]
 fn far_entries_are_bounded_in_the_reader() {
     let doc = listed(&[
-        entry("../etc", 0),
-        entry("a\\u001bb", 0),
-        entry("", 0),
-        entry(&"x".repeat(129), 0),
-        entry("late", 86_400),
-        entry("ok", 100),
-        entry("ok", 200),
+        entry("../etc", "0 0 * * *"),
+        entry("a\\u001bb", "0 0 * * *"),
+        entry("", "0 0 * * *"),
+        entry(&"x".repeat(129), "0 0 * * *"),
+        entry("long", &"0,".repeat(80)),
+        entry("ok", "1 0 * * *"),
+        entry("ok", "2 0 * * *"),
     ]);
     let RemoteSchedules::Listed { entries, .. } = parse_schedules(Some(0), &doc) else {
         panic!("still an answer");
     };
     let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(ids, ["ok"], "one row per id, and nothing unusable");
-    assert_eq!(entries[0].at_sod, 100, "the FIRST claim on the id wins");
+    assert_eq!(
+        entries[0].cron, "1 0 * * *",
+        "the FIRST claim on the id wins"
+    );
 
     let many: Vec<String> = (0..SCHEDULES_MAX + 5)
-        .map(|n| entry(&format!("sched-{n}"), 0))
+        .map(|n| entry(&format!("sched-{n}"), "0 0 * * *"))
         .collect();
     let RemoteSchedules::Listed { entries, .. } = parse_schedules(Some(0), &listed(&many)) else {
         panic!("still an answer");

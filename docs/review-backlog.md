@@ -97,10 +97,9 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   SESSION, which is what stops an inline verb overtaking a dispatched one. FOUR STILL RUN INLINE and
   still freeze the dashboard for up to ssh's `ConnectTimeout`:
 
-  - `--pause` (`app/lifecycle.rs:24`)
-  - `--resume` (`app/enter.rs:66`)
-  - `--tier` (`app/autopilot.rs:40`)
-  - `--remove` (`app/lifecycle.rs:579`)
+  - ~~`--pause`~~, ~~`--resume`~~, ~~`--tier`~~ — **DONE (#284, 2026-12-31)**, all three now
+    `dispatch_if_remote`, and `delegate_if_remote` was deleted as dead.
+  - `--remove` (`app/lifecycle.rs:579`) — the only verb left on the render thread.
 
   `--remove` is the one to leave for last: its caller branches on the answer to decide whether the
   row's draft goes, and `Delegation::Dispatched` deliberately clears nothing — so converting it
@@ -110,6 +109,19 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   stable pending-submission token held across re-entry or a conservative per-host create slot.
   Until then a duplicate create makes a second session (`create_core.rs` reserves a fresh id per
   call), which is why `n` on a far host stays inline.
+
+## confirmed by measurement, unfixed (2026-12-31, the Scheduler form's tag-only closure)
+
+- [ ] **A still-open Scheduler form loses text typed AFTER a successful write.** `pmtui-codex`
+  held a successful edit, typed more into the SAME open form, and let the answer arrive: the draft
+  read `base first UNSENT`, the field closed, and the disk held `base first` — the later text was
+  dropped. `app/schedule.rs:714` closes on a TAG match alone, where the composer's own rule
+  (`docs/decisions.md`, "a remote send leaves the render thread") is a tag AND a text match, so a
+  late answer cannot close a form the human has since edited.
+
+  **PRE-EXISTING**, at `0449372f`, and NOT introduced by the cron work — the same review confirmed a
+  true stale `--expect` correctly preserves both the competing rule and the typed form. Fix is the
+  composer's comparison: close only when the tag matches AND the text is the text that was sent.
 
 ## found by inspection, not reproduced (1) — a test whose name may promise a path it does not take
 

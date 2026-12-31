@@ -44,7 +44,7 @@ fn authorise(b: &Broker, folder: &Path) {
                 tz_offset_secs: None,
                 id: "entry-1".into(),
                 folder: folder.to_path_buf(),
-                at_sod: 9 * 3_600,
+                cron: "0 9 * * *".into(),
                 task: "sweep the logs".into(),
                 enabled: true,
             }],

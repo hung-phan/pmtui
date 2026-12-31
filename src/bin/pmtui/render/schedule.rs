@@ -3,13 +3,27 @@
 
 use crate::app::schedule::{ScheduleForm, ScheduleRow};
 use crate::*;
+use agent_manager::clock::{Epoch, SystemClock, local_day_index, local_seconds_of_day};
 use agent_manager::schedule::fmt_hhmm;
 use agent_manager::scheduler::ScheduleEntry;
 
 /// Below this many columns inside the frame the folder shows its last component only.
 const FULL_FOLDER_W: usize = 70;
-/// `TIME`, `ON` and the gaps between the four columns.
-const FIXED_W: usize = 5 + 2 + 3 + 2 + 2;
+/// `NEXT`, `ON` and the gaps between the columns. `NEXT` takes seven so a `+9` marker fits beside
+/// `HH:MM` without the column shifting under it.
+const FIXED_W: usize = 7 + 2 + 3 + 2 + 2;
+/// What `NEXT` may take, which [`FIXED_W`] budgets EXACTLY. A format width is a minimum, not a cap,
+/// so a wider value displaced every column after it: a leap-day Sunday drew `00:00+1886` and clipped
+/// the folder at every pane width. Measured by `pmtui-codex` at 128 and 80 columns.
+const NEXT_COLS: usize = 7;
+/// Columns the `WHEN` column may take, where the pane has room for it at all. Sixteen, so
+/// `0 9 * * mon-fri` fits whole — a weekday rule is the commonest thing anyone writes that is not a
+/// plain daily time. A longer rule truncates; the form shows it whole.
+const WHEN_COLS: usize = 16;
+/// Below this many columns inside the frame the rule is dropped and `NEXT` answers alone.
+const FULL_WHEN_W: usize = 86;
+/// What the empty When row offers, because the field takes either spelling.
+const WHEN_GHOST: &str = "HH:MM or a cron rule";
 /// The `▸ ` gutter.
 const GUTTER_W: usize = 2;
 /// Form rows reserved for directory candidates, so picking one never resizes the card.
@@ -44,7 +58,7 @@ pub(crate) fn render_schedule(f: &mut Frame, app: &App, area: Rect) {
     // not a field on the task".
     let block = Block::bordered()
         .border_style(attention::rule())
-        .title(format!(" SCHEDULER \u{b7} daily \u{b7} {} ", scope(app)))
+        .title(format!(" SCHEDULER \u{b7} {} ", scope(app)))
         .title_style(attention::pane_title());
     let inner = block.inner(body);
     f.render_widget(block, body);
@@ -227,6 +241,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas::<2>(area);
     let width = usize::from(area.width);
     let viewer_zone = app.viewer_utc_offset_secs();
+    let now = SystemClock.now();
     let view = &app.schedule;
     let labels: Vec<String> = rows
         .iter()
@@ -249,14 +264,33 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
         false => 0,
         true => hosts.iter().map(|h| text_cols(h)).max().unwrap_or(0).max(4) + 2,
     };
-    let space = width.saturating_sub(GUTTER_W + FIXED_W + host_w + 1);
+    // THE RULE IS THE FIRST THING SHED, because `NEXT` already answers "when does this run" and the
+    // rule only says how that answer repeats. A narrow pane keeps the answer and drops the grammar.
+    let when_w = match width >= FULL_WHEN_W {
+        false => 0,
+        true => {
+            rows.iter()
+                .map(|row| text_cols(&row.entry.cron))
+                .max()
+                .unwrap_or(0)
+                .clamp("WHEN".len(), WHEN_COLS)
+                + 2
+        }
+    };
+    let space = width.saturating_sub(GUTTER_W + FIXED_W + host_w + when_w + 1);
     // The folder takes what it needs up to two fifths; the task gets the rest.
     let widest = labels.iter().map(|l| text_cols(l)).max().unwrap_or(0);
     let folder_w = widest.max("FOLDER".len()).min(space * 2 / 5);
     let task_w = space - folder_w;
-    let columns = |time: &str, on: &str, host: &str, task: &str, folder: &str| {
+    let columns = |next: &str, when: &str, on: &str, host: &str, task: &str, folder: &str| {
         format!(
-            "{time:<5}  {on:<3}  {}{}  {}",
+            "{}  {}{on:<3}  {}{}  {}",
+            // A STRUCTURAL CAP, AND DELIBERATELY UNREACHABLE: `row_next` already bounds what it
+            // returns, so no test can distinguish this truncate from a bare pad. It is here so a
+            // later change to the marker cannot silently displace every column again, which is the
+            // defect it answers. shortcut: untested by construction, and the reason it may stay.
+            pad_cols(&truncate(next, NEXT_COLS), NEXT_COLS),
+            pad_cols(&truncate(when, when_w.saturating_sub(2)), when_w),
             pad_cols(host, host_w),
             pad_cols(task, task_w),
             truncate_left(folder, folder_w)
@@ -265,7 +299,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
     let header = format!(
         "{}{}",
         " ".repeat(GUTTER_W),
-        columns("TIME", "ON", "HOST", "TASK", "FOLDER")
+        columns("NEXT", "WHEN", "ON", "HOST", "TASK", "FOLDER")
     );
     f.render_widget(
         Paragraph::new(Line::styled(header, attention::text_dim())),
@@ -281,7 +315,8 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
                 attention::text_dim()
             };
             let text = columns(
-                &row_time(row, viewer_zone),
+                &row_next(row, viewer_zone, now),
+                &row.entry.cron,
                 if row.entry.enabled { "on" } else { "off" },
                 host,
                 // One row per entry, whatever a hand-edited file holds.
@@ -298,32 +333,38 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
     f.render_stateful_widget(list, body, &mut state);
 }
 
-/// A row's time AS THE PERSON READING IT KEEPS TIME.
+/// When a row NEXT RUNS, as the person reading it keeps time.
 ///
 /// The column held each machine's own clock face, so a `09:00` on a UTC host sat beside a `09:00`
 /// on a laptop seven hours east with nothing to tell them apart — two different instants, one
-/// column. Every row is now drawn in the viewer's zone, which is also what makes the column
-/// comparable at all.
+/// column. It now holds the next occurrence, which is a real instant and therefore comparable
+/// between machines however each one writes its rule.
 ///
-/// TWO MARKERS, BOTH FOR THINGS `HH:MM` CANNOT SAY. `+1`/`-1` when the instant falls on the next or
-/// previous day in this zone, because a bare `18:00` for a task that is "01:00 tomorrow over there"
-/// reads as tonight. `?` when the row's zone is unknown — a bare time from a host that does not
-/// publish one — where the time is drawn UNCONVERTED and marked, rather than being read as if this
-/// machine's zone were that one's.
+/// AN INSTANT CONVERTS AND A RULE DOES NOT, which is why the two are separate columns. A weekday
+/// afternoon rule read in `+07:00` has no five-field equivalent in another zone once its
+/// day-of-week can shift, so the WHEN column shows the rule exactly as its own machine stores it.
+///
+/// TWO MARKERS. `+1` when the occurrence falls on tomorrow in this zone, because a bare `02:00`
+/// reads as this morning rather than tonight's run. `?` when there is nothing to answer with — an
+/// unknown zone from a host that publishes none, or a rule this build cannot read — where inventing
+/// a clock face would be worse than admitting there is none.
 /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
-fn row_time(row: &ScheduleRow, viewer: i64) -> String {
-    let Some(zone) = row.zone else {
-        return format!("{}?", fmt_hhmm(row.entry.at_sod));
+fn row_next(row: &ScheduleRow, viewer: i64, now: Epoch) -> String {
+    let Some(next) = row.zone.and_then(|zone| {
+        agent_manager::schedule::cron::parse(&row.entry.cron)
+            .ok()?
+            .next_after(now, zone)
+    }) else {
+        return "?".to_string();
     };
-    let shown = fmt_hhmm(agent_manager::schedule::in_zone(
-        row.entry.at_sod,
-        zone,
-        viewer,
-    ));
-    match agent_manager::schedule::day_shift(row.entry.at_sod, zone, viewer) {
+    let shown = fmt_hhmm(local_seconds_of_day(next, viewer));
+    // A BARE `+` FOR ANYTHING PAST NINE DAYS, because the number is what overflowed the column and a
+    // precise count is not what a reader wants from it: `00:00+1886` says less than "a later day"
+    // and cost every column after it. The rule itself is in WHEN, and the form shows it whole.
+    match local_day_index(next, viewer) - local_day_index(now, viewer) {
         0 => shown,
-        d if d > 0 => format!("{shown}+{d}"),
-        d => format!("{shown}{d}"),
+        d if (1..=9).contains(&d) => format!("{shown}+{d}"),
+        _ => format!("{shown}+"),
     }
 }
 
@@ -346,8 +387,8 @@ fn form_row(
         } else {
             truncate(field.as_str(), cols)
         }));
-        if idx == ScheduleForm::TIME && field.as_str().is_empty() {
-            spans.push(Span::styled("HH:MM", attention::overlay_dim()));
+        if idx == ScheduleForm::WHEN && field.as_str().is_empty() {
+            spans.push(Span::styled(WHEN_GHOST, attention::overlay_dim()));
         }
         return Line::from(spans);
     }
@@ -370,8 +411,11 @@ fn form_row(
         ));
     } else if view.at.is_empty() {
         spans.push(Span::styled("_", style));
-        if idx == ScheduleForm::TIME && field.as_str().is_empty() {
-            spans.push(Span::styled(" HH:MM", attention::overlay_dim()));
+        if idx == ScheduleForm::WHEN && field.as_str().is_empty() {
+            spans.push(Span::styled(
+                format!(" {WHEN_GHOST}"),
+                attention::overlay_dim(),
+            ));
         }
     } else {
         spans.push(Span::styled(view.at, caret));
@@ -474,7 +518,7 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
             None => Line::default(),
         });
     }
-    rows.push(form_row(open, ScheduleForm::TIME, "Time", &form.name, cols));
+    rows.push(form_row(open, ScheduleForm::WHEN, "When", &form.name, cols));
     rows.push(form_row(open, ScheduleForm::TASK, "Task", &form.goal, cols));
     f.render_widget(Paragraph::new(rows), inner);
 }
@@ -502,12 +546,12 @@ fn render_delete_confirm(
     );
     let cols = usize::from(inner.width);
     let where_ = match host {
-        None => "daily task".to_string(),
-        Some(host) => format!("daily task on {}", host_name(host)),
+        None => "scheduled task".to_string(),
+        Some(host) => format!("scheduled task on {}", host_name(host)),
     };
     let body = vec![
         Line::styled(
-            format!("Delete the {} {where_}?", fmt_hhmm(entry.at_sod)),
+            format!("Delete the {} {where_}?", entry.cron),
             Style::default()
                 .fg(agent_manager::theme::hard())
                 .add_modifier(Modifier::BOLD),

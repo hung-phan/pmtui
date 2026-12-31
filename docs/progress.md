@@ -10,6 +10,138 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — the merge blocker was backward compatibility
+
+Fifth `pmtui-codex` round, and the first to find something that had to be fixed BEFORE merge rather
+than after. Its broker race check came back clean: three real-tmux rounds, two drains per request,
+exactly one engine invocation each, including a round that killed the winning broker after the child
+started.
+
+- `update_schedules` serialized unconditionally, so a REFUSED edit rewrote the file in this build's
+  shape and the installed pre-cron v0.5.3 CLI then failed on its own registry. The closure now
+  reports whether it changed anything, and `Already`/`Refused` leave the bytes alone.
+- A plain daily rule serializes `at_sod` alongside `cron`, because `M H * * *` IS an `at_sod`. That
+  fixes the second half, which needed no contention: every `--expect` went out in the new shape and
+  a legacy far host refused it outright, so cross-version edit and delete were impossible.
+- A rule with no honest `at_sod` omits it, so an old build refuses that entry rather than firing it
+  at an invented hour.
+
+One pre-existing defect backlogged rather than fixed here: a still-open form loses text typed after
+a successful write, because it closes on a tag alone where the composer requires a tag AND a text
+match. → `docs/decisions.md`, "a refused write leaves the file exactly as it found it".
+
+## 2026-12-31 — a clamp that lies, and a column that overflowed
+
+Fourth `pmtui-codex` round on the cron branch. Two things it tried to break held: no double-spend
+across 41 paired `pmd --once` starts on one registry, and far rows with and without a host zone
+render distinctly. Two defects:
+
+- `cron::instant` saturated, which stopped last round's debug panic by returning a representable
+  WRONG answer — `last_at_or_before` gave an instant 30,592s in the future. It now works in `i128`
+  and converts with `try_from`, so an unrepresentable occurrence is `None`. The test asserts the
+  direction contract over ten extreme instants and five offsets.
+- `{next:<7}` is a minimum, not a cap, so a leap-day Sunday drew `00:00+1886` and displaced every
+  column after it, clipping the folder at 128 and 80 columns. The marker is a bare `+` past nine
+  days, and the column is padded to exactly its budget.
+
+Verified by rendering both widths under real tmux, which is also where the fix was confirmed. One
+mutation SURVIVED and is left that way on purpose: the defensive truncate is unreachable once the
+marker is bounded, so no test can distinguish it, and the source says so rather than implying
+coverage it does not have. → `docs/decisions.md`, "a clamp is a wrong answer, and a column width is
+not a cap".
+
+## 2026-12-31 — the search bound was the defect, not its size
+
+Third `pmtui-codex` round on the cron branch. `0 0 29 feb */7` is leap-day Sundays, and its
+consecutive occurrences are 10,227 days apart — past an eight-year bound, so both finders answered
+`None` and the tab drew `?`.
+
+- `SEARCH_DAYS` is now 146,097, one Gregorian cycle, which is a COMPLETE bound rather than a third
+  guess fitted to the latest failing case.
+- `Cron::scan` skips an excluded month whole, which is what keeps that span cheap: 0.1us for
+  `0 9 * * *`, 3.6us for the leap-day Sundays, 216us for a rule that can never match.
+- Both finders saturate at the integer extremes instead of panicking in debug.
+
+Five mutations, each killing a test, and this time the mutation harness ASSERTS ITS PATCH APPLIED —
+last round two probes reported "not caught" when the patch had silently missed fmt-reflowed text.
+→ `docs/decisions.md`, "the occurrence search is bounded by the Gregorian cycle, not by a guess".
+
+## 2026-12-31 — the same peer broke the fix
+
+`pmtui-codex` re-ran against `f9b8363` and found the OR-rule fix wrong in the other direction, plus
+two ways `Display` rewrote an expression into a different one.
+
+- `date_matches` now ANDs the date pair when EITHER field is star-led, which is Vixie's actual
+  rule. My abstain rule made `0 0 */2 * *` fire daily by discarding the step.
+- `Display` returns the text it parsed. Rebuilding from the masks turned `*/7` in day-of-week into
+  `0` and `*/31,4` into `*/3`, both selecting different days. Nothing in production ever called it.
+- `PartialEq` is hand-written over the masks, so holding the text does not make two spellings of one
+  rule unequal.
+- The legacy day index's missing zone is documented as a bound rather than fixed: a zone change
+  across the upgrade boundary can duplicate one firing, and the conservative alternative is the
+  over-stamp that already lost two midnights.
+
+AND A PROCESS NOTE WORTH MORE THAN THE FIXES. Three of my patch attempts this wake silently did
+nothing, because a `python` string replace did not match text `cargo fmt` had reflowed — including
+one that left a stale test passing while I believed I had replaced it, and one that made a mutation
+probe report "not caught" when the mutation had never applied. Patch by line range, and assert the
+match. → `docs/decisions.md`, "the cron date pair ANDs when either field is star-led, and Display
+returns its own text".
+
+## 2026-12-31 — six cron defects a peer found by running it
+
+`pmtui-codex` reviewed the cron branch against real code and `cronnext`, and found six bugs the
+local suite, real tmux and the coverage gate all passed over. Each was reproduced here first, then
+fixed, then mutation-checked.
+
+- The serde latch migration is gone. A day index means nothing without a zone, and the zone is
+  per-entry, so `SchedulerState::spent_before(id, zone)` resolves it in the fire loop instead. The
+  old over-stamp lost TWO local midnights at UTC+14.
+- `*/1` in a date field no longer restricts it: the OR rule reads the field's first character, as
+  Vixie cron does, so `0 0 */1 * mon` is every Monday and not every day.
+- `5/10` now spans to the top of its field instead of silently meaning `5`. The subagent that wrote
+  the parser had reported this form as REJECTED; it was not.
+- The occurrence search runs 2,940 days, because 2100 is not a leap year and `29 2` skips 2,920.
+- An occurrence fires while the clock is inside the minute it names, before the midpoint rule
+  applies. `0,1 9 * * mon` was dropping its 09:00 slot at 09:00:31.
+- A corrupt `fired_day` no longer panics pmd through integer overflow.
+- `fired_day` is written alongside `fired_at` so a rollback still sees a latch.
+
+Two of my first six mutation probes SURVIVED, and both were my tests being too weak rather than the
+fixes being wrong: the leap-day test measured 1,460-day gaps that a four-year bound clears, and the
+rollback probe never applied because `cargo fmt` had reflowed the line it matched. Both rewritten,
+and all six now kill a test. → `docs/decisions.md`, "a legacy day latch is resolved in the entry's
+zone, not at parse time".
+
+## 2026-12-31 — the scheduler takes a cron rule
+
+`ScheduleEntry.at_sod` becomes `cron`, a five-field expression; `SchedulerState.fired_day` becomes
+`fired_at`, an occurrence instant. Both migrate at the serde edge, so no file is rewritten and
+`--at HH:MM` keeps working as sugar for `M H * * *`.
+
+- `src/schedule/cron.rs`, new and pure: the five fields as bitmasks, `last_at_or_before` /
+  `next_after`, and `civil_from_days` written out longhand because this crate has no date
+  dependency. 16 tests.
+- `schedule::due` answers about the LATEST occurrence only, so the catch-up policy — at most one
+  missed run, never a backlog — falls out of the shape instead of needing a counter. It stops
+  catching up at the midpoint to the next occurrence, which is what keeps an hourly rule from
+  firing 09:00 a minute before 10:00.
+- `occurrence_id` hashes the instant. On the day key, `*/10 * * * *` published six identical
+  request ids an hour and the broker's claim folded them into one child.
+- The `3` tab splits into NEXT (the next occurrence, on the viewer's clock) and WHEN (the rule, as
+  its own machine stores it). `schedule::in_zone` and `day_shift` are deleted: they converted a
+  clock face because that was all an `at_sod` entry had, and an instant needs no such thing.
+- `--cron` beside `--at` on `pmtui schedule`, reported by whichever name the caller typed.
+
+Five mutations run against the new logic — the day key restored, the midpoint clamp removed, the
+high-water mark reduced to equality, the legacy latch under-stamped, and the `at_sod` migration
+dropped — and each killed a different test.
+
+Informed by a read of `kirodotdev/KiroCrew`'s scheduler: their per-occurrence keying confirmed the
+latch change, and their stamp-at-run-end, DOM/DOW default, tagged union and jitter were each
+rejected with the reason recorded. → `docs/decisions.md`, "a scheduled occurrence is keyed by its
+instant, not by its day".
+
 ## Entry format
 
 ```markdown

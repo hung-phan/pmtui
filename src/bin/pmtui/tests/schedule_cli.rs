@@ -97,7 +97,7 @@ fn every_verb_parses() {
         Verb::Create {
             tz_offset_secs: None,
             folder: "/tmp".into(),
-            at_sod: 32_400,
+            cron: "0 9 * * *".into(),
             task: "sweep".into(),
             op_id: "op-1".into(),
         }
@@ -120,7 +120,7 @@ fn every_verb_parses() {
         tz_offset_secs: None,
         id: "sched-1".into(),
         folder: "/tmp".into(),
-        at_sod: 32_400,
+        cron: "0 9 * * *".into(),
         task: "sweep".into(),
         enabled: true,
     };
@@ -146,7 +146,7 @@ fn every_verb_parses() {
             id: "sched-1".into(),
             expect: Box::new(seen),
             folder: None,
-            at_sod: Some(37_800),
+            cron: Some("30 10 * * *".into()),
             task: None,
         }
     );
@@ -222,7 +222,7 @@ fn an_expectation_for_another_entry_is_refused() {
         tz_offset_secs: None,
         id: "sched-2".into(),
         folder: "/tmp".into(),
-        at_sod: 0,
+        cron: "0 0 * * *".into(),
         task: "x".into(),
         enabled: true,
     };
@@ -438,7 +438,7 @@ fn a_stale_edit_is_refused_and_writes_nothing() {
         after.task, "the task the other dashboard wants",
         "the other dashboard's change SURVIVED"
     );
-    assert_eq!(after.at_sod, 32_400, "and the stale time never landed");
+    assert_eq!(after.cron, "0 9 * * *", "and the stale rule never landed");
 }
 
 /// AND A WRITE WHOSE REPLY WAS LOST IS ANSWERED BY ITS OWN OUTCOME. Repeating the SAME edit — the
@@ -478,8 +478,8 @@ fn an_edit_repeated_after_a_lost_reply_is_already_there_rather_than_stale() {
         again.detail
     );
     assert_eq!(
-        on_disk(&reg).remove(0).at_sod,
-        39_600,
+        on_disk(&reg).remove(0).cron,
+        "0 11 * * *",
         "the edit it asked for is what is on disk"
     );
 }
@@ -614,9 +614,12 @@ fn an_edit_that_matches_what_was_seen_lands() {
         ],
     );
     assert_eq!((out.state, out.changed), ("done", true));
-    assert!(out.detail.contains("10:30"), "{}", out.detail);
+    assert!(out.detail.contains("30 10 * * *"), "{}", out.detail);
     let after = on_disk(&reg).remove(0);
-    assert_eq!((after.at_sod, after.task.as_str()), (37_800, "sweep twice"));
+    assert_eq!(
+        (after.cron.as_str(), after.task.as_str()),
+        ("30 10 * * *", "sweep twice")
+    );
     assert_eq!(after.folder, std::fs::canonicalize(&other).unwrap());
 
     let noop = run_verb(
@@ -642,7 +645,7 @@ fn a_verb_for_an_unknown_entry_is_terminal() {
         tz_offset_secs: None,
         id: "sched-gone".into(),
         folder: "/tmp".into(),
-        at_sod: 0,
+        cron: "0 0 * * *".into(),
         task: "x".into(),
         enabled: true,
     };
@@ -680,7 +683,10 @@ fn this_host_interprets_the_time_and_the_folder() {
     let out = create(&reg, &indirect, "09:15", "sweep", "op-1");
     assert_eq!(out.state, "done");
     let entry = on_disk(&reg).remove(0);
-    assert_eq!(entry.at_sod, 9 * 3_600 + 15 * 60, "HH:MM is seconds of day");
+    assert_eq!(
+        entry.cron, "15 9 * * *",
+        "--at HH:MM is sugar for a daily rule"
+    );
     assert_eq!(entry.folder, std::fs::canonicalize(&folder).unwrap());
 
     // A folder that does not exist here is refused, and no entry is written for it.
@@ -974,7 +980,7 @@ fn a_document_that_cannot_be_serialized_still_names_the_command() {
             tz_offset_secs: None,
             id: "sched-1".into(),
             folder: PathBuf::from(std::ffi::OsString::from_vec(vec![0x66, 0xff])),
-            at_sod: 0,
+            cron: "0 0 * * *".into(),
             task: "x".into(),
             enabled: true,
         }]),
@@ -1095,7 +1101,7 @@ fn a_tz_offset_without_a_time_is_a_usage_error() {
         tz_offset_secs: None,
         id: "sched-1".into(),
         folder: "/tmp".into(),
-        at_sod: 32_400,
+        cron: "0 9 * * *".into(),
         task: "sweep".into(),
         enabled: true,
     };
@@ -1130,4 +1136,201 @@ fn a_tz_offset_without_a_time_is_a_usage_error() {
             ..
         }
     ));
+}
+
+// ---- cron ------------------------------------------------------------------------------
+
+/// `--cron` AND `--at` REACH THE SAME FIELD, so the two spellings of a daily nine o'clock are one
+/// entry on disk and `--expect` cannot argue with itself across them.
+#[test]
+fn at_and_cron_write_the_same_rule() {
+    let Verb::Create { cron: from_at, .. } = parsed(&[
+        "--create", "--folder", "/tmp", "--at", "09:00", "--task", "x", "--op-id", "o",
+    ])
+    .verb
+    else {
+        panic!("a create")
+    };
+    let Verb::Create {
+        cron: from_cron, ..
+    } = parsed(&[
+        "--create",
+        "--folder",
+        "/tmp",
+        "--cron",
+        "0 9 * * *",
+        "--task",
+        "x",
+        "--op-id",
+        "o",
+    ])
+    .verb
+    else {
+        panic!("a create")
+    };
+    assert_eq!(from_at, from_cron, "--at 09:00 IS 0 9 * * *");
+}
+
+/// AN EXPRESSION IS KEPT AS TYPED. `Cron`'s canonical form expands `*/15` to `0,15,30,45`, and a
+/// create that rewrote a human's text would also make every later `--expect` disagree with the rule
+/// they are looking at.
+#[test]
+fn a_step_expression_is_stored_as_the_human_wrote_it() {
+    let Verb::Create { cron, .. } = parsed(&[
+        "--create",
+        "--folder",
+        "/tmp",
+        "--cron",
+        "*/15 9-17 * * mon-fri",
+        "--task",
+        "x",
+        "--op-id",
+        "o",
+    ])
+    .verb
+    else {
+        panic!("a create")
+    };
+    assert_eq!(cron, "*/15 9-17 * * mon-fri");
+}
+
+#[test]
+fn at_and_cron_together_are_refused() {
+    let out = rejected(&[
+        "--create",
+        "--folder",
+        "/tmp",
+        "--at",
+        "09:00",
+        "--cron",
+        "0 9 * * *",
+        "--task",
+        "x",
+        "--op-id",
+        "o",
+    ]);
+    assert_eq!(exit_code(&out), 2);
+    assert!(out.detail.contains("not both"), "{}", out.detail);
+}
+
+/// EACH REFUSAL IS ABOUT THE THING THE TEXT WAS TRYING TO BE. Whitespace is the discriminator: an
+/// expression always has five fields with gaps, and a time never has any.
+#[test]
+fn a_mistyped_time_and_a_mistyped_expression_get_different_refusals() {
+    let time = rejected(&[
+        "--create", "--folder", "/tmp", "--at", "9am", "--task", "x", "--op-id", "o",
+    ]);
+    assert!(time.detail.contains("HH:MM"), "{}", time.detail);
+
+    let expr = rejected(&[
+        "--create", "--folder", "/tmp", "--cron", "0 9 * *", "--task", "x", "--op-id", "o",
+    ]);
+    assert!(expr.detail.contains("five"), "{}", expr.detail);
+    assert!(
+        !expr.detail.contains("HH:MM"),
+        "a four-field expression is not a mistyped time: {}",
+        expr.detail
+    );
+}
+
+/// `--cron` IS REPORTED BY ITS OWN NAME when a verb does not take it, because a caller who never
+/// typed `--at` must not be told about `--at`.
+#[test]
+fn a_cron_on_a_verb_that_does_not_take_it_is_named_as_cron() {
+    let out = rejected(&["--delete", "sched-1", "--cron", "0 9 * * *"]);
+    assert_eq!(exit_code(&out), 2);
+    assert!(out.detail.contains("--cron"), "{}", out.detail);
+    assert!(
+        !out.detail.contains("--at"),
+        "it was not --at that was given: {}",
+        out.detail
+    );
+}
+
+/// A ZONE STILL NEEDS A RULE TO BE THE ZONE OF, and the refusal now names both spellings.
+#[test]
+fn a_zone_without_a_rule_is_a_usage_error() {
+    let expect = serde_json::to_string(&ScheduleEntry {
+        tz_offset_secs: None,
+        id: "sched-1".into(),
+        folder: PathBuf::from("/tmp"),
+        cron: "0 9 * * *".into(),
+        task: "x".into(),
+        enabled: true,
+    })
+    .unwrap();
+    let out = rejected(&[
+        "--edit",
+        "sched-1",
+        "--task",
+        "x",
+        "--tz-offset",
+        "0",
+        "--expect",
+        &expect,
+    ]);
+    assert_eq!(exit_code(&out), 2);
+    assert!(out.detail.contains("--cron"), "{}", out.detail);
+}
+
+/// A REFUSED WRITE LEAVES THE FILE EXACTLY AS IT FOUND IT, byte for byte.
+///
+/// REGRESSION, measured by `pmtui-codex` against the INSTALLED pre-cron v0.5.3 binary. A refused
+/// `--edit` still serialized, so a legacy `at_sod` file became a `cron` file and that CLI answered
+/// exit 1 "missing field at_sod" on its own registry — for a write it had just been told did not
+/// happen. The same held for `Already`, where a retry rewrote the file it was reporting as unchanged.
+#[test]
+fn a_refused_or_noop_write_does_not_touch_the_file() {
+    let (_d, reg, folder) = fixture();
+    let legacy = r#"{"entries":[{"id":"sched-a","folder":"FOLDER","at_sod":32400,"task":"sweep","enabled":true}]}"#
+        .replace("FOLDER", &folder.replace('\\', "\\\\"));
+    std::fs::write(schedules_path(&reg), &legacy).expect("seed a legacy file");
+
+    // A STALE --expect is refused, and the bytes must be the ones seeded.
+    let stale = serde_json::to_string(&ScheduleEntry {
+        tz_offset_secs: None,
+        id: "sched-a".into(),
+        folder: PathBuf::from(&folder),
+        cron: "0 11 * * *".into(),
+        task: "something else".into(),
+        enabled: true,
+    })
+    .unwrap();
+    let refused = run_verb(
+        &reg,
+        &["--edit", "sched-a", "--expect", &stale, "--task", "late"],
+    );
+    assert_eq!(exit_code(&refused), 1, "{}", refused.detail);
+    assert_eq!(
+        std::fs::read_to_string(schedules_path(&reg)).expect("still there"),
+        legacy,
+        "a refused edit rewrote the file"
+    );
+
+    // AND `Already` writes nothing either: disabling a task that is already off.
+    run_verb(&reg, &["--disable", "sched-a"]);
+    let after_first = std::fs::read_to_string(schedules_path(&reg)).expect("written once");
+    let again = run_verb(&reg, &["--disable", "sched-a"]);
+    assert_eq!(exit_code(&again), 0, "{}", again.detail);
+    assert!(!again.changed, "the second disable changed nothing");
+    assert_eq!(
+        std::fs::read_to_string(schedules_path(&reg)).expect("still there"),
+        after_first,
+        "a no-op disable rewrote the file"
+    );
+}
+
+/// WHAT A PRE-CRON BUILD READS BACK. The file this build writes for a plain daily rule still carries
+/// `at_sod`, so an older pmtui or pmd on the same registry keeps working.
+#[test]
+fn a_written_daily_rule_stays_readable_by_the_old_field() {
+    let (_d, reg, folder) = fixture();
+    let out = create(&reg, &folder, "09:00", "sweep", "op-1");
+    assert_eq!(out.state, "done");
+
+    // The file is written pretty-printed, so match on the key and value rather than on spacing.
+    let raw = std::fs::read_to_string(schedules_path(&reg)).expect("written");
+    let packed: String = raw.split_whitespace().collect();
+    assert!(packed.contains(r#""at_sod":32400"#), "{raw}");
+    assert!(packed.contains(r#""cron":"09***""#), "{raw}");
 }

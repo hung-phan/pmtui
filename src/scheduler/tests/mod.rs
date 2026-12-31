@@ -62,7 +62,10 @@ fn an_entry_with_no_enabled_field_is_enabled() {
     .expect("parsed");
 
     assert!(entry.enabled);
-    assert_eq!(entry.at_sod, 32_400);
+    assert_eq!(
+        entry.cron, "0 9 * * *",
+        "a legacy at_sod IS a cron expression, and the migration is lossless"
+    );
     assert_eq!(entry.task, "triage the backlog");
 }
 
@@ -73,7 +76,7 @@ fn an_absent_entry_list_reads_as_no_entries() {
     assert!(empty.entries.is_empty());
 
     let state: SchedulerState = serde_json::from_str("{}").expect("parsed");
-    assert!(state.fired_day.is_empty());
+    assert!(state.fired_at.is_empty());
 }
 
 /// The two files round-trip, which is the whole contract between the two writers.
@@ -84,7 +87,7 @@ fn both_files_round_trip_through_json() {
             tz_offset_secs: None,
             id: "e1".into(),
             folder: PathBuf::from("/tmp/proj"),
-            at_sod: 9 * 3_600,
+            cron: "0 9 * * *".into(),
             task: "sweep the inbox".into(),
             enabled: false,
         }],
@@ -95,7 +98,7 @@ fn both_files_round_trip_through_json() {
     assert_eq!(back, schedules);
 
     let mut state = SchedulerState::default();
-    state.fired_day.insert("e1".into(), 20_452);
+    state.fired_at.insert("e1".into(), 1_766_998_200);
     state.updated_at = 1_767_000_000;
     let back: SchedulerState =
         serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
@@ -103,3 +106,189 @@ fn both_files_round_trip_through_json() {
 }
 
 mod fire;
+
+/// A LEGACY LATCH IS RESOLVED IN THE ENTRY'S ZONE, not at parse time. A day index means "every
+/// instant of local day D is spent", which is the last instant of that day in THAT entry's zone —
+/// and this file does not know it.
+///
+/// REGRESSION, measured by `pmtui-codex` against both ways of getting it wrong. Over-stamping in
+/// serde to the end of day D in the easternmost zone lost TWO midnights for `0 0 * * *` at UTC+14;
+/// under-stamping let a spent day fire again at a western offset the CLI accepts.
+#[test]
+fn a_legacy_day_is_spent_in_the_zone_the_entry_keeps() {
+    let state: SchedulerState =
+        serde_json::from_str(r#"{"fired_day":{"e1":20452},"updated_at":7}"#).expect("parsed");
+    assert_eq!(state.updated_at, 7);
+    assert!(
+        state.fired_at.is_empty(),
+        "nothing is migrated at parse time"
+    );
+
+    for zone in [-12 * 3_600, -8 * 3_600, 0, 7 * 3_600, 14 * 3_600] {
+        let spent = state
+            .spent_before("e1", zone)
+            .expect("the legacy day answers");
+        let day_starts = 20_452 * 86_400 - zone;
+        assert!(
+            spent >= day_starts && spent < day_starts + 86_400,
+            "at {zone} the mark must be inside local day 20452, got {spent}"
+        );
+    }
+}
+
+/// THE EASTERN ZONE THAT LOST TWO MIDNIGHTS. Every local midnight after day D must fire; only the
+/// ones up to and including D are spent.
+#[test]
+fn a_legacy_day_at_the_eastern_extreme_spends_only_its_own_day() {
+    use crate::schedule::{Due, cron, due};
+
+    let state: SchedulerState =
+        serde_json::from_str(r#"{"fired_day":{"e1":20000}}"#).expect("parsed");
+    let zone = 14 * 3_600;
+    let spent = state.spent_before("e1", zone);
+    let midnight = cron::parse("0 0 * * *").expect("parses");
+
+    for step in 1..=3 {
+        let local_midnight = (20_000 + step) * 86_400 - zone;
+        assert_eq!(
+            due(&midnight, spent, local_midnight + 5, zone),
+            Due::Fire(local_midnight),
+            "local midnight of day {} must fire",
+            20_000 + step
+        );
+    }
+    let own_midnight = 20_000 * 86_400 - zone;
+    assert_eq!(
+        due(&midnight, spent, own_midnight + 5, zone),
+        Due::Idle,
+        "its own day stays spent"
+    );
+}
+
+/// `fired_at` SAYS STRICTLY MORE, so it wins wherever it exists.
+#[test]
+fn an_id_in_both_latches_keeps_the_instant() {
+    let state: SchedulerState =
+        serde_json::from_str(r#"{"fired_at":{"e1":99},"fired_day":{"e1":20452}}"#).expect("parsed");
+
+    assert_eq!(state.spent_before("e1", 0), Some(99));
+}
+
+/// A CORRUPT DAY INDEX MUST NOT PANIC pmd. `i64::MAX * 86_400` overflowed in debug, which is a
+/// supervisor crash on a file anyone can hand-edit. Found by `pmtui-codex`.
+#[test]
+fn a_corrupt_day_index_saturates_rather_than_panicking() {
+    let state: SchedulerState =
+        serde_json::from_str(r#"{"fired_day":{"e1":9223372036854775807}}"#).expect("parsed");
+
+    // The exact value does not matter and MAX - 1 is what the final `- 1` leaves; not panicking,
+    // and still reading as "everything is spent", is the whole requirement.
+    assert_eq!(state.spent_before("e1", 0), Some(i64::MAX - 1));
+    assert_eq!(state.spent_before("e1", -86_400), Some(i64::MAX - 1));
+}
+
+/// SPENDING WRITES BOTH SPELLINGS, so a build rolled back to the day index still sees a latch and
+/// does not re-fire what this one already sent.
+#[test]
+fn spending_an_occurrence_records_the_legacy_day_too() {
+    let mut state = SchedulerState::default();
+    let zone = 7 * 3_600;
+    let occurrence = 20_452 * 86_400 - zone + 9 * 3_600;
+
+    state.spend("e1", occurrence, zone, 1_767_000_000);
+
+    assert_eq!(state.fired_at.get("e1"), Some(&occurrence));
+    assert_eq!(
+        state.fired_day.get("e1"),
+        Some(&20_452),
+        "an older build reads this key and nothing else"
+    );
+    assert_eq!(state.updated_at, 1_767_000_000);
+}
+
+/// AN ENTRY WITH NEITHER FIELD REFUSES ONLY ITSELF. Defaulting to midnight would fire a task at an
+/// hour nobody chose; an empty rule fails `cron_refusal` and is skipped.
+#[test]
+fn an_entry_with_no_rule_at_all_is_unreadable_rather_than_midnight() {
+    let entry: ScheduleEntry =
+        serde_json::from_str(r#"{"id":"e1","folder":"/tmp","task":"x"}"#).expect("parsed");
+
+    assert_eq!(entry.cron, "");
+    assert!(crate::scheduler::cron_refusal(&entry.cron).is_some());
+}
+
+/// `when_to_cron` IS THE ONE DOOR, so the form and the CLI cannot disagree.
+#[test]
+fn a_typed_time_and_a_typed_rule_both_become_a_rule() {
+    use crate::scheduler::when_to_cron;
+
+    assert_eq!(when_to_cron("09:00").as_deref(), Ok("0 9 * * *"));
+    assert_eq!(when_to_cron("  09:00  ").as_deref(), Ok("0 9 * * *"));
+    assert_eq!(when_to_cron("*/15 * * * *").as_deref(), Ok("*/15 * * * *"));
+    // WHITESPACE PICKS THE MESSAGE: no gaps means it was meant to be a time.
+    assert!(when_to_cron("9am").unwrap_err().contains("HH:MM"));
+    assert!(when_to_cron("0 9 * *").unwrap_err().contains("five"));
+}
+
+/// A PLAIN DAILY RULE CARRIES BOTH FIELDS, so one registry can be shared with a build that predates
+/// `cron`. `M H * * *` means exactly what `at_sod` meant, so neither build is lied to.
+///
+/// REGRESSION, measured by `pmtui-codex`: a new dashboard sent `--expect` in the new shape and the
+/// installed pre-cron v0.5.3 CLI refused it with exit 2, "missing field at_sod", on a task-only edit
+/// with NO competing write at all. Cross-version edit and delete were simply impossible.
+#[test]
+fn a_daily_rule_serializes_the_legacy_field_too() {
+    let entry = ScheduleEntry {
+        tz_offset_secs: Some(25_200),
+        id: "e1".into(),
+        folder: PathBuf::from("/tmp/proj"),
+        cron: "0 9 * * *".into(),
+        task: "sweep".into(),
+        enabled: true,
+    };
+
+    let json = serde_json::to_string(&entry).expect("serialises");
+    assert!(json.contains(r#""cron":"0 9 * * *""#), "{json}");
+    assert!(json.contains(r#""at_sod":32400"#), "{json}");
+    assert_eq!(
+        serde_json::from_str::<ScheduleEntry>(&json).expect("round trips"),
+        entry
+    );
+}
+
+/// A RULE WITH NO HONEST `at_sod` OMITS IT, and an older build then refuses that entry rather than
+/// firing it once a day at an hour nobody chose.
+#[test]
+fn a_rule_that_is_not_a_daily_time_omits_the_legacy_field() {
+    for cron in [
+        "*/15 * * * *",
+        "0 9 * * mon-fri",
+        "30 6,18 * * *",
+        "0 0 1 * *",
+    ] {
+        let entry = ScheduleEntry {
+            tz_offset_secs: None,
+            id: "e1".into(),
+            folder: PathBuf::from("/tmp/proj"),
+            cron: cron.into(),
+            task: "sweep".into(),
+            enabled: true,
+        };
+        let json = serde_json::to_string(&entry).expect("serialises");
+        assert!(
+            !json.contains("at_sod"),
+            "{cron:?} has no daily time, so it must not claim one: {json}"
+        );
+    }
+}
+
+/// `daily_sod` IS EXACTLY THE INVERSE OF `daily_at`, for every minute of the day.
+#[test]
+fn every_daily_time_round_trips_through_the_rule_and_back() {
+    for minute in 0..1_440_u32 {
+        let sod = minute * 60;
+        let rule = crate::scheduler::daily_at(sod);
+        let parsed = crate::schedule::cron::parse(&rule).expect("daily_at always parses");
+        assert_eq!(parsed.daily_sod(), Some(sod), "{rule} did not invert");
+    }
+}

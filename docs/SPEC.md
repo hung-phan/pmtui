@@ -816,13 +816,27 @@ background, but only while the body text on it stays readable. Otherwise it keep
 the theme gives for a selection. The product MUST NOT make the selection stronger at the cost of
 reading the row.
 
-The Scheduler view shows one line for each scheduled task: the time, whether the task is on, the task,
-and the folder. It does not list sessions. With no task, the view says so. The person creates, edits and
+The Scheduler view shows one line for each scheduled task: when it next runs, the rule it runs by,
+whether the task is on, the task, and the folder. It does not list sessions. With no task, the view says so. The person creates, edits and
 deletes a task there, and switches it on or off. A delete asks first.
 
-- A scheduled task belongs to a folder. It has a folder, a local time of day, a task and an on or off
+- A scheduled task belongs to a folder. It has a folder, a recurrence rule, a task and an on or off
   state. It needs no session, and to run it makes no session.
-- The product MUST refuse a task with no folder that exists, no `HH:MM` time, or no task text.
+- A rule is a five-field cron expression. A time written as `HH:MM` means the daily rule at that
+  time, and the product stores one rule either way.
+- The product MUST refuse a task with no folder that exists, no rule it can read, or no task text,
+  and MUST say which of the three was wrong.
+- **A rule MAY name more than one occurrence a day, and each occurrence MUST run at most once.**
+  The product records the occurrence it last ran rather than the day, because a day cannot say that
+  09:00 has run and 09:20 has not.
+- **The product MUST run at most one missed occurrence after it was not running**, never a backlog.
+  It considers only the most recent occurrence, so a machine asleep through twenty of them runs one.
+  It MUST NOT report a missed occurrence from before it began watching that task.
+  **An occurrence MUST run while the clock is still inside the minute it names.** Past that minute it
+  runs only while it is nearer than the next occurrence, and never more than an hour late.
+  A task carried over from a build that recorded only the DAY it last ran MAY run one occurrence
+  twice, and only when its zone changed across that upgrade. A day holds no zone, so the product
+  reads it in the zone the task keeps now.
 - The dashboard writes only the tasks. It does not record that a task ran.
 - The product MUST NOT show a task list that it cannot read as an empty one, and MUST NOT write over it.
 
@@ -1701,15 +1715,18 @@ child. A process that does not hold that role advances nothing, and says so one 
   editor hand-off and `pmtui schedule` each refuse it where a person can read the refusal. The
   request file has its own larger limit, but that one answers after the supervisor has recorded the
   day, so it cannot be the only gate.
-- **A scheduled time MUST say which clock it is a time in, and MUST be shown on the reader's.**
-  A time of day means nothing on its own once two machines are listed: the same `09:00` is a
-  different moment on a machine seven hours away. Each task therefore records the zone its time is a
-  time in, taken from the person who typed it; the machine that owns the task fires it at that
-  moment, and every machine's tasks are DRAWN on the clock of the person reading them, so one column
-  holds one clock.
+- **A scheduled rule MUST say which clock it is a rule in, and the moment it next runs MUST be shown
+  on the reader's.** A rule means nothing on its own once two machines are listed: the same `09:00`
+  is a different moment on a machine seven hours away, and the zone decides which day of the week an
+  instant falls on as well as which hour. Each task therefore records the zone it is a rule in, taken
+  from the person who typed it, and the machine that owns the task fires it at that moment.
+  THE NEXT OCCURRENCE IS DRAWN ON THE READER'S CLOCK AND THE RULE IS NOT. An occurrence is an
+  instant, so it converts; a rule does not, because a weekday afternoon rule has no five-field
+  equivalent in another zone once its day of the week can shift. So the rule MUST be shown as its own
+  machine stores it, and the view MUST hold the two in separate columns.
   A task whose zone is not known — one written before tasks recorded a zone, on a machine that does
-  not say what its own clock is — MUST be shown unconverted and MARKED as unconverted. It MUST NOT be
-  read as though the reader's clock were that machine's.
+  not say what its own clock is — MUST have no next occurrence shown, and MUST NOT be read as though
+  the reader's clock were that machine's. The same applies to a rule this build cannot read.
   A time that falls on another calendar day once converted MUST say so. The product MUST keep firing
   an existing task at the moment it already fired at.
   A person MAY state which clock they keep, and the product otherwise reads the machine's.

@@ -1,4 +1,4 @@
-//! When a daily appointment is due, as arithmetic over values a caller supplies.
+//! When a scheduled appointment is due, as arithmetic over values a caller supplies.
 //!
 //! NO I/O AND NO CLOCK HERE. The decision is "given this appointment, this latch, this instant and
 //! this offset, should it fire?", which is a pure function and therefore a test table. The two
@@ -6,52 +6,82 @@
 //! both must answer this identically or the tab shows a time the supervisor does not keep.
 //! → `docs/decisions.md`, "a schedule is intent, and the day it fired is runtime state".
 
-use crate::clock::{Epoch, local_day_index, local_seconds_of_day};
+use crate::clock::Epoch;
+
+pub mod cron;
 
 /// How late an appointment may fire and still count.
 ///
-/// A WINDOW, NOT A DEADLINE, because the machine sleeps. Past this the day is recorded as missed
-/// and nothing is sent: a 09:00 task that arrives at 23:00 is worse than silence, since the human
-/// reads the hour it ran as the hour it mattered. One hour is a judgement, not a measurement.
+/// A WINDOW, NOT A DEADLINE, because the machine sleeps. Past this the occurrence is recorded as
+/// missed and nothing is sent: a 09:00 task that arrives at 23:00 is worse than silence, since the
+/// human reads the hour it ran as the hour it mattered. One hour is a judgement, not a measurement.
+///
+/// IT IS A CEILING, NOT THE WHOLE RULE. [`due`] also stops catching up at the midpoint to the next
+/// occurrence, which is what keeps this honest on an expression recurring faster than an hour.
 pub const GRACE_S: u32 = 3_600;
 
-/// What should happen to one appointment on this tick.
+/// What should happen to one appointment on this tick, and which occurrence it is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Due {
-    /// Not today's business: already fired today, or the hour has not come.
+    /// Not this tick's business: the latest occurrence is spent, or none has come.
     Idle,
-    /// Fire it, and stamp the day.
-    Fire,
-    /// The window closed while nobody was running. Stamp the day, send nothing.
-    Missed,
+    /// Fire it, and stamp the occurrence it carries.
+    Fire(Epoch),
+    /// The window closed while nobody was running. Stamp the occurrence, send nothing.
+    Missed(Epoch),
 }
 
-/// Whether `at_sod` is due at `now`, given the day it last fired.
+impl Due {
+    /// The occurrence this verdict is about, for a caller that spends it either way.
+    pub fn occurrence(self) -> Option<Epoch> {
+        match self {
+            Due::Idle => None,
+            Due::Fire(at) | Due::Missed(at) => Some(at),
+        }
+    }
+}
+
+/// Whether `cron` is due at `now`, given the occurrence it last fired.
 ///
-/// `fired_day` is the latch and carries the whole "at most once a day" guarantee: a caller that
-/// stamps it before sending can crash between the two and lose ONE firing, which is the direction
-/// to be wrong in. Stamping after would risk a loop that sends every tick forever.
+/// `fired_at` is the latch and carries the whole "each occurrence at most once" guarantee: a caller
+/// that stamps it before sending can crash between the two and lose ONE firing, which is the
+/// direction to be wrong in. Stamping after would risk a loop that sends every tick forever.
 ///
 /// THE LATCH IS A HIGH-WATER MARK, NOT AN EQUALITY TEST. Equality held only while the clock moved
 /// forward: `pmtui-codex` fired days 1 and 2, moved the clock back to day 1, and measured a SECOND
 /// firing for day 1. A clock goes backwards for ordinary reasons — ntp correcting a drifted laptop,
-/// a timezone carried west — so a day at or before the mark is spent, and only a LATER day fires.
-pub fn due(at_sod: u32, fired_day: Option<i64>, now: Epoch, offset_secs: i64) -> Due {
-    let today = local_day_index(now, offset_secs);
-    if fired_day.is_some_and(|fired| today <= fired) {
+/// a timezone carried west — so an occurrence at or before the mark is spent, and only a LATER one
+/// fires.
+///
+/// ONLY THE LATEST OCCURRENCE IS EVER CONSIDERED, so a machine that slept through twenty fires at
+/// most one on waking and never looks at the other nineteen. The catch-up policy is a consequence
+/// of that shape rather than a rule with a counter behind it.
+/// → `docs/decisions.md`, "a scheduled occurrence is keyed by its instant, not by its day".
+pub fn due(cron: &cron::Cron, fired_at: Option<Epoch>, now: Epoch, offset_secs: i64) -> Due {
+    let Some(occurrence) = cron.last_at_or_before(now, offset_secs) else {
+        return Due::Idle;
+    };
+    if fired_at.is_some_and(|fired| occurrence <= fired) {
         return Due::Idle;
     }
-    let sod = local_seconds_of_day(now, offset_secs);
-    if sod < at_sod {
-        return Due::Idle;
+    let elapsed = now - occurrence;
+    // STOP CATCHING UP AT THE MIDPOINT. `GRACE_S` alone is longer than the interval of every
+    // sub-hourly expression, so a laptop waking at 09:59 would fire the 09:00 occurrence of
+    // `0 * * * *` one minute before firing 10:00 — two children a minute apart. Past the midpoint
+    // the next occurrence is the nearer one, and waiting for it loses a run that was coming anyway.
+    // INSIDE ITS OWN NAMED MINUTE IS NEVER LATE. An expression names a minute, so a sweep that lands
+    // anywhere in it is on time — the midpoint rule alone dropped the 09:00 slot of `0,1 9 * * mon`
+    // at 09:00:31, a weekly run lost 31 seconds after it came due. Measured by `pmtui-codex`.
+    if elapsed < 60 {
+        return Due::Fire(occurrence);
     }
-    // Saturating because `at_sod + GRACE_S` can cross midnight, and an appointment at 23:30 whose
-    // window would end at 00:30 tomorrow is still inside today's window at 23:59. Clamping to the
-    // end of the day shortens such a window rather than wrapping it onto the wrong day.
-    if sod.saturating_sub(at_sod) <= GRACE_S {
-        Due::Fire
+    let room = cron
+        .next_after(occurrence, offset_secs)
+        .map_or(i64::MAX, |next| next - now);
+    if elapsed <= i64::from(GRACE_S) && elapsed <= room {
+        Due::Fire(occurrence)
     } else {
-        Due::Missed
+        Due::Missed(occurrence)
     }
 }
 
@@ -75,33 +105,6 @@ pub fn parse_hhmm(text: &str) -> Result<u32, String> {
         return Err(bad("a minute past 59"));
     }
     Ok(hours * 3_600 + minutes * 60)
-}
-
-/// The same wall-clock moment, read in another zone. Both offsets are seconds EAST of UTC.
-///
-/// PURE, AND IT ONLY MOVES THE CLOCK FACE. `09:00` at `+0700` is the same instant as `02:00` at
-/// UTC, so this answers `2 * 3_600` for `(9 * 3_600, 7 * 3_600, 0)`. It does NOT say which calendar
-/// day that instant falls on: a time that crosses midnight wraps, which is why the tab draws a day
-/// marker beside a converted time rather than letting `HH:MM` imply "today".
-///
-/// `rem_euclid` rather than `%`: a westward conversion goes negative, and `-1` must read as 23:59
-/// and not panic.
-/// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
-pub fn in_zone(at_sod: u32, from_offset_secs: i64, to_offset_secs: i64) -> u32 {
-    let shifted = i64::from(at_sod) + (to_offset_secs - from_offset_secs);
-    u32::try_from(shifted.rem_euclid(86_400)).unwrap_or(0)
-}
-
-/// Whether a time read in `to` lands on the day before, the same day, or the day after the day it
-/// names in `from`. `-1`, `0` or `1`.
-///
-/// NEEDED BECAUSE `HH:MM` ALONE LIES ACROSS A ZONE. `23:30` at `+0700` is `16:30` UTC the same day,
-/// but `01:00` at `+0700` is `18:00` UTC the day BEFORE — and a tab that drew `18:00` with no mark
-/// would have a person read it as tonight when it is last night's instant recurring.
-/// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
-pub fn day_shift(at_sod: u32, from_offset_secs: i64, to_offset_secs: i64) -> i64 {
-    let shifted = i64::from(at_sod) + (to_offset_secs - from_offset_secs);
-    shifted.div_euclid(86_400)
 }
 
 /// `at_sod` as `HH:MM`, for the tab and for a status line.

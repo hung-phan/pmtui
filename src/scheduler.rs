@@ -18,27 +18,39 @@ use crate::clock::Epoch;
 
 /// One scheduled task, as the human wrote it. pmtui is the only writer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Wire", into = "Wire")]
 pub struct ScheduleEntry {
-    /// Stable across edits, so pmd's spent-day latch survives a retimed entry.
+    /// Stable across edits, so pmd's spent-occurrence latch survives a retimed entry.
     pub id: String,
     pub folder: PathBuf,
-    /// Seconds after midnight, `0..86_400`, IN THE ZONE [`ScheduleEntry::tz_offset_secs`] names.
-    pub at_sod: u32,
-    /// Seconds EAST OF UTC that [`ScheduleEntry::at_sod`] is a wall-clock time in.
+    /// A 5-field cron expression, read in the zone [`ScheduleEntry::tz_offset_secs`] names.
+    ///
+    /// HELD AS TEXT, NOT AS A PARSED [`crate::schedule::cron::Cron`], so one unreadable entry
+    /// refuses only itself. Parsing here would make a single hand-edited typo fail the whole file's
+    /// deserialization and silence every other task in it. Every write path calls [`cron_refusal`]
+    /// instead, which is where the human is.
+    pub cron: String,
+    /// Seconds EAST OF UTC that [`ScheduleEntry::cron`] is a wall-clock rule in.
     ///
     /// WITHOUT IT A TIME MEANT WHATEVER THE OWNING MACHINE MEANT BY IT. The dashboard drew a bare
     /// `09:00` for a row on a UTC host beside a `09:00` on a laptop seven hours east, in one
     /// column, and the form sent a typed time as typed — so a person asking for their own morning
-    /// got the far machine's. The pair `(at_sod, tz_offset_secs)` is a wall-clock rule that
-    /// converts to an instant on demand; any viewer can render it in any zone.
+    /// got the far machine's. The pair `(cron, tz_offset_secs)` is a wall-clock rule that converts
+    /// to an instant on demand; any viewer can render it in any zone.
+    ///
+    /// IT DECIDES THE DATE FIELDS TOO, not only the hour. A wrong offset slid an `at_sod` fire by
+    /// the offset error; it can move `0 0 * * mon` onto Sunday, because the zone is what says which
+    /// day-of-week an instant falls on. So the field is load-bearing for all five fields.
     ///
     /// `None` MEANS THE OWNING MACHINE'S CURRENT OFFSET, which is exactly what every entry written
     /// before this field meant, so an existing schedules file keeps firing at the same moment.
     ///
     /// shortcut: a FIXED offset, chosen over a zone name — so an entry in a zone that observes DST
     /// fires an hour out after a transition until it is re-saved. Correct all year for UTC and for
-    /// any zone with no transitions. Upgrade to an IANA zone name, resolved per day, if a daily
-    /// task ever matters to the minute across one.
+    /// any zone with no transitions. It also makes local↔UTC a bijection, so no expression can name
+    /// a wall-clock time the zone skips or repeats. Upgrade to an IANA zone name, resolved per day,
+    /// if a task ever matters to the minute across a transition — and the first thing that upgrade
+    /// gains is a refusal at the write for a time the zone does not have.
     /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tz_offset_secs: Option<i64>,
@@ -48,8 +60,126 @@ pub struct ScheduleEntry {
     pub enabled: bool,
 }
 
+impl ScheduleEntry {
+    /// The `at_sod` a build that predates `cron` would read, when the rule has an honest one.
+    ///
+    /// SERIALIZED ALONGSIDE `cron`, so one registry can be shared with an older pmtui or pmd. A
+    /// plain daily rule means exactly what `at_sod` meant, so both fields describe one intent and
+    /// neither build is lied to. A rule naming anything else has NO such value, the field is
+    /// omitted, and the older build refuses that entry — which is the honest outcome, because
+    /// firing `*/15` once a day at some invented hour is worse than refusing it.
+    /// → `docs/decisions.md`, "a refused write leaves the file exactly as it found it".
+    pub fn legacy_at_sod(&self) -> Option<u32> {
+        crate::schedule::cron::parse(&self.cron)
+            .ok()
+            .and_then(|cron| cron.daily_sod())
+    }
+}
+
+/// [`ScheduleEntry`] as it may appear ON DISK, so a file written before `cron` existed still loads.
+///
+/// A legacy `at_sod` IS a cron expression — `M H * * *` names exactly the same daily rule — so the
+/// migration is lossless and needs no file rewrite. An entry carrying NEITHER field gets the empty
+/// string, which fails [`cron_refusal`] and refuses only itself, rather than defaulting to a
+/// midnight no one asked for.
+#[derive(Serialize, Deserialize, Clone)]
+struct Wire {
+    id: String,
+    folder: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cron: Option<String>,
+    /// WRITTEN AS WELL AS READ, whenever the rule has an honest one. See
+    /// [`ScheduleEntry::legacy_at_sod`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at_sod: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tz_offset_secs: Option<i64>,
+    task: String,
+    #[serde(default = "enabled_by_default")]
+    enabled: bool,
+}
+
+impl From<ScheduleEntry> for Wire {
+    fn from(entry: ScheduleEntry) -> Self {
+        let at_sod = entry.legacy_at_sod();
+        Self {
+            id: entry.id,
+            folder: entry.folder,
+            cron: Some(entry.cron),
+            at_sod,
+            tz_offset_secs: entry.tz_offset_secs,
+            task: entry.task,
+            enabled: entry.enabled,
+        }
+    }
+}
+
+impl From<Wire> for ScheduleEntry {
+    fn from(wire: Wire) -> Self {
+        Self {
+            id: wire.id,
+            folder: wire.folder,
+            cron: wire
+                .cron
+                .or_else(|| wire.at_sod.map(daily_at))
+                .unwrap_or_default(),
+            tz_offset_secs: wire.tz_offset_secs,
+            task: wire.task,
+            enabled: wire.enabled,
+        }
+    }
+}
+
+/// Seconds after midnight as the cron expression that fires at that time every day.
+pub fn daily_at(at_sod: u32) -> String {
+    let at_sod = at_sod.min(86_399);
+    format!("{} {} * * *", (at_sod % 3_600) / 60, at_sod / 3_600)
+}
+
 fn enabled_by_default() -> bool {
     true
+}
+
+/// Why this expression cannot be saved, if it cannot.
+///
+/// EVERY WRITER CALLS THIS, for the reason [`task_refusal`] gives: the next gate down is pmd's fire
+/// loop, which runs every 500ms and prints to stderr, so a refusal there would either spam twice a
+/// second or say nothing at all. Here the human is still holding the form.
+pub fn cron_refusal(expr: &str) -> Option<String> {
+    crate::schedule::cron::parse(expr).err()
+}
+
+/// The expression a human's "when" text means: `HH:MM` is sugar for a daily time, and anything else
+/// is read as the expression itself.
+///
+/// ONE FUNCTION FOR THE FORM AND THE CLI, so `--at 09:00`, `--cron "0 9 * * *"` and a typed `09:00`
+/// cannot disagree about what was asked for.
+///
+/// WHITESPACE PICKS WHICH REFUSAL TO REPORT, because an expression always has five fields with gaps
+/// between them while a time never has any. So `9am` and `0900` hear "is not a time; write it as
+/// HH:MM" and `0 9 * *` hears which field is wrong — each gets the message about the thing it was
+/// trying to be, instead of the other one's.
+pub fn when_to_cron(typed: &str) -> Result<String, String> {
+    let typed = typed.trim();
+    if !typed.contains(char::is_whitespace) {
+        return crate::schedule::parse_hhmm(typed).map(daily_at);
+    }
+    // THE TEXT AS TYPED, not `Cron`'s canonical form: `Display` expands `*/15` to `0,15,30,45`, and
+    // a form that rewrote a human's expression on save would also make every `--expect` comparison
+    // argue with the text they are looking at.
+    crate::schedule::cron::parse(typed).map(|_| typed.to_string())
+}
+
+/// Where in its own day an entry first runs, for ordering one machine's list.
+///
+/// ONE DEFINITION FOR THE TAB AND `--list`, because the CLI's order is documented as the tab's and
+/// two copies of a comparator drift. An unreadable expression sorts last rather than refusing the
+/// list: a hand-edited typo must not take the other tasks off the tab with it.
+pub fn sort_key(entry: &ScheduleEntry) -> u32 {
+    crate::schedule::cron::parse(&entry.cron)
+        .ok()
+        .and_then(|cron| cron.first_sod())
+        .unwrap_or(u32::MAX)
 }
 
 /// What a task may be, in bytes. Matches the goal budget in `advise`, because a task is the same
@@ -109,18 +239,81 @@ impl Schedules {
     }
 }
 
-/// THE RUNTIME FILE, pmd's to write: the local day each entry last SPENT.
+/// THE RUNTIME FILE, pmd's to write: the occurrence each entry last SPENT.
 ///
 /// Separate from [`Schedules`] because they have different writers, which is the same split
 /// `config.json` and `state.json` keep for a session.
 /// → `docs/DESIGN.md`, "Ownership and writes".
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerState {
-    /// Entry id -> the local day index it last processed. A day at or before this is spent.
+    /// Entry id -> the INSTANT of the last occurrence it processed. At or before this is spent.
+    ///
+    /// AN INSTANT, NOT A DAY INDEX, and that is the whole reason cron works. A day index can only
+    /// say "today is done"; it cannot say "09:00 is done and 09:20 is not", so every expression
+    /// firing more than once a day collapsed to one firing — silently, because `occurrence_id`
+    /// hashed the day and the broker's claim then deduped the rest away.
+    /// → `docs/decisions.md`, "a scheduled occurrence is keyed by its instant, not by its day".
     #[serde(default)]
+    pub fired_at: BTreeMap<String, Epoch>,
+    /// Entry id -> the local day index it last processed, which is what a build before `fired_at`
+    /// wrote and reads.
+    ///
+    /// KEPT, NOT MIGRATED AWAY, for two reasons a serde conversion cannot serve. A day index only
+    /// means something IN A ZONE, and this file does not know each entry's — that is per-entry, in
+    /// [`ScheduleEntry::tz_offset_secs`] — so [`spent_before`] resolves it in the fire loop, where
+    /// the zone is in hand. And a build that is rolled back reads this key and nothing else, so
+    /// dropping it would make a downgrade re-fire every task once.
+    ///
+    /// `pmtui-codex` measured both halves of getting this wrong. Over-stamping in serde to "the end
+    /// of that day in the easternmost zone" lost TWO midnights for a `0 0 * * *` entry at UTC+14;
+    /// under-stamping let a spent day fire again at a western offset the CLI accepts.
+    ///
+    /// shortcut: IT IS RESOLVED IN THE ZONE THE ENTRY KEEPS NOW, which is the only zone there is.
+    /// A day index does not record the zone it was written in, so changing an entry's zone between
+    /// the last old-build sweep and the first new one can spend a different day and duplicate ONE
+    /// firing. `pmtui-codex` verified 691,204 unchanged-zone combinations pass, and reproduced the
+    /// duplicate by moving an entry from UTC-10 to UTC+14 across that boundary. Upgrade it by
+    /// stamping the zone beside the day, which only a build that still wrote `fired_day` could have
+    /// done. Bounding it conservatively instead is the over-stamp that lost two midnights.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fired_day: BTreeMap<String, i64>,
     #[serde(default)]
     pub updated_at: Epoch,
+}
+
+impl SchedulerState {
+    /// The instant at or before which `id`'s occurrences are spent, read in `zone`.
+    ///
+    /// `fired_at` wins where it exists, because it is the newer writer's answer and says strictly
+    /// more. A legacy day `D` means every instant of local day `D` is spent, which is exactly the
+    /// last instant of that day in THIS entry's zone — computed here rather than at parse time,
+    /// since only the caller knows the zone. Saturating, because a corrupt file can hold
+    /// `i64::MAX` and an overflow panicked pmd in debug.
+    pub fn spent_before(&self, id: &str, zone: i64) -> Option<Epoch> {
+        if let Some(at) = self.fired_at.get(id) {
+            return Some(*at);
+        }
+        let day = *self.fired_day.get(id)?;
+        Some(
+            day.saturating_add(1)
+                .saturating_mul(86_400)
+                .saturating_sub(zone)
+                .saturating_sub(1),
+        )
+    }
+
+    /// Record `occurrence` as spent for `id`, in both spellings.
+    ///
+    /// THE LEGACY KEY IS WRITTEN TOO, so a build rolled back to the day index still sees a latch
+    /// and does not re-fire what this one already sent. It costs one integer per entry.
+    pub fn spend(&mut self, id: &str, occurrence: Epoch, zone: i64, now: Epoch) {
+        self.fired_at.insert(id.to_string(), occurrence);
+        self.fired_day.insert(
+            id.to_string(),
+            crate::clock::local_day_index(occurrence, zone),
+        );
+        self.updated_at = now;
+    }
 }
 
 /// `<registry>.schedules.json` — beside the registry, because the entries belong to the fleet that

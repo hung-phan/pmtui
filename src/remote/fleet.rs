@@ -1635,9 +1635,11 @@ fn bound_entries(entries: Vec<ScheduleEntry>) -> Vec<ScheduleEntry> {
             && entry.id.len() <= 128
             && !entry.id.contains('/')
             && !entry.id.chars().any(char::is_control)
-            // The type's own range. Past it the task has no hour, and `fmt_hhmm` would draw the
-            // clamp as if it were the time the far pmd will fire at.
-            && entry.at_sod < 86_400
+            // A LENGTH BOUND ONLY, not a parse. An expression this side cannot read is still drawn
+            // honestly as its own text with no next occurrence beside it, which `at_sod` could not
+            // manage — a value past 86_400 had no hour, and `fmt_hhmm` drew the clamp as if it were
+            // the time the far pmd would fire at. So only an absurd length is dropped here.
+            && entry.cron.len() <= 128
             && !kept.iter().any(|k| k.id == entry.id);
         if usable {
             kept.push(entry);

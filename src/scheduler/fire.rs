@@ -8,7 +8,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::{SchedulerState, Schedules, request_root, schedules_path, state_path};
-use crate::clock::{Epoch, local_day_index};
+use crate::clock::Epoch;
 use crate::schedule::{self, Due};
 use crate::spawn::{self, SpawnArgs, SpawnRequest};
 
@@ -113,41 +113,50 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
 
     for entry in schedules.entries.iter().filter(|entry| entry.enabled) {
         // THE ENTRY'S OWN ZONE, falling back to this machine's for an entry written before the
-        // field existed — which is what such an entry has always meant.
-        //
-        // `today` IS COMPUTED PER ENTRY FOR THE SAME REASON, not once above the loop: the latch is
-        // a day index, and a day index only means something in a zone. Two entries seven hours
-        // apart can be on different calendar days at one instant, so one `today` for the sweep
-        // would stamp an entry's latch with another zone's day and either skip a firing or allow a
-        // second one.
+        // field existed — which is what such an entry has always meant. Per entry rather than once
+        // above the loop, because the zone decides which day-of-week and day-of-month an instant
+        // falls on, so two entries seven hours apart can match different date fields at one instant.
         // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
         let zone = entry.tz_offset_secs.unwrap_or(offset_secs);
-        let today = local_day_index(now, zone);
-        let spent = state.fired_day.get(&entry.id).copied();
-        let due = schedule::due(entry.at_sod, spent, now, zone);
-        if due == Due::Idle {
+        // AN UNREADABLE EXPRESSION IS SKIPPED IN SILENCE, deliberately. Every write path calls
+        // `scheduler::cron_refusal`, so one can only arrive here by a hand-edit of the file — and
+        // this loop runs twice a second, so reporting it would print forever rather than once. The
+        // dashboard draws the expression, which is where a hand-edit is visible.
+        let Ok(cron) = crate::schedule::cron::parse(&entry.cron) else {
             continue;
-        }
-        // SPEND THE DAY AND PERSIST IT BEFORE PUBLISHING. A crash between the two loses ONE firing;
-        // the other order republishes on every 500ms sweep until the write lands.
-        state.fired_day.insert(entry.id.clone(), today);
-        state.updated_at = now;
+        };
+        // RESOLVED IN THE ENTRY'S ZONE, because a legacy day index means nothing without one.
+        let spent = state.spent_before(&entry.id, zone);
+        let due = schedule::due(&cron, spent, now, zone);
+        let Some(occurrence) = due.occurrence() else {
+            continue;
+        };
+        // SPEND THE OCCURRENCE AND PERSIST IT BEFORE PUBLISHING. A crash between the two loses ONE
+        // firing; the other order republishes on every 500ms sweep until the write lands.
+        state.spend(&entry.id, occurrence, zone, now);
         if let Err(error) = crate::state::write_json_atomic(&state_file, &state) {
             fired.problems.push(format!(
-                "{} was not started: its day could not be recorded ({error})",
+                "{} was not started: its occurrence could not be recorded ({error})",
                 entry.id
             ));
             // Return rather than continue: the stamp is what stops a republish, so without it every
             // later entry in this loop would be at the same risk on the next sweep.
             return fired;
         }
-        if due == Due::Missed {
-            fired.missed.push(entry.id.clone());
+        if matches!(due, Due::Missed(_)) {
+            // A TASK CANNOT MISS AN OCCURRENCE FROM BEFORE IT WAS WATCHED. An entry with no latch
+            // has no history, and its latest occurrence is almost always in the past — so reporting
+            // it would make a fresh pmd, or a newly created task, announce a missed window for
+            // every entry it has just picked up. The occurrence is still SPENT above, which is what
+            // stops it firing hours late; only the report is withheld.
+            if spent.is_some() {
+                fired.missed.push(entry.id.clone());
+            }
             continue;
         }
         let request = SpawnRequest {
             schema_version: spawn::SCHEMA_VERSION,
-            request_id: occurrence_id(&entry.id, today),
+            request_id: occurrence_id(&entry.id, occurrence),
             // THE ENTRY IS THE PARENT, and it is not a session. Nothing resolves this id to a row,
             // which is the honest answer: a scheduled task has no agent waiting for its receipt. The
             // broker reads an EMPTY parent as "scheduled" and answers the receipt in the scheduler's
@@ -174,12 +183,17 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
     fired
 }
 
-/// The request id of one occurrence, derived so one (entry, day) can never name two children.
+/// The request id of one occurrence, derived so one (entry, occurrence) can never name two children.
 ///
-/// Derived rather than random because the broker's claim is keyed by it: a retried sweep that
-/// minted a fresh id would stage a second child for a day already spent.
-fn occurrence_id(entry_id: &str, day: i64) -> String {
-    let digest = Sha256::digest(format!("schedule\0{entry_id}\0{day}"));
+/// Derived rather than random because the broker's claim is keyed by it: a retried sweep that minted
+/// a fresh id would stage a second child for an occurrence already spent.
+///
+/// KEYED ON THE INSTANT, NOT THE DAY. A day was sufficient only while an entry fired once a day; on
+/// `*/10 * * * *` it is wrong 143 times in 144, because all six of an hour's requests hash alike and
+/// the broker's claim folds them into one child — so the entry would fire once a day, in silence.
+/// → `docs/decisions.md`, "a scheduled occurrence is keyed by its instant, not by its day".
+fn occurrence_id(entry_id: &str, occurrence: Epoch) -> String {
+    let digest = Sha256::digest(format!("schedule\0{entry_id}\0{occurrence}"));
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     crate::job_engine::session::format_uuid_v4(bytes)
