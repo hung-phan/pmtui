@@ -277,3 +277,132 @@ fn refusals_name_the_offending_field_and_say_how_to_fix_it() {
         );
     }
 }
+
+/// A STEPPED STAR STILL ABSTAINS FROM THE OR RULE. Vixie cron reads the field's FIRST CHARACTER, so
+/// `*/1` is a wildcard with a step and lets day-of-week decide alone.
+///
+/// REGRESSION, found by `pmtui-codex` against `cronnext`: comparing the whole field to `*` made
+/// `0 0 */1 * mon` restrict BOTH date fields, so the OR added every day of the month to every
+/// Monday and a weekly rule fired daily. It answered Tuesday where cron answers the next Monday.
+#[test]
+fn a_stepped_star_in_a_date_field_is_still_a_wildcard() {
+    let weekly = parse("0 0 */1 * mon").expect("parses");
+    // 1970-01-05 was a Monday; a minute past its midnight must look forward a whole week.
+    let monday = 4 * 86_400;
+    assert_eq!(
+        weekly.next_after(monday + 60, 0),
+        Some(monday + 7 * 86_400),
+        "the next occurrence is the next Monday, not tomorrow"
+    );
+    // And a step that really narrows the field keeps abstaining.
+    let every_other = parse("0 0 */2 * mon").expect("parses");
+    assert_eq!(
+        every_other.next_after(monday + 60, 0),
+        Some(monday + 7 * 86_400)
+    );
+}
+
+/// A FULL RANGE IS NOT A STAR, and the round trip must not quietly turn one into the other: `0-6`
+/// covers every weekday and still counts as restricted, so it may not print as `*`.
+#[test]
+fn a_full_range_date_field_does_not_round_trip_into_a_star() {
+    let listed = parse("0 0 1-3 * 0-6").expect("parses");
+    let text = listed.to_string();
+    assert!(
+        !text.ends_with('*'),
+        "{text} must keep its restricted weekday field"
+    );
+    assert_eq!(parse(&text).expect("re-parses"), listed);
+}
+
+/// A STEPPED WILDCARD ROUND-TRIPS AS ONE, because the leading `*` is what makes a date field
+/// abstain. Expanding `*/2` to its list produced a DIFFERENT expression.
+#[test]
+fn a_stepped_wildcard_round_trips_as_a_stepped_wildcard() {
+    for text in ["0 0 */2 * mon", "0 0 */1 * mon", "0 0 * * */2"] {
+        let parsed = parse(text).expect("parses");
+        let formatted = parsed.to_string();
+        assert_eq!(
+            parse(&formatted).expect("re-parses"),
+            parsed,
+            "{text} -> {formatted}"
+        );
+    }
+}
+
+/// A NUMBER WITH A STEP RUNS TO THE TOP OF THE FIELD, as Vixie cron reads it: `5/10` is `5-59/10`.
+///
+/// REGRESSION, found by `pmtui-codex`: the step was silently DISCARDED and `5/10 * * * *` meant
+/// `5`, an hourly rule wearing a ten-minute one's clothes. The subagent that wrote this module
+/// reported the form as rejected with a message, and no such rejection existed.
+#[test]
+fn a_bare_number_with_a_step_spans_to_the_top_of_the_field() {
+    let stepped = parse("5/10 * * * *").expect("parses");
+    assert_eq!(stepped.to_string(), "5,15,25,35,45,55 * * * *");
+    let nine = 9 * 3_600;
+    assert_eq!(stepped.next_after(nine, 0), Some(nine + 5 * 60));
+    assert_eq!(stepped.next_after(nine + 5 * 60, 0), Some(nine + 15 * 60));
+}
+
+/// A CENTURY YEAR DIVISIBLE BY 100 BUT NOT 400 IS NOT A LEAP YEAR, so `29 2` skips from 2096 to
+/// 2104 — 2,920 days. At a four-year search bound both finders answered `None` for every instant
+/// between them, and `due` read that as `Idle` for ever. Found by `pmtui-codex`.
+#[test]
+fn a_leap_day_rule_crosses_a_century_non_leap_year() {
+    let leap = parse("0 0 29 feb *").expect("parses");
+    // THE 2,920-DAY GAP, which is the one a four-year bound could not cross: looking back from
+    // 2104-02-28 the previous 29 February is 2096's, because 2100 is not a leap year. Probing
+    // either side of 2100-03-01 instead measures gaps of 1,460 and 1,461 days, and a four-year
+    // bound passes both — the first version of this test did exactly that and caught nothing.
+    let just_before_2104 = days_from_civil(2104, 2, 28) * 86_400;
+    assert_eq!(
+        days_from_civil(2104, 2, 28) - days_from_civil(2096, 2, 29),
+        2_920,
+        "the gap this test exists for"
+    );
+
+    let last = leap
+        .last_at_or_before(just_before_2104, 0)
+        .expect("2096 is reachable looking back");
+    assert_eq!(civil(last), (2096, 2, 29));
+    let next = leap
+        .next_after(just_before_2104, 0)
+        .expect("2104 is reachable looking forward");
+    assert_eq!(civil(next), (2104, 2, 29));
+}
+
+/// `0 0 30 2 *` matches no date in any year, and both finders must say so rather than hang.
+#[test]
+fn a_date_that_never_happens_answers_none_from_both_finders() {
+    let never = parse("0 0 30 2 *").expect("parses");
+    assert_eq!(never.next_after(0, 0), None);
+    assert_eq!(never.last_at_or_before(0, 0), None);
+}
+
+/// Howard Hinnant's `days_from_civil`, for the test table only.
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = i64::from((m + 9) % 12);
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The civil date of an instant, for asserting on one.
+fn civil(at: i64) -> (i64, u32, u32) {
+    let d = at.div_euclid(86_400) + 719_468;
+    let era = d.div_euclid(146_097);
+    let doe = d.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        yoe + era * 400 + i64::from(month <= 2),
+        month as u32,
+        day as u32,
+    )
+}

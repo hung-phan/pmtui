@@ -125,15 +125,15 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
         let Ok(cron) = crate::schedule::cron::parse(&entry.cron) else {
             continue;
         };
-        let spent = state.fired_at.get(&entry.id).copied();
+        // RESOLVED IN THE ENTRY'S ZONE, because a legacy day index means nothing without one.
+        let spent = state.spent_before(&entry.id, zone);
         let due = schedule::due(&cron, spent, now, zone);
         let Some(occurrence) = due.occurrence() else {
             continue;
         };
         // SPEND THE OCCURRENCE AND PERSIST IT BEFORE PUBLISHING. A crash between the two loses ONE
         // firing; the other order republishes on every 500ms sweep until the write lands.
-        state.fired_at.insert(entry.id.clone(), occurrence);
-        state.updated_at = now;
+        state.spend(&entry.id, occurrence, zone, now);
         if let Err(error) = crate::state::write_json_atomic(&state_file, &state) {
             fired.problems.push(format!(
                 "{} was not started: its occurrence could not be recorded ({error})",

@@ -69,6 +69,12 @@ pub fn due(cron: &cron::Cron, fired_at: Option<Epoch>, now: Epoch, offset_secs: 
     // sub-hourly expression, so a laptop waking at 09:59 would fire the 09:00 occurrence of
     // `0 * * * *` one minute before firing 10:00 — two children a minute apart. Past the midpoint
     // the next occurrence is the nearer one, and waiting for it loses a run that was coming anyway.
+    // INSIDE ITS OWN NAMED MINUTE IS NEVER LATE. An expression names a minute, so a sweep that lands
+    // anywhere in it is on time — the midpoint rule alone dropped the 09:00 slot of `0,1 9 * * mon`
+    // at 09:00:31, a weekly run lost 31 seconds after it came due. Measured by `pmtui-codex`.
+    if elapsed < 60 {
+        return Due::Fire(occurrence);
+    }
     let room = cron
         .next_after(occurrence, offset_secs)
         .map_or(i64::MAX, |next| next - now);

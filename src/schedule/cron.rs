@@ -11,9 +11,10 @@ use std::fmt;
 
 /// How far a search walks before it gives up.
 ///
-/// Four years and a leap day: the longest gap between two occurrences of `29 2` is 1,461 days, so
-/// anything that has not matched by here never will (`0 0 30 2 *`).
-const SEARCH_DAYS: i64 = 1_464;
+/// EIGHT YEARS AND SLACK, not four. A century year divisible by 100 but not 400 is NOT a leap year,
+/// so `29 2` skips from 2096 to 2104 — 2,920 days. At four years `last_at_or_before` answered `None`
+/// for every instant between those two, and `due` then read that as `Idle` for ever.
+const SEARCH_DAYS: i64 = 2_940;
 
 const MONTH_NAMES: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
@@ -28,10 +29,15 @@ pub struct Cron {
     dom: u64,
     month: u64,
     dow: u64,
-    /// Whether day-of-month was written `*`. Decides the OR rule in [`Cron::date_matches`], and a
+    /// Whether day-of-month BEGINS with `*`. Decides the OR rule in [`Cron::date_matches`], and a
     /// full range (`1-31`) is deliberately NOT the same thing.
+    ///
+    /// THE FIRST CHARACTER, NOT THE WHOLE FIELD, which is how Vixie cron reads it: `*/2` is a
+    /// wildcard with a step and still abstains. Comparing the whole field made `0 0 */1 * mon`
+    /// restrict BOTH date fields, so the OR added every day of the month to every Monday and the
+    /// rule fired daily. Found by `pmtui-codex` against `cronnext`.
     dom_star: bool,
-    /// Whether day-of-week was written `*`.
+    /// Whether day-of-week BEGINS with `*`.
     dow_star: bool,
 }
 
@@ -45,7 +51,7 @@ pub fn parse(expr: &str) -> Result<Cron, String> {
         ));
     };
     // Fields are checked left to right, so a human with two mistakes hears about the first.
-    let (dom_star, dow_star) = (dom == "*", dow == "*");
+    let (dom_star, dow_star) = (dom.starts_with('*'), dow.starts_with('*'));
     let minute = field(minute, "minute", 0, 59, &[])?;
     let hour = field(hour, "hour", 0, 23, &[])?;
     let dom = field(dom, "day-of-month", 1, 31, &[])?;
@@ -146,8 +152,13 @@ impl Cron {
 }
 
 impl fmt::Display for Cron {
-    /// The canonical expression: `*` for a field that covers its whole range, else an ascending
-    /// list. A parse/format round trip is therefore stable, though it is not the original text.
+    /// The canonical expression: `*` for a field that covers its whole range, `*/n` for a stepped
+    /// wildcard, else an ascending list. A parse/format round trip is stable, though it is not the
+    /// original text — [`crate::scheduler::when_to_cron`] keeps what the human typed.
+    ///
+    /// THE STEPPED WILDCARD IS WRITTEN BACK AS ONE, not expanded to its list, because the leading
+    /// `*` is what makes a date field abstain from the OR rule. Expanding `*/1` to `1,2,3,…,31`
+    /// turned a round trip into a DIFFERENT expression.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
@@ -169,12 +180,30 @@ fn full(lo: u32, hi: u32) -> u64 {
     (lo..=hi).fold(0, |mask, v| mask | 1 << v)
 }
 
+/// One field as text. `star` says this field may collapse to `*`.
+///
+/// A FULL RANGE IS NOT A STAR IN A DATE FIELD. `0-6` covers every weekday and still counts as
+/// RESTRICTED for the OR rule, so printing it as `*` would make the round trip a different
+/// expression. The caller passes `dom_star`/`dow_star` there and a plain fullness test elsewhere.
 fn show(mask: u64, lo: u32, hi: u32, star: bool) -> String {
-    if star {
+    if star && mask == full(lo, hi) {
         return "*".to_string();
     }
-    (lo..=hi)
-        .filter(|&v| bit(mask, v))
+    let set: Vec<u32> = (lo..=hi).filter(|&v| bit(mask, v)).collect();
+    if star && let [first, second, ..] = set[..] {
+        let step = second - first;
+        // Only when the whole field really is that one progression from `lo`; a hand-written list
+        // that merely starts evenly is not a stepped wildcard.
+        if first == lo
+            && set
+                .iter()
+                .enumerate()
+                .all(|(i, &v)| v == lo + step * i as u32)
+        {
+            return format!("*/{step}");
+        }
+    }
+    set.iter()
         .map(|v| v.to_string())
         .collect::<Vec<_>>()
         .join(",")
@@ -190,6 +219,7 @@ fn field(text: &str, name: &str, lo: u32, hi: u32, names: &[&str]) -> Result<u64
         return Ok(full(lo, hi));
     }
     text.split(',').try_fold(0, |mask, term| {
+        let has_step = term.contains('/');
         let (range, step) = match term.split_once('/') {
             Some((range, step)) => {
                 let step: u32 = step.parse().map_err(|_| {
@@ -215,7 +245,14 @@ fn field(text: &str, name: &str, lo: u32, hi: u32, names: &[&str]) -> Result<u64
                 ),
                 None => {
                     let only = value(range, term, name, lo, hi, names)?;
-                    (only, only)
+                    // A NUMBER WITH A STEP RUNS TO THE TOP OF THE FIELD, as Vixie cron reads it:
+                    // `5/10` is `5-59/10`. Without this the step was silently discarded and
+                    // `5/10 * * * *` meant `5`, an hourly rule wearing a ten-minute one's clothes.
+                    // Found by `pmtui-codex`.
+                    match has_step {
+                        true => (only, hi),
+                        false => (only, only),
+                    }
                 }
             },
         };

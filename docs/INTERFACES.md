@@ -400,7 +400,10 @@ pmtui schedule --enable <entry-id> | --disable <entry-id>
   a `*/n` or `a-b/n` step, and three-letter month and day names. `--at 09:00` writes `0 9 * * *`, so
   ONE field reaches disk either way and the two spellings cannot disagree. Giving both is exit 2.
   DAY-OF-MONTH AND DAY-OF-WEEK ARE OR'D when BOTH are restricted, and a full `1-31` is deliberately
-  NOT the same as `*`: `0 0 13 * fri` is the 13th AND every Friday. The expression is stored AS
+  NOT the same as `*`: `0 0 13 * fri` is the 13th AND every Friday. A field BEGINNING with `*`
+  abstains even when a step narrows it, which is how Vixie cron reads it, so `0 0 */1 * mon` is
+  every Monday and not every day.
+  A number with a step runs to the top of its field, also as Vixie reads it: `5/10` is `5-59/10`. The expression is stored AS
   TYPED, because canonicalising `*/15` into `0,15,30,45` would make every later `--expect` argue with
   the text the caller is looking at.
   WHITESPACE PICKS WHICH REFUSAL YOU GET, since a rule always has five fields with gaps and a time

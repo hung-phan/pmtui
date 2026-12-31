@@ -212,54 +212,66 @@ impl Schedules {
 /// `config.json` and `state.json` keep for a session.
 /// → `docs/DESIGN.md`, "Ownership and writes".
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "StateWire")]
 pub struct SchedulerState {
     /// Entry id -> the INSTANT of the last occurrence it processed. At or before this is spent.
     ///
     /// AN INSTANT, NOT A DAY INDEX, and that is the whole reason cron works. A day index can only
     /// say "today is done"; it cannot say "09:00 is done and 09:20 is not", so every expression
-    /// firing more than once a day collapsed to one firing — silently, because
-    /// `occurrence_id` hashed the day and the broker's claim then deduped the rest away.
+    /// firing more than once a day collapsed to one firing — silently, because `occurrence_id`
+    /// hashed the day and the broker's claim then deduped the rest away.
     /// → `docs/decisions.md`, "a scheduled occurrence is keyed by its instant, not by its day".
     #[serde(default)]
     pub fired_at: BTreeMap<String, Epoch>,
+    /// Entry id -> the local day index it last processed, which is what a build before `fired_at`
+    /// wrote and reads.
+    ///
+    /// KEPT, NOT MIGRATED AWAY, for two reasons a serde conversion cannot serve. A day index only
+    /// means something IN A ZONE, and this file does not know each entry's — that is per-entry, in
+    /// [`ScheduleEntry::tz_offset_secs`] — so [`spent_before`] resolves it in the fire loop, where
+    /// the zone is in hand. And a build that is rolled back reads this key and nothing else, so
+    /// dropping it would make a downgrade re-fire every task once.
+    ///
+    /// `pmtui-codex` measured both halves of getting this wrong. Over-stamping in serde to "the end
+    /// of that day in the easternmost zone" lost TWO midnights for a `0 0 * * *` entry at UTC+14;
+    /// under-stamping let a spent day fire again at a western offset the CLI accepts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fired_day: BTreeMap<String, i64>,
     #[serde(default)]
     pub updated_at: Epoch,
 }
 
-/// How far east of UTC any real zone runs, in seconds. Used only by the latch migration below.
-const EASTMOST_OFFSET_S: i64 = 14 * 3_600;
-
-/// [`SchedulerState`] as it may appear ON DISK, so a day-index latch still suppresses what it spent.
-#[derive(Deserialize)]
-struct StateWire {
-    #[serde(default)]
-    fired_at: BTreeMap<String, Epoch>,
-    #[serde(default)]
-    fired_day: BTreeMap<String, i64>,
-    #[serde(default)]
-    updated_at: Epoch,
-}
-
-impl From<StateWire> for SchedulerState {
-    fn from(wire: StateWire) -> Self {
-        // A LEGACY DAY IS CONVERTED TO THE INSTANT THAT DAY ENDS IN THE EASTERNMOST ZONE, which
-        // OVER-stamps by up to a day. The latch's own doctrine picks that direction: losing one
-        // firing is recoverable and duplicating one is not, and this file does not know which zone
-        // each entry keeps — that is per-entry and lives in `ScheduleEntry::tz_offset_secs`.
-        let migrated = wire
-            .fired_day
-            .into_iter()
-            .map(|(id, day)| (id, (day + 1) * 86_400 + EASTMOST_OFFSET_S));
-        let mut fired_at = wire.fired_at;
-        // An id present in both keeps the instant, which is the newer writer's answer.
-        for (id, at) in migrated {
-            fired_at.entry(id).or_insert(at);
+impl SchedulerState {
+    /// The instant at or before which `id`'s occurrences are spent, read in `zone`.
+    ///
+    /// `fired_at` wins where it exists, because it is the newer writer's answer and says strictly
+    /// more. A legacy day `D` means every instant of local day `D` is spent, which is exactly the
+    /// last instant of that day in THIS entry's zone — computed here rather than at parse time,
+    /// since only the caller knows the zone. Saturating, because a corrupt file can hold
+    /// `i64::MAX` and an overflow panicked pmd in debug.
+    pub fn spent_before(&self, id: &str, zone: i64) -> Option<Epoch> {
+        if let Some(at) = self.fired_at.get(id) {
+            return Some(*at);
         }
-        Self {
-            fired_at,
-            updated_at: wire.updated_at,
-        }
+        let day = *self.fired_day.get(id)?;
+        Some(
+            day.saturating_add(1)
+                .saturating_mul(86_400)
+                .saturating_sub(zone)
+                .saturating_sub(1),
+        )
+    }
+
+    /// Record `occurrence` as spent for `id`, in both spellings.
+    ///
+    /// THE LEGACY KEY IS WRITTEN TOO, so a build rolled back to the day index still sees a latch
+    /// and does not re-fire what this one already sent. It costs one integer per entry.
+    pub fn spend(&mut self, id: &str, occurrence: Epoch, zone: i64, now: Epoch) {
+        self.fired_at.insert(id.to_string(), occurrence);
+        self.fired_day.insert(
+            id.to_string(),
+            crate::clock::local_day_index(occurrence, zone),
+        );
+        self.updated_at = now;
     }
 }
 

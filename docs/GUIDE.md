@@ -235,7 +235,8 @@ fields and it runs by those:
 The fields are minute, hour, day-of-month, month and day-of-week, and each takes `*`, a number, a
 range `a-b`, a list `a,b`, a step `*/n`, or a three-letter name such as `mon` or `jan`. Day-of-month
 and day-of-week are OR'd when you restrict both, which is how cron has always read them: `0 0 13 * fri`
-is the 13th **and** every Friday.
+is the 13th **and** every Friday. A field starting with `*` does not count as restricted even with a
+step, so `0 0 */1 * mon` is every Monday.
 
 **Rules are on YOUR clock.** A task records the clock you typed it on, and the machine that owns it
 fires it at that moment — so a 09:00 task you make for a devbox kept on UTC fires at 02:00 there. The
@@ -248,10 +249,11 @@ A `?` in NEXT means there is nothing to answer with: the task's clock is unknown
 tasks recorded one, on a machine that does not say what its own clock is), or the rule is one this
 build cannot read. The rule itself is still shown.
 
-**A missed run is skipped, not stacked up.** If your machine was asleep, a task runs once when it
-wakes and only while its moment is still the nearer one — within an hour, and never past the halfway
-point to its next run. So a laptop opened at 09:59 does not fire an hourly task a minute before it
-fires anyway. Nothing is queued: twenty missed quarter-hours are one run, not twenty.
+**A missed run is skipped, not stacked up.** A run always happens while the clock is still inside
+the minute it names. After that minute, it happens only while its moment is still the nearer one:
+within an hour, and never past the halfway point to its next run. So a laptop opened at 09:59 does
+not fire an hourly task a minute before it fires anyway. Nothing is queued: twenty missed
+quarter-hours are one run, not twenty.
 
 Settings (`0`) → **Time zone** chooses between this machine's clock and UTC. For any other zone, put
 the seconds east of UTC in `pmtui.json` as `tz_offset_secs` — `25200` for `+07:00`.

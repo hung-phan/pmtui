@@ -107,39 +107,103 @@ fn both_files_round_trip_through_json() {
 
 mod fire;
 
-/// A LEGACY LATCH STILL SUPPRESSES WHAT IT SPENT. `fired_day` held a day index, and the migration
-/// over-stamps to the end of that day in the easternmost zone: losing one firing is recoverable and
-/// duplicating one is not, and this file does not know which zone each entry keeps.
+/// A LEGACY LATCH IS RESOLVED IN THE ENTRY'S ZONE, not at parse time. A day index means "every
+/// instant of local day D is spent", which is the last instant of that day in THAT entry's zone —
+/// and this file does not know it.
+///
+/// REGRESSION, measured by `pmtui-codex` against both ways of getting it wrong. Over-stamping in
+/// serde to the end of day D in the easternmost zone lost TWO midnights for `0 0 * * *` at UTC+14;
+/// under-stamping let a spent day fire again at a western offset the CLI accepts.
 #[test]
-fn a_day_index_latch_migrates_to_an_instant_that_covers_its_day() {
+fn a_legacy_day_is_spent_in_the_zone_the_entry_keeps() {
     let state: SchedulerState =
         serde_json::from_str(r#"{"fired_day":{"e1":20452},"updated_at":7}"#).expect("parsed");
-
-    let stamped = *state.fired_at.get("e1").expect("migrated");
     assert_eq!(state.updated_at, 7);
     assert!(
-        stamped >= 20_453 * 86_400,
-        "every instant of day 20452 is spent in every zone, however far east"
+        state.fired_at.is_empty(),
+        "nothing is migrated at parse time"
     );
-    assert!(
-        stamped <= 20_454 * 86_400,
-        "and it over-stamps by at most one day, so at most one firing is lost"
-    );
-    let written = serde_json::to_string(&state).unwrap();
-    assert!(
-        !written.contains("fired_day"),
-        "the legacy key does not survive a round trip: {written}"
+
+    for zone in [-12 * 3_600, -8 * 3_600, 0, 7 * 3_600, 14 * 3_600] {
+        let spent = state
+            .spent_before("e1", zone)
+            .expect("the legacy day answers");
+        let day_starts = 20_452 * 86_400 - zone;
+        assert!(
+            spent >= day_starts && spent < day_starts + 86_400,
+            "at {zone} the mark must be inside local day 20452, got {spent}"
+        );
+    }
+}
+
+/// THE EASTERN ZONE THAT LOST TWO MIDNIGHTS. Every local midnight after day D must fire; only the
+/// ones up to and including D are spent.
+#[test]
+fn a_legacy_day_at_the_eastern_extreme_spends_only_its_own_day() {
+    use crate::schedule::{Due, cron, due};
+
+    let state: SchedulerState =
+        serde_json::from_str(r#"{"fired_day":{"e1":20000}}"#).expect("parsed");
+    let zone = 14 * 3_600;
+    let spent = state.spent_before("e1", zone);
+    let midnight = cron::parse("0 0 * * *").expect("parses");
+
+    for step in 1..=3 {
+        let local_midnight = (20_000 + step) * 86_400 - zone;
+        assert_eq!(
+            due(&midnight, spent, local_midnight + 5, zone),
+            Due::Fire(local_midnight),
+            "local midnight of day {} must fire",
+            20_000 + step
+        );
+    }
+    let own_midnight = 20_000 * 86_400 - zone;
+    assert_eq!(
+        due(&midnight, spent, own_midnight + 5, zone),
+        Due::Idle,
+        "its own day stays spent"
     );
 }
 
-/// AN INSTANT BEATS A DAY for an id written by both, because the instant is the newer writer's
-/// answer and the day index cannot say anything the instant does not.
+/// `fired_at` SAYS STRICTLY MORE, so it wins wherever it exists.
 #[test]
 fn an_id_in_both_latches_keeps_the_instant() {
     let state: SchedulerState =
         serde_json::from_str(r#"{"fired_at":{"e1":99},"fired_day":{"e1":20452}}"#).expect("parsed");
 
-    assert_eq!(state.fired_at.get("e1"), Some(&99));
+    assert_eq!(state.spent_before("e1", 0), Some(99));
+}
+
+/// A CORRUPT DAY INDEX MUST NOT PANIC pmd. `i64::MAX * 86_400` overflowed in debug, which is a
+/// supervisor crash on a file anyone can hand-edit. Found by `pmtui-codex`.
+#[test]
+fn a_corrupt_day_index_saturates_rather_than_panicking() {
+    let state: SchedulerState =
+        serde_json::from_str(r#"{"fired_day":{"e1":9223372036854775807}}"#).expect("parsed");
+
+    // The exact value does not matter and MAX - 1 is what the final `- 1` leaves; not panicking,
+    // and still reading as "everything is spent", is the whole requirement.
+    assert_eq!(state.spent_before("e1", 0), Some(i64::MAX - 1));
+    assert_eq!(state.spent_before("e1", -86_400), Some(i64::MAX - 1));
+}
+
+/// SPENDING WRITES BOTH SPELLINGS, so a build rolled back to the day index still sees a latch and
+/// does not re-fire what this one already sent.
+#[test]
+fn spending_an_occurrence_records_the_legacy_day_too() {
+    let mut state = SchedulerState::default();
+    let zone = 7 * 3_600;
+    let occurrence = 20_452 * 86_400 - zone + 9 * 3_600;
+
+    state.spend("e1", occurrence, zone, 1_767_000_000);
+
+    assert_eq!(state.fired_at.get("e1"), Some(&occurrence));
+    assert_eq!(
+        state.fired_day.get("e1"),
+        Some(&20_452),
+        "an older build reads this key and nothing else"
+    );
+    assert_eq!(state.updated_at, 1_767_000_000);
 }
 
 /// AN ENTRY WITH NEITHER FIELD REFUSES ONLY ITSELF. Defaulting to midnight would fire a task at an

@@ -270,3 +270,36 @@ fn moving_west_does_not_re_fire_a_spent_occurrence() {
         "day 1 is the day the constants above are about"
     );
 }
+
+/// AN OCCURRENCE'S OWN NAMED MINUTE IS NEVER LATE. The midpoint rule alone dropped the 09:00 slot
+/// of `0,1 9 * * mon` at 09:00:31 — a weekly run lost 31 seconds after it came due, because the gap
+/// to 09:01 is only 60 seconds and half of that is 30.
+///
+/// REGRESSION, measured by `pmtui-codex`.
+#[test]
+fn a_run_inside_its_own_minute_fires_however_the_midpoint_falls() {
+    let adjacent = every("0,1 9 * * mon");
+    // 1970-01-05 was a Monday.
+    let monday_nine = 4 * 86_400 + 9 * 3_600;
+    for late in [0, 30, 31, 59] {
+        assert_eq!(
+            due(&adjacent, None, monday_nine + late, 0),
+            Due::Fire(monday_nine),
+            "{late}s into the named minute is still on time"
+        );
+    }
+    // The next minute is its own occurrence, not a late first one.
+    assert_eq!(
+        due(&adjacent, Some(monday_nine), monday_nine + 60, 0),
+        Due::Fire(monday_nine + 60)
+    );
+}
+
+/// The floor does not defeat the midpoint rule past the minute it covers: an hourly rule woken at
+/// 09:59 still waits for 10:00.
+#[test]
+fn the_minute_floor_does_not_revive_a_run_an_hour_stale() {
+    let hourly = every("0 * * * *");
+    let nine = at(1, NINE);
+    assert_eq!(due(&hourly, None, nine + 3_540, 0), Due::Missed(nine));
+}
