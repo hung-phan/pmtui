@@ -284,6 +284,11 @@ nothing. State of another session in the same folder MUST stay.
   process a session was launched on, the product MUST stop that session on THAT process, in the same
   request that tests it. It MUST NOT accept a stop that it cannot attribute to that process, and it
   MUST then keep the files and say so.
+- A terminal cannot outlive the server that holds it. Where the terminal software answers that NO
+  server is at that address, a removal a person asked for MUST go on and MUST stop nothing, because
+  there is nothing left to stop. A silence is not that answer: where nothing says whether a server is
+  there, the removal MUST refuse and MUST say that it could not ask. No automatic step reads an empty
+  address as an ended terminal.
 
 The product MUST answer a job one time only. It reads the answer from state that retirement deletes, so
 the recorded answer wins over a later answer. One harvest runs at a time.

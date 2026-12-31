@@ -2415,6 +2415,65 @@ fn remove_refuses_when_another_server_answers_the_launchs_socket() {
     );
 }
 
+/// A STRANGER AT THE ADDRESS IS NOT THE END OF THE QUESTION. `scheduler::job_socket` gives every
+/// firing of one schedule entry the SAME socket name and sets `exit-empty off`, so the next
+/// scheduled run REOCCUPIES the address permanently — `AnotherServer` then refuses for ever and the
+/// finished row can never be removed. The proof comes from where the socket is not: the recorded
+/// `<pid>:<start_time>`'s pid does not exist, so nothing is that server.
+///
+/// Measured on the user's own fleet: `941706:1798746001` answered the socket of a row recording
+/// `3962112:1798736400`, whose pid had no `/proc` entry, and every route to removing it refused.
+/// → `docs/decisions.md`, "a dead pid is evidence a socket cannot give".
+#[test]
+fn a_stranger_at_the_socket_does_not_block_a_row_whose_recorded_pid_is_gone() {
+    // A pid above any `pid_max`, so `/proc` cannot hold it on any machine running this test.
+    let (_d, reg, root) = launched_on("4294967295:1798736400");
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still working").on_server("stranger:2");
+
+    remove(&reg, "alpha", &session, &pane)
+        .expect("the recorded server's pid is gone, so its terminal went with it");
+
+    assert!(
+        Registry::load(&reg).unwrap().projects.is_empty(),
+        "the row is gone"
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "and NOTHING was killed on the stranger: {:?}",
+        pane.terminated()
+    );
+    assert!(
+        agent_manager::tmux::Driver::is_alive(&pane, &session).unwrap(),
+        "the stranger's own pane is untouched"
+    );
+}
+
+/// AND A LIVE RECORDED PID STILL REFUSES. The pid is read for ABSENCE only: one that exists answers
+/// "not proved gone" even against a stranger, so pid reuse costs a refusal rather than a removal.
+/// This is the arm that keeps the substitution guard meaningful.
+#[test]
+fn a_stranger_still_refuses_while_the_recorded_pid_exists() {
+    // This test process: a pid that certainly exists, so absence cannot be proved.
+    let (_d, reg, root) = launched_on(&format!("{}:1798736400", std::process::id()));
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still working").on_server("stranger:2");
+
+    let why = remove(&reg, "alpha", &session, &pane).expect_err("refused");
+
+    assert!(
+        why.message().contains("stranger:2"),
+        "and names who answered: {}",
+        why.message()
+    );
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "the row stays"
+    );
+    assert!(pane.terminated().is_empty(), "and nothing was killed");
+}
+
 /// A SERVER THAT WILL NOT SAY WHICH IT IS CANNOT CLEAR THIS ROW EITHER, and `pmtui-codex` rejected
 /// both ways out: an address-only fallback supplies no identity, and a human "remove anyway" cannot
 /// consent on behalf of whoever else owns that name. So the row STAYS, and the refusal says so.
@@ -2477,6 +2536,59 @@ fn a_launch_its_own_server_calls_gone_is_removed_without_a_second_kill() {
         Registry::load(&reg).unwrap().projects.is_empty(),
         "and the row is gone"
     );
+}
+
+/// THE DEAD END THIS PRODUCT SHIPPED. A row records the tmux server it launched on; that server is
+/// then killed, which ends every pane it held. Before this, the removal read "no server answered" as
+/// a doubt and refused — and NOTHING could clear the row, because `--launched-on` is honoured only
+/// for a row whose records name no socket, and a fresh server at the recorded name is refused on the
+/// identity comparison. A pane cannot outlive its server, so the terminal is proved gone by the
+/// strongest fact tmux has, and there is nothing left to kill.
+/// → `docs/decisions.md`, "a dead server is an answer, not a silence".
+#[test]
+fn a_row_whose_tmux_server_is_gone_can_be_removed() {
+    let (_d, reg, root) = launched_on("fake:1");
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    // A live pane on this fake, so the row clears on the SERVER's absence and not on the fake
+    // having also forgotten the session.
+    let pane = FakePane::live(&session, "> still working").serverless();
+
+    remove(&reg, "alpha", &session, &pane)
+        .expect("no server holds its terminal, so it may be removed");
+
+    assert!(
+        Registry::load(&reg).unwrap().projects.is_empty(),
+        "the row is gone"
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "and nothing was killed, because there was no server to kill it on: {:?}",
+        pane.terminated()
+    );
+}
+
+/// AND A SILENCE IS STILL A SILENCE. `Unasked` means tmux could not be asked, which proves nothing
+/// about whether the terminal is open — the state `pmtui-codex` reproduced by moving a live child's
+/// socket pathname. Only tmux's own "no server here" is an answer, so this row stays.
+#[test]
+fn a_row_whose_tmux_could_not_be_asked_is_still_refused() {
+    let (_d, reg, root) = launched_on("fake:1");
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> still working").unanswered();
+
+    let why = remove(&reg, "alpha", &session, &pane).expect_err("refused");
+
+    assert!(
+        why.message().contains("could not be asked"),
+        "and says it was a question rather than an answer: {}",
+        why.message()
+    );
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "the row stays"
+    );
+    assert!(pane.terminated().is_empty(), "and nothing was killed");
 }
 
 /// A DRIVER WITH NO SOCKET STILL HAS AN IDENTITY TO PROVE. `reach_for_removal` used to return early
@@ -2608,11 +2720,25 @@ fn a_job_is_refused_while_another_process_brokers() {
 
     let why = remove(&reg, "kid", &pane_name(&reg, "kid"), &pane).expect_err("refused");
 
-    assert!(!why.is_retryable(), "{}", why.message());
+    // RETRYABLE, AND IT ASKED. This asserted `!is_retryable` and that the refusal "names what to
+    // stop", which was the defect rather than the contract: `broker_loop` honours a yield request
+    // BEFORE its own debt, so a draining holder hands over on its next frame and retrying is exactly
+    // what helps. Measured on a live fleet, where `Stop it, then remove again` sent a human to kill
+    // a broker that was willing to hand over for 2h30m.
+    // → `docs/decisions.md`, "a refusal that says stop a process must have tried asking it first".
     assert!(
-        why.message().contains("spawn-broker lock"),
-        "the refusal names what to stop: {}",
+        why.is_retryable(),
+        "a held lease is answered by running it again: {}",
         why.message()
+    );
+    assert!(
+        why.message().contains("asked to hand the lease over"),
+        "and the caller is told the ask was made: {}",
+        why.message()
+    );
+    assert!(
+        agent_manager::lease::broker_yield_path(&reg).exists(),
+        "the yield request is actually on disk, not only promised in the text"
     );
     assert!(
         pane.terminated().is_empty(),

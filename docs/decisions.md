@@ -39,6 +39,186 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## a process that predates its file should say so
+
+2026-12-31. A role holder keeps its lease for a PROCESS LIFE. Replace the binary, change a file
+schema, and the running process keeps parsing the new file with the old structs. Every scheduled
+occurrence then fails and the fleet looks alive.
+
+**Measured, on a live fleet, as five dead firings.** `pmtui broker --drain` started 16:59:59 and
+held `registry.json.spawn-broker.lock`. The binary was replaced at 19:09:59. The dashboard rewrote
+`registry.json.schedules.json` in cron form at 19:12:56. The occurrences at 19:15, 19:20, 19:25,
+19:30 and 19:35 all failed, against a file the installed binary parsed correctly on demand. Nothing
+escalated, and the message named only the path.
+
+**Chosen.** `selfexec::running_a_replaced_binary()` — `identity(/proc/self/exe)` against
+`identity(current_exe())`. `/proc/self/exe` is a magic link the kernel resolves to the RUNNING
+image even once that file is unlinked, so the two stats answer "what I am" and "what is there now"
+with no baseline to capture and no clock. Measured on a real replaced binary: `33:33669057` running
+against `33:33669062` on disk, with `readlink` reporting `(deleted)`.
+
+**ON THE FAILURE PATH, NEVER ON A TIMER.** `scheduler::stale_code_hint()` is appended where a read
+has ALREADY failed, which is rare, so this costs two stats in a case that was going to be a problem
+anyway. A periodic check would be a poll with nothing to report in the normal case, and pmd already
+has `selfexec::replaced` for the restart decision — a different question with a different answer.
+
+**Alternatives rejected.** (1) Compare mtimes — `install.sh` renames a staged download into place,
+so the inode is the honest signal and mtime invites a clock. (2) Stamp a schema version in the file
+— it only answers for files pmtui owns, and the failure is about the PROCESS, so it would need one
+stamp per schema. (3) Make the holder exit when it notices — it may be mid-phase, and
+`broker_loop`'s handover already covers a lease someone else wants.
+
+**Consequence.** `false` whenever either stat fails, so a permissions error never reads as a
+replacement and no healthy fleet is told to restart. The true arm cannot be tested in-process: it
+needs the test runner's own executable replaced. It rests on `identity`, which
+`a_renamed_binary_is_a_different_file` already pins, and
+`an_intact_binary_is_not_reported_as_replaced` pins the arm that must never fire.
+
+---
+
+## a refusal that says stop a process must have tried asking it first
+
+2026-12-31. `pmtui session --remove` refused a JOB row it could not take the spawn-broker lock for
+with `Refusal::Terminal` — exit **1**, "retrying will not help" — and the sentence `Stop it, then
+remove again`.
+
+Both halves were wrong. `broker_loop.rs` checks `asked_to_hand_over()` BEFORE it looks at its own
+debt, so a `--drain` broker hands the lease over on its next frame whatever it still owes: retrying
+is exactly what helps. And the dashboard's `d` had been asking all along, through
+`take_broker_role`; only this path refused without asking, because `ask_for_the_broker_lease` was a
+method on `App` and the CLI has no dashboard.
+
+**What the wording cost, measured on a live fleet.** The holder was a `pmtui broker --drain` whose
+claimed receipt could never go final — its job's tmux server was gone — so it held the lease for
+2h30m. The message sent a human to kill it. It was willing to hand over the whole time.
+
+**Chosen.** A free `ask_for_the_broker_lease_at(registry)`, called from the refusal, and
+`Refusal::Retryable` (exit **3**). Confirmed against the live fleet: attempt 1 exited 3 with the new
+sentence, attempt 2 held the lease. If the ask itself fails, the message still says to stop the
+holder — that is the only case where it is true.
+
+**Consequence.** A caller must read exit 3 as "run this again", which `docs/INTERFACES.md` already
+defines. Do not turn this back into `Terminal` because a single retry failed: the handover takes a
+frame.
+
+---
+
+## a dead pid is evidence a socket cannot give
+
+2026-12-31. `Attested::AnotherServer` refused for ever, and for some rows "for ever" is literal.
+`scheduler::job_socket` gives every firing of one schedule entry the SAME socket name and sets
+`exit-empty off`, precisely so the server outlives its last pane. So the next scheduled run
+REOCCUPIES the address, and a finished row recording the previous server can never be removed: the
+socket comparison matches, the identity never will, and no amount of waiting changes it.
+
+**Measured.** After the fixes above cleared the lock, the user's `blackbolt-2` still refused:
+`tmux server 941706:1798746001 answers at that socket, not the one it was launched on`. 941706 was
+started 19:40:00 by the next firing of the same entry. The row recorded `3962112:1798736400`, and
+`/proc/3962112` did not exist.
+
+**Chosen.** Where a stranger answers AND the recorded `<pid>` has no `/proc` entry, the recorded
+server is gone and `remove` reaches `Reach::AlreadyEnded`. This is the "independent evidence that a
+server ENDED, which is not a reread of its socket" `docs/review-backlog.md` has asked for since the
+harvest-strand row was written.
+
+**Absence of the pid ONLY.** A pid that EXISTS answers "not proved gone" even when its start time
+differs, so pid reuse costs a refusal and never a removal. No unit conversion: tmux's
+`#{start_time}` is a unix timestamp and `/proc/<pid>/stat` field 22 is ticks since boot, and a
+rounding error in that comparison would read a LIVE server as dead — which here would drop a row and
+purge the state of a terminal still running.
+
+**Alternatives rejected.** (1) Compare the start times too — the conversion above is the hazard, and
+absence already answers the question. (2) Let the harvest use this as well — it finalizes receipts
+with nobody asking, and that is a separate authority; this is on a human's removal only. (3) Give
+each firing its own socket — it would orphan the address of every previous run.
+
+**Consequence.** `recorded_server_pid_is_gone` is a ONE-NAMESPACE claim. pmtui starts these servers
+itself, as the same user on the same host. If a server is ever launched into a namespace this
+process cannot see, a `/proc` miss becomes a blind spot rather than a death, and this must be
+revisited. Verified in use: the live `941706` server and its pane were untouched, and only
+`blackbolt-2`'s own state was purged.
+
+---
+
+## a refusal that hides its reason is a refusal nobody can act on
+
+2026-12-31. `schedule_refusal` and `scheduler::fire` formatted a read failure with `{error}`. The
+outermost context on those errors is `parse <path>`, so the line named the FILE and threw serde's
+own sentence away.
+
+**Measured on the user's live fleet.** Four consecutive scheduled firings failed, 5 minutes apart,
+each writing a receipt that said only: `the schedule list could not be read (parse
+/home/phahng/.config/pmd/registry.json.schedules.json)`. The file was valid JSON and the installed
+`pmtui` parsed it correctly on demand, so the message actively pointed AWAY from the cause. What was
+really wrong: the reading process was a `pmtui broker --drain` started at 16:59:59, before the
+binary was replaced at 19:09:59, so it ran pre-cron code against a schedules file the new dashboard
+had rewritten in cron form at 19:12:56. A field name it had never heard of. `{error:#}` would have
+printed that in the first receipt.
+
+**Chosen.** `{error:#}` at all three read-failure sites. Pinned by
+`an_unreadable_schedule_list_says_what_was_wrong_with_it`, whose fixture is valid JSON of the wrong
+SHAPE — the case `{error}` cannot tell apart from a truncated write, which is the distinction that
+cost the diagnosis.
+
+**Consequence, and the bug this does NOT fix.** A long-lived broker keeps running the code it
+started with, so an upgrade plus a schema change silently wedges every firing until that process is
+restarted. Making the message honest does not close that; it only makes the next occurrence
+diagnosable in one read instead of an hour. The guard for the gap itself is still open → see
+`docs/review-backlog.md`.
+
+---
+
+## a dead server is an answer, not a silence
+
+2026-12-31. `observe_server` collapsed two different facts into `ServerAnswer::Unasked`: tmux
+exits 1 both for "there is no server at this address" and for "I could not ask tmux at all", and
+the probe discarded stderr, so nothing downstream could tell them apart.
+
+That cost a row its only exit. A launched row records the tmux server it ran on
+(`launch.socket` + `launch.server`). Kill that server and every route to removing the row refuses:
+`attest` answers `NobodyAnswered`, `reach_for_removal` reads it as a doubt about WHICH terminal a
+kill would hit, `--launched-on` is honoured only for a row whose records name NO socket
+(`session_ops.rs`, the `Ok(Endpoint::Unknown) if launched_something` arm), and starting a fresh
+server at the recorded socket NAME is refused on the identity comparison, correctly — a new server
+has a new `pid:start_time`.
+
+**Measured, on this devbox, over real tmux.** A real scheduled-job row of the user's recorded
+`socket: pm-sched-1de390641014d42f`, `server: 3962112:1798736400`. I killed that server myself
+during a stray-process sweep that matched on the `pm-sched-` prefix alone, which is how the case
+was found. A faithful scratch copy reproduced the refusal verbatim: *"no tmux server answered at its
+socket, so nothing here can prove the terminal it would kill is its own."* Then `--launched-on
+<socket>` gave the SAME refusal, and a fresh server at that socket name gave *"tmux server
+768967:1798744551 answers at that socket, not the one it was launched on"*. Three routes, no exit.
+Real tmux 3.6a prints `error connecting to <path> (No such file or directory)` there, so the fact
+was on the wire the whole time and the probe threw it away with `.stderr(Stdio::null())`.
+
+**Chosen.** `ServerAnswer::NoServer`, classified from tmux's own stderr, and
+`Attested::NoServerThere` behind it. A human's `--remove --yes` reads it as `Reach::AlreadyEnded`:
+a pane cannot outlive its server, so the terminal is proved gone by the strongest fact tmux has,
+and there is nothing left to kill. Confirmed both ways on real tmux — a stranger server at the same
+socket still refuses and keeps the row; no server there removes it and kills nothing.
+
+**Scope, deliberately narrow.** Only the human's removal changed. `Attested::may_prune` stays
+`ThisLaunchIsGone`-only, and `child_terminal_place` still reads `NoServer` as `Unanswered`, because
+those finalize a receipt with nobody asking and the rule they would relax was measured rather than
+reasoned → "a named socket nobody answered is not an empty one", and "silence is not an orphan".
+`TmuxDriver::terminate`'s post-kill classifier DID change, to `Killed::AlreadyGone`: it is the same
+claim one step stronger, reached only after a caller already decided to kill.
+
+**Alternatives rejected.** (1) Let `--launched-on` vouch for a row whose records DO name a socket —
+refused by "a person may name the server a record never did": a vouch answers a silence, and it
+cannot overrule a record. (2) Add a `--force` that skips the guard — it would also skip
+`AnotherServer`, which is the arm that exists because a removal took a live job's checkout. (3)
+Match the socket PATH on disk instead of tmux's wording — a socket file outlives its server, so its
+presence answers nothing.
+
+**Consequence.** The classifier reads STRINGS tmux prints, so anything unrecognised must stay
+`Unasked`, the answer that refuses. `only_tmuxs_own_no_server_wording_reads_as_an_absence` pins both
+forms and three non-absences; `observe_server_names_the_process_behind_the_socket` re-checks the
+wording against a REAL socket, which is the only test that can catch a tmux release renaming it.
+
+---
+
 ## 2026-12-31 — six findings from one adversarial review, and two of my own rules reversed
 
 `pmtui-codex` attacked the far-write model at `f2c50b2` with five scratch probes against a real

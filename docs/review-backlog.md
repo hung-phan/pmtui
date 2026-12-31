@@ -99,6 +99,31 @@ Its sibling — `remove` deciding whether it needs the lease from its pre-lock s
 by neither proposed fix: the fence is the registry write lease. → `docs/decisions.md`, "a removal's
 fence is the registry write lease, not the broker lock" (2026-12-30).
 
+- [ ] **`src/bin/pmtui/app/spawning.rs`, `src/scheduler/fire.rs`** · `a long-lived broker runs
+  pre-upgrade code against a post-upgrade file, and nothing notices`
+  - **Claim** — `pmtui broker --drain` and `pmd` hold their role for a PROCESS LIFE. Replace the
+    binary, change a file schema, and the running process keeps parsing the new file with the old
+    struct. Every scheduled firing then fails and the fleet looks alive.
+  - **Evidence (2026-12-31, the user's own fleet, not a fixture)** — `pmtui broker --drain`
+    pid 3962037 started 16:59:59 and held `registry.json.spawn-broker.lock` on fd 3. The binary was
+    replaced at 19:09:59. The dashboard rewrote `registry.json.schedules.json` in cron form at
+    19:12:56. Firings at 19:15, 19:20, 19:25 and 19:30 all failed with `the schedule list could not
+    be read (parse …)`, while the installed binary parsed that same file correctly on demand. The
+    task never ran and nothing escalated.
+  - **Already fixed, and only half of it** — the message now carries serde's reason (`{error:#}`),
+    so the next occurrence is one read instead of an hour.
+    → `docs/decisions.md`, "a refusal that hides its reason is a refusal nobody can act on".
+  - **FIXED (2026-12-31)** — `selfexec::running_a_replaced_binary()` compares the running image's
+    inode (`/proc/self/exe`, which the kernel resolves even once unlinked) against the one at
+    `current_exe()`, and `scheduler::stale_code_hint()` appends it to the three read-failure
+    messages. On the failure path only, never a poll, exactly as this row asked. No schema stamp was
+    needed: the question is about the PROCESS, not the file.
+    → `docs/decisions.md`, "a process that predates its file should say so".
+  - **Second, separable** — that same process could not exit because its job's tmux server was gone,
+    so the lock was held for 2h30m and `d` on the job row refused with `this pmtui does not hold the
+    spawn-broker lock`. A drain broker whose claimed receipt can never reach a final state needs a
+    deadline. → `docs/decisions.md`, "a dead server is an answer, not a silence".
+
 - [ ] **A symlink alias to the registry is a second lock.** The broker lock path is derived from the
   registry's SPELLING (`src/lease.rs:133`), `session_cli.rs:571` returns that spelling verbatim, and
   `Registry::load` follows file symlinks. So two processes naming the same registry through
@@ -262,7 +287,19 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     can still answer. → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and
     the done signal is not evidence". What is left is an agent's CHILD job on a server holding
     nothing else, which in ordinary use is not the agent server — it hosts the human's terminals.
-  - **Fix** — independent evidence that a server ENDED, which is not a reread of its socket; or an
+  - **THE DEAD END IS GONE (2026-12-31); THE RETENTION IS NOT.** `d` now clears such a row, which is
+    what this text originally claimed and codex correctly refuted above. tmux exits 1 both for "no
+    server is here" and for "I could not ask", and `observe_server` collapsed the pair into `Unasked`
+    — so an empty address read as a silence, and a row whose recorded server had been KILLED could be
+    removed by nothing: `--launched-on` is read only for a row whose records name no socket, and a
+    fresh server at the recorded name is refused on the identity comparison. Measured end to end on a
+    faithful copy of a real row, over real tmux, after I killed that row's server myself. A pane
+    cannot outlive its server, so `ServerAnswer::NoServer` is now a separate, definitive answer and a
+    human's `--remove --yes` treats it as proof the terminal ended. `AnotherServer` and
+    `Unverifiable` still refuse, and the AUTOMATIC paths were deliberately left alone: `may_prune`
+    stays `ThisLaunchIsGone`-only and `child_terminal_place` still reads `NoServer` as `Unanswered`.
+    → `docs/decisions.md`, "a dead server is an answer, not a silence".
+  - **Fix** — what is left is only the automatic half: independent evidence that a server ENDED, or an
     explicitly CHOSEN retention policy for a row nothing can place. Keep the two authorities. NOT
     `exit-empty off` on the agent server: that is server-wide, so it would silently change the
     lifetime of a server a human attaches panes to, which is the reason the scheduled jobs got a
