@@ -353,7 +353,8 @@ fn keybar_layout(app: &App, width: u16) -> Option<KeybarLayout> {
                         }
                     }
                     crate::settings::SettingKind::Hosts => "Add a host",
-                    crate::settings::SettingKind::Theme => "Change",
+                    crate::settings::SettingKind::Theme
+                    | crate::settings::SettingKind::Timezone => "Change",
                 };
                 for chip in chips.iter_mut().filter(|chip| chip.key == "Enter") {
                     chip.label = label;
