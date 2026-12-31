@@ -39,6 +39,76 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## 2026-12-31 — a far create holds its form read-only, under a submission tag
+
+**Chosen.** `n` on a remote host dispatches. The gate is
+`WriteKey { ssh, registry, kind: "create", id: CREATE_SLOT }` — ONE create in flight per far
+registry — and while it is out the open form is READ-ONLY, carrying the submission's tag. Only `Esc`
+acts, and it dismisses. The drain acts on the form only while that tag is still the open one.
+
+**Why a fixed id, not the host label.** The label is presentation and two configured hosts can share
+one, which would split a single far registry's gate in two. There is nothing else to key on: the far
+side mints the id, so at dispatch time the session has no name.
+
+**Why read-only rather than editable.** A dispatched create cannot be recalled. An editable form
+would need the answer matched against every submitted field — tier, engine, worker and decider
+model, name, folder, cadence and task mode all ride in the `CreateSpec` — and comparing the goal
+alone would miss the rest. Read-only needs no comparison, and it closes the second-`Enter` path that
+would make a second session. The lock is checked at all FOUR ways text reaches a form: keys, paste,
+the `$EDITOR` write-back, and a pointer. Any one left open defeats the other three.
+
+**Why the tag.** `Esc` dismisses a read-only form while its create is still out, so the human can
+open a second one. Both are `UiMode::Creating`, and only the tag tells them apart. Without it, A's
+late success closed B, navigated away from it and armed `select_when_listed` for a row B was not
+for. A dismissed or superseded answer now REPORTS and does nothing else.
+
+**Evidence.** `pmtui-codex` specified the read-only rule, the fixed key and the tag on review of the
+first design, which had the form staying editable and keyed on the label. Four mutations pin the
+result: unlocking the keyboard route, dropping the paste guard, ignoring the tag in the drain, and
+removing the duplicate gate each fail a named test. The first of those initially passed under
+mutation — `far_form` left the cursor off the Directory row, so the keystroke under test landed
+nowhere and the assertion compared an unchanged field with itself.
+
+**Consequence.** The gate is one create in flight, NOT idempotency: it says nothing after an unknown
+answer, or between two dashboards on one registry. `WriteSlot::pending_detail` exists because this
+key's id is a constant, and the quit-time report would otherwise tell a human "create on
+devbox.invalid". → "a create that may have happened is not a create that failed".
+
+---
+
+## 2026-12-31 — a create that may have happened is not a create that failed
+
+**Chosen.** `submit_remote_create` runs through `fleet::run_delegated_write`, and its three answer
+classes get three different endings. Nothing ran (`Unreached` without `after_spawn`): the form comes
+back for another try. The link died (`Answer::ssh_itself_failed`, 255 or a signal): the form comes
+back, but the words say the session may already exist. The command RAN and its answer was lost
+(`after_spawn`): the form does NOT come back, and the human is told to read the far list.
+
+**Evidence.** It used `run_delegated`, which is `run_delegated_write` with `.map_err(|e| e.why)` —
+it throws `after_spawn` away. So a lost answer read as "could not reach {label}", which says nothing
+happened, over a create that had already run. `fleet.rs` states the rule this breaks: "a dropped
+link leaves the far write's fate unknown rather than undone", and names a write as what needs the
+separation. A create is the least idempotent verb in the product: `create_core` reserves a FRESH ID
+per call, and the wire carries no client-minted token (`RemoteHost::create_argv` sends the spec
+alone), so a second attempt cannot be recognised as a retry of the first by anything.
+
+A second case shared the fault: exit 0 whose stdout held no parsable document fell to
+`no_document_reason`, which said "needs a pmtui update" AND handed the form back. Exit 0 is the
+contract, so that far build created the session; the form invited a duplicate over it. It now closes
+with "created the session, but did not say which", and selects nothing, because no id was read.
+
+**Alternative rejected.** Keeping the form on every outcome, as every other remote refusal does. It
+is right for the two cases where the far side provably did not write, and wrong for the one where it
+provably started: there the next keypress is a second session. Found by `pmtui-codex` on review of
+the dispatch design, before the dispatch was written.
+
+**Consequence.** 255 keeps the form deliberately, because 255 is usually a host that is simply down
+and losing a filled-in form to that is the common cost; only a PROVEN post-spawn loss takes it away.
+A future create slot must preserve this split — the gate is one create in flight, not idempotency
+after an unknown answer.
+
+---
+
 ## 2026-12-31 — a pane's PATH is its shell's, not the server's
 
 **Chosen.** Every acceptance fixture that writes a stub engine onto `PATH` also sets

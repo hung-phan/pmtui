@@ -164,6 +164,7 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         handle_create_key(app, code, mods);
         return;
     }
+
     if matches!(app.mode, UiMode::Renaming { .. }) {
         if edit_active_field(app, code) {
             return;
@@ -929,6 +930,19 @@ fn handle_schedule_form_key(app: &mut App, code: KeyCode, mods: KeyModifiers) ->
 }
 
 pub(crate) fn handle_create_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    // A SUBMITTED FORM TAKES ONLY Esc. The create has already crossed to the far host and cannot be
+    // recalled, so every other key would edit a submission that is gone — and `Enter` would send a
+    // SECOND one. Esc dismisses: the answer still arrives, and the drain finds no form of its tag to
+    // act on. BEFORE Ctrl+E, which would otherwise open $EDITOR on a form nobody can change.
+    // → `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+    if let UiMode::Creating(form) = &app.mode
+        && form.locked()
+    {
+        if matches!(code, KeyCode::Esc) {
+            app.cancel_create_form();
+        }
+        return;
+    }
     // Ctrl+E composes the brief in $EDITOR. Intercept BEFORE the Char handler so
     // it isn't typed as a literal 'e' into the goal; `request_brief_edit` gates on
     // the Goal field, so pressing it elsewhere is a no-op. Inline single-line
@@ -1109,6 +1123,9 @@ pub(crate) fn handle_paste(app: &mut App, raw: &str) {
         }
         // One O(n) `insert_str` into the focused text field (toggles/model steppers ignore it), the
         // same path the four overlay fields above use — not a per-char loop, which would be O(n²).
+        // A SUBMITTED FORM TAKES NO PASTE either: this is the one mutation that does NOT arrive
+        // through `handle_create_key`, so its lock has to be checked here too.
+        UiMode::Creating(form) if form.locked() => {}
         UiMode::Creating(form) => {
             form.paste(&text);
             // A pasted path is the most likely thing to complete, so the ghost is recomputed here

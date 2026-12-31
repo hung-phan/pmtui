@@ -15,6 +15,16 @@ pub(crate) struct CreateForm {
     /// True when Task Board opened this form. Changes presentation/defaults,
     /// not the managed-session creation contract.
     pub(crate) task_mode: bool,
+    /// THE SUBMISSION THIS FORM IS WAITING ON, while a far create is out.
+    ///
+    /// `Some(tag)` means READ-ONLY: a dispatched create cannot be recalled, so letting a human
+    /// edit the fields would leave the answer describing text that was never sent — the defect
+    /// `ScheduleForm::sent_text` exists for, one layer up. Only `Esc` acts, and it dismisses.
+    ///
+    /// The tag is what the drain matches on, so a late answer to submission A cannot close,
+    /// navigate or select on behalf of a form the human opened afterwards.
+    /// → `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+    pub(crate) submitted: Option<u64>,
     // Engine, worker model, directory, name, autonomy, intent, cadence, decider,
     // and decider model. Named indices below keep navigation and rendering aligned.
     pub(crate) field: usize,
@@ -112,6 +122,16 @@ pub(crate) fn step_model(
 }
 
 impl CreateForm {
+    /// Whether a far create is out for this form, which makes every field READ-ONLY.
+    ///
+    /// Checked at each of the four ways text reaches a form — keys, paste, the `$EDITOR`
+    /// write-back and a pointer — because any one of them left open would edit a submission that
+    /// has already gone. → `docs/decisions.md`, "a far create holds its form read-only, under a
+    /// submission tag".
+    pub(crate) fn locked(&self) -> bool {
+        self.submitted.is_some()
+    }
+
     /// This form as the [`CreateSpec`](crate::create_core::CreateSpec) the shared core takes, for a
     /// session in the resolved `dir`.
     pub(crate) fn spec(&self, dir: &std::path::Path) -> crate::create_core::CreateSpec {
@@ -152,6 +172,7 @@ impl CreateForm {
     pub(crate) fn new() -> Self {
         CreateForm {
             task_mode: false,
+            submitted: None,
             field: Self::GOAL,
             engine: Engine::Claude,
             worker_model: None,

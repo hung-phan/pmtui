@@ -10,6 +10,35 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — `n` on a far host leaves the render thread
+
+The last create path that blocked on ssh now dispatches. While it is out the form is READ-ONLY under
+a submission tag, and `Esc` dismisses it; the drain closes, navigates and selects only while that
+tag is still the open form's, so a late answer cannot act on a form the human opened afterwards. One
+create in flight per `(ssh target, registry)`, keyed by a constant rather than the host label.
+
+`pmtui-codex` specified the read-only rule, the fixed key and the tag on review of the first design,
+which had the form editable and keyed on the label. Four mutations pin the result; one of them
+passed at first because the test left the cursor off the Directory row, so the keystroke it sent
+landed nowhere.
+
+→ `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+
+## 2026-12-31 — a lost answer no longer invites a duplicate session
+
+`submit_remote_create` used `run_delegated`, which discards `Unreached::after_spawn`, so an answer
+lost AFTER the far create had already run was reported as "could not reach" — words that say nothing
+happened — with the form handed back one Enter away from a second session. It now uses
+`run_delegated_write` and splits the three answer classes: nothing ran (form back), link died (form
+back, but the words say it may already exist), command ran and the answer was lost (form gone, read
+the far list). Exit 0 with no parsable document is now a success without a name rather than
+"needs a pmtui update" plus the form.
+
+`pmtui-codex` found both on review of the create-slot design, before any of that code was written.
+Three mutations pin the three endings.
+
+→ `docs/decisions.md`, "a create that may have happened is not a create that failed".
+
 ## 2026-12-31 — why the acceptance suite failed on the devbox and passed in CI
 
 Two full local runs of the ignored suite failed on `scheduler_server` while CI's `real-tmux` passed

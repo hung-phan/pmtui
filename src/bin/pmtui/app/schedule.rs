@@ -249,6 +249,12 @@ pub(crate) struct WriteSlot {
     /// already in hand; a dispatched one cannot, so the decision travels here.
     /// → `docs/review-backlog.md`, the row for the verbs that branch on their answer.
     pub(crate) clear_draft_on_success: Option<crate::app::RowKey>,
+    /// WHAT IS STILL OUT, for the quit-time report, when the key cannot say it.
+    ///
+    /// The generic line is `"{key.id} on {key.ssh}"`, which names the row for every verb keyed by
+    /// a session. A create has no id yet — its key carries [`CREATE_SLOT`] — so without this the
+    /// human would be told "create on devbox.invalid" while quitting.
+    pub(crate) pending_detail: Option<String>,
     pub(crate) done: Option<WriteDone>,
 }
 
@@ -263,6 +269,20 @@ pub(crate) enum WriteDone {
     Answered { detail: String, applied: bool },
     /// ssh itself failed, so whether the write landed is not known here.
     Unknown { detail: String },
+    /// A FAR CREATE answered. It needs its own variant because a create's ending is not one bit:
+    /// the far side mints the id, so a success may or may not have NAMED the session it made, and
+    /// only some refusals may be offered to the human again.
+    ///
+    /// `id` is `Some` only when the far document named one — the single thing that may arm
+    /// `select_when_listed`. `form_returns` is false for every outcome that may already have made a
+    /// session, because `create_core` reserves a fresh id per call and a second try would make a
+    /// second one. → `docs/decisions.md`, "a create that may have happened is not a create that
+    /// failed".
+    Created {
+        detail: String,
+        id: Option<String>,
+        form_returns: bool,
+    },
 }
 
 impl ScheduleView {
@@ -628,6 +648,7 @@ impl App {
                 key.clone(),
                 WriteSlot {
                     clear_draft_on_success: None,
+                    pending_detail: None,
                     tag,
                     select_on_success,
                     done: None,
@@ -724,6 +745,17 @@ impl App {
             let (detail, applied) = match done {
                 WriteDone::Answered { detail, applied } => (detail, applied),
                 WriteDone::Unknown { detail } => (detail, false),
+                // A CREATE ENDS IN ITS OWN SURFACE, not in a row's status: the form it belongs to
+                // may have been dismissed, superseded, or never have been this one, so none of the
+                // row assembly below applies to it.
+                WriteDone::Created {
+                    detail,
+                    id,
+                    form_returns,
+                } => {
+                    self.finish_remote_create(slot.tag, &label, detail, id, form_returns);
+                    continue;
+                }
             };
             // A SCHEDULE'S ANSWER IS THE FAR FILE'S WORDS, which the host must be named for; a
             // SESSION verb's worker builds its whole sentence, naming the row and the host the way
