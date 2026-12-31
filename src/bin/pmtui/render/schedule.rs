@@ -12,11 +12,14 @@ const FULL_FOLDER_W: usize = 70;
 /// `NEXT`, `ON` and the gaps between the columns. `NEXT` takes seven so a `+1` marker fits beside
 /// `HH:MM` without the column shifting under it.
 const FIXED_W: usize = 7 + 2 + 3 + 2 + 2;
-/// Columns the `WHEN` column may take, where the pane has room for it at all. A rule longer than
-/// this truncates; the form shows it whole.
-const WHEN_COLS: usize = 13;
+/// Columns the `WHEN` column may take, where the pane has room for it at all. Sixteen, so
+/// `0 9 * * mon-fri` fits whole — a weekday rule is the commonest thing anyone writes that is not a
+/// plain daily time. A longer rule truncates; the form shows it whole.
+const WHEN_COLS: usize = 16;
 /// Below this many columns inside the frame the rule is dropped and `NEXT` answers alone.
 const FULL_WHEN_W: usize = 86;
+/// What the empty When row offers, because the field takes either spelling.
+const WHEN_GHOST: &str = "HH:MM or a cron rule";
 /// The `▸ ` gutter.
 const GUTTER_W: usize = 2;
 /// Form rows reserved for directory candidates, so picking one never resizes the card.
@@ -51,7 +54,7 @@ pub(crate) fn render_schedule(f: &mut Frame, app: &App, area: Rect) {
     // not a field on the task".
     let block = Block::bordered()
         .border_style(attention::rule())
-        .title(format!(" SCHEDULER \u{b7} daily \u{b7} {} ", scope(app)))
+        .title(format!(" SCHEDULER \u{b7} {} ", scope(app)))
         .title_style(attention::pane_title());
     let inner = block.inner(body);
     f.render_widget(block, body);
@@ -371,8 +374,8 @@ fn form_row(
         } else {
             truncate(field.as_str(), cols)
         }));
-        if idx == ScheduleForm::TIME && field.as_str().is_empty() {
-            spans.push(Span::styled("HH:MM", attention::overlay_dim()));
+        if idx == ScheduleForm::WHEN && field.as_str().is_empty() {
+            spans.push(Span::styled(WHEN_GHOST, attention::overlay_dim()));
         }
         return Line::from(spans);
     }
@@ -395,8 +398,11 @@ fn form_row(
         ));
     } else if view.at.is_empty() {
         spans.push(Span::styled("_", style));
-        if idx == ScheduleForm::TIME && field.as_str().is_empty() {
-            spans.push(Span::styled(" HH:MM", attention::overlay_dim()));
+        if idx == ScheduleForm::WHEN && field.as_str().is_empty() {
+            spans.push(Span::styled(
+                format!(" {WHEN_GHOST}"),
+                attention::overlay_dim(),
+            ));
         }
     } else {
         spans.push(Span::styled(view.at, caret));
@@ -499,7 +505,7 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
             None => Line::default(),
         });
     }
-    rows.push(form_row(open, ScheduleForm::TIME, "Time", &form.name, cols));
+    rows.push(form_row(open, ScheduleForm::WHEN, "When", &form.name, cols));
     rows.push(form_row(open, ScheduleForm::TASK, "Task", &form.goal, cols));
     f.render_widget(Paragraph::new(rows), inner);
 }

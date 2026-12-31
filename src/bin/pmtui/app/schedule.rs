@@ -98,7 +98,7 @@ pub(crate) struct ScheduleForm {
 
 impl ScheduleForm {
     pub(crate) const FOLDER: usize = CreateForm::DIRECTORY;
-    pub(crate) const TIME: usize = CreateForm::NAME;
+    pub(crate) const WHEN: usize = CreateForm::NAME;
     pub(crate) const TASK: usize = CreateForm::GOAL;
 
     /// `row` is the entry being edited. `hosts` are the destinations a CREATE may pick between and
@@ -141,7 +141,7 @@ impl ScheduleForm {
         const ORDER: [usize; 4] = [
             CreateForm::HOST,
             ScheduleForm::FOLDER,
-            ScheduleForm::TIME,
+            ScheduleForm::WHEN,
             ScheduleForm::TASK,
         ];
         let order = &ORDER[usize::from(!self.form.shows_field(CreateForm::HOST))..];

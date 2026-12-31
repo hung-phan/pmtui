@@ -239,12 +239,12 @@ fn form_keys_move_the_caret_and_the_field_and_a_paste_lands() {
     assert_eq!(form.goal.as_str(), "ab");
     assert!(!app.should_quit, "a chord is swallowed by the form");
     press(&mut app, KeyCode::Up);
-    assert_eq!(field(&app), ScheduleForm::TIME);
+    assert_eq!(field(&app), ScheduleForm::WHEN);
     press(&mut app, KeyCode::Down);
     assert_eq!(field(&app), ScheduleForm::TASK);
     assert!(
-        frame(&app, 100, 28).contains("HH:MM"),
-        "the empty time says its shape"
+        frame(&app, 100, 28).contains("HH:MM or a cron rule"),
+        "the empty When row offers both spellings"
     );
 }
 
@@ -300,7 +300,7 @@ fn ctrl_e_queues_a_task_edit_on_the_task_row_only() {
     chord(&mut app, KeyCode::Char('e'));
     assert!(
         app.pending_brief_edit.is_none(),
-        "HH:MM is five characters — no editor"
+        "a rule is one short line — no editor"
     );
     press(&mut app, KeyCode::Tab);
     // The prose buffers' chord: `^X` is swallowed, then `^E` is the key that acts.
@@ -664,7 +664,7 @@ fn the_form_draws_the_ghost_the_candidates_and_the_focused_time_hint() {
 
     press(&mut app, KeyCode::Tab);
     let text = frame(&app, 100, 28);
-    assert!(text.contains("_ HH:MM"), "{text}");
+    assert!(text.contains("_ HH:MM or a cron rule"), "{text}");
 }
 
 /// SAVING A TASK STARTS pmd, NOT THE NEXT DASHBOARD.
@@ -1085,7 +1085,7 @@ fn the_list_covers_this_machine_and_every_configured_host() {
     );
     let text = frame(&app, 100, 28);
     assert!(
-        text.contains("SCHEDULER \u{b7} daily \u{b7} this machine and devbox"),
+        text.contains("SCHEDULER \u{b7} this machine and devbox"),
         "the tab says what it covers: {text}"
     );
     // The chip, COUNTED: one row from that host, one chip naming it.
@@ -1182,7 +1182,7 @@ fn the_empty_view_does_not_count_a_machine_it_could_not_ask() {
         "a host that could not be asked is not part of the claim: {text}"
     );
     assert!(
-        text.contains("SCHEDULER \u{b7} daily \u{b7} this machine and devbox"),
+        text.contains("SCHEDULER \u{b7} this machine and devbox"),
         "and the title still names the fleet it covers: {text}"
     );
 }
