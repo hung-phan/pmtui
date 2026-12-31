@@ -828,6 +828,10 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 outcome.map_err(|e| match e {
                     Refusal::Retryable(why) => Refusal::Retryable(format!("{}: {why}", args.id)),
                     Refusal::Terminal(why) => Refusal::Terminal(format!("{}: {why}", args.id)),
+                    // Unreachable for `--restart`, which takes no `--expect-instance`, and written
+                    // out rather than folded in: if a restart ever becomes guarded, its refusal
+                    // must keep saying that nothing happened.
+                    Refusal::Stale(why) => Refusal::Stale(format!("{}: {why}", args.id)),
                 })
             })
         }

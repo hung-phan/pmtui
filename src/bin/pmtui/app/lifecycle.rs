@@ -522,6 +522,29 @@ impl App {
     /// and delete that session's own state. The project's source files are never touched, and
     /// neither is any sibling session's state: `.project-state/` itself goes only when nothing
     /// is left in it (see [`App::tidy_empty_state_dirs`]).
+    /// Stamp an instance token onto every local row that has none, once, at startup.
+    ///
+    /// SILENT WHEN THERE IS NOTHING TO DO, and silent when it succeeds: a person who has never
+    /// heard of row identity should not be told their registry was migrated. Only a FAILURE
+    /// reaches the status line, and it is not fatal — the guarded verbs name what is missing when
+    /// one of them is reached, so a dashboard that could not stamp is still a usable dashboard.
+    ///
+    /// THIS MACHINE'S REGISTRY ONLY. One pmtui owns one registry, and a far host stamps its own
+    /// when its own dashboard starts, or through the same operation run headless there.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    pub(crate) fn stamp_row_identities(&mut self) {
+        let stamped = Registry::lease(&self.registry_path)
+            .map_err(|e| e.to_string())
+            .and_then(|lease| lease.migrate_instance_ids().map_err(|e| e.to_string()));
+        match stamped {
+            Ok(0) => {}
+            Ok(n) => self.log_line(&format!("registry: gave {n} row(s) an instance id")),
+            Err(why) => {
+                self.status = format!("could not give this registry's rows an instance id: {why}");
+            }
+        }
+    }
+
     pub(crate) fn remove_project(&mut self, key: &RowKey, session: &str, instance: Option<&str>) {
         // THE ACTION ITSELF LIVES IN `session_ops`, shared with `pmtui session --remove` so a
         // remote row is closed by exactly this logic running on the host that owns it. What stays
@@ -530,7 +553,30 @@ impl App {
         // A REMOTE row is closed by its own host, through `pmtui session --remove --yes`. The
         // confirmation already happened locally, which is what `--yes` is asserting on its behalf.
         let id = key.1.as_str();
-        match self.delegate_for_id(key, &["--remove", "--yes"]) {
+        // THE CONFIRMATION'S OWN TOKEN, OR A REFUSAL — never a dispatch without one. This sits
+        // ABOVE the remote arm because it is a statement about what the human confirmed, which is
+        // true on either machine; every machine-specific gate still sits below.
+        //
+        // The case `session_ops` cannot see: a confirmation that captured NOTHING against a row
+        // that now carries a token. Down there a caller with nothing to compare passes `None`,
+        // which is indistinguishable from asking for no guard at all, so only this side can tell
+        // the difference. Reopening fixes it, and no migration is needed.
+        // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+        if instance.is_none() && self.row_carries_an_instance(key) {
+            self.status = format!(
+                "{} was opened without an instance id, so nothing was removed — reopen the \
+                 confirmation to review the session now at that name",
+                self.sentence_name(key.0.as_deref(), id)
+            );
+            self.mode = UiMode::Normal;
+            self.refresh();
+            return;
+        }
+        let mut argv: Vec<&str> = vec!["--remove", "--yes"];
+        if let Some(token) = instance {
+            argv.extend_from_slice(&["--expect-instance", token]);
+        }
+        match self.delegate_for_id(key, &argv) {
             // THE DRAFT GOES ONLY WITH THE SESSION. A refusal wrote nothing on either machine, so
             // clearing it there deleted prose the human typed for a session that still exists —
             // and said so under a status line reporting that nothing happened.
@@ -622,8 +668,18 @@ impl App {
             Err(why) => {
                 // A row already gone is not a failure to report as one: the human asked for it to
                 // be absent and it is. `refresh` below drops the stale row from the screen.
-                self.message_drafts.remove(key);
-                self.initial_message_retries.remove(id);
+                //
+                // EXCEPT WHEN THE REFUSAL IS ABOUT IDENTITY. Then the session the draft was typed
+                // for still exists — it is this REMOVAL that did not happen — and a missing or
+                // mismatched token is no authority to throw away prose a human wrote. The far path
+                // already keeps it: a non-zero far exit returns `Refused`, whose arm above clears
+                // nothing.
+                // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row
+                // address".
+                if !why.is_stale() {
+                    self.message_drafts.remove(key);
+                    self.initial_message_retries.remove(id);
+                }
                 self.status = lead_with_name(why.message(), id, &name);
             }
         }

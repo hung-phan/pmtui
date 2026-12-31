@@ -92,6 +92,23 @@ impl App {
     }
 
     /// The configured host and the session's remote project root, from the last poll.
+    /// Whether the row at this address carries an instance token RIGHT NOW, on either machine.
+    ///
+    /// Asked only to tell two refusals apart: a confirmation that captured nothing against a row
+    /// that HAS a token is stale and wants reopening, while a row with no token at all is waiting
+    /// on the migration and says so. Collapsing them would teach the first person to meet the
+    /// harmless case to ignore the dangerous one.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    pub(crate) fn row_carries_an_instance(&self, key: &RowKey) -> bool {
+        match key.0.as_deref() {
+            Some(host) => self.remote_instance_id(host, &key.1).is_some(),
+            None => Registry::load(&self.registry_path)
+                .ok()
+                .and_then(|reg| reg.projects.into_iter().find(|row| row.id == key.1))
+                .is_some_and(|row| row.instance_id.is_some()),
+        }
+    }
+
     /// The row-instance token a far host publishes for one of its rows, from the snapshot the
     /// board already holds.
     ///

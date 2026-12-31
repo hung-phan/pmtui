@@ -32,17 +32,31 @@ pub(crate) enum Refusal {
     Retryable(String),
     /// Retrying cannot help: no such row, a job row, a corrupt registry, a missing goal.
     Terminal(String),
+    /// The row is not the instance the asking confirmation was opened against, so NOTHING was
+    /// touched. Terminal in every way that matters to an exit code — the answer to a stale
+    /// confirmation is a new one, not a retry — and a SEPARATE VARIANT because the dashboard must
+    /// tell it apart from "this row is already gone": the second means the human's typed draft has
+    /// no session left to belong to, the first means their draft is for a session that still
+    /// exists and the removal simply did not happen.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    Stale(String),
 }
 
 impl Refusal {
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::Retryable(m) | Self::Terminal(m) => m,
+            Self::Retryable(m) | Self::Terminal(m) | Self::Stale(m) => m,
         }
     }
 
     pub(crate) fn is_retryable(&self) -> bool {
         matches!(self, Self::Retryable(_))
+    }
+
+    /// Whether this refusal is about the row's IDENTITY rather than its state. A caller that
+    /// discards human input on a failure must not discard it for one of these.
+    pub(crate) fn is_stale(&self) -> bool {
+        matches!(self, Self::Stale(_))
     }
 }
 
@@ -1826,19 +1840,19 @@ fn a_row_that_is_not_the_one_confirmed(
     id: &str,
 ) -> Option<Refusal> {
     let Some(row) = row else {
-        return Some(Refusal::Terminal(format!(
+        return Some(Refusal::Stale(format!(
             "{id} is no longer listed, so this removal changed nothing. Nothing was killed and \
              nothing was deleted."
         )));
     };
     let Some(current) = row.instance_id.as_deref() else {
-        return Some(Refusal::Terminal(format!(
+        return Some(Refusal::Stale(format!(
             "{id} has no instance id, so this removal changed nothing. Complete the registry \
              migration on this host, then reopen the confirmation."
         )));
     };
     if current != expected {
-        return Some(Refusal::Terminal(format!(
+        return Some(Refusal::Stale(format!(
             "{id} is not the session this removal was deciding about — its identity changed, so \
              this removal changed nothing. Review the session now at that name before removing it."
         )));
