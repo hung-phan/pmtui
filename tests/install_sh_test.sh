@@ -682,4 +682,47 @@ test_wrappers_are_valid_and_leave_no_staging_file
 test_wrapper_reclaims_a_dead_update_lock
 test_local_checkout_refuses_an_unmatched_version
 test_no_variable_is_followed_by_non_ascii_text
+# A long-running holder is NAMED, and a fresh one is not. The install is ETXTBSY-safe on purpose, so
+# a role holder keeps its old code for its process life - measured on a live fleet as five failed
+# scheduled firings behind a broker that predated the binary. Killing it from here is not safe (a
+# claim precedes every side effect), so the contract is that it REPORTS.
+test_a_long_running_holder_is_named_and_a_fresh_one_is_not() (
+  bash -c 'exec -a "pmtui broker --drain" sleep 30' &
+  young=$!
+  trap 'kill "$young" 2>/dev/null' EXIT
+  sleep 0.3
+
+  said="$(report_stale_holders 2>&1 || true)"
+  case "$said" in
+    *"$young"*) printf 'FAIL: a freshly started holder was reported: %s\n' "$said" >&2; exit 1 ;;
+  esac
+
+  # And the hours/days shape IS reported: `ps` is stubbed, because a test cannot age a process.
+  ps() {
+    case "$*" in
+      *etime*) printf '  02:36:02\n' ;;
+      *) command ps "$@" ;;
+    esac
+  }
+  said="$(report_stale_holders 2>&1 || true)"
+  case "$said" in
+    *"02:36:02"*) ;;
+    *) printf 'FAIL: an hours-old holder was not named: %s\n' "$said" >&2; exit 1 ;;
+  esac
+  case "$said" in
+    *"kill $young"*) ;;
+    *) printf 'FAIL: the remedy does not name the pid: %s\n' "$said" >&2; exit 1 ;;
+  esac
+)
+
+# A machine without `pgrep` gets no note rather than an error, which is what it got before this
+# existed.
+test_no_pgrep_is_silent_rather_than_a_failure() (
+  command() { if [ "$2" = pgrep ]; then return 1; fi; builtin command "$@"; }
+  said="$(report_stale_holders 2>&1)" || { printf 'FAIL: it failed without pgrep\n' >&2; exit 1; }
+  [ -z "$said" ] || { printf 'FAIL: it spoke without pgrep: %s\n' "$said" >&2; exit 1; }
+)
+
+test_a_long_running_holder_is_named_and_a_fresh_one_is_not
+test_no_pgrep_is_silent_rather_than_a_failure
 printf 'install.sh tests: ok\n'
