@@ -260,3 +260,30 @@ fn the_reader_refuses_a_malformed_or_deceptive_answer() {
         "a tail with no separator stays"
     );
 }
+
+/// THE SCHEDULER'S FOLDER ROW IS THE SAME FAR COMPLETER. It lives beside the mode rather than in
+/// it, which is how it came to be missed: with a host named, `refresh_dir_completion` suppresses
+/// local completion and waits for this ask, so the row offered NOTHING on a far folder.
+#[test]
+fn the_schedule_form_on_a_far_host_offers_that_hosts_directories() {
+    let (mut app, dir) = remote_app();
+    answering_host(&mut app, dir.path(), ANSWER, 0, &["devbox"]);
+    app.mode = UiMode::Schedule;
+    app.begin_schedule_create();
+    let open = app.schedule.form.as_mut().expect("the form opened");
+    open.form.hosts = vec!["devbox".into()];
+    open.form.host = Some("devbox".into());
+    open.form.field = CreateForm::DIRECTORY;
+    open.form.dir = crate::input::Field::from("/srv/far/pro");
+    open.form.dir.end();
+    open.form.refresh_dir_completion();
+    settle(&mut app);
+    let open = app.schedule.form.as_ref().expect("the form closed");
+    assert_eq!(open.form.dir_ghost(), Some("jects/"));
+    assert_eq!(
+        open.form.dir_option_paths(),
+        vec!["/srv/far/projects/".to_string()]
+    );
+    let sent = std::fs::read_to_string(dir.path().join("sent.log")).unwrap();
+    assert!(sent.contains("'--complete-dir' '/srv/far/pro'"), "{sent}");
+}

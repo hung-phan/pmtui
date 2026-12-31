@@ -1688,6 +1688,10 @@ child. A process that does not hold that role advances nothing, and says so one 
   editor hand-off and `pmtui schedule` each refuse it where a person can read the refusal. The
   request file has its own larger limit, but that one answers after the supervisor has recorded the
   day, so it cannot be the only gate.
+- **The Folder row of the Scheduler form MUST complete from the machine the task is for.** A task
+  aimed at another machine completes its folder from THAT machine's disk, on the same terms as the
+  create form: asking MUST NOT hold up a keystroke, and a host that cannot answer offers no
+  completion. This machine's disk MUST NOT complete a folder that names another machine.
 - **The Scheduler view MUST name the machines it covers.** It lists this machine and every
   configured host, each row naming its owner. A task is addressed by its machine, its session list
   and its id together, never by its id alone, because two machines name tasks independently.
