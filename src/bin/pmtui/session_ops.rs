@@ -13,6 +13,21 @@ use std::path::Path;
 
 use agent_manager::registry::{Registry, UpdateError, WriteLease};
 
+/// An unopenable spawn-broker lock, worded the same wherever the attempt happened.
+///
+/// FAILS CLOSED, and retryable: an unopenable lock is not permission, and the next attempt opens it
+/// again. One function because the message has to be identical on the FIRST attempt and on every
+/// later one — `pmtui-codex` measured a broker path turned into a directory mid-wait being reported
+/// as "the holder had not handed over within the wait", which blames a process that was never the
+/// problem.
+fn broker_lock_unopenable(id: &str, path: &Path, error: &std::io::Error) -> Refusal {
+    Refusal::Retryable(format!(
+        "{id} was not changed: the spawn-broker lock {} could not be opened ({error}), so nothing \
+         was killed and nothing was deleted.",
+        path.display()
+    ))
+}
+
 /// How long a removal waits for a draining broker to hand the spawn-broker lease over.
 ///
 /// A drain yields after the `refresh` that finishes a harvest, so the wait has to span FRAMES, not
@@ -21,9 +36,14 @@ use agent_manager::registry::{Registry, UpdateError, WriteLease};
 ///
 /// A BUDGET, NOT A PROGRESS GUARANTEE, and the difference is measured. An ordinary handover took
 /// 428ms; against a stopped drain the attempt spent 3908ms and returned 3, and the retry succeeded
-/// once the drain was back. 40 attempts carry 39 sleeps (`lease::acquire_with_retry`), so the real
-/// ceiling is just under four seconds of sleeping plus the attempts themselves. Exit 3 is the
-/// contract that covers the rest; do not read a timeout here as "the holder is stuck".
+/// once the drain was back. 40 attempts carry 39 sleeps, so the ceiling is just under four seconds
+/// of sleeping plus the attempts themselves. Exit 3 is the contract that covers the rest; do not
+/// read a timeout here as "the holder is stuck".
+///
+/// ONE BUDGET FOR THE WHOLE ATTEMPT, and that is a correctness property rather than a tidiness one.
+/// An earlier shape joined the waiters in one loop and then handed a FRESH allowance to a second
+/// one, so a late-registering waiter slept 78 times: `pmtui-codex` measured 7.314s against the
+/// 3.909s a permanently blocked join takes. Anything added here must stay inside the single loop.
 const HANDOVER_TRIES: u32 = 40;
 const HANDOVER_GAP: std::time::Duration = std::time::Duration::from_millis(100);
 use agent_manager::state::{self, ProjectPaths, Tier};
@@ -1303,44 +1323,82 @@ pub(crate) fn remove(
                 // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who
                 // asked".
                 Ok(None) => {
-                    let asked = crate::app::drain::ask_for_the_broker_lease_at(reg_path);
-                    let held = asked.is_ok().then(|| {
-                        agent_manager::lease::acquire_with_retry(
-                            &path,
-                            HANDOVER_TRIES,
-                            HANDOVER_GAP,
-                        )
-                    });
-                    crate::app::drain::stop_asking_at(reg_path);
-                    match held {
-                        Some(Ok(Some(held))) => Some(held),
-                        _ => {
+                    // ONE LOOP, ONE BUDGET. Each pass tries the thing actually wanted — the broker
+                    // lock — and then registers as waiting if it has not managed to yet. The shared
+                    // lock IS the request, held for exactly as long as this process waits, so a
+                    // holder's probe sees a waiter that is really there, two concurrent removals
+                    // cannot cancel each other's claim, and a `SIGKILL` leaves nothing behind.
+                    //
+                    // IT WAS TWO PHASES AND THAT RESTARTED THE BUDGET. Joining spent up to the whole
+                    // allowance and then handed a FRESH allowance to `acquire_with_retry`, so a
+                    // late-registering waiter could sleep 78 times against a documented 39:
+                    // `pmtui-codex` measured exit 3 at 7.314s where a permanently blocked join took
+                    // 3.909s. One loop cannot do that.
+                    //
+                    // AND BOTH PATHS REPORT THEIR OWN FAULTS. A contended join is retried; an I/O
+                    // error on either lock returns with its cause, because codex measured a broker
+                    // path turned into a directory being reported as "the holder had not handed
+                    // over within the wait" while the lock could not be opened at all.
+                    // → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by
+                    // describing itself".
+                    let mut joined = None;
+                    let mut came_free = None;
+                    for attempt in 0..HANDOVER_TRIES {
+                        match agent_manager::lease::try_acquire(&path) {
+                            Ok(Some(held)) => {
+                                came_free = Some(held);
+                                break;
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(broker_lock_unopenable(id, &path, &error)),
+                        }
+                        if joined.is_none() {
+                            match crate::app::drain::join_the_waiters(reg_path) {
+                                Ok(Some(held)) => joined = Some(held),
+                                // Contended by a holder's own probe: try again this budget.
+                                Ok(None) => {}
+                                Err(error) => {
+                                    return Err(Refusal::Retryable(format!(
+                                        "{id} was not changed: it is a job, and the waiters file \
+                                         for the spawn-broker lock could not be opened ({error}), \
+                                         so this removal could not register as waiting for it. \
+                                         Nothing was killed and nothing was deleted."
+                                    )));
+                                }
+                            }
+                        }
+                        if attempt + 1 < HANDOVER_TRIES {
+                            std::thread::sleep(HANDOVER_GAP);
+                        }
+                    }
+                    // The waiter lock drops with `joined` at the end of this arm, whatever happened.
+                    match (came_free, joined.is_some()) {
+                        (Some(held), _) => Some(held),
+                        // Registered, waited the budget, and the holder kept it: busy, not stuck.
+                        (None, true) => {
                             return Err(Refusal::Retryable(format!(
                                 "{id} was not changed: it is a job, and another pmtui (a dashboard \
-                                 or `pmtui broker`) holds the spawn-broker lock. {} Nothing was \
-                                 killed and nothing was deleted.",
-                                match asked {
-                                    Ok(()) =>
-                                        "It was asked to hand the lease over and had not done so \
-                                         within the wait, so it is busy rather than stuck: run \
-                                         this again.",
-                                    Err(_) =>
-                                        "It could not be asked to hand over, so stop it and \
-                                         remove again.",
-                                }
+                                 or `pmtui broker`) holds the spawn-broker lock. It was asked to \
+                                 hand the lease over and had not done so within the wait, so it is \
+                                 busy rather than stuck: run this again. Nothing was killed and \
+                                 nothing was deleted."
+                            )));
+                        }
+                        // NEVER REGISTERED, and says so rather than claiming a wait on a holder
+                        // that was never told anybody wanted the lease.
+                        (None, false) => {
+                            return Err(Refusal::Retryable(format!(
+                                "{id} was not changed: it is a job, and this removal could not \
+                                 register as waiting for the spawn-broker lock, which another \
+                                 pmtui holds — every attempt met that holder's own liveness probe. \
+                                 Run this again. Nothing was killed and nothing was deleted."
                             )));
                         }
                     }
                 }
                 // FAILS CLOSED, and retryable: an unopenable lock is not permission, and the next
                 // attempt opens it again.
-                Err(error) => {
-                    return Err(Refusal::Retryable(format!(
-                        "{id} was not changed: the spawn-broker lock {} could not be opened \
-                         ({error}), so nothing was killed and nothing was deleted.",
-                        path.display()
-                    )));
-                }
+                Err(error) => return Err(broker_lock_unopenable(id, &path, &error)),
             }
         }
         _ => None,

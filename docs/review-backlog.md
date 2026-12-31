@@ -99,42 +99,14 @@ Its sibling — `remove` deciding whether it needs the lease from its pre-lock s
 by neither proposed fix: the fence is the registry write lease. → `docs/decisions.md`, "a removal's
 fence is the registry write lease, not the broker lock" (2026-12-30).
 
-- [ ] **`src/bin/pmtui/app/drain.rs`, `src/bin/pmtui/session_ops.rs`** · `the broker yield request is
-  one marker shared by every waiter, and a killed waiter leaves it behind`
-  - **Claim** — the handover request is a single per-registry file. Two waiters overwrite each
-    other's, and whichever gives up FIRST clears it for everyone; a waiter killed with `SIGKILL`
-    leaves one behind until the 60s age bound.
-  - **Evidence (2026-12-31, `pmtui-codex`, real CLI against a real `--drain` on a private tmux)** —
-    ordinary handover succeeded in 428ms. Then: A published and paused; B overwrote the marker,
-    timed out normally and cleared it; A was still alive and waiting, spent a further 3805ms
-    retrying and returned 3 with the willing drain still holding the lease. No instruction-level
-    race needed. Separately, a waiter killed right after publication left its marker, and both the
-    resumed holder and a fresh drain printed `HandedOver` with the receipt still `Ready`.
-  - **Why it is retained** — neither limit lost a job. Once a holder has decided to yield, clearing
-    cannot undo it, so the cost is one unnecessary handover; the shared-marker case costs a waiter
-    its budget and returns exit 3, which already means "run this again". Both are documented at the
-    code.
-  - **DO NOT FIX IT WITH A LIVENESS GUESS.** A `/proc` check on the requester's pid was tried and
-    REGRESSED: the asker exits before the broker samples, so handover stopped happening, and on a
-    host with no `/proc` it stopped existing at all.
-    → `docs/decisions.md`, "the asker waits, rather than the holder guessing who asked".
-  - **Fix** — `pmtui-codex`'s design: one persistent per-registry waiter lockfile. Each waiter holds
-    a SHARED `flock` while it waits; the drain probes with a NON-BLOCKING EXCLUSIVE lock, which fails
-    exactly while at least one waiter lives. Covers overlapping waiters and crashes alike, with no
-    `/proc` and no read-then-unlink, and works where `/proc` does not.
-    `rustix::fs::FlockOperation` already has both operations and `src/lease.rs` already wraps them.
-    The work is that the DASHBOARD must hold its lock across frames — `take_broker_role` asks once
-    per frame today — so this is its own change with its own review.
-  - **THE PRIMITIVE IS MEASURED, not assumed (2026-12-31).** `pmtui-codex` ran it on this Linux host:
-    two independent processes holding SHARED locks on one persistent inode, a third probing with
-    `LOCK_EX|LOCK_NB`. The probe acquired with no waiters, BLOCKED with both A and B, stayed blocked
-    after A exited normally, and acquired once B was `SIGKILL`ed and reaped. So it answers "at least
-    one waiter lives" through both an ordinary exit and a kill, which is exactly the pair the marker
-    cannot. That run verifies the PRIMITIVE only — the 428ms/3908ms/3805ms figures above are the
-    marker implementation.
-  - **Also** — the four-second wait is a BUDGET, not a progress guarantee: 40 attempts carry 39
-    sleeps. Measured 3908ms to exit 3 against a stopped drain, with the retry succeeding once it was
-    back.
+- [x] **`src/bin/pmtui/app/drain.rs`, `src/bin/pmtui/session_ops.rs`** · `the broker yield request is
+  one marker shared by every waiter, and a killed waiter leaves it behind` — **FIXED 2026-12-31.**
+  The lock IS the request now: each waiter holds a SHARED `flock` on a per-registry
+  `.spawn-broker.waiters` file while it waits, and the holder probes with a non-blocking EXCLUSIVE
+  attempt. Overlapping waiters each hold their own and the kernel releases a dead one's, so both
+  measured failures are answered by construction; nothing reads `/proc`, so macOS works. The marker
+  API is deleted. → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by
+  describing itself".
 
 - [ ] **`src/bin/pmtui/session_ops.rs`** · `a row whose tmux server is genuinely gone still needs a
   person, and there is no way for them to say so`
@@ -287,8 +259,16 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
   - **What is missing, and is ALL that is left** — WHICH assertion failed. The run was filtered to
     `^test result` lines, so the panic message was lost. Do not guess at the mechanism from the
     bound alone. This is the ONLY row here whose panic was never captured.
+  - **SEEN AGAIN 2026-12-31**, under the full `cargo test` on `feat/waiter-lock`, and the panic was
+    STILL not captured — because I was grepping the run for `test result: FAILED` instead of keeping
+    its output, so the panic text scrolled past. Three immediate reruns of the lib suite and one of
+    the test alone were all green, so it remains intermittent and timing-shaped. Occurrence count is
+    now at least two.
   - **Fix** — unknown until it is seen again. Next occurrence, capture the panic; a flake that fails
     CI costs a whole run, and `release.yml` gates on CI's `verify` for the tagged commit.
+    **AND THE WAY TO CAPTURE IT IS TO STOP GREPPING THE LIVE RUN.** Write the suite's output to a
+    file and grep the FILE, so the panic survives the run that produced it. Twice now the cost of
+    this row has been my own invocation, not the flake.
 
 - [ ] **`spawn_harvest.rs`** · `nothing attests that a server ENDED, so a lone job keeps its row`
   - **Claim** — the prune now waits for a `Liveness::Gone`, and a job that was the only session on
