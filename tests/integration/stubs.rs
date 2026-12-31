@@ -65,6 +65,12 @@ pub(crate) const REPLY_WITH_ESCAPE: &str = r##"printf '{"nonce":"%s","action":"s
 /// binary (a `pub` field on the driver) injects PATH per client with no `unsafe`
 /// `std::env::set_var`, which in edition 2024 would be process-global and unsound
 /// alongside any other test.
+///
+/// Why the wrapper also sets `SHELL`: injecting PATH into the creating client is not enough,
+/// because tmux runs the PANE's command through `$SHELL -c` and zsh sources `~/.zshenv` on
+/// every invocation. A developer rc that prepends to `PATH` therefore lands AFTER the
+/// injection and puts the real engine back in front of the stub. `/bin/sh` sources nothing.
+/// → `docs/decisions.md`, "a pane's PATH is its shell's, not the server's".
 pub(crate) fn write_stubs(
     dir: &Path,
     typed: &Path,
@@ -86,7 +92,7 @@ pub(crate) fn write_stubs(
     std::fs::write(
         &tmuxw,
         format!(
-            "#!/bin/sh\nPATH='{}':\"$PATH\" exec tmux \"$@\"\n",
+            "#!/bin/sh\nSHELL=/bin/sh PATH='{}':\"$PATH\" exec tmux \"$@\"\n",
             bin.display()
         ),
     )
@@ -159,7 +165,7 @@ pub(crate) fn write_resume_fallback_stubs(
     std::fs::write(
         &tmuxw,
         format!(
-            "#!/bin/sh\nPATH='{}':\"$PATH\" exec tmux \"$@\"\n",
+            "#!/bin/sh\nSHELL=/bin/sh PATH='{}':\"$PATH\" exec tmux \"$@\"\n",
             bin.display()
         ),
     )

@@ -1158,6 +1158,11 @@ fn the_next_nudge_echoes_the_agents_reported_next_step() {
         .arg("--tick-ms")
         .arg("200")
         .env("PATH", path_env)
+        // A PANE'S PATH IS ITS SHELL'S: without this, zsh's `~/.zshenv` prepends to `PATH` inside
+        // the pane and a REAL engine answers instead of the nudge-counting stub, so the marker this
+        // test waits 60s for is never written.
+        // → `docs/decisions.md`, "a pane's PATH is its shell's, not the server's".
+        .env("SHELL", "/bin/sh")
         .env("ECC_GATEGUARD", "off")
         .env("PM_TURN_HOOK", "off")
         .spawn()

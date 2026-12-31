@@ -116,6 +116,26 @@ PATH=/usr/bin:/bin:$HOME/.cargo/bin cargo test
 
 → `docs/decisions.md`, "a test that needs the decider installed is not pinned".
 
+AND `PATH=` ALONE DOES NOT HIDE AN ENGINE FROM A PANE. A fixture that puts a stub engine on `PATH`
+must ALSO pass `SHELL=/bin/sh` to whatever creates the tmux server. tmux runs a pane's command
+through `$SHELL -c`, and zsh sources `~/.zshenv` on EVERY invocation, `-c` included — so a developer
+rc that prepends to `PATH` lands after the injection and puts the real engine back in front of the
+stub. `tmux -f /dev/null` does not help: the config file is not what loads `~/.zshenv`.
+
+Measured on the devbox: the server's `PATH` began with the stub directory and the pane still
+resolved `~/.toolbox/bin/claude`; the pane's own `PATH` showed six directories prepended ahead of
+the stub. A REAL Claude then ran the drain fixture's task, answered `NeedsHuman` — correctly,
+because "sweep the logs" does not say which logs or what "sweep" means — and
+`a_due_task_runs_with_no_dashboard_because_pmd_starts_a_draining_broker` failed on
+`assert_eq!(receipt.state, Done)` after 60s. A DIFFERENT set of tests failed on each run, because
+the verdict was a live model's. CI never saw it: no engine on `PATH` and no zsh rc.
+
+Every fixture that writes a stub now sets `SHELL`, so the suite needs no special invocation. If you
+add one, set it too — and if your stub's effect is what the test asserts, assert on something only
+the stub produces, rather than trusting that the shadow took.
+
+→ `docs/decisions.md`, "a pane's PATH is its shell's, not the server's".
+
 `tests/coverage_test.sh` runs the all-target suite serially, aggregates three real tmux profiles —
 `enter_routing`, the confirmed dashboard takeover, and the pmd-starts-a-drain end-to-end test — and
 requires every production source file to reach 95% for regions, functions, and lines.

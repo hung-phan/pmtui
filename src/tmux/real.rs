@@ -533,8 +533,14 @@ impl TmuxDriver {
     ///
     /// A pane inherits the tmux SERVER's global environment, which belongs to whichever client
     /// first started that server. That is not always ours: `self.tmux` may be a wrapper that
-    /// exports its own `PATH` before exec'ing tmux, which is exactly how the acceptance tests put
-    /// a stub engine in front of a pane. So a running server's `PATH` is the only authority.
+    /// exports its own `PATH` before exec'ing tmux. So a running server's `PATH` is the only
+    /// authority available here.
+    ///
+    /// IT IS NOT WHAT THE PANE SEARCHES, THOUGH. tmux runs a pane's command through `$SHELL -c`,
+    /// and a shell rc that rewrites `PATH` — zsh sources `~/.zshenv` on every invocation — is
+    /// applied after this. So this answer is an upper bound on what a pane can find, which is the
+    /// direction [`Self::pane_resolves`] needs.
+    /// → `docs/decisions.md`, "a pane's PATH is its shell's, not the server's".
     fn server_path(&self) -> Option<String> {
         let out = self
             .base()
