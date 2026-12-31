@@ -17,8 +17,8 @@
 //! upgrade it if a skill ever nests a list inside a block quote or an indented code block in a list.
 
 use super::{
-    COORDINATOR_SKILL_MD, DECIDER_SKILL_MD, MESSAGE_SKILL_MD, SCHEDULE_SKILL_MD,
-    SPAWN_SKILL_MD, WORKER_SKILL_MD,
+    COORDINATOR_SKILL_MD, DECIDER_SKILL_MD, MESSAGE_SKILL_MD, SCHEDULE_SKILL_MD, SPAWN_SKILL_MD,
+    WORKER_SKILL_MD,
 };
 
 /// ASD-STE100 allows 20 words in a procedural sentence and 25 in a descriptive one. These files

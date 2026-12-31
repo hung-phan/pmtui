@@ -10,7 +10,7 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
-## 2026-12-31 — a skill for putting a task on a clock
+## 2026-12-31 — a skill for putting a task on a clock, and a test that it is true
 
 `skills/pmtui-schedule/SKILL.md`, the sixth published skill. An agent in a managed session can now
 create, retime, disable and remove a scheduled task without being told the surface first.
@@ -23,6 +23,15 @@ it says plainly: do not write a task that assumes every occurrence ran.
 
 Registered in `src/skills.rs`, added to `install.sh`'s `SKILLS`, and added to `shipped()` in
 `src/skills/tests/plain_language.rs`, which holds it to ASD-STE100 alongside the other six.
+
+IT SHIPPED WITH TWO FALSE CLAIMS AND NOTHING CAUGHT THEM. Written against the parser as it stood, it
+taught that a `*` field abstains from the day-pair rule and that `5/10` is refused. Five review
+rounds then changed both, and the prose stayed as it was, because prose has no compiler.
+
+`src/skills/tests/schedule.rs` reads each cron example OUT of the shipped text and asserts the
+behaviour the text claims for it. A quoted line that is edited away fails the test by name, which is
+the same convention `plain_language.rs` already uses. Verified by restoring the original `5/10`
+sentence: `the_step_example_runs_to_the_top_of_the_field` fails on it.
 ## 2026-12-31 — the merge blocker was backward compatibility
 
 Fifth `pmtui-codex` round, and the first to find something that had to be fixed BEFORE merge rather

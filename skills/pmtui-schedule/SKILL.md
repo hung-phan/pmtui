@@ -45,11 +45,18 @@ names.
 Write `--at 09:00` for a daily time. It is sugar for `--cron "0 9 * * *"`. One field reaches disk
 either way. Give one of the two flags, never both.
 
-DAY-OF-MONTH AND DAY-OF-WEEK ARE OR'D when you restrict both fields. So `0 0 13 * fri` runs on the
-13th AND on every Friday. A field written `*` abstains and lets the other field decide.
+DAY-OF-MONTH AND DAY-OF-WEEK WORK TOGETHER IN TWO DIFFERENT WAYS. Read the first character of each
+field to know which way.
 
-Two forms do not parse. A range must put its lower end first, so write `0,6` and not `sat-sun`. A
-step needs `*` or a range before it, so write `*/5` and not `5/10`.
+- If you restrict BOTH fields, the two are OR'd. So `0 0 13 * fri` runs on the 13th AND on every
+  Friday.
+- If EITHER field starts with `*`, the two are AND'd. So `0 0 */2 * mon` runs only on a Monday whose
+  day of the month is odd.
+
+A step after a plain number runs to the top of the field. So `5/10` in the minute field is the same
+as `5-59/10`, which is minute 5, 15, 25, 35, 45 and 55.
+
+A range must put its lower end first. Write `0,6` for the weekend. `sat-sun` does not parse.
 
 ## Step 3: say which clock the rule is on
 

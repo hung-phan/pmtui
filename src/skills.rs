@@ -157,5 +157,9 @@ mod coordinator_tests;
 mod plain_language_tests;
 
 #[cfg(test)]
+#[path = "skills/tests/schedule.rs"]
+mod schedule_tests;
+
+#[cfg(test)]
 #[path = "skills/tests/skill_files.rs"]
 mod tests;
