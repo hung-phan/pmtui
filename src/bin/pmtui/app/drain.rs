@@ -6,8 +6,7 @@
 //! between the claim and the launch loses the run.
 //! → `docs/decisions.md`, "a headless broker drains, and absence has to be proven".
 
-use agent_manager::clock::{Clock as _, SystemClock};
-use agent_manager::lease;
+use agent_manager::lease::{self, ProjectLease};
 
 use super::App;
 
@@ -53,126 +52,67 @@ impl App {
     }
 }
 
-/// A dashboard's standing request that the broker lease be released.
+/// Join the processes waiting for the broker lease, holding a SHARED lock until the guard drops.
 ///
-/// Only the PID and the time, because the point is liveness rather than identity: the requester
-/// clears it the moment it acquires, and a request older than [`YIELD_GRACE_SECS`] is ignored, so
-/// a dashboard that died mid-request cannot stop every later drain for ever.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct YieldRequest {
-    requested_by_pid: u32,
-    requested_at: agent_manager::clock::Epoch,
-}
-
-/// How long a yield request is honoured. A drain finishes its current frame and exits, which is
-/// seconds; this is the window in which a CRASHED requester stops being believed.
-const YIELD_GRACE_SECS: i64 = 60;
-
-/// Ask whoever holds the broker lease to let go, without an `App`.
+/// THE LOCK IS THE REQUEST, and it replaced a JSON marker that could not answer the holder's only
+/// question. One marker per registry meant two waiters overwrote each other's and whichever gave up
+/// first cleared it for both; a waiter killed with `SIGKILL` left one behind for a later unrelated
+/// drain to honour; and a `/proc` check on the asker's pid, tried in between, REGRESSED — the asker
+/// had already exited, and a host without `/proc` could then never hand over at all. All three were
+/// measured by `pmtui-codex` on real processes.
 ///
-/// `pmtui session --remove` has no dashboard and no broker loop, so it had no way to ask — it
-/// refused a job row outright and TOLD THE HUMAN TO STOP THE HOLDER. That instruction is what made
-/// a live fleet lose its broker: the holder was already willing to hand over, and the only thing
-/// missing was the request.
-/// → `docs/decisions.md`, "a refusal that says stop a process must have tried asking it first".
-pub(crate) fn ask_for_the_broker_lease_at(registry: &std::path::Path) -> anyhow::Result<()> {
-    let request = YieldRequest {
-        requested_by_pid: std::process::id(),
-        requested_at: SystemClock.now(),
-    };
-    agent_manager::state::write_json_atomic(&lease::broker_yield_path(registry), &request)
-}
-
-/// Drop a yield request made by THIS process, whatever came of it.
-///
-/// A marker is only ever honoured while its asker is waiting, so one must not outlive the process
-/// that wrote it: an abandoned request moved unrelated later brokers, which `pmtui-codex` measured
-/// as two fresh drains both handing over with nothing waiting for the lease.
-///
-/// TWO LIMITS IT DOES NOT CLOSE, both reproduced by `pmtui-codex` on real processes and both
-/// retained deliberately — neither lost a job:
-///
-/// 1. ONE MARKER PER REGISTRY, so two waiters share it. A published and paused; B overwrote the
-///    marker, timed out and cleared it; A was still alive and waiting, spent a further 3805ms
-///    retrying and returned 3 while a willing drain held the lease. Whoever gives up first clears
-///    the request for everyone. The read-then-unlink pair below can likewise remove a DIFFERENT
-///    writer's fresh marker if it lands between the two calls.
-/// 2. `SIGKILL` SKIPS THIS, so a killed waiter's marker persists until the 60s age bound. Both a
-///    resumed holder and a fresh drain then hand over with nothing waiting. Once a holder has
-///    decided to yield, clearing cannot undo the decision, so the cost is one unnecessary handover.
-///
-/// The fix for both, when it is worth making, is NOT a liveness guess — that was tried and
-/// regressed. It is one persistent per-registry waiter lockfile: each waiter holds a SHARED `flock`
-/// for as long as it waits, and the drain probes with a non-blocking EXCLUSIVE lock, which fails
-/// exactly while at least one waiter lives. That covers overlapping waiters and crashes alike,
-/// needs no `/proc` and no read-then-unlink, and works where `/proc` does not. `pmtui-codex`
-/// proposed it; `rustix::fs::FlockOperation` already has the primitive. It needs the DASHBOARD to
-/// hold its lock across frames, which is why it is a change of its own rather than a third revision
-/// of this one. → `docs/review-backlog.md`.
-pub(crate) fn stop_asking_at(registry: &std::path::Path) {
-    let path = lease::broker_yield_path(registry);
-    let ours = agent_manager::state::read_json_opt::<YieldRequest>(&path)
-        .ok()
-        .flatten()
-        .is_some_and(|request| request.requested_by_pid == std::process::id());
-    if ours {
-        let _ = std::fs::remove_file(&path);
-    }
+/// `None` only means the holder's own exclusive probe held the file for the microseconds this
+/// attempt landed in; every caller is already in a retry loop.
+/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+pub(crate) fn join_the_waiters(
+    registry: &std::path::Path,
+) -> std::io::Result<Option<ProjectLease>> {
+    lease::join_waiters(&lease::broker_waiters_path(registry))
 }
 
 impl App {
-    /// Ask whoever holds the broker lease to let go.
+    /// Join the waiters for as long as this dashboard wants the broker lease.
     ///
-    /// Written by a DASHBOARD only. A headless broker that loses the race must not write one, or
-    /// two drains would take turns asking each other to leave and neither would do the work.
+    /// HELD ACROSS FRAMES, which is the whole point and the reason this is state rather than a call.
+    /// `take_broker_role` asks once per frame, so a lock taken and dropped inside one frame would be
+    /// invisible to a broker sampling between them. The guard lives in `spawn.waiting` until this
+    /// dashboard either becomes the broker or stops wanting to be.
+    ///
+    /// A DASHBOARD ONLY. A headless broker that loses the race must not join, or two drains would
+    /// take turns standing aside for each other and neither would do the work.
     pub(crate) fn ask_for_the_broker_lease(&mut self) {
-        if self.dashboard_owner_nonce.is_none() {
+        if self.dashboard_owner_nonce.is_none() || self.spawn.waiting.is_some() {
             return;
         }
-        if let Err(error) = ask_for_the_broker_lease_at(&self.registry_path) {
-            self.note_once(
-                "broker-yield:write".into(),
-                format!("spawn: could not ask the broker to hand over ({error:#})"),
-            );
+        match join_the_waiters(&self.registry_path) {
+            Ok(Some(held)) => self.spawn.waiting = Some(held),
+            // A contended probe is not a failure: the next frame asks again.
+            Ok(None) => {}
+            Err(error) => self.note_once(
+                "broker-waiters:join".into(),
+                format!("spawn: could not join the waiters for the broker lease ({error})"),
+            ),
         }
     }
 
-    /// Whether a live dashboard is waiting for this broker's lease.
+    /// Whether anybody is waiting for this broker's lease RIGHT NOW.
+    ///
+    /// An exclusive non-blocking attempt fails exactly while a waiter holds its shared lock, which
+    /// is what [`lease::is_held`] already does. An ERROR must not read as "somebody is waiting":
+    /// keeping the lease is the conservative answer, and a probe that cannot run proves nothing.
     pub(crate) fn asked_to_hand_over(&self) -> bool {
-        let path = lease::broker_yield_path(&self.registry_path);
-        agent_manager::state::read_json_opt::<YieldRequest>(&path)
+        lease::is_held(&lease::broker_waiters_path(&self.registry_path))
             .ok()
             .flatten()
-            .is_some_and(|request| {
-                request.requested_by_pid != std::process::id()
-                    && SystemClock.now() - request.requested_at <= YIELD_GRACE_SECS
-                // NO LIVENESS TEST HERE, and the attempt to add one was a REGRESSION. I argued
-                // a `/proc` read was a safe hint because a wrong answer only makes the asker
-                // retry. `pmtui-codex` measured that there is no asker left to retry: a CLI
-                // publishes its request and EXITS before the broker next samples, so four real
-                // removals 650ms apart all returned 3 while the holder kept its lease. And on a
-                // host with no `/proc` — macOS — not even a persistent dashboard could ever
-                // satisfy it, so handover stopped existing. A predicate with no progress
-                // guarantee is not a hint.
-                //
-                // The abandoned-marker problem it was meant to answer is solved where it
-                // belongs: the asker now stays alive to acquire and REMOVES its own request
-                // either way, so a marker does not outlive its process in the first place.
-                // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who
-                // asked".
-            })
+            .unwrap_or(false)
     }
 
-    /// Drop a request this process made, once it no longer needs one. Called when the lease is
-    /// taken and when the dashboard stops.
-    pub(crate) fn stop_asking_for_the_broker_lease(&self) {
-        let path = lease::broker_yield_path(&self.registry_path);
-        let ours = agent_manager::state::read_json_opt::<YieldRequest>(&path)
-            .ok()
-            .flatten()
-            .is_some_and(|request| request.requested_by_pid == std::process::id());
-        if ours {
-            let _ = std::fs::remove_file(&path);
-        }
+    /// Stop waiting, once this dashboard holds the lease or no longer wants it.
+    ///
+    /// Dropping the guard releases the shared lock. Nothing is deleted: the FILE is permanent and
+    /// only the lock on it is transient, so there is no read-then-unlink pair that could remove a
+    /// different waiter's claim.
+    pub(crate) fn stop_asking_for_the_broker_lease(&mut self) {
+        self.spawn.waiting = None;
     }
 }

@@ -10,6 +10,32 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — the broker handover's request is a held lock now, not a file describing one
+
+The follow-up I deliberately kept out of #295, landed on its own.
+
+Every waiter for the spawn-broker lease now holds a SHARED `flock` on a per-registry
+`.spawn-broker.waiters` file for exactly as long as it waits, and the holder probes with a
+non-blocking EXCLUSIVE attempt, which fails precisely while any waiter lives. `lease::is_held` was
+already that probe, so the new primitive is one function: `join_waiters`.
+
+That answers, by construction, all three things the JSON marker could not. Two waiters no longer
+overwrite each other's claim. A `SIGKILL`ed waiter leaves nothing, because the kernel releases its
+lock rather than a cleanup step having to. And nothing reads `/proc`, so it works on macOS — the
+regression I shipped earlier today and codex caught.
+
+The work was not the probe, it was the DASHBOARD: `take_broker_role` asks once per frame, so a lock
+taken and dropped inside one frame is invisible to a broker sampling between them. The guard lives
+in `SpawnBroker::waiting` and is held across frames. The old marker API is deleted rather than left
+as a second path.
+
+One test lesson worth keeping: the overlapping-waiter assertion passed alone and FAILED under the
+full suite, because a sibling test's fork inherits a just-dropped fd until it execs. That is exactly
+what `wait_until_free` exists for, and its panic message already names the distinction — "a real
+leak, not the fork window". I reached for the repository's remedy rather than a sleep.
+
+→ `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+
 ## 2026-12-31 — codex's fourth pass: the fixes hold, and I stopped at the documented limits
 
 `pmtui-codex` ran a real CLI against a real `--drain` on a private tmux. The handover works:

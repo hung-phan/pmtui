@@ -2624,13 +2624,15 @@ fn a_job_is_refused_while_another_process_brokers() {
         "and the caller is told the ask was made: {}",
         why.message()
     );
-    // AND IT TOOK ITS REQUEST BACK. Publishing a marker and exiting is what made asking useless: the
-    // broker samples after this process is gone. So the asker waits for the lease itself and leaves
-    // no marker behind for an unrelated later broker to honour.
-    // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who asked".
-    assert!(
-        !agent_manager::lease::broker_yield_path(&reg).exists(),
-        "no abandoned yield request is left behind once the attempt gives up"
+    // AND IT IS NO LONGER WAITING. The claim is a HELD shared lock, so it ends with the attempt:
+    // nothing is left for an unrelated later broker to stand aside for, and nothing had to be
+    // deleted to achieve that — which is what a `SIGKILL` used to skip.
+    // → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+    crate::tests::wait_until_free(&agent_manager::lease::broker_waiters_path(&reg));
+    assert_eq!(
+        agent_manager::lease::is_held(&agent_manager::lease::broker_waiters_path(&reg)).unwrap(),
+        Some(false),
+        "the waiters file is there and nobody holds it once the attempt gives up"
     );
     assert!(
         pane.terminated().is_empty(),

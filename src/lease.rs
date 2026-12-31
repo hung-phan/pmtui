@@ -136,8 +136,22 @@ pub fn spawn_broker_lock_path(registry: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(name)
 }
 
-/// `<registry>.spawn-broker.yield`: a dashboard's request that whoever holds
-/// [`spawn_broker_lock_path`] let go.
+/// `<registry>.spawn-broker.waiters`: the file every process WAITING for
+/// [`spawn_broker_lock_path`] holds a SHARED lock on, for exactly as long as it waits.
+///
+/// THE LOCK IS THE REQUEST. Its predecessor was a JSON marker naming the asker's pid and the time,
+/// and that shape could not answer the only question a holder has — "is anybody still waiting?" —
+/// for two measured reasons. One marker per registry meant two waiters overwrote each other's and
+/// whichever gave up first cleared it for both. And a waiter killed with `SIGKILL` left its marker
+/// behind, so a later unrelated drain handed over to nobody. A `/proc` liveness check on the pid was
+/// tried in between and REGRESSED, because the asker had already exited and because a host without
+/// `/proc` could then never hand over at all.
+///
+/// A shared lock answers both: overlapping waiters each hold one, and the kernel releases a dead
+/// holder's. `pmtui-codex` measured the primitive on Linux — a `LOCK_EX|LOCK_NB` probe acquired with
+/// no waiters, blocked with two, STAYED blocked after the first exited normally, and acquired once
+/// the second was `SIGKILL`ed and reaped.
+/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
 ///
 /// KEYED BY THE REGISTRY ALONE, like the lock it is about, and deliberately NOT like
 /// [`pmtui_takeover_path`], which is per `(registry, socket)` because it hands over the DASHBOARD
@@ -145,10 +159,30 @@ pub fn spawn_broker_lock_path(registry: &Path) -> std::path::PathBuf {
 /// singleton, and only one of them can be the broker, so a socket-keyed request would name the
 /// wrong thing. → `docs/decisions.md`, "a drain yields the broker lease to a dashboard that wants
 /// it".
-pub fn broker_yield_path(registry: &Path) -> std::path::PathBuf {
+pub fn broker_waiters_path(registry: &Path) -> std::path::PathBuf {
     let mut name = registry.as_os_str().to_os_string();
-    name.push(".spawn-broker.yield");
+    name.push(".spawn-broker.waiters");
     std::path::PathBuf::from(name)
+}
+
+/// Join the waiters at `lock_path` by taking a SHARED lock, held until the guard drops.
+///
+/// Shared rather than exclusive so waiters do not exclude each other: the holder asks only whether
+/// ANY of them is there. `Ok(None)` means the probe on the other side held its exclusive test lock
+/// for the microseconds this attempt landed in ([`is_held`] documents that window); the caller is
+/// already retrying, so it tries again.
+pub fn join_waiters(lock_path: &Path) -> io::Result<Option<ProjectLease>> {
+    if let Some(parent) = lock_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock_outcome(flock(&file, FlockOperation::NonBlockingLockShared))
+        .map(|taken| taken.then_some(ProjectLease { _file: file }))
 }
 
 /// `<file>.write.lock`: held only across ONE read-modify-write of that file — the registry

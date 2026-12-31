@@ -335,14 +335,14 @@ fn a_drain_owes_a_started_job_that_only_the_registry_knows_about() {
     );
 }
 
-/// Write a yield request as ANOTHER process would, since a unit test has only one.
-fn ask_from_pid(registry: &std::path::Path, pid: u32, age_secs: i64) {
-    use agent_manager::clock::Clock as _;
-    let body = format!(
-        r#"{{"requested_by_pid":{pid},"requested_at":{}}}"#,
-        agent_manager::clock::SystemClock.now() - age_secs
-    );
-    std::fs::write(agent_manager::lease::broker_yield_path(registry), body).unwrap();
+/// Wait for the broker lease as ANOTHER process would, holding the shared lock until dropped.
+///
+/// A real waiter is a process; a unit test has one. The lock is what the holder reads, so taking it
+/// here is the whole of what a second waiter does — no pid, no timestamp, nothing to describe.
+fn a_waiter_joins(registry: &std::path::Path) -> agent_manager::lease::ProjectLease {
+    agent_manager::lease::join_waiters(&agent_manager::lease::broker_waiters_path(registry))
+        .expect("the waiters file opens")
+        .expect("a shared lock is free when no probe holds the file")
 }
 
 /// A DASHBOARD THAT CANNOT BROKER SAYS SO. Without this it waits for the whole of a scheduled
@@ -355,13 +355,25 @@ fn a_dashboard_that_loses_the_lease_asks_for_it_and_stops_asking_once_it_has_it(
     // `app_for` already carries a dashboard nonce, which is what makes this one a dashboard
     // rather than a headless broker.
     let mut app = app_for(&fx, FakePane::default());
-    let path = agent_manager::lease::broker_yield_path(&fx.registry);
+    // THE DASHBOARD'S OWN WAIT, READ FROM OUTSIDE IT. `asked_to_hand_over` would see this process's
+    // own shared lock, so the check has to be a probe a DIFFERENT process would make.
+    let waiting_now = || {
+        agent_manager::lease::is_held(&agent_manager::lease::broker_waiters_path(&fx.registry))
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    };
 
     app.step_spawns();
-    assert!(path.exists(), "a dashboard that lost the lease asks for it");
+    assert!(
+        waiting_now(),
+        "a dashboard that lost the lease joins the waiters, and HOLDS that lock across frames \u{2014} \
+         `take_broker_role` asks once per frame, so a lock taken and dropped inside one would be \
+         invisible to a broker sampling between them"
+    );
 
-    // Once it holds the lease the request is its own to withdraw: left behind, it would tell the
-    // next drain to hand over to a dashboard that is already brokering.
+    // Once it holds the lease it stops waiting: still waiting, it would tell the next drain to
+    // stand aside for a dashboard that is already brokering.
     drop(held);
     // WAITED FOR, because `step_spawns` takes the lock with ONE `try_acquire` and a test cannot
     // retry that branch. A sibling test's fork inherits the fd just dropped here until it execs,
@@ -370,7 +382,7 @@ fn a_dashboard_that_loses_the_lease_asks_for_it_and_stops_asking_once_it_has_it(
     wait_until_free(&agent_manager::lease::spawn_broker_lock_path(&fx.registry));
     app.step_spawns();
     assert!(app.is_spawn_broker(), "it is the broker now");
-    assert!(!path.exists(), "and it stopped asking");
+    assert!(!waiting_now(), "and it stopped waiting");
 }
 
 /// A HEADLESS BROKER NEVER ASKS. Two drains that each asked the other to leave would take turns
@@ -386,45 +398,78 @@ fn a_headless_broker_that_loses_the_lease_asks_for_nothing() {
 
     assert!(!app.is_spawn_broker(), "it did not get the lease");
     assert!(
-        !agent_manager::lease::broker_yield_path(&fx.registry).exists(),
-        "and it asked for nothing"
+        !app.asked_to_hand_over(),
+        "and it joined no waiters, or two drains would stand aside for each other for ever"
     );
 }
 
-/// WHOSE REQUEST COUNTS. A live request from another process is honoured; this process's own is
-/// not, and one older than the grace is not — so a dashboard that died mid-request cannot stop
-/// every later drain for ever.
+/// A WAITER IS A HELD LOCK, AND NOTHING ELSE IS. The holder asks one question — "is anybody waiting
+/// right now?" — and a shared lock is the only thing that answers it through both an ordinary exit
+/// and a kill.
+///
+/// Its predecessor was a JSON marker naming a pid and a time, and all three of its failures were
+/// measured by `pmtui-codex` on real processes: two waiters overwrote each other's single marker and
+/// whichever gave up first cleared it for both; a `SIGKILL`ed waiter left one behind for an
+/// unrelated later drain to honour; and a `/proc` check on the pid, tried in between, REGRESSED
+/// because the asker had already exited — and on a host with no `/proc` handover stopped existing
+/// at all.
+///
+/// `pmtui-codex` measured the primitive here too: a `LOCK_EX|LOCK_NB` probe acquired with no
+/// waiters, blocked with two, STAYED blocked after the first exited normally, and acquired once the
+/// second was `SIGKILL`ed and reaped.
+/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
 #[test]
-fn a_hand_over_is_honoured_only_for_a_live_request_from_somebody_else() {
+fn a_hand_over_is_honoured_while_any_waiter_holds_its_lock() {
     let fx = broker();
     let app = headless(&fx.registry, &fx.pane);
 
-    // Two pids that are not this process. Which of them EXISTS is deliberately irrelevant now: the
-    // holder does not read the requester's liveness, and the attempt to make it do so is the
-    // regression this test's last assertion records.
-    const SOMEBODY_ELSE: u32 = 1;
-    const ANOTHER: u32 = 4294967295;
+    assert!(!app.asked_to_hand_over(), "nobody is waiting yet");
 
-    assert!(!app.asked_to_hand_over(), "no request at all");
-    ask_from_pid(&fx.registry, std::process::id(), 0);
-    assert!(!app.asked_to_hand_over(), "its own request is not a reason");
-    ask_from_pid(&fx.registry, SOMEBODY_ELSE, 0);
-    assert!(app.asked_to_hand_over(), "a live request from elsewhere is");
-    ask_from_pid(&fx.registry, SOMEBODY_ELSE, 61);
-    assert!(
-        !app.asked_to_hand_over(),
-        "a stale one has stopped counting"
-    );
-    // AN ABANDONED MARKER IS NOT TESTED HERE, AND THAT IS THE POINT. I added a `/proc` liveness
-    // test for the requester and it was a regression: a CLI publishes its request and EXITS before
-    // the broker samples, so handover simply stopped, and on a host with no `/proc` it stopped
-    // existing at all. The asker now holds the lease request open and takes it back itself, so a
-    // marker does not outlive its process in the first place.
-    // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who asked".
-    ask_from_pid(&fx.registry, ANOTHER, 0);
+    let first = a_waiter_joins(&fx.registry);
+    assert!(app.asked_to_hand_over(), "one waiter is enough");
+
+    // OVERLAPPING WAITERS, which is the case one marker could not hold: both are there at once, and
+    // the first leaving does not speak for the second.
+    let second = a_waiter_joins(&fx.registry);
+    assert!(app.asked_to_hand_over(), "two waiters, still waiting");
+    drop(first);
     assert!(
         app.asked_to_hand_over(),
-        "a FRESH request is honoured whoever wrote it — the holder does not adjudicate the asker"
+        "the one that left did not cancel the one that stayed"
+    );
+
+    drop(second);
+    // WAITED FOR, for the reason `a_dashboard_that_loses_the_lease_...` documents: a sibling test's
+    // fork inherits the fd just dropped here until it execs, so the lock reads as held for that
+    // window. Measured — this assertion passed alone and failed under the full suite.
+    wait_until_free(&agent_manager::lease::broker_waiters_path(&fx.registry));
+    assert!(
+        !app.asked_to_hand_over(),
+        "and with the last waiter gone there is nobody to hand over to"
+    );
+}
+
+/// THE FILE IS PERMANENT AND THE LOCK IS NOT, so an ended wait leaves no claim behind — the
+/// abandoned-marker case, answered by construction rather than by a cleanup step that a `SIGKILL`
+/// can skip.
+#[test]
+fn a_waiter_that_is_gone_leaves_nothing_a_later_broker_would_honour() {
+    let fx = broker();
+    let app = headless(&fx.registry, &fx.pane);
+    let waiter = a_waiter_joins(&fx.registry);
+    let path = agent_manager::lease::broker_waiters_path(&fx.registry);
+    assert!(app.asked_to_hand_over());
+
+    drop(waiter);
+    wait_until_free(&path);
+
+    assert!(
+        path.exists(),
+        "the file stays, so no read-then-unlink pair can remove another waiter's claim"
+    );
+    assert!(
+        !app.asked_to_hand_over(),
+        "but a file nobody holds is nobody waiting"
     );
 }
 
@@ -436,8 +481,7 @@ fn a_drain_hands_the_lease_over_when_a_dashboard_asks() {
     let mut app = headless(&fx.registry, &fx.pane);
     app.step_spawns();
     assert!(app.is_spawn_broker());
-    // pid 1 is alive and is not us; the requester's liveness is now read.
-    ask_from_pid(&fx.registry, 1, 0);
+    let _waiter = a_waiter_joins(&fx.registry);
 
     assert_eq!(run_frames_draining(&mut app, 40, true), Stopped::HandedOver);
     assert!(
@@ -454,16 +498,15 @@ fn a_broker_without_drain_keeps_the_lease_even_when_asked() {
     let fx = broker();
     let mut app = headless(&fx.registry, &fx.pane);
     app.step_spawns();
-    // pid 1 is alive and is not us; the requester's liveness is now read.
-    ask_from_pid(&fx.registry, 1, 0);
+    let _waiter = a_waiter_joins(&fx.registry);
 
     assert_eq!(run_frames_draining(&mut app, 40, false), Stopped::Asked);
 }
 
-/// A REQUEST THAT CANNOT BE WRITTEN IS SAID, NOT SWALLOWED. The dashboard still runs — it simply
-/// has no way to ask, so it waits like it did before the hand-over existed.
+/// A LOCK THAT CANNOT BE OPENED IS SAID, NOT SWALLOWED. The dashboard still runs — it simply has no
+/// way to join the waiters, so it waits like it did before the hand-over existed.
 #[test]
-fn a_yield_request_that_cannot_be_written_is_reported_and_not_fatal() {
+fn a_waiters_lock_that_cannot_be_opened_is_reported_and_not_fatal() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let fx = fixture(LaunchKind::Job, "", None, None);
@@ -480,11 +523,11 @@ fn a_yield_request_that_cannot_be_written_is_reported_and_not_fatal() {
     std::fs::set_permissions(dir, back).unwrap();
     let log = std::fs::read_to_string(&app.status_log).unwrap_or_default();
     assert!(
-        log.contains("could not ask the broker to hand over"),
-        "the refusal is on the shared log: {log}"
+        log.contains("could not join the waiters"),
+        "the failure is on the shared log: {log}"
     );
     assert!(
-        !agent_manager::lease::broker_yield_path(&fx.registry).exists(),
-        "and nothing was written"
+        !agent_manager::lease::broker_waiters_path(&fx.registry).exists(),
+        "and nothing was created"
     );
 }

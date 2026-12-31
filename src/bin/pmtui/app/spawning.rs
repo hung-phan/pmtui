@@ -94,6 +94,11 @@ pub(crate) struct SpawnBroker {
     /// ([`lease::spawn_broker_lock_path`]). Taken on the first frame it is free, then held for the
     /// dashboard's life; the broker is idle without it.
     lease: Option<lease::ProjectLease>,
+    /// A SHARED lock on the waiters file, held while this dashboard wants the broker lease and
+    /// another process has it. Dropping it is how this dashboard stops waiting, and a crash drops
+    /// it too — which a marker file could not do.
+    /// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+    pub(crate) waiting: Option<lease::ProjectLease>,
     /// Job terminals already sent SIGTERM for a cancel, each with the monotonic millisecond the ask
     /// went out. A frame that finds one still alive past [`CANCEL_GRACE_MS`] kills it, which is how
     /// "polite first, then a kill" happens without the dashboard ever sleeping on a process.
@@ -116,6 +121,7 @@ impl Default for SpawnBroker {
     fn default() -> Self {
         let origin = std::time::Instant::now();
         Self {
+            waiting: None,
             jobs: Vec::new(),
             recovered: false,
             now_ms: Box::new(move || origin.elapsed().as_millis()),

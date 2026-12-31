@@ -1303,31 +1303,32 @@ pub(crate) fn remove(
                 // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who
                 // asked".
                 Ok(None) => {
-                    let asked = crate::app::drain::ask_for_the_broker_lease_at(reg_path);
-                    let held = asked.is_ok().then(|| {
+                    // JOIN THE WAITERS, THEN WAIT. The shared lock IS the request, and it is held
+                    // for exactly as long as this process waits — so a holder's probe sees a waiter
+                    // that is really there, two concurrent removals cannot cancel each other's
+                    // claim, and a `SIGKILL` here leaves nothing behind for a later drain to
+                    // honour. All three were measured wrong under the marker this replaced.
+                    // → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by
+                    // describing itself".
+                    let joined = crate::app::drain::join_the_waiters(reg_path);
+                    let held = matches!(joined, Ok(Some(_))).then(|| {
                         agent_manager::lease::acquire_with_retry(
                             &path,
                             HANDOVER_TRIES,
                             HANDOVER_GAP,
                         )
                     });
-                    crate::app::drain::stop_asking_at(reg_path);
+                    // The shared lock drops HERE, with `joined`, whatever happened.
+                    drop(joined);
                     match held {
                         Some(Ok(Some(held))) => Some(held),
                         _ => {
                             return Err(Refusal::Retryable(format!(
                                 "{id} was not changed: it is a job, and another pmtui (a dashboard \
-                                 or `pmtui broker`) holds the spawn-broker lock. {} Nothing was \
-                                 killed and nothing was deleted.",
-                                match asked {
-                                    Ok(()) =>
-                                        "It was asked to hand the lease over and had not done so \
-                                         within the wait, so it is busy rather than stuck: run \
-                                         this again.",
-                                    Err(_) =>
-                                        "It could not be asked to hand over, so stop it and \
-                                         remove again.",
-                                }
+                                 or `pmtui broker`) holds the spawn-broker lock. It was asked to \
+                                 hand the lease over and had not done so within the wait, so it is \
+                                 busy rather than stuck: run this again. Nothing was killed and \
+                                 nothing was deleted."
                             )));
                         }
                     }
