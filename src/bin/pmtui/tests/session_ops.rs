@@ -2822,3 +2822,68 @@ fn a_guarded_removal_of_a_row_that_is_gone_changes_nothing() {
         "and it did NOT fall through to the rowless cleanup"
     );
 }
+
+/// A REFUSED TIER WRITE MUST NOT LEAVE THE DIAL MOVED.
+///
+/// `pmtui-codex` measured the old order on a real scratch registry: pause `alpha`, hold
+/// `registry.json.write.lock`, then ask for autopilot. The answer was exit 3 `busy`
+/// `changed:false` — and `config.json` already said autopilot while the row stayed
+/// `enabled:false`. `Daemon`'s sweep returns on `!p.enabled` before it reads the tier, so a row in
+/// that state is driven by nothing and says so to nobody.
+#[test]
+fn a_contended_registry_leaves_the_dial_where_it_was() {
+    let (_d, reg, root) = fixture();
+    let config = ProjectPaths::for_session(&root, "alpha").config();
+    // Paused, and Standard: the state `p` leaves behind.
+    set_enabled(&reg, "alpha", false).unwrap();
+    assert!(!config.exists(), "nothing has touched the dial yet");
+
+    // Another writer holds the lease for the whole attempt.
+    let lock = agent_manager::lease::write_lock_path(&reg);
+    let held =
+        agent_manager::lease::acquire_with_retry(&lock, 2, std::time::Duration::from_millis(5))
+            .expect("the probe runs")
+            .expect("the lock is free to take");
+
+    let why = set_tier(&root, &reg, "alpha", Tier::Autopilot).expect_err("refused");
+    assert!(
+        why.is_retryable(),
+        "a contended lease is the retryable family: {why:?}"
+    );
+    assert!(
+        !config.exists(),
+        "and the dial was NOT moved for a change that did not happen"
+    );
+    assert!(
+        !Registry::load(&reg).unwrap().projects[0].enabled,
+        "the row is still paused"
+    );
+
+    // Released, the same ask lands both halves.
+    drop(held);
+    assert_eq!(
+        set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap(),
+        Done::Changed
+    );
+    assert!(
+        config.exists(),
+        "the dial moved once the pause could be lifted"
+    );
+    assert!(Registry::load(&reg).unwrap().projects[0].enabled);
+}
+
+/// AND AN ALREADY-AUTOPILOT ROW STILL GETS ITS PAUSE LIFTED, which is the case the reorder must not
+/// drop: the dial does not move, so only `set_enabled` has anything to do.
+#[test]
+fn arming_a_paused_row_that_is_already_autopilot_still_resumes_it() {
+    let (_d, reg, root) = fixture();
+    set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap();
+    set_enabled(&reg, "alpha", false).unwrap();
+
+    assert_eq!(
+        set_tier(&root, &reg, "alpha", Tier::Autopilot).unwrap(),
+        Done::Changed,
+        "lifting the pause alone is a change"
+    );
+    assert!(Registry::load(&reg).unwrap().projects[0].enabled);
+}
