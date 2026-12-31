@@ -10,6 +10,19 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — a skill for putting a task on a clock
+
+`skills/pmtui-schedule/SKILL.md`, the sixth published skill. An agent in a managed session can now
+create, retime, disable and remove a scheduled task without being told the surface first.
+
+It teaches the four things the exit codes cannot: `--op-id` is what makes a create idempotent after
+a lost ssh reply, `--expect` is what makes an edit refuse to land over somebody else's change,
+`--tz-offset` decides the date fields and not only the hour, and a missed occurrence is skipped
+rather than stacked up. The last one is a real constraint on what a scheduled task may assume, so
+it says plainly: do not write a task that assumes every occurrence ran.
+
+Registered in `src/skills.rs`, added to `install.sh`'s `SKILLS`, and added to `shipped()` in
+`src/skills/tests/plain_language.rs`, which holds it to ASD-STE100 alongside the other six.
 ## 2026-12-31 — the merge blocker was backward compatibility
 
 Fifth `pmtui-codex` round, and the first to find something that had to be fixed BEFORE merge rather

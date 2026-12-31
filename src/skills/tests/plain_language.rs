@@ -17,7 +17,8 @@
 //! upgrade it if a skill ever nests a list inside a block quote or an indented code block in a list.
 
 use super::{
-    COORDINATOR_SKILL_MD, DECIDER_SKILL_MD, MESSAGE_SKILL_MD, SPAWN_SKILL_MD, WORKER_SKILL_MD,
+    COORDINATOR_SKILL_MD, DECIDER_SKILL_MD, MESSAGE_SKILL_MD, SCHEDULE_SKILL_MD,
+    SPAWN_SKILL_MD, WORKER_SKILL_MD,
 };
 
 /// ASD-STE100 allows 20 words in a procedural sentence and 25 in a descriptive one. These files
@@ -28,13 +29,14 @@ const MAX_WORDS: usize = 20;
 /// rather than through `src/skills.rs`. It holds an agent to the same standard as the shipped five.
 const UI_TESTING_SKILL_MD: &str = include_str!("../../../.agents/skills/pmtui-ui-testing/SKILL.md");
 
-fn shipped() -> [(&'static str, &'static str); 6] {
+fn shipped() -> [(&'static str, &'static str); 7] {
     [
         ("pmtui-worker", WORKER_SKILL_MD),
         ("pmtui-decider", DECIDER_SKILL_MD),
         ("pmtui-coordinator", COORDINATOR_SKILL_MD),
         ("pmtui-spawn", SPAWN_SKILL_MD),
         ("pmtui-message", MESSAGE_SKILL_MD),
+        ("pmtui-schedule", SCHEDULE_SKILL_MD),
         ("pmtui-ui-testing", UI_TESTING_SKILL_MD),
     ]
 }

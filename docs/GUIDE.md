@@ -499,6 +499,7 @@ yours.
 | `pmtui-worker` | the wake loop of each Autopilot session | the session runs on Autopilot |
 | `pmtui-spawn` | sends one independent part of its work to a child job | a part can finish without it |
 | `pmtui-message` | sends one message to another session | another session owns what it needs |
+| `pmtui-schedule` | puts a task on a clock | work must repeat on a time, not when you ask |
 | `pmtui-coordinator` | runs a queue of child jobs | the goal has many parts that can run at once |
 
 The agent picks a skill from the shape of the work. You do not name one. To make a coordinator,
@@ -888,7 +889,7 @@ pmtui --version
 ... | bash -s -- --uninstall
 
 # --uninstall leaves the skills. Uninstall them with
-npx skills remove -g -y pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator
+npx skills remove -g -y pmtui-worker pmtui-spawn pmtui-message pmtui-schedule pmtui-coordinator
 ```
 
 Run `install.sh --help` for all flags.
