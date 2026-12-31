@@ -497,10 +497,16 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         host,
         id,
         session,
+        instance,
         what,
     } = &app.mode
     {
+        // THE CAPTURED INSTANCE TRAVELS WITH THE KEY. This forwarded only the key and the session,
+        // which is how `y` came to act on whatever answered to that id: `remove` resolves the row
+        // when it runs, and nothing carried what the human had actually confirmed.
+        // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
         let (key, session, what) = ((host.clone(), id.clone()), session.clone(), *what);
+        let instance = instance.clone();
         let id = key.1.clone();
         match code {
             // Only an explicit y/Y confirms. Enter is deliberately NOT a confirm
@@ -510,7 +516,7 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 let return_to_board = app.return_to_board_after_action;
                 match what {
-                    Confirmable::Remove => app.remove_project(&key, &session),
+                    Confirmable::Remove => app.remove_project(&key, &session, instance.as_deref()),
                     Confirmable::Restart => app.restart_agent(&key),
                     Confirmable::Apply => app.apply_job_commit(&id),
                 }

@@ -12,6 +12,7 @@ fn confirming_removes_on_y_but_cancels_on_enter_or_other_keys() {
         let mut app = app_with(
             vec![agent_loop_view("sess")],
             UiMode::Confirming {
+                instance: None,
                 host: None,
                 id: "sess".into(),
                 session: session_name("sess", root),
@@ -513,6 +514,7 @@ fn removing_an_already_missing_row_is_honest_and_safe() {
     let mut app = app_with_driver(
         vec![agent_loop_view("ghost")],
         UiMode::Confirming {
+            instance: None,
             host: None,
             id: "ghost".into(),
             session: "pm-ghost".into(),
@@ -522,7 +524,7 @@ fn removing_an_already_missing_row_is_honest_and_safe() {
     );
     app.registry_path = reg_path;
 
-    app.remove_project(&(None, "ghost".into()), "pm-ghost");
+    app.remove_project(&(None, "ghost".into()), "pm-ghost", None);
 
     assert_eq!(pane.terminated(), vec!["pm-ghost"]);
     assert!(matches!(app.mode, UiMode::Normal));
@@ -1176,7 +1178,7 @@ fn removing_a_human_session_takes_its_own_state_and_leaves_its_neighbour() {
         Box::new(FakePane::default()),
     );
     app.registry_path = reg_path;
-    app.remove_project(&(None, "mine".into()), &session_name("mine", &root));
+    app.remove_project(&(None, "mine".into()), &session_name("mine", &root), None);
 
     assert!(
         !gone.state_dir().exists(),
@@ -1215,7 +1217,7 @@ fn removing_the_last_session_leaves_no_state_folder_behind() {
         Box::new(FakePane::default()),
     );
     app.registry_path = reg_path;
-    app.remove_project(&(None, "only".into()), &session_name("only", &root));
+    app.remove_project(&(None, "only".into()), &session_name("only", &root), None);
 
     assert!(
         !state.exists(),

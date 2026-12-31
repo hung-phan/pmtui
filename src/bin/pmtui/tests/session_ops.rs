@@ -344,7 +344,7 @@ fn remove(
     session: &str,
     driver: &dyn agent_manager::tmux::Driver,
 ) -> Result<Removed, super::Refusal> {
-    super::remove(reg, id, session, driver, None, super::Broker::Take)
+    super::remove(reg, id, session, driver, None, None, super::Broker::Take)
 }
 
 /// REMOVE ends the terminal, drops the row, and leaves a sibling alone.
@@ -554,6 +554,7 @@ fn a_person_who_names_the_server_can_clear_a_row_nothing_could_place() {
         &session,
         &pane,
         Some("pm-test"),
+        None,
         super::Broker::Take,
     )
     .expect("cleared");
@@ -590,6 +591,7 @@ fn a_vouch_for_another_server_refuses_here_and_kills_nothing() {
         &session,
         &pane,
         Some("am-elsewhere"),
+        None,
         super::Broker::Take,
     )
     .expect_err("refused: not this server");
@@ -631,6 +633,7 @@ fn a_vouch_never_overrules_the_server_a_row_records() {
         &session,
         &pane,
         Some("pm-here"),
+        None,
         super::Broker::Take,
     )
     .expect_err("the record decides, so this is still elsewhere");
@@ -668,6 +671,7 @@ fn a_vouched_socket_answered_by_a_stranger_is_still_refused() {
         &session,
         &pane,
         Some("pm-test"),
+        None,
         super::Broker::Take,
     )
     .expect_err("a stranger answered the named socket");
@@ -1153,8 +1157,16 @@ fn a_named_endpoint_with_no_comparison_and_no_identity_is_refused() {
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live(&session, "> a live agent").socket_unknown();
 
-    let why = super::remove(&reg, "alpha", &session, &pane, None, super::Broker::Take)
-        .expect_err("nothing could compare the address or prove the identity");
+    let why = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        None,
+        None,
+        super::Broker::Take,
+    )
+    .expect_err("nothing could compare the address or prove the identity");
 
     assert!(!why.is_retryable());
     assert!(
@@ -1230,6 +1242,7 @@ fn a_readable_receipt_naming_another_server_beats_a_vouch() {
         &session,
         &pane,
         Some("pm-here"),
+        None,
         super::Broker::Take,
     )
     .expect_err("a readable record names the server, so no vouch applies");
@@ -1279,6 +1292,7 @@ fn an_unreadable_receipt_refuses_rather_than_accepting_a_vouch() {
         &session,
         &pane,
         Some("pm-here"),
+        None,
         super::Broker::Take,
     )
     .expect_err("an unreadable record is not an absent one");
@@ -2628,6 +2642,7 @@ fn the_process_that_already_brokers_removes_the_job() {
         "kid",
         &pane_name(&reg, "kid"),
         &FakePane::default(),
+        None,
         None,
         super::Broker::Held,
     )

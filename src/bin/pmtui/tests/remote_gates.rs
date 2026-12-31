@@ -1005,7 +1005,7 @@ fn removing_is_delegated() {
     let (mut app, _d) = remote_app();
     // The REMOTE row — the pair is the address now, and `None` here would aim at a local
     // namesake instead of delegating.
-    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1");
+    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1", None);
     assert!(app.status.starts_with(DELEGATED));
 }
 
@@ -1472,7 +1472,7 @@ fn a_remote_row_that_left_the_listing_never_falls_back_to_the_namesake() {
     // the confirmation open. The key it captured is still the remote one.
     app.projects.clear();
 
-    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1");
+    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1", None);
 
     let reg = Registry::load(&app.registry_path).expect("the local registry is readable");
     assert!(
@@ -3332,6 +3332,7 @@ fn an_overlay_acting_on_a_remote_row_names_its_host() {
             (
                 "remove",
                 UiMode::Confirming {
+                    instance: None,
                     // The host the CONFIRMATION captured, not one re-derived from the id — which
                     // found the local namesake on a collision and dropped the chip.
                     host: Some("devbox".into()),
@@ -3343,6 +3344,7 @@ fn an_overlay_acting_on_a_remote_row_names_its_host() {
             (
                 "restart",
                 UiMode::Confirming {
+                    instance: None,
                     // The host the CONFIRMATION captured, not one re-derived from the id — which
                     // found the local namesake on a collision and dropped the chip.
                     host: Some("devbox".into()),
@@ -3586,7 +3588,7 @@ fn a_refused_remote_remove_keeps_the_draft_it_did_not_deliver() {
     // The far row left ONE poll; the human's `d` confirmation is still open.
     app.projects.clear();
 
-    app.remove_project(&key, "pm-alpha-1");
+    app.remove_project(&key, "pm-alpha-1", None);
 
     assert!(
         app.status.contains("gone from"),
@@ -3622,7 +3624,7 @@ fn a_far_side_failure_keeps_the_draft_it_did_not_deliver() {
     app.message_drafts
         .insert(key.clone(), crate::tests::msg_buf("do not lose me"));
 
-    app.remove_project(&key, "pm-alpha-1");
+    app.remove_project(&key, "pm-alpha-1", None);
 
     assert!(
         app.status.contains("busy"),

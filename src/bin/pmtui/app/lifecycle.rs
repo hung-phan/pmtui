@@ -224,21 +224,29 @@ impl App {
             self.status = "r restarts a session's agent (nothing is selected)".into();
             return;
         };
-        let (host, id, session) = match target {
+        let (host, id, session, instance) = match target {
             crate::app::remote_ops::ConfirmTarget::Gone(id) => {
                 self.status = format!("{id} is gone from the list");
                 self.refresh();
                 return;
             }
-            crate::app::remote_ops::ConfirmTarget::Local { id, session } => (None, id, session),
-            crate::app::remote_ops::ConfirmTarget::Remote { host, id, session } => {
-                (Some(host), id, session)
-            }
+            crate::app::remote_ops::ConfirmTarget::Local {
+                id,
+                session,
+                instance,
+            } => (None, id, session, instance),
+            crate::app::remote_ops::ConfirmTarget::Remote {
+                host,
+                id,
+                session,
+                instance,
+            } => (Some(host), id, session, instance),
         };
         self.mode = UiMode::Confirming {
             host,
             session,
             id,
+            instance,
             what: Confirmable::Restart,
         };
     }
@@ -372,7 +380,7 @@ impl App {
             self.status = "d closes a session (nothing is selected)".into();
             return;
         };
-        let (host, id, session) = match target {
+        let (host, id, session, instance) = match target {
             // The status was here already; the `refresh()` was not, which left the
             // stale row on screen for `d` to refuse again forever. Every other handler
             // that finds a row gone (`cycle_tier`, `request_attach`, `selected_brief`,
@@ -382,10 +390,17 @@ impl App {
                 self.refresh();
                 return;
             }
-            crate::app::remote_ops::ConfirmTarget::Local { id, session } => (None, id, session),
-            crate::app::remote_ops::ConfirmTarget::Remote { host, id, session } => {
-                (Some(host), id, session)
-            }
+            crate::app::remote_ops::ConfirmTarget::Local {
+                id,
+                session,
+                instance,
+            } => (None, id, session, instance),
+            crate::app::remote_ops::ConfirmTarget::Remote {
+                host,
+                id,
+                session,
+                instance,
+            } => (Some(host), id, session, instance),
         };
         // Route the unified project terminal through a confirm gate so a running
         // agent is not removed by an accidental keypress.
@@ -393,6 +408,7 @@ impl App {
             host,
             id,
             session,
+            instance,
             what: Confirmable::Remove,
         };
     }
@@ -441,6 +457,10 @@ impl App {
             host: None,
             id,
             session: session_name(&entry.id, &entry.root),
+            // `a` ENDS NOTHING. It cherry-picks a finished job's commit onto this checkout, so a
+            // row replaced under the confirmation changes which commit is offered, not whether
+            // something live is destroyed — and the guarded verbs are the ones that destroy.
+            instance: None,
             what: Confirmable::Apply,
         };
     }
@@ -502,7 +522,7 @@ impl App {
     /// and delete that session's own state. The project's source files are never touched, and
     /// neither is any sibling session's state: `.project-state/` itself goes only when nothing
     /// is left in it (see [`App::tidy_empty_state_dirs`]).
-    pub(crate) fn remove_project(&mut self, key: &RowKey, session: &str) {
+    pub(crate) fn remove_project(&mut self, key: &RowKey, session: &str, instance: Option<&str>) {
         // THE ACTION ITSELF LIVES IN `session_ops`, shared with `pmtui session --remove` so a
         // remote row is closed by exactly this logic running on the host that owns it. What stays
         // here is the dashboard's own half: the drafts, the status line, the mode and the refresh.
@@ -577,6 +597,7 @@ impl App {
             session,
             own_server.as_deref().unwrap_or(self.agent_tmux.as_ref()),
             None,
+            instance,
             // WHETHER THE LEASE IS ACTUALLY HELD, not whether the read above called this a job: a
             // dashboard that already brokers holds it for every row, and asking `remove` to take
             // it again would make this process refuse itself.

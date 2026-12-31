@@ -148,6 +148,7 @@ fn the_remove_confirmation_warns_about_a_kill_only_when_there_is_one() {
         let app = app_with(
             vec![v],
             UiMode::Confirming {
+                instance: None,
                 host: None,
                 id: "bot".into(),
                 session: "pmchat-bot".into(),
@@ -178,6 +179,7 @@ fn an_overlay_never_draws_outside_the_frame() {
         let app = app_with(
             vec![agent_loop_view("bot")],
             UiMode::Confirming {
+                instance: None,
                 host: None,
                 id: "bot".into(),
                 session: "pmchat-bot".into(),
@@ -230,6 +232,7 @@ fn every_overlay_is_framed_the_same_way() {
         (
             "confirm",
             UiMode::Confirming {
+                instance: None,
                 host: None,
                 id: "bot".into(),
                 session: "pmchat-bot".into(),
@@ -265,6 +268,7 @@ fn the_apply_confirmation_names_the_checkout_and_the_conflict_cost() {
     let app = app_with(
         vec![],
         UiMode::Confirming {
+            instance: None,
             host: None,
             id: "proj-2".into(),
             session: "pm-proj-2-abc".into(),

@@ -92,6 +92,23 @@ impl App {
     }
 
     /// The configured host and the session's remote project root, from the last poll.
+    /// The row-instance token a far host publishes for one of its rows, from the snapshot the
+    /// board already holds.
+    ///
+    /// `None` IS A REAL ANSWER and never a reason to proceed unguarded: a host that predates the
+    /// field publishes none, and so does a row no migration has stamped. The guarded verb refuses
+    /// in both cases rather than acting on a row it cannot identify.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    pub(crate) fn remote_instance_id(&self, host_label: &str, id: &str) -> Option<String> {
+        let host = self.remote.host_by_label(host_label)?.clone();
+        self.remote
+            .snapshot(&host.ssh)
+            .sessions
+            .into_iter()
+            .find(|s| s.id == id)?
+            .instance_id
+    }
+
     pub(crate) fn remote_session_root(
         &self,
         host_label: &str,
@@ -1409,7 +1426,15 @@ impl App {
 /// needs.
 pub(crate) enum ConfirmTarget {
     /// A row in THIS machine's registry.
-    Local { id: String, session: String },
+    Local {
+        id: String,
+        session: String,
+        /// THE ROW INSTANCE AS IT STOOD WHEN THE CONFIRMATION OPENED, so `y` acts on the row the
+        /// human was looking at and not on whatever now answers to that id. `None` for a row no
+        /// migration has stamped yet. → `docs/decisions.md`, "a guarded verb compares a row
+        /// instance, not a row address".
+        instance: Option<String>,
+    },
     /// A row another host owns. The name is computed from the listing's own root rather than read
     /// from a registry this machine does not have. `host` must travel with the id to the ACTION:
     /// re-deriving it there found the local namesake.
@@ -1417,6 +1442,9 @@ pub(crate) enum ConfirmTarget {
         host: String,
         id: String,
         session: String,
+        /// As `Local::instance`, read from the far listing — so a far host that does not publish
+        /// one yet leaves it `None` rather than inventing one here.
+        instance: Option<String>,
     },
     /// Selected a moment ago, not in the list now.
     Gone(String),
@@ -1440,12 +1468,19 @@ impl App {
                     agent_manager::tmux::session_name(&id, std::path::Path::new(&root))
                 })
                 .unwrap_or_else(|| id.clone());
-            return Some(ConfirmTarget::Remote { host, id, session });
+            let instance = self.remote_instance_id(&host, &id);
+            return Some(ConfirmTarget::Remote {
+                host,
+                id,
+                session,
+                instance,
+            });
         }
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
         Some(match reg.projects.iter().find(|p| p.id == id) {
             Some(e) => ConfirmTarget::Local {
                 session: agent_manager::tmux::session_name(&e.id, &e.root),
+                instance: e.instance_id.clone(),
                 id,
             },
             None => ConfirmTarget::Gone(id),

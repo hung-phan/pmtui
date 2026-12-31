@@ -43,7 +43,7 @@ fn remove_names_the_label_it_read_before_the_row_went() {
         .root
         .clone();
     let session = session_name(ID, &root);
-    app.remove_project(&(None, ID.into()), &session);
+    app.remove_project(&(None, ID.into()), &session, None);
     assert!(app.status.starts_with("removed "), "{}", app.status);
     assert_named(&app.status);
 }

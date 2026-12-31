@@ -1196,6 +1196,9 @@ pub(crate) fn remove(
     // `--launched-on`: the tmux server a PERSON says this row ran on, for the one row whose own
     // records name none. Read only in that case, by [`reach_for_removal`].
     launched_on: Option<&str>,
+    // `--expect-instance`: the row-instance token the confirmation was opened against. `Some` IS
+    // the request for the guard; `None` keeps the unguarded behaviour this surface always had.
+    expect_instance: Option<&str>,
     broker: Broker,
 ) -> Result<Removed, Refusal> {
     // WHOSE SERVER IS THIS? ASKED BEFORE ANYTHING IS KILLED. A tmux session is named from the
@@ -1262,6 +1265,14 @@ pub(crate) fn remove(
     // AND THE DECISIVE READ IS THE LEASED ONE. The hint above is already stale by this line.
     let reg = read(reg_path)?;
     let row = reg.projects.iter().find(|p| p.id == id).cloned();
+    // BEFORE ANY KILL, RECEIPT OR PRUNE, and under the lease that fences the replacement. The row
+    // this resolves is the one that will be ended, so comparing identity anywhere earlier compares
+    // a row that may already have been replaced.
+    if let Some(expected) = expect_instance
+        && let Some(refusal) = a_row_that_is_not_the_one_confirmed(expected, row.as_ref(), id)
+    {
+        return Err(refusal);
+    }
     // A ROW THE HINT MISSED CAN STILL BE A JOB, which is the whole hazard above: the hint decided
     // not to reach for the broker lease, and under the lease the truth is a job. Refuse before
     // anything is killed. RETRYABLE, because the next attempt hints correctly and takes the broker
@@ -1790,4 +1801,47 @@ impl CreatedSession {
             None => format!("{what}; no pmd is running on this host, so nothing drives it yet"),
         }
     }
+}
+
+/// Whether the row under the lease is the one a confirmation was opened against.
+///
+/// THREE OF THE FOUR CASES, and the order is the rule. Row absence is asked FIRST, then whether the
+/// CURRENT row carries a token, and only then whether the two differ — so two missing tokens can
+/// never read as a replacement. The fourth case, a confirmation that captured no token against a row
+/// that now has one, cannot be seen from here: a caller with nothing to compare passes `None`, which
+/// is indistinguishable from "no guard asked for". The dashboard decides that one at `y`.
+///
+/// `expected` being `Some` IS the request for the guard. An unguarded `--remove` keeps its old
+/// behaviour exactly, including falling through to reap the orphan pane of a row that is already
+/// gone — a CLI invocation has no confirmation window to go stale in, which is the window this
+/// guards.
+///
+/// TERMINAL, never retryable: the answer to a stale confirmation is a new confirmation, and asking
+/// again under the same arguments gives the same answer. Each message states that this action
+/// removed nothing, because the row the human is looking at did NOT change.
+/// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+fn a_row_that_is_not_the_one_confirmed(
+    expected: &str,
+    row: Option<&agent_manager::registry::ProjectEntry>,
+    id: &str,
+) -> Option<Refusal> {
+    let Some(row) = row else {
+        return Some(Refusal::Terminal(format!(
+            "{id} is no longer listed, so this removal changed nothing. Nothing was killed and \
+             nothing was deleted."
+        )));
+    };
+    let Some(current) = row.instance_id.as_deref() else {
+        return Some(Refusal::Terminal(format!(
+            "{id} has no instance id, so this removal changed nothing. Complete the registry \
+             migration on this host, then reopen the confirmation."
+        )));
+    };
+    if current != expected {
+        return Some(Refusal::Terminal(format!(
+            "{id} is not the session this removal was deciding about — its identity changed, so \
+             this removal changed nothing. Review the session now at that name before removing it."
+        )));
+    }
+    None
 }

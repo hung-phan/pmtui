@@ -40,6 +40,7 @@ fn every_view() -> Vec<ViewCase> {
             scroll: 0,
         }),
         ("confirm", || UiMode::Confirming {
+            instance: None,
             host: None,
             id: "auth-rewrite".into(),
             session: "pmi-x".into(),

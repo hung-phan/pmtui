@@ -338,10 +338,16 @@ fn stamping_row_identities_mints_only_the_missing_ones_and_preserves_the_rest() 
     reg.projects[1].instance_id = Some("already-mine".into());
     reg.save(&path).unwrap();
 
-    let stamped = Registry::lease(&path).unwrap().migrate_instance_ids().unwrap();
+    let stamped = Registry::lease(&path)
+        .unwrap()
+        .migrate_instance_ids()
+        .unwrap();
     assert_eq!(stamped, 1, "only the row with no token is stamped");
     let after = Registry::load(&path).unwrap();
-    let minted = after.projects[0].instance_id.clone().expect("a was stamped");
+    let minted = after.projects[0]
+        .instance_id
+        .clone()
+        .expect("a was stamped");
     assert_eq!(
         after.projects[1].instance_id.as_deref(),
         Some("already-mine"),
@@ -352,12 +358,20 @@ fn stamping_row_identities_mints_only_the_missing_ones_and_preserves_the_rest() 
     // other processes watch for nothing.
     let before = std::fs::metadata(&path).unwrap().modified().unwrap();
     assert_eq!(
-        Registry::lease(&path).unwrap().migrate_instance_ids().unwrap(),
+        Registry::lease(&path)
+            .unwrap()
+            .migrate_instance_ids()
+            .unwrap(),
         0
     );
-    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
     assert_eq!(
-        Registry::load(&path).unwrap().projects[0].instance_id.as_deref(),
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        before
+    );
+    assert_eq!(
+        Registry::load(&path).unwrap().projects[0]
+            .instance_id
+            .as_deref(),
         Some(minted.as_str()),
         "a rerun keeps the token it already minted"
     );
@@ -373,7 +387,10 @@ fn a_row_whose_token_was_erased_is_stamped_again_with_a_different_one() {
     let mut reg = Registry::default();
     reg.projects.push(entry("a", true));
     reg.save(&path).unwrap();
-    Registry::lease(&path).unwrap().migrate_instance_ids().unwrap();
+    Registry::lease(&path)
+        .unwrap()
+        .migrate_instance_ids()
+        .unwrap();
     let first = Registry::load(&path).unwrap().projects[0]
         .instance_id
         .clone()
@@ -382,7 +399,10 @@ fn a_row_whose_token_was_erased_is_stamped_again_with_a_different_one() {
     // What an old `session --rename` does to the row: rewrite it without the field.
     Registry::update(&path, |reg| reg.projects[0].instance_id = None).unwrap();
     assert_eq!(
-        Registry::lease(&path).unwrap().migrate_instance_ids().unwrap(),
+        Registry::lease(&path)
+            .unwrap()
+            .migrate_instance_ids()
+            .unwrap(),
         1
     );
     let second = Registry::load(&path).unwrap().projects[0]
