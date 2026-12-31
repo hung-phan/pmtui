@@ -1045,7 +1045,7 @@ fn send_message_writes_through_the_gate() {
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live(&session, "> ");
     assert_eq!(
-        send_message(&reg, "alpha", "ship it", &pane).unwrap(),
+        send_message(&reg, "alpha", "ship it", None, &pane).unwrap(),
         Done::Changed
     );
 }
@@ -1056,7 +1056,7 @@ fn send_message_refuses_while_a_human_is_attached() {
     let (_d, reg, root) = fixture();
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live_attached(&session, "> ");
-    let why = send_message(&reg, "alpha", "ship it", &pane).expect_err("refused");
+    let why = send_message(&reg, "alpha", "ship it", None, &pane).expect_err("refused");
     assert!(why.is_retryable(), "a human can detach: {}", why.message());
 }
 
@@ -1065,7 +1065,7 @@ fn send_message_refuses_while_a_human_is_attached() {
 fn send_message_refuses_an_unknown_id() {
     let (_d, reg, _root) = fixture();
     let pane = FakePane::default();
-    let why = send_message(&reg, "ghost", "hi", &pane).expect_err("refused");
+    let why = send_message(&reg, "ghost", "hi", None, &pane).expect_err("refused");
     assert!(!why.is_retryable());
 }
 
@@ -1093,7 +1093,7 @@ fn send_message_refuses_a_job_row() {
     r.projects.push(job);
     r.save(&reg).unwrap();
     let pane = FakePane::default();
-    let why = send_message(&reg, "kid", "hi", &pane).expect_err("refused");
+    let why = send_message(&reg, "kid", "hi", None, &pane).expect_err("refused");
     assert!(!why.is_retryable());
     assert!(why.message().contains("job"), "{}", why.message());
 }
@@ -1469,11 +1469,11 @@ fn an_unproven_submit_is_the_only_terminal_send_failure() {
 
     let unproven =
         FakePane::live_send_fails_with(&session, "> ", agent_manager::tmux::SUBMIT_UNPROVEN);
-    let why = send_message(&reg, "alpha", "ship it", &unproven).expect_err("refused");
+    let why = send_message(&reg, "alpha", "ship it", None, &unproven).expect_err("refused");
     assert!(!why.is_retryable(), "only a person can clear the box");
 
     let other = FakePane::live_send_fails_with(&session, "> ", "tmux went away");
-    let why = send_message(&reg, "alpha", "ship it", &other).expect_err("refused");
+    let why = send_message(&reg, "alpha", "ship it", None, &other).expect_err("refused");
     assert!(why.is_retryable(), "{}", why.message());
 }
 
@@ -1555,7 +1555,7 @@ fn send_message_refuses_a_corrupt_registry() {
     let reg = dir.path().join("registry.json");
     std::fs::write(&reg, "{not json").unwrap();
     let pane = FakePane::default();
-    let why = send_message(&reg, "alpha", "hi", &pane).expect_err("refused");
+    let why = send_message(&reg, "alpha", "hi", None, &pane).expect_err("refused");
     assert!(!why.is_retryable());
     assert!(
         why.message().contains("could not read"),

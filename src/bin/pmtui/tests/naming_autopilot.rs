@@ -108,6 +108,7 @@ fn a_parked_draft_names_the_row_on_its_own_host() {
     let mut app = app_with(vec![local, far], UiMode::Normal);
     app.mode = UiMode::Sending {
         target: SendTarget {
+            instance: None,
             id: ID.into(),
             host: Some("devbox".into()),
             root: PathBuf::from("/tmp"),
@@ -134,6 +135,7 @@ fn a_local_send_receipt_names_the_label() {
     app.agent_tmux = Box::new(FakePane::live("pm-x", IDLE_CLAUDE_PANE));
     app.mode = UiMode::Sending {
         target: SendTarget {
+            instance: None,
             id: ID.into(),
             host: None,
             root: dir.path().to_path_buf(),

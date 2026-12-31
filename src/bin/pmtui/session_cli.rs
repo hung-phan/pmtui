@@ -792,7 +792,13 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
         (Verb::Message(text), Some(root)) => {
             let _ = root;
             let driver = (deps.driver)(&args.socket);
-            session_ops::send_message(&reg_path, &args.id, text, driver.as_ref())
+            session_ops::send_message(
+                &reg_path,
+                &args.id,
+                text,
+                args.expect_instance.as_deref(),
+                driver.as_ref(),
+            )
         }
         (Verb::Restart, Some(root)) => {
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));

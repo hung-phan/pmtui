@@ -711,6 +711,7 @@ fn target_of(entry: &agent_manager::registry::ProjectEntry) -> SendTarget {
         .ok()
         .map(|config| config.autonomy);
     SendTarget {
+        instance: None,
         // `message --to` resolves a peer in ONE registry, which is one machine's.
         host: None,
         id: entry.id.clone(),

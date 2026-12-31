@@ -890,6 +890,7 @@ fn terminal_request_drain_handles_every_request_type() {
     });
     app.pending_send = Some(SendReq {
         target: SendTarget {
+            instance: None,
             id: "bot".into(),
             host: None,
             root,

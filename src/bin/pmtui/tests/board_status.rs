@@ -54,6 +54,7 @@ fn a_detail_composer_refusal_is_visible_while_the_field_stays_open() {
     app.return_to_board_after_send = true;
     app.mode = UiMode::Sending {
         target: SendTarget {
+            instance: None,
             id: "alpha".into(),
             host: None,
             root: PathBuf::from("/tmp/alpha"),

@@ -410,6 +410,7 @@ fn the_send_overlay_survives_a_tiny_terminal() {
 #[test]
 fn inline_composer_names_its_target() {
     let target = SendTarget {
+        instance: None,
         id: "bot".into(),
         host: None,
         root: PathBuf::from("/nonexistent"),
@@ -437,6 +438,7 @@ fn inline_composer_names_its_target() {
 #[test]
 fn message_composer_wraps_and_scrolls_to_keep_the_caret_visible() {
     let target = SendTarget {
+        instance: None,
         id: "bot".into(),
         host: None,
         root: PathBuf::from("/nonexistent"),
@@ -474,6 +476,7 @@ fn message_composer_wraps_and_scrolls_to_keep_the_caret_visible() {
 #[test]
 fn the_composer_draws_at_every_size_with_its_caret_on_screen() {
     let target = SendTarget {
+        instance: None,
         id: "bot".into(),
         host: None,
         root: PathBuf::from("/nonexistent"),

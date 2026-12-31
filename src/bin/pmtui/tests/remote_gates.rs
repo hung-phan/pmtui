@@ -2447,6 +2447,7 @@ fn a_dispatched_sends_answer_is_collected_by_the_frame_itself() {
 fn two_sends_answering_in_one_frame_both_reach_the_log() {
     let (mut app, _d) = remote_app();
     let one = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
@@ -2881,6 +2882,7 @@ fn a_local_row_sharing_an_id_with_a_remote_one_keeps_every_local_gate() {
 
     // A LOCAL target of that id is NOT delegated, whatever the other row says.
     let local_target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: None,
         root: std::path::PathBuf::from("/w/alpha"),
@@ -2943,6 +2945,7 @@ fn a_stop_on_another_machines_row_does_not_refuse_this_one() {
 
     let mut app = crate::tests::app_with(vec![local, remote], UiMode::Normal);
     let local_target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: None,
         root: std::path::PathBuf::from("/w/alpha"),

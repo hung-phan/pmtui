@@ -1309,6 +1309,7 @@ fn task_origin_overlays_render_over_the_task_view() {
     let mut sending = board_app();
     sending.mode = UiMode::Sending {
         target: SendTarget {
+            instance: None,
             id: "needs".into(),
             host: None,
             root: PathBuf::from("/tmp"),

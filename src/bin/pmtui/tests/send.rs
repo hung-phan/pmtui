@@ -234,6 +234,7 @@ fn parking_an_empty_task_message_returns_to_tasks_without_a_draft() {
     app.park_send_draft();
     app.mode = UiMode::Sending {
         target: SendTarget {
+            instance: None,
             id: "bot".into(),
             host: None,
             root: PathBuf::from("/tmp"),
@@ -365,6 +366,7 @@ fn composed_message_refuses_if_a_stop_opens_before_submission() {
 fn stop_guard_is_keyed_to_the_composer_target_not_the_current_selection() {
     let dir = tempfile::tempdir().unwrap();
     let target = SendTarget {
+        instance: None,
         id: "bot".into(),
         host: None,
         root: dir.path().to_path_buf(),
@@ -661,6 +663,7 @@ fn send_refuses_during_the_chat_attach_intent_window() {
     let now = SystemClock.now();
     chat_lock::mark(&paths, std::process::id(), "pm-bot", "pm-test", now).unwrap();
     let target = SendTarget {
+        instance: None,
         id: "bot".into(),
         host: None,
         root,
@@ -683,6 +686,7 @@ fn send_refuses_during_the_chat_attach_intent_window() {
 #[test]
 fn final_send_recheck_rejects_control_only_dead_attached_and_changed_panes() {
     let make_target = |root: &Path| SendTarget {
+        instance: None,
         id: "bot".into(),
         host: None,
         root: root.to_path_buf(),
@@ -983,4 +987,60 @@ fn the_dormant_shelf_previews_a_parked_draft_on_one_line() {
         screen.contains("press s or click to message this session"),
         "a blank draft must not be advertised: {screen}"
     );
+}
+
+/// A LOCAL SEND IS GUARDED TOO, and it cannot borrow the far side's check: the dashboard types the
+/// bytes itself, with no `pmtui session` in between. `session_name` is a pure function of
+/// `(id, root)`, so a replacement at the same address has the IDENTICAL pane name and the prose
+/// would land in the new session's agent.
+#[test]
+fn a_local_send_refuses_when_the_row_is_no_longer_the_one_composed_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, root) = crate::tests::reg_with_agent_loop(dir.path(), "bot");
+    agent_manager::registry::Registry::lease(&reg_path)
+        .unwrap()
+        .migrate_instance_ids()
+        .unwrap();
+    let composed = agent_manager::registry::Registry::load(&reg_path).unwrap().projects[0]
+        .instance_id
+        .clone()
+        .unwrap();
+    let target = |instance: Option<String>| SendTarget {
+        instance,
+        id: "bot".into(),
+        host: None,
+        root: root.clone(),
+        session: "pm-bot".into(),
+        agent_loop: true,
+        driven: true,
+        in_chat: false,
+        engine: Some(Engine::Claude),
+    };
+
+    // The same address, a different session.
+    agent_manager::registry::Registry::update(&reg_path, |reg| {
+        reg.projects[0].instance_id = Some("someone-else".into());
+    })
+    .unwrap();
+
+    let pane = FakePane::sendable("pm-bot", IDLE_CLAUDE_PANE);
+    let mut app = app_with_driver(vec![], UiMode::Normal, Box::new(pane.clone()));
+    app.registry_path = reg_path.clone();
+    let error = app
+        .deliver(&target(Some(composed.clone())), "hello")
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("identity changed"),
+        "it says why: {error}"
+    );
+    assert!(pane.sends().is_empty(), "NOTHING was typed");
+
+    // And the matching token still delivers, so the guard is a precondition and not a wall.
+    let live = FakePane::sendable("pm-bot", IDLE_CLAUDE_PANE);
+    let mut ok_app = app_with_driver(vec![], UiMode::Normal, Box::new(live.clone()));
+    ok_app.registry_path = reg_path;
+    ok_app
+        .deliver(&target(Some("someone-else".into())), "hello")
+        .expect("the row it was composed for takes the message");
+    assert!(!live.sends().is_empty(), "the bytes went to the pane");
 }

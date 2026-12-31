@@ -1629,12 +1629,30 @@ pub(crate) fn send_message(
     reg_path: &Path,
     id: &str,
     text: &str,
+    // `--expect-instance`: the row instance the composer was opened against. `Some` IS the request
+    // for the guard, exactly as for `--remove`.
+    expect_instance: Option<&str>,
     driver: &dyn agent_manager::tmux::Driver,
 ) -> Result<Done, Refusal> {
     let reg = read(reg_path)?;
     let row = require_session(&reg, id)?;
+    // BEFORE THE PANE IS TOUCHED. `require_session` has already answered row absence, so what is
+    // left here is the token: missing on the current row, or different from the one the composer
+    // captured. A message is not a registry mutation and takes no lease — what it needs is the same
+    // precondition, asked against the row this send is about to type into.
+    //
+    // MEASURED by `pmtui-codex` with scratch far-side controls: with `alpha` recreated under a
+    // DIFFERENT root, `session --message` reported `Changed` against the REPLACEMENT, whose new
+    // pane was the only one live, while the composer still held the old root.
+    // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    if let Some(expected) = expect_instance
+        && let Some(refusal) = a_row_that_is_not_the_one_confirmed(expected, Some(row), id)
+    {
+        return Err(refusal);
+    }
 
     let target = crate::send::SendTarget {
+        instance: None,
         // This core runs ON the owning host, so the pane is always local to it.
         host: None,
         id: row.id.clone(),
@@ -1841,20 +1859,20 @@ fn a_row_that_is_not_the_one_confirmed(
 ) -> Option<Refusal> {
     let Some(row) = row else {
         return Some(Refusal::Stale(format!(
-            "{id} is no longer listed, so this removal changed nothing. Nothing was killed and \
-             nothing was deleted."
+            "{id} is no longer listed, so nothing was changed. Nothing was killed and nothing \
+             was deleted."
         )));
     };
     let Some(current) = row.instance_id.as_deref() else {
         return Some(Refusal::Stale(format!(
-            "{id} has no instance id, so this removal changed nothing. Complete the registry \
-             migration on this host, then reopen the confirmation."
+            "{id} has no instance id, so nothing was changed. Complete the registry migration on \
+             this host, then reopen the confirmation."
         )));
     };
     if current != expected {
         return Some(Refusal::Stale(format!(
-            "{id} is not the session this removal was deciding about — its identity changed, so \
-             this removal changed nothing. Review the session now at that name before removing it."
+            "{id} is not the session this was deciding about — its identity changed, so nothing \
+             was changed. Review the session now at that name first."
         )));
     }
     None

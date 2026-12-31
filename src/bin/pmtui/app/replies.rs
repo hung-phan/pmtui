@@ -118,6 +118,7 @@ impl crate::app::App {
             return;
         };
         let target = SendTarget {
+            instance: None,
             id: entry.id.clone(),
             host: None,
             root: entry.root.clone(),

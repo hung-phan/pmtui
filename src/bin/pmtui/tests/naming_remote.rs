@@ -55,6 +55,7 @@ fn remote_app(stub: &str) -> crate::app::App {
 
 fn target() -> crate::send::SendTarget {
     crate::send::SendTarget {
+        instance: None,
         id: "needs-review".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/r"),

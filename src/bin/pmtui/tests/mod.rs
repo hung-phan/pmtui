@@ -1824,6 +1824,7 @@ fn send_via_keys(app: &mut App, text: &str) {
 /// A target for the pure-decision tests.
 fn send_target(driven: bool) -> SendTarget {
     SendTarget {
+        instance: None,
         id: "bot".into(),
         host: None,
         root: PathBuf::from("/nonexistent"),

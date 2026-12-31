@@ -92,6 +92,20 @@ impl App {
     }
 
     /// The configured host and the session's remote project root, from the last poll.
+    /// Whether the LOCAL row at `id` still carries exactly this instance token.
+    ///
+    /// A fresh read, deliberately: the question is about the row as it stands now, and anything
+    /// cached is the stale answer this guard exists to catch. An unreadable registry answers
+    /// `false`, which refuses — the safe direction for a send about to type into a pane.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    pub(crate) fn row_still_carries(&self, id: &str, expected: &str) -> bool {
+        Registry::load(&self.registry_path)
+            .ok()
+            .and_then(|reg| reg.projects.into_iter().find(|row| row.id == id))
+            .and_then(|row| row.instance_id)
+            .is_some_and(|current| current == expected)
+    }
+
     /// Whether the row at this address carries an instance token RIGHT NOW, on either machine.
     ///
     /// Asked only to tell two refusals apart: a confirmation that captured nothing against a row
@@ -1335,7 +1349,15 @@ impl App {
         let label = self.shown_name(Some(&host_label), &t.id);
         // Resolved HERE, on the render thread: the answer runs where `self.projects` is not.
         let row = self.sentence_name(Some(&host_label), &t.id);
-        let argv = host.session_argv(&t.id, &registry, &["--message", text]);
+        // THE COMPOSER'S OWN TOKEN TRAVELS WITH THE TEXT, so the far host compares it against the
+        // row it is about to type into rather than against the one that answered when the field
+        // opened. → `docs/decisions.md`, "a guarded verb compares a row instance, not a row
+        // address".
+        let mut verb: Vec<&str> = vec!["--message", text];
+        if let Some(token) = t.instance.as_deref() {
+            verb.extend_from_slice(&["--expect-instance", token]);
+        }
+        let argv = host.session_argv(&t.id, &registry, &verb);
         let key = crate::app::sending::SendKey {
             ssh: host.ssh.clone(),
             registry: registry.clone(),
