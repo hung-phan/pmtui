@@ -169,7 +169,9 @@ impl App {
         // LOCAL row with the same id, in the one case that matters (the same project checked out
         // on a laptop and a devbox), which would fork the wrong machine's conversation.
         if source_view.host.is_some() {
-            self.delegate_for_id(
+            // DISPATCHED, like `request_fork`'s arm: the same verb must not freeze the dashboard on
+            // one entry point and not the other, and one gate per far session covers both.
+            self.dispatch_for_id(
                 &(source_view.host.clone(), source_view.id.clone()),
                 &["--fork"],
             );

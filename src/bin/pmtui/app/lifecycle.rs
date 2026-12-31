@@ -576,7 +576,7 @@ impl App {
         if let Some(token) = instance {
             argv.extend_from_slice(&["--expect-instance", token]);
         }
-        match self.delegate_for_id(key, &argv) {
+        match self.dispatch_removal(key, &argv) {
             // THE DRAFT GOES ONLY WITH THE SESSION. A refusal wrote nothing on either machine, so
             // clearing it there deleted prose the human typed for a session that still exists —
             // and said so under a status line reporting that nothing happened.
@@ -589,11 +589,12 @@ impl App {
                 self.refresh();
                 return;
             }
-            // UNREACHABLE WHILE `--remove` RUNS INLINE, and written out rather than folded into
-            // `Refused` or left to a `_`: when removal does move off the render thread it must NOT
-            // clear the draft here. A removal that has only been DISPATCHED has not happened, and
-            // the draft is the prose a human typed for a session that may still exist.
-            // → `docs/review-backlog.md`, the row for the verbs that branch on their answer.
+            // A DISPATCHED REMOVAL HAS NOT HAPPENED, so the draft stays here. `WriteSlot::
+            // clear_draft_on_success` carries the decision to the drain, which retires the draft
+            // only on the far host's own `applied: true`. A refusal, a contended lease or a lost
+            // ssh all leave the session alive, and the prose a human typed for it with them.
+            // → `docs/decisions.md`, "a dispatched removal retires its draft in the drain, not at
+            // the call".
             crate::app::Delegation::Dispatched | crate::app::Delegation::Refused => {
                 self.mode = UiMode::Normal;
                 self.refresh();

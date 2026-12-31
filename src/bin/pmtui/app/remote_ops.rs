@@ -556,6 +556,9 @@ impl App {
     /// refuse the second as stale — and an absolute verb is worse, since an old enable arriving after
     /// a new disable turns the row back on.
     /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+    ///
+    /// `clear_draft` names the row whose draft an APPLIED answer retires, which only `--remove`
+    /// asks for. Every other verb passes `None`: its change does not make a draft meaningless.
     #[allow(clippy::too_many_arguments)]
     fn dispatch_session_verb(
         &mut self,
@@ -565,6 +568,7 @@ impl App {
         label: &str,
         host_label: &str,
         verb: &[&str],
+        clear_draft: Option<crate::app::RowKey>,
     ) -> Delegation {
         let key = crate::app::schedule::WriteKey {
             ssh: host.ssh.clone(),
@@ -592,6 +596,7 @@ impl App {
                 crate::app::schedule::WriteSlot {
                     tag: self.next_send_tag,
                     select_on_success: None,
+                    clear_draft_on_success: clear_draft,
                     done: None,
                 },
             );
@@ -734,6 +739,8 @@ impl App {
                 crate::app::schedule::WriteSlot {
                     tag: self.next_send_tag,
                     select_on_success: None,
+                    // A GOAL AND A TIER CHANGE LEAVE A DRAFT MEANINGFUL: the session stays.
+                    clear_draft_on_success: None,
                     done: None,
                 },
             );
@@ -829,14 +836,42 @@ impl App {
         )
     }
 
+    /// Dispatch a removal, naming the row whose draft an APPLIED answer retires.
+    ///
+    /// SEPARATE FROM [`Self::dispatch_for_id`] because only this verb makes a draft meaningless, and
+    /// a shared parameter would have every other call site asserting something about drafts that it
+    /// has no business asserting. The decision moved to the DRAIN with the write: the caller sees
+    /// `Dispatched` before the far host has answered, so it cannot be the one to drop the prose.
+    pub(crate) fn dispatch_removal(&mut self, key: &RowKey, verb: &[&str]) -> Delegation {
+        let (host, registry, id, label) = match self.remote_target(key) {
+            Target::Local => return Delegation::Local,
+            Target::Refused => return Delegation::Refused,
+            Target::Remote {
+                host,
+                registry,
+                id,
+                label,
+            } => (host, registry, id, label),
+        };
+        let host_label = host.display().to_string();
+        self.dispatch_session_verb(
+            &host,
+            &registry,
+            &id,
+            &label,
+            &host_label,
+            verb,
+            Some(key.clone()),
+        )
+    }
+
     /// [`App::delegate_for_id`] for a verb whose answer ONLY REPORTS, dispatched off the render
     /// thread.
     ///
     /// The caller learns `Dispatched` and must treat the row as another machine's — but NOT as
-    /// acted on. Every verb whose caller branches on the answer still uses `delegate_for_id`:
-    /// remove drops a row and a draft, restart and fork act on a pane, and the goal-then-tier pair
-    /// chains a second write on the first's success. Those need the answer in hand, so they move in
-    /// their own change. → `docs/review-backlog.md`.
+    /// acted on. One verb still uses `delegate_for_id`: `--answer`/`--stop` READS THE FAR REPLY
+    /// BACK, so converting it means moving that read into the drain, not just the call.
+    /// → `docs/review-backlog.md`.
     pub(crate) fn dispatch_for_id(&mut self, key: &RowKey, verb: &[&str]) -> Delegation {
         let (host, registry, id, label) = match self.remote_target(key) {
             Target::Local => return Delegation::Local,
@@ -849,7 +884,7 @@ impl App {
             } => (host, registry, id, label),
         };
         let host_label = host.display().to_string();
-        self.dispatch_session_verb(&host, &registry, &id, &label, &host_label, verb)
+        self.dispatch_session_verb(&host, &registry, &id, &label, &host_label, verb, None)
     }
 
     /// Run one `pmtui session` verb on `host` and turn its exit code into a [`Delegation`].
