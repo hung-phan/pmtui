@@ -375,8 +375,10 @@ a field on the task".
 
 ```bash
 pmtui schedule --list [--json] [--registry <path>] [--socket <name>]
-pmtui schedule --create --folder <path> --at HH:MM --task <text> --op-id <id> [--start-pmd]
-pmtui schedule --edit <entry-id> --expect <entry JSON> [--folder <path>] [--at HH:MM] [--task <text>]
+pmtui schedule --create --folder <path> --at HH:MM --task <text> --op-id <id>
+                        [--tz-offset <secs>] [--start-pmd]
+pmtui schedule --edit <entry-id> --expect <entry JSON> [--folder <path>]
+                        [--at HH:MM [--tz-offset <secs>]] [--task <text>]
 pmtui schedule --delete <entry-id> --expect <entry JSON>
 pmtui schedule --enable <entry-id> | --disable <entry-id>
 ```
@@ -393,6 +395,20 @@ pmtui schedule --enable <entry-id> | --disable <entry-id>
   `registry` this host RESOLVED, and it names that registry even when there are no tasks, because
   host selection must still offer a host with none. A file this build cannot read answers exit 1
   with NO `entries` key at all, so a reader tells "no tasks" from "I could not read them".
+- `--tz-offset <secs>` SAYS WHOSE CLOCK `--at` IS ON, in seconds east of UTC (`25200` for
+  `+07:00`, `0` for UTC). A time of day means nothing on its own once two machines are involved, so
+  the entry records the zone its time is a time in and this host fires it at that moment: a
+  dashboard passes the zone the PERSON typed in, which is why `--at 09:00 --tz-offset 25200` on a
+  UTC host fires at 02:00 there.
+  OMITTING IT MEANS THIS HOST'S OWN CLOCK — a person running this command in a terminal here means
+  here — and so does an entry written before the field existed, which is why such an entry keeps
+  firing at the moment it already fired at. An offset outside a day is exit 2.
+  It only qualifies a time, so `--edit --tz-offset` without `--at` is exit 2: a zone with no time to
+  be a zone OF would either restamp a time the caller never touched or let a caller believe they set
+  a zone that nothing applied. `--list` publishes each entry's
+  `tz_offset_secs` and, beside them, the host's OWN `tz_offset_secs`, which is the only way a reader
+  can tell what a bare time on that machine means.
+  → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
 - `--create` IS IDEMPOTENT ON `--op-id`. The entry id is `sched-` plus the operation id, so the
   schedules file is itself the record of the operation. An ssh reply can be lost, and the retry
   then finds the entry its own first attempt wrote and answers 0 with `changed: false`. An
