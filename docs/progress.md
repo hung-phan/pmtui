@@ -24,6 +24,23 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-31 — restart and fork stop blocking the render thread
+
+**What changed** — `--restart` and `--fork` dispatch through `dispatch_for_id`;
+`dispatch_session_verb` now goes through the shared `--start-pmd` fallback; a dead `Refused` arm in
+`restart_agent` is gone.
+
+**Why** — the last two verbs whose callers do not branch on the answer.
+
+**Evidence** — converting `--restart` exposed that the dispatcher had NO `--start-pmd` retry: every
+verb moved off the render thread before this had quietly lost it, and nothing noticed because none of
+them carries the flag. Three mutations: skipping the fallback (killed), the dispatcher dropping the
+skew suffix (killed by the same test), and removing the `Refused` arm — which SURVIVED, because
+`is_remote()` already covers a refusal, so the arm was dead code and is deleted. 1934 bin tests.
+
+**Follow-ups** — `remove` is the eleventh and is blocked on an attested identity over the wire, not
+merely unscheduled.
+
 ## 2026-12-30 — the goal and its dial run as one operation off the render thread
 
 **What changed** — `dispatch_goal_then_tier` runs both stages in one worker under one session slot;

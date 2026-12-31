@@ -201,6 +201,11 @@ fn delegated_with(verb: &str) -> impl Fn(&str) -> bool + '_ {
     move |status: &str| status.starts_with(DELEGATED) && status.contains(verb)
 }
 
+/// [`delegated_with`] for a DISPATCHED verb, whose receipt names the host as well as the row.
+fn delegated_with_host(verb: &str) -> impl Fn(&str) -> bool + '_ {
+    move |status: &str| status.starts_with(DELEGATED_WITH_HOST) && status.contains(verb)
+}
+
 /// `s`, through the real key handler: a pointer and a keybar chip reach the same place.
 fn press_s(app: &mut crate::app::App) {
     crate::keys::handle_key(
@@ -952,6 +957,39 @@ fn a_refused_goal_never_arms_the_dial_and_a_refused_dial_still_saves_the_goal() 
     assert_eq!(order, ["goal", "tier"], "the goal is written first: {sent}");
 }
 
+/// A REFUSED REMOTE RESTART MUST NOT FALL THROUGH TO THE LOCAL PATH.
+///
+/// `Refused` means a remote row and nothing attempted. Treating it like `Local` sends `r` down the
+/// local path carrying the REMOTE id, where it finds this registry's namesake — the class of bug
+/// `delegate_for_id`'s own doc describes, which `d` once hit for real. Dispatching made this
+/// reachable a new way: the per-session gate refuses immediately while another write is out.
+#[test]
+fn a_refused_remote_restart_does_not_restart_a_local_namesake() {
+    let (mut app, _d) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+    app.dispatch_for_id(&key, &["--rename", "first"]);
+
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.restart_agent(&key);
+
+    assert!(
+        app.status.contains("already sending") && app.status.contains("not sent"),
+        "the refusal stands as the status: {}",
+        app.status
+    );
+    // THE LOCAL PATH NEVER RAN. It would read THIS registry, find no `alpha`, and say so — or worse,
+    // find a namesake and restart it.
+    assert!(
+        !app.status.contains("gone from the list"),
+        "the local path must not have been entered: {}",
+        app.status
+    );
+    assert!(app.pending_chat.is_none(), "nothing local was launched");
+    super::schedule::let_writes_answer(&held);
+}
+
 /// `p` — the pause switch is in the far registry, so the far pmtui flips it.
 #[test]
 fn pausing_is_delegated() {
@@ -1100,7 +1138,13 @@ fn restarting_confirms_locally_and_is_performed_by_the_host() {
 
     // CONFIRMED: the host performs it, and nothing local is launched under the remote row's id.
     app.restart_agent(&(Some("devbox".into()), "alpha".into()));
-    assert!(delegated_with("--restart")(&app.status), "{}", app.status);
+    assert!(app.status.contains("sending to"), "{}", app.status);
+    app.drain_sent_writes();
+    assert!(
+        delegated_with_host("--restart")(&app.status),
+        "{}",
+        app.status
+    );
     assert!(app.pending_chat.is_none(), "nothing local was launched");
     assert!(app.pending_create_chat.is_none());
 }
@@ -1113,7 +1157,11 @@ fn forking_an_idle_remote_row_is_performed_by_its_host() {
     // The listing's own idle report, which is what the view-level refusal reads.
     app.projects[0].agent_working = Some(false);
     app.request_fork(false);
-    assert!(delegated_with("--fork")(&app.status), "{}", app.status);
+    // DISPATCHED: a fork's answer only reports, and the gate is what stops a second one — a fork is
+    // not idempotent, since `fork_core` reserves a fresh id per call.
+    assert!(app.status.contains("sending to"), "{}", app.status);
+    app.drain_sent_writes();
+    assert!(delegated_with_host("--fork")(&app.status), "{}", app.status);
     assert!(app.pending_fork.is_none(), "nothing local was queued");
     assert!(app.pending_chat.is_none());
 }
@@ -4160,6 +4208,7 @@ fn an_older_far_host_gets_the_verb_again_without_start_pmd() {
     app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
     app.projects[0].mode = Mode::AgentLoop;
     app.restart_agent(&(Some("devbox".into()), "alpha".into()));
+    app.drain_sent_writes();
     let sent = std::fs::read_to_string(&log).unwrap();
     assert_eq!(sent.lines().count(), 2, "{sent}");
     assert!(

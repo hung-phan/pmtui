@@ -533,14 +533,30 @@ impl App {
                 },
             );
         }
-        let argv = host.session_argv(id, registry, verb);
-        let (id, label, host_label) = (id.to_string(), label.to_string(), host_label.to_string());
+        let host = host.clone();
+        let verb: Vec<String> = verb.iter().map(|w| (*w).to_string()).collect();
+        let (registry, id, label, host_label) = (
+            registry.to_string(),
+            id.to_string(),
+            label.to_string(),
+            host_label.to_string(),
+        );
         self.status = format!("sending to {label} on {host_label}\u{2026}");
         (self.spawn_write)(Box::new(move || {
             // THE EXIT CODE DECIDES, exactly as the inline version decided: 3 is "the far lease was
             // contended, NOTHING was written", 1 is "retrying will not help", 2 is an older pmtui,
             // 255 is ssh itself. None of them did the verb.
-            let done = match agent_manager::remote::fleet::run_delegated_write(&argv) {
+            // THROUGH THE SHARED FALLBACK, because a dispatched verb can carry `--start-pmd` too:
+            // `--restart --start-pmd` does. Calling `run_delegated_write` directly here dropped the
+            // compatibility retry for every verb that moved off the render thread, which converting
+            // `--restart` is what exposed.
+            let (run, skewed) = run_verb_with_start_pmd_fallback(
+                &host,
+                &registry,
+                &id,
+                &verb.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+            let done = match run {
                 // NEVER RAN, so nothing was written. Only this arm may say the verb failed.
                 Err(e) if !e.after_spawn => crate::app::schedule::WriteDone::Answered {
                     detail: format!("{label}: could not reach {host_label} ({e})"),
@@ -574,7 +590,17 @@ impl App {
                         None => format!("{label}: {host_label} {}", out.no_document_reason()),
                     };
                     crate::app::schedule::WriteDone::Answered {
-                        detail,
+                        // THE SKEW SUFFIX TRAVELS WITH THE RECEIPT, as it does on the inline path:
+                        // the verb applied, and the far pmd that was meant to drive the row is not
+                        // running because that host is too old to be asked.
+                        detail: if skewed && out.code == Some(0) {
+                            format!(
+                                "{detail} — {host_label} could not start its pmd (needs a pmtui \
+                                 update)"
+                            )
+                        } else {
+                            detail
+                        },
                         applied: out.code == Some(0),
                     }
                 }
