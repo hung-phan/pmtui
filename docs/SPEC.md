@@ -1701,6 +1701,18 @@ child. A process that does not hold that role advances nothing, and says so one 
   editor hand-off and `pmtui schedule` each refuse it where a person can read the refusal. The
   request file has its own larger limit, but that one answers after the supervisor has recorded the
   day, so it cannot be the only gate.
+- **A scheduled time MUST say which clock it is a time in, and MUST be shown on the reader's.**
+  A time of day means nothing on its own once two machines are listed: the same `09:00` is a
+  different moment on a machine seven hours away. Each task therefore records the zone its time is a
+  time in, taken from the person who typed it; the machine that owns the task fires it at that
+  moment, and every machine's tasks are DRAWN on the clock of the person reading them, so one column
+  holds one clock.
+  A task whose zone is not known — one written before tasks recorded a zone, on a machine that does
+  not say what its own clock is — MUST be shown unconverted and MARKED as unconverted. It MUST NOT be
+  read as though the reader's clock were that machine's.
+  A time that falls on another calendar day once converted MUST say so. The product MUST keep firing
+  an existing task at the moment it already fired at.
+  A person MAY state which clock they keep, and the product otherwise reads the machine's.
 - **The Folder row of the Scheduler form MUST complete from the machine the task is for.** A task
   aimed at another machine completes its folder from THAT machine's disk, on the same terms as the
   create form: asking MUST NOT hold up a keystroke, and a host that cannot answer offers no

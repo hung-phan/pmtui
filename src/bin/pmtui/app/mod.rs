@@ -781,6 +781,33 @@ impl App {
                 current: None,
                 options: Vec::new(),
             },
+            // TWO ROWS, AND THE SYSTEM ONE NAMES THE OFFSET IT FOUND, because "System" alone does
+            // not tell a person whether this box is the UTC one. The value column shows the zone in
+            // force, so the Scheduler tab's times can be read against it without leaving Settings.
+            SettingKind::Timezone => {
+                let system = agent_manager::clock::local_utc_offset_secs();
+                let options = vec![
+                    crate::settings::SettingOption {
+                        label: format!("System ({})", crate::settings::fmt_utc_offset(system)),
+                        note: "follows this machine's clock".into(),
+                        value: String::new(),
+                    },
+                    crate::settings::SettingOption {
+                        label: "UTC".into(),
+                        note: "times mean UTC wherever this runs".into(),
+                        value: "0".into(),
+                    },
+                ];
+                // THERE IS ALWAYS ONE IN FORCE, unlike a theme that may name an id this build does
+                // not ship: absence IS the system row, which is the default and what every
+                // dashboard did before there was a setting.
+                let at = usize::from(self.settings.tz_offset_secs == Some(0));
+                SettingRow {
+                    value: options[at].label.clone(),
+                    current: Some(at),
+                    options,
+                }
+            }
             SettingKind::RemoteUpdates => SettingRow {
                 value: match self.remote.hosts().len() {
                     0 => "no hosts configured".to_string(),
@@ -853,7 +880,7 @@ impl App {
         match kind {
             // A picking row cannot reach here — `settings_open` routed on the gesture — but saying
             // so as a no-op beats an `unreachable!` that a future variant could reach for real.
-            crate::settings::SettingKind::Theme => {}
+            crate::settings::SettingKind::Theme | crate::settings::SettingKind::Timezone => {}
             crate::settings::SettingKind::RemoteUpdates => self.request_remote_updates(),
             crate::settings::SettingKind::Hosts => self.begin_hosts(),
             crate::settings::SettingKind::Updates => match crate::update::next(&self.update_status)
@@ -931,6 +958,14 @@ impl App {
                     return;
                 }
                 self.settings.theme = option.value.clone();
+            }
+            // AN EMPTY VALUE IS THE SYSTEM ROW, not a missing one: `None` means "read the clock",
+            // which is a real choice and the default, so it is stored by being absent.
+            SettingKind::Timezone => {
+                self.settings.tz_offset_secs = match option.value.as_str() {
+                    "" => None,
+                    other => other.parse().ok(),
+                };
             }
             // AN ACTING ROW HAS NOTHING TO COMMIT. It carries no options, so no dropdown can open
             // over it and no option can reach here — and the save below must not run, because

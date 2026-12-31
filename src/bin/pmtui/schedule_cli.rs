@@ -30,6 +30,9 @@ pub(crate) enum Verb {
     Create {
         folder: String,
         at_sod: u32,
+        /// Seconds east of UTC that `at_sod` is a wall-clock time in. `None` means THIS machine's
+        /// current offset, which is what a person typing into a terminal here means.
+        tz_offset_secs: Option<i64>,
         task: String,
         op_id: String,
     },
@@ -39,6 +42,7 @@ pub(crate) enum Verb {
         expect: Box<ScheduleEntry>,
         folder: Option<String>,
         at_sod: Option<u32>,
+        tz_offset_secs: Option<i64>,
         task: Option<String>,
     },
     /// Remove one task, if it still holds the values the caller saw.
@@ -147,11 +151,24 @@ pub(crate) struct Output {
     /// must tell "no tasks" from "I could not ask".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) entries: Option<Vec<ScheduleEntry>>,
+    /// THIS HOST'S CURRENT UTC OFFSET, seconds east, on every document.
+    ///
+    /// Read for ONE case: an entry whose own `tz_offset_secs` is absent means "the owning
+    /// machine's zone", and a dashboard looking at a far list has no other way to learn what that
+    /// machine means by a bare `09:00`. An entry that carries its own offset needs nothing from
+    /// here, which is most of them after one save.
+    ///
+    /// Absent from an older host, where a bare time stays unconvertible and the tab says so rather
+    /// than guessing that this machine's zone is that one's.
+    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tz_offset_secs: Option<i64>,
 }
 
 /// A usage error keeps this surface's shape, so the discriminator survives it.
 pub(crate) fn usage(message: String) -> Output {
     Output {
+        tz_offset_secs: Some(agent_manager::clock::local_utc_offset_secs()),
         command: "schedule",
         verb: "usage",
         id: String::new(),
@@ -204,6 +221,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--disable",
     "--folder",
     "--at",
+    "--tz-offset",
     "--task",
     "--op-id",
     "--expect",
@@ -237,6 +255,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     let mut start_pmd = false;
     let mut folder: Option<String> = None;
     let mut at_sod: Option<u32> = None;
+    let mut tz_offset_secs: Option<i64> = None;
     let mut task: Option<String> = None;
     let mut op_id: Option<String> = None;
     let mut expect: Option<Box<ScheduleEntry>> = None;
@@ -322,6 +341,21 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             }
             // PARSED HERE, with the dashboard's own parser, because the time is this machine's
             // local time and a far caller sends the raw string for exactly that reason.
+            // THE ZONE `--at` IS A TIME IN, in seconds east of UTC. A DASHBOARD passes it, because
+            // the person typed the time in THEIR zone and this host may keep another; a person
+            // using this command here passes nothing and means here.
+            // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+            "--tz-offset" => {
+                let raw = value("seconds east of UTC")?;
+                let secs: i64 = raw
+                    .parse()
+                    .map_err(|_| usage(format!("--tz-offset wants whole seconds, not {raw}")))?;
+                if secs.abs() > 86_400 {
+                    return bad(format!("--tz-offset {secs} is not a UTC offset"));
+                }
+                tz_offset_secs = Some(secs);
+                i += 2;
+            }
             "--at" => {
                 let raw = value("a time of day as HH:MM")?;
                 at_sod = Some(parse_hhmm(&raw).map_err(usage)?);
@@ -406,6 +440,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
         "create" => Verb::Create {
             folder: folder.ok_or_else(|| usage("--create needs --folder".into()))?,
             at_sod: at_sod.ok_or_else(|| usage("--create needs --at HH:MM".into()))?,
+            tz_offset_secs,
             task: task.ok_or_else(|| usage("--create needs --task".into()))?,
             op_id: op_id.ok_or_else(|| {
                 usage("--create needs --op-id, so a retry cannot mint a second task".into())
@@ -420,6 +455,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 id,
                 folder,
                 at_sod,
+                tz_offset_secs,
                 task,
             }
         }
@@ -506,6 +542,7 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             op_id,
             task,
             at_sod,
+            tz_offset_secs,
             ..
         } => {
             let id = created_id(op_id);
@@ -543,6 +580,14 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
                         id,
                         folder,
                         at_sod: *at_sod,
+                        // STAMPED AT WRITE, never left to the reader: an entry with no offset
+                        // means "whatever this machine means", which is precisely the ambiguity
+                        // this records away. The caller's zone when one was given, else this
+                        // machine's.
+                        tz_offset_secs: Some(
+                            tz_offset_secs
+                                .unwrap_or_else(agent_manager::clock::local_utc_offset_secs),
+                        ),
                         task: task.clone(),
                         enabled: true,
                     });
@@ -554,6 +599,7 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             id,
             expect,
             at_sod,
+            tz_offset_secs,
             task,
             ..
         } => {
@@ -570,6 +616,13 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             }
             if let Some(at_sod) = at_sod {
                 next.at_sod = *at_sod;
+                // A NEW TIME CARRIES A NEW ZONE, and the fallback is THIS machine's rather than the
+                // expectation's: a caller that sends a time without saying whose clock it is on
+                // means the clock of the machine it is talking to, which is this one. Applied
+                // alongside `at_sod` so the pair can never disagree.
+                next.tz_offset_secs = Some(
+                    tz_offset_secs.unwrap_or_else(agent_manager::clock::local_utc_offset_secs),
+                );
             }
             if let Some(task) = task {
                 next.task = task.clone();
@@ -626,6 +679,7 @@ fn stale(id: &str) -> String {
 pub(crate) fn run(args: &Args, deps: &ScheduleDeps<'_>) -> Output {
     let reg = registry_path(args, deps);
     let mut out = Output {
+        tz_offset_secs: Some(agent_manager::clock::local_utc_offset_secs()),
         command: "schedule",
         verb: args.verb.name(),
         id: args.verb.entry_id(),

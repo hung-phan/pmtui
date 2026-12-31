@@ -149,3 +149,27 @@ fn moving_west_does_not_re_fire_a_spent_day() {
         "a day behind the mark is spent, however the index moved"
     );
 }
+
+/// 09:00 at +0700 IS 02:00 UTC, and the reverse. The conversion only moves the clock face.
+#[test]
+fn a_time_reads_the_same_instant_in_another_zone() {
+    use crate::schedule::{day_shift, in_zone};
+
+    assert_eq!(in_zone(9 * 3_600, 7 * 3_600, 0), 2 * 3_600);
+    assert_eq!(in_zone(2 * 3_600, 0, 7 * 3_600), 9 * 3_600);
+    // Same zone is identity, which is the ordinary local case and must cost nothing.
+    assert_eq!(in_zone(9 * 3_600, 0, 0), 9 * 3_600);
+
+    // WRAPPING IS NOT AN ERROR, and the day marker is how a reader is told. 01:00 at +0700 is
+    // 18:00 the day BEFORE in UTC; 23:00 UTC is 06:00 the day AFTER at +0700.
+    assert_eq!(in_zone(3_600, 7 * 3_600, 0), 18 * 3_600);
+    assert_eq!(day_shift(3_600, 7 * 3_600, 0), -1);
+    assert_eq!(in_zone(23 * 3_600, 0, 7 * 3_600), 6 * 3_600);
+    assert_eq!(day_shift(23 * 3_600, 0, 7 * 3_600), 1);
+    assert_eq!(day_shift(9 * 3_600, 7 * 3_600, 0), 0);
+
+    // A WESTWARD CONVERSION GOES NEGATIVE before the wrap, which must read as an hour and not
+    // panic: 00:30 at UTC is 17:30 the day before at -0700.
+    assert_eq!(in_zone(1_800, 0, -7 * 3_600), 17 * 3_600 + 1_800);
+    assert_eq!(day_shift(1_800, 0, -7 * 3_600), -1);
+}

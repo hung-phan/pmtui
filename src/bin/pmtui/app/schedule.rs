@@ -41,6 +41,11 @@ pub(crate) struct FarSchedules {
     /// The last LISTING — the registry that host resolved, and its entries. `None` until one has
     /// landed.
     pub(crate) listed: Option<(String, Vec<ScheduleEntry>)>,
+    /// That host's own UTC offset from the same listing, for the one case an entry cannot answer:
+    /// a time with no `tz_offset_secs` of its own means that machine's zone, and only that machine
+    /// can say what that is. `None` from a host that does not publish it.
+    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    pub(crate) host_zone: Option<i64>,
     /// Why the last attempt established nothing, in the words the view draws. `None` when the last
     /// attempt listed.
     pub(crate) trouble: Option<String>,
@@ -55,6 +60,12 @@ pub(crate) struct ScheduleRow {
     /// What the owning machine is called ON SCREEN. `None` is this one.
     pub(crate) host: Option<String>,
     pub(crate) entry: ScheduleEntry,
+    /// THE ZONE THIS ROW'S TIME IS A TIME IN, resolved once when the row is built: the entry's own
+    /// offset, else the owning machine's. `None` only for a bare time on a host that does not
+    /// publish its zone — the tab then draws the time unconverted and marks it, rather than reading
+    /// it as if it were this machine's.
+    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    pub(crate) zone: Option<i64>,
 }
 
 /// The `n` / `e` form. It IS a [`CreateForm`], so the folder row is the create form's own directory
@@ -96,14 +107,28 @@ impl ScheduleForm {
     /// because a task cannot change machine — its fields are changed where it lives. `form.host`
     /// then names that machine for the title and suppresses this machine's folder completion,
     /// without offering a row that could move the task.
-    fn new(row: Option<&ScheduleRow>, hosts: Vec<String>, host: Option<String>) -> Self {
+    /// `viewer` is the zone the human reads and types times in, so an EDIT opens on the same clock
+    /// face the list drew — a form that showed the entry's own zone while the list showed the
+    /// viewer's would have a person retype a time they were not looking at.
+    fn new(
+        row: Option<&ScheduleRow>,
+        hosts: Vec<String>,
+        host: Option<String>,
+        viewer: i64,
+    ) -> Self {
         let mut form = CreateForm::new();
         form.field = Self::FOLDER;
         form.hosts = hosts;
         form.host = host;
         if let Some(row) = row {
             form.dir = Field::from(row.entry.folder.display().to_string());
-            form.name = Field::from(fmt_hhmm(row.entry.at_sod));
+            // An unconvertible time is shown AS STORED, matching the `?` the list draws: there is
+            // nothing to convert from, and inventing a zone to convert from would be worse.
+            let shown = match row.zone {
+                Some(zone) => agent_manager::schedule::in_zone(row.entry.at_sod, zone, viewer),
+                None => row.entry.at_sod,
+            };
+            form.name = Field::from(fmt_hhmm(shown));
             form.goal = Field::from(row.entry.task.clone());
         }
         form.refresh_dir_completion();
@@ -252,8 +277,13 @@ pub(crate) fn record_far(
     let slot = map.entry(ssh.to_string()).or_default();
     slot.asking = false;
     slot.trouble = match answer {
-        RemoteSchedules::Listed { registry, entries } => {
+        RemoteSchedules::Listed {
+            registry,
+            entries,
+            tz_offset_secs,
+        } => {
             slot.listed = Some((registry, entries));
+            slot.host_zone = tz_offset_secs;
             None
         }
         RemoteSchedules::Unreachable(why) => Some(format!(
@@ -422,29 +452,48 @@ impl App {
     /// Every scheduled task this dashboard knows, in one list: this machine first, then each
     /// configured host in the order `pmtui.json` names them.
     ///
-    /// NOT ONE TIME ORDER ACROSS MACHINES. `at_sod` is each machine's OWN local time, so sorting
-    /// the fleet by it would put two different clocks in one column.
+    /// SORTED WITHIN A MACHINE, NOT ACROSS ONE. Each group is ordered by its own `at_sod`, which is
+    /// the order that machine's day runs in. Ordering the fleet as one list would need every row's
+    /// zone to be known, and a bare time on a host that publishes none has no place in such an
+    /// order — so the grouping stays, and the VIEWER'S zone is applied when a time is drawn.
     pub(crate) fn schedule_rows(&self) -> Vec<ScheduleRow> {
         let mut rows: Vec<ScheduleRow> = Vec::new();
-        let mut push =
-            |ssh: Option<&str>, host: Option<&str>, registry: &str, entries: &[ScheduleEntry]| {
-                let mut sorted: Vec<&ScheduleEntry> = entries.iter().collect();
-                sorted.sort_by(|a, b| (a.at_sod, &a.id).cmp(&(b.at_sod, &b.id)));
-                rows.extend(sorted.into_iter().map(|entry| ScheduleRow {
-                    owner: Owner {
-                        ssh: ssh.map(str::to_string),
-                        registry: registry.to_string(),
-                        id: entry.id.clone(),
-                    },
-                    host: host.map(str::to_string),
-                    entry: entry.clone(),
-                }));
-            };
+        let mut push = |ssh: Option<&str>,
+                        host: Option<&str>,
+                        registry: &str,
+                        entries: &[ScheduleEntry],
+                        host_zone: Option<i64>| {
+            let mut sorted: Vec<&ScheduleEntry> = entries.iter().collect();
+            sorted.sort_by(|a, b| (a.at_sod, &a.id).cmp(&(b.at_sod, &b.id)));
+            rows.extend(sorted.into_iter().map(|entry| ScheduleRow {
+                owner: Owner {
+                    ssh: ssh.map(str::to_string),
+                    registry: registry.to_string(),
+                    id: entry.id.clone(),
+                },
+                host: host.map(str::to_string),
+                // The entry's own zone wins; the owning machine's answers for an entry written
+                // before the field existed.
+                zone: entry.tz_offset_secs.or(host_zone),
+                entry: entry.clone(),
+            }));
+        };
         let here = self.registry_path.display().to_string();
-        push(None, None, &here, &self.schedule.entries);
+        // THIS MACHINE'S ROWS FALL BACK TO THIS MACHINE'S ZONE, which is what a bare time here has
+        // always meant — and which is the system zone, not the viewer SETTING, when the two differ:
+        // the entry fires by the machine's clock, so that is what an unstamped one means.
+        let here_zone = Some(agent_manager::clock::local_utc_offset_secs());
+        push(None, None, &here, &self.schedule.entries, here_zone);
         for host in self.remote.hosts() {
-            if let Some((registry, entries)) = self.schedule.far(&host.ssh).listed {
-                push(Some(&host.ssh), Some(host.display()), &registry, &entries);
+            let far = self.schedule.far(&host.ssh);
+            if let Some((registry, entries)) = far.listed {
+                push(
+                    Some(&host.ssh),
+                    Some(host.display()),
+                    &registry,
+                    &entries,
+                    far.host_zone,
+                );
             }
         }
         rows
@@ -716,6 +765,17 @@ impl App {
         (hosts, here)
     }
 
+    /// The zone this dashboard types and draws scheduled times in, east of UTC.
+    ///
+    /// ONE READER for the setting and the system fallback, so the form cannot stamp one zone while
+    /// the tab draws another — which would show a person a time they did not type.
+    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    pub(crate) fn viewer_utc_offset_secs(&self) -> i64 {
+        self.settings
+            .tz_offset_secs
+            .unwrap_or_else(agent_manager::clock::local_utc_offset_secs)
+    }
+
     pub(crate) fn begin_schedule_create(&mut self) {
         let (hosts, host) = self.schedule_destinations();
         // A FAR DESTINATION SEEDS A FAR PATH. `CreateForm::new` fills the folder with THIS
@@ -727,7 +787,7 @@ impl App {
             .then(|| self.schedule_selection())
             .flatten()
             .map(|row| row.entry.folder.display().to_string());
-        let mut open = ScheduleForm::new(None, hosts, host);
+        let mut open = ScheduleForm::new(None, hosts, host, self.viewer_utc_offset_secs());
         if let Some(dir) = far_dir {
             open.form.dir = Field::from(dir);
             open.form.refresh_dir_completion();
@@ -740,7 +800,8 @@ impl App {
     pub(crate) fn begin_schedule_edit(&mut self) {
         if let Some(row) = self.schedule_selection() {
             let host = row.host.clone();
-            self.schedule.form = Some(ScheduleForm::new(Some(&row), Vec::new(), host));
+            let viewer = self.viewer_utc_offset_secs();
+            self.schedule.form = Some(ScheduleForm::new(Some(&row), Vec::new(), host, viewer));
         }
     }
 
@@ -820,6 +881,8 @@ impl App {
         };
         let editing = base.is_some();
         let id = owner.id.clone();
+        // READ BEFORE THE CLOSURE, which borrows `self` mutably.
+        let zone = self.viewer_utc_offset_secs();
         let mut gone = false;
         let written = self.write_schedules(|schedules| {
             match schedules.entries.iter_mut().find(|e| e.id == id) {
@@ -830,8 +893,19 @@ impl App {
                     if base.as_ref().is_none_or(|b| b.folder != folder) {
                         e.folder = folder;
                     }
-                    if base.as_ref().is_none_or(|b| b.at_sod != at_sod) {
+                    // THE COMPARISON IS IN THE VIEWER'S SPACE, because that is what the form
+                    // holds: `base.at_sod` is stored in the ENTRY's zone, so comparing the two raw
+                    // numbers would rewrite an untouched time on every save, and restamp its zone
+                    // with it. A time the human did not touch keeps both of its fields.
+                    let base_shown = base.as_ref().map(|b| {
+                        let from = b.tz_offset_secs.unwrap_or(zone);
+                        agent_manager::schedule::in_zone(b.at_sod, from, zone)
+                    });
+                    if base_shown != Some(at_sod) {
                         e.at_sod = at_sod;
+                        // A TYPED TIME MEANS THE ZONE IT WAS TYPED IN, so changing the time also
+                        // records whose clock it is now on.
+                        e.tz_offset_secs = Some(zone);
                     }
                     if base.as_ref().is_none_or(|b| b.task != task) {
                         e.task = task;
@@ -841,6 +915,11 @@ impl App {
                     id: id.clone(),
                     folder,
                     at_sod,
+                    // THE ZONE THE PERSON TYPED IN, which is this dashboard's, not the destination
+                    // machine's. A time typed here means a time here; the far machine fires it at
+                    // that instant and the tab renders it back.
+                    // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+                    tz_offset_secs: Some(zone),
                     task,
                     enabled: true,
                 }),
@@ -905,13 +984,27 @@ impl App {
         task: &str,
         op_id: &str,
     ) {
+        // THE ZONE THE PERSON TYPED IN TRAVELS WITH THE TIME. Without it the far host stamps its
+        // own, which is the whole bug: a time typed here for a UTC box would mean 09:00 there.
+        // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+        let zone = self.viewer_utc_offset_secs().to_string();
         let applied = match &base {
             // A CREATE CARRIES ITS OPERATION ID, so a retry after a lost reply finds its own first
             // attempt instead of minting a second task.
             None => self.dispatch_schedule(
                 &owner,
                 &[
-                    "--create", "--folder", folder, "--at", time, "--task", task, "--op-id", op_id,
+                    "--create",
+                    "--folder",
+                    folder,
+                    "--at",
+                    time,
+                    "--tz-offset",
+                    &zone,
+                    "--task",
+                    task,
+                    "--op-id",
+                    op_id,
                 ],
                 Some(owner.clone()),
             ),
@@ -922,8 +1015,16 @@ impl App {
                 if base.folder.to_string_lossy() != folder {
                     verb.extend_from_slice(&["--folder", folder]);
                 }
-                if fmt_hhmm(base.at_sod) != time {
-                    verb.extend_from_slice(&["--at", time]);
+                // COMPARED ON THE VIEWER'S CLOCK FACE, which is what the form holds and what the
+                // list drew. `base.at_sod` is in the entry's own zone.
+                let base_shown = fmt_hhmm(agent_manager::schedule::in_zone(
+                    base.at_sod,
+                    base.tz_offset_secs
+                        .unwrap_or_else(|| self.viewer_utc_offset_secs()),
+                    self.viewer_utc_offset_secs(),
+                ));
+                if base_shown != time {
+                    verb.extend_from_slice(&["--at", time, "--tz-offset", &zone]);
                 }
                 if base.task != task {
                     verb.extend_from_slice(&["--task", task]);

@@ -53,6 +53,7 @@ fn preferences_default_when_absent_round_trip_when_written_and_report_when_broke
     );
 
     let mine = Settings {
+        tz_offset_secs: None,
         theme: "tokyo-night".into(),
         hosts: Vec::new(),
     };
@@ -149,7 +150,13 @@ fn a_setting_row_names_its_value_and_offers_the_rest() {
     let names: Vec<&str> = SettingKind::ALL.iter().map(|kind| kind.name()).collect();
     assert_eq!(
         names,
-        vec!["Theme", "Updates", "Host updates", "Remote hosts"]
+        vec![
+            "Theme",
+            "Updates",
+            "Host updates",
+            "Remote hosts",
+            "Time zone"
+        ]
     );
     // An ACTING row offers nothing to pick: both update rows do the one thing their state leaves,
     // so a dropdown over either would be a list of one. `Host updates` is the fleet twin of
@@ -1237,5 +1244,38 @@ fn a_wide_glyph_host_label_keeps_the_state_word_on_the_row() {
         "the target column is ragged: {} / {}",
         wide_row.concat(),
         plain_row.concat()
+    );
+}
+
+/// THE ZONE ROW OFFERS THE TWO ANSWERS THAT MATTER, and names the offset the system row found —
+/// "System" alone does not tell a person whether this box is the UTC one.
+#[test]
+fn the_time_zone_row_names_the_system_offset_and_commits_utc() {
+    use crate::settings::SettingKind;
+
+    let mut app = app_with(Vec::new(), UiMode::Normal);
+    let row = app.setting_row(SettingKind::Timezone);
+    assert_eq!(row.options.len(), 2, "two answers, not a world list");
+    assert_eq!(row.options[1].label, "UTC");
+    assert!(
+        row.options[0].label.starts_with("System (")
+            && row.options[0].label.contains(':')
+            && (row.options[0].label.contains('+') || row.options[0].label.contains('-')),
+        "the system row names the offset it found: {}",
+        row.options[0].label
+    );
+    assert_eq!(row.current, Some(0), "following the clock is the default");
+
+    // Choosing UTC stores it; choosing System stores ABSENCE, which is what "read the clock" is.
+    let utc = row.options[1].clone();
+    app.commit_setting(SettingKind::Timezone, &utc);
+    assert_eq!(app.settings.tz_offset_secs, Some(0));
+    assert_eq!(app.setting_row(SettingKind::Timezone).current, Some(1));
+
+    let system = app.setting_row(SettingKind::Timezone).options[0].clone();
+    app.commit_setting(SettingKind::Timezone, &system);
+    assert_eq!(
+        app.settings.tz_offset_secs, None,
+        "absent IS the system row"
     );
 }

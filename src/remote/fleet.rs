@@ -1541,6 +1541,12 @@ pub enum RemoteSchedules {
     Listed {
         registry: String,
         entries: Vec<ScheduleEntry>,
+        /// That host's current UTC offset, seconds east, for the ONE thing it answers: what a bare
+        /// `at_sod` with no `tz_offset_secs` of its own means over there. `None` from a host that
+        /// predates the field, where such a time stays unconvertible rather than being read as if
+        /// it were this machine's.
+        /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+        tz_offset_secs: Option<i64>,
     },
     /// NOTHING WAS ESTABLISHED, so this is not a verdict about the far host: ssh could not get
     /// there, the answer ran past [`SCHEDULES_ANSWER_MAX`] or its deadline, or a zero exit printed
@@ -1584,6 +1590,8 @@ pub fn parse_schedules(code: Option<i32>, stdout: &str) -> RemoteSchedules {
         registry: Option<String>,
         #[serde(default)]
         entries: Option<Vec<ScheduleEntry>>,
+        #[serde(default)]
+        tz_offset_secs: Option<i64>,
     }
     let Some(doc) = serde_json::from_str::<Doc>(stdout.trim())
         .ok()
@@ -1598,10 +1606,14 @@ pub fn parse_schedules(code: Option<i32>, stdout: &str) -> RemoteSchedules {
             Some(_) => RemoteSchedules::Unsupported,
         };
     };
+    // BOUNDED HERE, like every other number another machine sends: an offset outside a day is not
+    // a UTC offset, and letting one through would move a drawn time by days.
+    let zone = doc.tz_offset_secs.filter(|secs| secs.abs() <= 86_400);
     match (doc.state.as_str(), doc.registry, doc.entries) {
         ("done", Some(registry), Some(entries)) => RemoteSchedules::Listed {
             registry,
             entries: bound_entries(entries),
+            tz_offset_secs: zone,
         },
         // A refusal in the far side's own words, bounded to one line for a row like any other.
         _ => RemoteSchedules::Refused(short_error(&doc.detail)),

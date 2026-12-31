@@ -38,6 +38,17 @@ pub(crate) struct Settings {
     /// anyway, where `ControlPersist` and the port and the user already live. Empty by default,
     /// so a local-only dashboard starts no threads and opens no connections.
     pub(crate) hosts: Vec<agent_manager::remote::RemoteHost>,
+    /// The zone this dashboard reads and writes scheduled times in, as seconds EAST OF UTC.
+    ///
+    /// `None` reads the system, which is what every dashboard did before there was a setting, and
+    /// is the right answer for a laptop that stays in one place. Set it when the machine's clock is
+    /// not the zone you think in — a devbox kept on UTC that you drive from elsewhere.
+    ///
+    /// It changes what a time MEANS when you type one and how one is DRAWN. It does not change when
+    /// anything fires: each entry carries the offset it was written with.
+    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tz_offset_secs: Option<i64>,
 }
 
 impl Default for Settings {
@@ -45,6 +56,7 @@ impl Default for Settings {
         Self {
             theme: agent_manager::theme::DEFAULT_THEME.to_string(),
             hosts: Vec::new(),
+            tz_offset_secs: None,
         }
     }
 }
@@ -92,6 +104,14 @@ pub(crate) enum SettingKind {
     ///
     /// `Act` opens a one-line field to add one. REMOVING is still a `pmtui.json` edit.
     Hosts,
+    /// The zone this dashboard reads and writes scheduled times in.
+    ///
+    /// TWO CHOICES, NOT A WORLD LIST. The question this answers is "is my clock the one my times
+    /// mean", and a dashboard driving a devbox kept on UTC is the case that makes it a question at
+    /// all. Offering 38 UTC offsets would be a timezone picker nobody asked for; an unusual zone is
+    /// an explicit number in `pmtui.json`, exactly as `hosts` is a hand-edited list.
+    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    Timezone,
 }
 
 /// What `Enter` on a settings row does.
@@ -110,7 +130,7 @@ impl SettingKind {
     /// Whether `Enter` on this row opens a list or acts.
     pub(crate) fn gesture(self) -> Gesture {
         match self {
-            Self::Theme => Gesture::Pick,
+            Self::Theme | Self::Timezone => Gesture::Pick,
             Self::Updates | Self::RemoteUpdates | Self::Hosts => Gesture::Act,
         }
     }
@@ -121,8 +141,13 @@ impl SettingKind {
     /// (and a human's muscle memory) reach a row by pressing Down a fixed number of times.
     /// Putting `Hosts` second shifted `Updates` and broke five of them. It also reads better
     /// here, next to `Host updates`, which is the row it feeds.
-    pub(crate) const ALL: [Self; 4] =
-        [Self::Theme, Self::Updates, Self::RemoteUpdates, Self::Hosts];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Theme,
+        Self::Updates,
+        Self::RemoteUpdates,
+        Self::Hosts,
+        Self::Timezone,
+    ];
 
     /// The setting's name — the row's first column.
     pub(crate) fn name(self) -> &'static str {
@@ -131,6 +156,7 @@ impl SettingKind {
             Self::Updates => "Updates",
             Self::RemoteUpdates => "Host updates",
             Self::Hosts => "Remote hosts",
+            Self::Timezone => "Time zone",
         }
     }
 
@@ -141,8 +167,20 @@ impl SettingKind {
             Self::Updates => "the version this dashboard runs",
             Self::RemoteUpdates => "the pmtui every remote host runs",
             Self::Hosts => "sessions from other machines",
+            Self::Timezone => "the clock scheduled times use",
         }
     }
+}
+
+/// A UTC offset as `+07:00` / `-05:30` / `+00:00`, for a label a person reads.
+///
+/// Its own function because the Settings row and any status line that names a zone must spell it
+/// the same way; two spellings of one offset read as two zones.
+/// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+pub(crate) fn fmt_utc_offset(secs: i64) -> String {
+    let sign = if secs < 0 { '-' } else { '+' };
+    let abs = secs.abs();
+    format!("{sign}{:02}:{:02}", abs / 3_600, (abs % 3_600) / 60)
 }
 
 /// One choice inside a setting's dropdown: what it is called, an optional dim note, and the value it

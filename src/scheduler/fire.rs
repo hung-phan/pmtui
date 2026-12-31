@@ -111,10 +111,20 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
         }
     };
 
-    let today = local_day_index(now, offset_secs);
     for entry in schedules.entries.iter().filter(|entry| entry.enabled) {
+        // THE ENTRY'S OWN ZONE, falling back to this machine's for an entry written before the
+        // field existed — which is what such an entry has always meant.
+        //
+        // `today` IS COMPUTED PER ENTRY FOR THE SAME REASON, not once above the loop: the latch is
+        // a day index, and a day index only means something in a zone. Two entries seven hours
+        // apart can be on different calendar days at one instant, so one `today` for the sweep
+        // would stamp an entry's latch with another zone's day and either skip a firing or allow a
+        // second one.
+        // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+        let zone = entry.tz_offset_secs.unwrap_or(offset_secs);
+        let today = local_day_index(now, zone);
         let spent = state.fired_day.get(&entry.id).copied();
-        let due = schedule::due(entry.at_sod, spent, now, offset_secs);
+        let due = schedule::due(entry.at_sod, spent, now, zone);
         if due == Due::Idle {
             continue;
         }

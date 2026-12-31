@@ -39,48 +39,39 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
-## 2026-12-31 — the installed name becomes the project name, in two releases
+## 2026-12-31 — a scheduled time names the zone it is a time in
 
-**Chosen:** `install.sh`'s `APP` is `pmtui`. The release publishes the SAME binaries under both
-`pmtui_<ver>_<os>_<arch>.tar.gz` and the legacy `agent-manager_...`; `install_prebuilt` asks for both
-names, newest first; `adopt_legacy_state` copies the version marker and manifest into the new state
-directory; `app::updates::installer_in` answers either installer root by EXISTENCE, newest first;
-and `PMTUI_BIN_DIR` / `PMTUI_LIBEXEC` / `PMTUI_NO_UPDATE` are read with the `AGENT_MANAGER_*` names
-as fallback.
+**Chosen:** `ScheduleEntry.tz_offset_secs` — seconds east of UTC that `at_sod` is a wall-clock time
+in. `keep_schedules` resolves each entry in ITS zone and computes the day-index latch per entry;
+the dashboard stamps the zone the person TYPED in; `schedule --create/--edit --tz-offset` carries it
+to the owning host; the listing publishes each host's own offset for an entry that carries none; and
+the tab draws every row on the reader's clock, with `+1`/`-1` for a day shift and `?` for a zone it
+cannot know. A `Time zone` Settings row chooses between the system clock and UTC.
 
-**Evidence:** the ordering is what makes it safe, and it is forced by `refresh_self`. A launcher
-runs `bash $STATE/install.sh --update`, and that script replaces its own stored copy but
-deliberately does NOT re-exec — the running shell keeps its inode, as its comment says. So the OLD
-code does the fetch in the run that stores the new script, and the new script first acts one update
-later. A release that published only the new asset name would therefore 404 for every installed copy
-on the day it landed, and `download`'s failure is reported as "no prebuilt binary for this
-platform", which is a true sentence about the wrong thing: those installs fall back to a source
-build or simply stop. Both names published, and both asked for, makes the two directions work — an
-old script reaches a new release, and a new script reaches an old tag. Tests fail without each half:
-removing the asset fallback fails
-`test_a_release_before_the_rename_is_found_under_the_old_asset_name` with rc 10 (verified by
-deleting `$LEGACY_APP` from the loop).
+**Rejected: persisting an instant,** which is what the owner first proposed and is the classic
+recurring-event mistake. An instant pins a moment; "every day at 09:00" is a wall-clock rule. Store
+the instant and add 86400 and the task slides by an hour across a DST transition, which is the one
+thing a daily alarm must not do. The pair `(at_sod, offset)` converts to an instant ON DEMAND, which
+is what both firing and drawing need, and nothing has to be rewritten twice a year.
 
-**Rejected:** MOVING the legacy state and cache directories. A legacy launcher may be holding
-`$LEGACY_CACHE_DIR/update.lock` and about to write `$LEGACY_STATE_DIR/install.sh` at that very
-moment, so moving them is how a half-finished update becomes an install with no script. Copying two
-small files cannot lose anything, and `--uninstall` removes both roots so "uninstalled" stays true.
+**Rejected: an IANA zone name,** which I recommended and the owner declined after the trade was
+stated. A name survives a DST transition; a fixed offset does not, and fires an hour out until the
+entry is re-saved. Correct all year for UTC and for any zone with no transitions, which covers the
+case that prompted this — a laptop driving a devbox kept on UTC. Resolving a name would also need a
+tz database, and this project has no date dependency at all (`clock.rs` hand-rolls epoch maths and
+shells out to `date +%z`). `shortcut:` in `ScheduleEntry` names when to upgrade.
 
-**Rejected for now:** renaming the RUNTIME LOCK ROOT (`src/lease.rs`) and the ssh control directory
-(`src/remote/host.rs`). The earlier note claimed the dashboard's single-instance lock lives there;
-it does not — `pmtui_lock_path` and `daemon_lock_path` are both registry-relative. What lives there
-is `pmd-owner`, and a build at a new path CANNOT see a lock held by a build at the old path, so the
-move is itself the hazard it guards against: two pmds on one tmux server, each reaping the other's
-rows. That move needs a release that takes both paths. Neither name is visible to a person, so the
-visible rename shipped without them. → `docs/review-backlog.md`.
+**Rejected: two answers collapsed into one.** `None` on an entry still means the owning machine's
+zone, so an existing schedules file fires at exactly the same moment as before — the upgrade is not a
+retiming. And a bare time from a host that publishes no zone is MARKED rather than converted:
+reading it as if this machine's zone were that one's is the error the whole field removes.
 
-**Consequence:** the legacy asset name must keep being published until a release can state that no
-pre-rename install remains, and `Cargo.toml`'s package name is still `agent-manager` — which is why
-the source-checkout detector now matches `$REPO` in `Cargo.toml` rather than `$APP`, a test that
-cannot drift with either name.
-
----
-
+**Consequence:** the day index is computed PER ENTRY rather than once per sweep. A day index only
+means something in a zone, and two entries seven hours apart can be on different calendar days at
+one instant, so a sweep-wide `today` would stamp one entry's latch with another zone's day — either
+skipping a firing or allowing a second. The edit comparison also had to move into the viewer's space
+on both arms: `base.at_sod` is stored in the entry's zone while the form holds the viewer's, so
+comparing raw numbers would rewrite an untouched time on every save and restamp its zone with it.
 ## 2026-12-31 — a guarded verb compares a row instance, not a row address
 
 **Chosen:** an opaque `instance_id` on `ProjectEntry`, minted by the three writes that REGISTER a
@@ -126,6 +117,48 @@ installed v0.5.0: `session --rename` exited 0 and dropped a seeded id), and a re
 which correctly refuses a confirmation captured before it. `Refusal::Stale` exists as its own variant
 for one reason: the `Err` arm cleared the human's message draft unconditionally, which is right for a
 row that is genuinely gone and wrong for an identity refusal.
+
+---
+
+## 2026-12-31 — the installed name becomes the project name, in two releases
+
+**Chosen:** `install.sh`'s `APP` is `pmtui`. The release publishes the SAME binaries under both
+`pmtui_<ver>_<os>_<arch>.tar.gz` and the legacy `agent-manager_...`; `install_prebuilt` asks for both
+names, newest first; `adopt_legacy_state` copies the version marker and manifest into the new state
+directory; `app::updates::installer_in` answers either installer root by EXISTENCE, newest first;
+and `PMTUI_BIN_DIR` / `PMTUI_LIBEXEC` / `PMTUI_NO_UPDATE` are read with the `AGENT_MANAGER_*` names
+as fallback.
+
+**Evidence:** the ordering is what makes it safe, and it is forced by `refresh_self`. A launcher
+runs `bash $STATE/install.sh --update`, and that script replaces its own stored copy but
+deliberately does NOT re-exec — the running shell keeps its inode, as its comment says. So the OLD
+code does the fetch in the run that stores the new script, and the new script first acts one update
+later. A release that published only the new asset name would therefore 404 for every installed copy
+on the day it landed, and `download`'s failure is reported as "no prebuilt binary for this
+platform", which is a true sentence about the wrong thing: those installs fall back to a source
+build or simply stop. Both names published, and both asked for, makes the two directions work — an
+old script reaches a new release, and a new script reaches an old tag. Tests fail without each half:
+removing the asset fallback fails
+`test_a_release_before_the_rename_is_found_under_the_old_asset_name` with rc 10 (verified by
+deleting `$LEGACY_APP` from the loop).
+
+**Rejected:** MOVING the legacy state and cache directories. A legacy launcher may be holding
+`$LEGACY_CACHE_DIR/update.lock` and about to write `$LEGACY_STATE_DIR/install.sh` at that very
+moment, so moving them is how a half-finished update becomes an install with no script. Copying two
+small files cannot lose anything, and `--uninstall` removes both roots so "uninstalled" stays true.
+
+**Rejected for now:** renaming the RUNTIME LOCK ROOT (`src/lease.rs`) and the ssh control directory
+(`src/remote/host.rs`). The earlier note claimed the dashboard's single-instance lock lives there;
+it does not — `pmtui_lock_path` and `daemon_lock_path` are both registry-relative. What lives there
+is `pmd-owner`, and a build at a new path CANNOT see a lock held by a build at the old path, so the
+move is itself the hazard it guards against: two pmds on one tmux server, each reaping the other's
+rows. That move needs a release that takes both paths. Neither name is visible to a person, so the
+visible rename shipped without them. → `docs/review-backlog.md`.
+
+**Consequence:** the legacy asset name must keep being published until a release can state that no
+pre-rename install remains, and `Cargo.toml`'s package name is still `agent-manager` — which is why
+the source-checkout detector now matches `$REPO` in `Cargo.toml` rather than `$APP`, a test that
+cannot drift with either name.
 
 ---
 

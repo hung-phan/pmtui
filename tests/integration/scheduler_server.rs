@@ -89,6 +89,7 @@ impl Fleet {
             &scheduler::schedules_path(&registry),
             &Schedules {
                 entries: vec![ScheduleEntry {
+                    tz_offset_secs: None,
                     id: ENTRY.into(),
                     folder: folder.clone(),
                     at_sod: 9 * 3_600,
@@ -547,6 +548,7 @@ fn make_due(registry: &Path, folder: &Path) {
         &scheduler::schedules_path(registry),
         &Schedules {
             entries: vec![ScheduleEntry {
+                tz_offset_secs: None,
                 id: ENTRY.into(),
                 folder: folder.to_path_buf(),
                 at_sod,

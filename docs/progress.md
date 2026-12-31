@@ -24,6 +24,63 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-31 — one stub script, two stubs, one live reader
+
+**What changed** — `stub_host` in `src/bin/pmtui/tests/schedule.rs` writes a UNIQUE script path per
+call.
+
+**Why** — `an_older_far_pmtui_and_an_unreachable_one_are_both_reported_and_neither_is_a_success`
+failed intermittently in full runs and never in isolation. Every `stub_host` call wrote the same
+`ssh-schedule` filename, and the test swaps one stub for another mid-test — so a far listing, which
+runs on a THREAD, could exec the next phase's script, or a half-written one, and answer the first
+phase with the second's document. Only a full run is slow enough for that thread to still be in
+flight at the swap, which is exactly the shape the failure had.
+
+**Evidence** — reproduced twice in three full runs before the change (the failing test named both
+times), then nine consecutive clean full runs after it. Nine clean runs is not proof; it is one
+mechanism removed, and the mechanism explains the isolation-passes/full-run-fails signature that the
+flake always had.
+
+**Follow-ups** — none. Any other test that re-stubs a host now gets its own path for free.
+
+## 2026-12-31 — a scheduled time knows which clock it is on
+
+**What changed** — `ScheduleEntry.tz_offset_secs`; per-entry zone and per-entry day index in
+`keep_schedules`; `in_zone`/`day_shift` in `src/schedule.rs`; `--tz-offset` on `schedule
+--create/--edit`; the host's offset on the listing document and through `RemoteSchedules::Listed`;
+`ScheduleRow.zone`; the tab and the form on the reader's clock; a `Time zone` Settings row; SPEC and
+the journals.
+
+**Why** — reported from use: a time typed for a UTC devbox meant 09:00 there, and the tab drew a
+bare `09:00` for it beside a local `09:00` under one heading.
+
+**Evidence** — two firing tests FAIL when the entry's own zone is ignored (verified): it fires at
+02:00 UTC for a 09:00+0700 entry and stays idle at the machine's own 09:00. Render tests assert the
+far row is drawn at 02:00 and that an unknown zone draws `09:00?`. 1939 bin + 1493 lib; real tmux
+84/0 before the Settings row. The suite caught the Settings summary, which must fit 80 columns.
+
+**Follow-ups** — a fixed offset is an hour out in a DST zone after a transition until the entry is
+re-saved; `shortcut:` names when to upgrade to a zone name.
+## 2026-12-31 — a row carries its own identity, and the guarded verbs compare it
+
+**What changed** — `instance_id` on `ProjectEntry`, minted by create, fork and broker staging;
+`Registry::migrate_instance_ids` under a lease it checks is held; `instance_id` on `SessionSummary`;
+capture at `d` and at `s` carried through `ConfirmTarget`, `UiMode::Confirming`, `keys.rs`,
+`remove_project` and `SendTarget`; `--expect-instance` on `session --remove` and `--message`;
+`Refusal::Stale`; a startup stamp in `main`. SPEC, DESIGN and INTERFACES.
+
+**Why** — SPEC already promised that a removal changes nothing if a new session took that id and
+folder first, and the code did not keep it. `keys.rs:496` forwarded only the key and the session, so
+`y` acted on whatever answered to that id.
+
+**Evidence** — `confirming_a_removal_after_the_row_was_replaced_kills_nothing` is codex's local repro
+and FAILS with the guard removed (verified): replacement row gone, state gone. The local send test
+fails the same way and asserts nothing was typed. Mutations also killed: ignoring the entry's own
+token, and clearing the draft on an identity refusal. 1939 bin + 1492 lib; real tmux 84/0.
+
+**Follow-ups** — a later release drops the legacy asset name; the runtime lock root still says
+`agent-manager`. Both are backlog rows.
+
 ## 2026-12-31 — the installed name is pmtui
 
 **What changed** — `install.sh`'s `APP` is `pmtui` with `LEGACY_APP` as a compatibility surface;
@@ -45,26 +102,6 @@ rather than on a mismatch — and its fixture now names the current asset. 1936 
 **Follow-ups** — the runtime lock root and the ssh control directory still say `agent-manager`;
 moving the first needs a release that takes both lock paths. A later release drops the legacy asset
 name. Both are backlog rows.
-
-## 2026-12-31 — a row carries its own identity, and the guarded verbs compare it
-
-**What changed** — `instance_id` on `ProjectEntry`, minted by create, fork and broker staging;
-`Registry::migrate_instance_ids` under a lease it checks is held; `instance_id` on `SessionSummary`;
-capture at `d` and at `s` carried through `ConfirmTarget`, `UiMode::Confirming`, `keys.rs`,
-`remove_project` and `SendTarget`; `--expect-instance` on `session --remove` and `--message`;
-`Refusal::Stale`; a startup stamp in `main`. SPEC, DESIGN and INTERFACES.
-
-**Why** — SPEC already promised that a removal changes nothing if a new session took that id and
-folder first, and the code did not keep it. `keys.rs:496` forwarded only the key and the session, so
-`y` acted on whatever answered to that id.
-
-**Evidence** — `confirming_a_removal_after_the_row_was_replaced_kills_nothing` is codex's local repro
-and FAILS with the guard removed (verified): replacement row gone, state gone. The local send test
-fails the same way and asserts nothing was typed. Mutations also killed: ignoring the entry's own
-token, and clearing the draft on an identity refusal. 1939 bin + 1492 lib; real tmux 84/0.
-
-**Follow-ups** — a later release drops the legacy asset name; the runtime lock root still says
-`agent-manager`. Both are backlog rows.
 
 ## 2026-12-31 — the Scheduler's folder row completes on a remote box
 

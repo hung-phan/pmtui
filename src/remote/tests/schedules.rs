@@ -51,7 +51,10 @@ fn listed(entries: &[String]) -> String {
 /// out for itself.
 #[test]
 fn a_real_schedule_document_yields_its_entries_and_registry() {
-    let RemoteSchedules::Listed { registry, entries } = parse_schedules(Some(0), LISTED) else {
+    let RemoteSchedules::Listed {
+        registry, entries, ..
+    } = parse_schedules(Some(0), LISTED)
+    else {
         panic!("the shipped document shape is an answer");
     };
     assert_eq!(registry, "/home/me/.config/pmd/registry.json");
@@ -74,6 +77,7 @@ fn a_host_with_no_tasks_still_names_its_registry() {
         RemoteSchedules::Listed {
             registry: "/r/registry.json".to_string(),
             entries: Vec::new(),
+            tz_offset_secs: None,
         }
     );
 }
@@ -197,7 +201,10 @@ fn far_entries_are_bounded_in_the_reader() {
 fn a_fetch_reads_a_real_document() {
     let d = tempfile::tempdir().unwrap();
     let h = stub(d.path(), "ssh-sched", LISTED, 0);
-    let RemoteSchedules::Listed { registry, entries } = fetch_schedules(&h) else {
+    let RemoteSchedules::Listed {
+        registry, entries, ..
+    } = fetch_schedules(&h)
+    else {
         panic!("answered");
     };
     assert_eq!(registry, "/home/me/.config/pmd/registry.json");
