@@ -221,6 +221,7 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
 #   --pause | --resume | --rename <name> | --tier standard|autopilot | --cadence <secs|30m>
 #   --goal <text> | --directive <text> | --rescind-directive | --message <text>
 #   --answer <text> --stop <id> | --remove --yes [--launched-on <socket>] | --audit | --steering
+#   [--expect-instance <token>]   (with --remove or --message only)
 pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket <name>]
 pmtui session --complete-dir <path> [--json]
 pmtui session --jobs [--json] [--registry <path>]
@@ -250,6 +251,17 @@ pmtui session --jobs [--json] [--registry <path>]
   oldest-first and the overlay tail-follows, so keeping the head hid the rows `v` was pressed for
   under a title saying the opposite. The audit field is BOXED in `Output`, or
   `result_large_err` refuses the verb.
+- `--expect-instance <token>` is a MODIFIER, accepted only with `--remove` and `--message` (any
+  other verb is exit 2 — a guard that is silently not there is worse than no guard). It is the
+  row-instance token the asking confirmation or composer was opened against, published per row by
+  `--list` and by the schedules/sessions listing a dashboard reads.
+  GIVING IT IS ASKING FOR THE GUARD: without it both verbs behave exactly as they always have,
+  because a direct CLI invocation has no confirmation window to go stale in. With it, the verb
+  compares before any kill, receipt, prune or keystroke, and refuses with **exit 1** — retrying
+  cannot help, since the answer to a stale confirmation is a new one. Four refusals, distinguished
+  on purpose: the row is gone, the row carries no token (complete the migration), the caller carried
+  none against a row that has one (reopen; no migration needed), the two differ (review the session
+  now at that name). Every one of them says nothing was changed.
 - `--launched-on <socket>` is a MODIFIER too, accepted only with `--remove` (any other verb is exit
   2). It is the tmux server a PERSON says the row ran on, and it is read ONLY for a launched row
   whose own records name none — the row `remove` otherwise refuses and nothing can clear, because

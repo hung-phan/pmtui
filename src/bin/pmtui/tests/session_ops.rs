@@ -2720,3 +2720,105 @@ fn an_unreadable_scheduler_directory_is_not_the_absence_of_a_parent() {
         "a file that cannot be stat'ed is not an absent one"
     );
 }
+
+/// THE MESSAGE PATH IS GUARDED BY THE SAME COMPARISON, asked before the pane is touched. Measured by
+/// `pmtui-codex`: with the row recreated under a different root, this reported `Changed` against the
+/// REPLACEMENT, whose new pane was the only one live, while the composer still held the old root.
+#[test]
+fn a_message_refuses_a_row_that_is_not_the_one_it_was_composed_for() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    Registry::update(&reg, |r| {
+        r.projects[0].instance_id = Some("the-one-here-now".into());
+    })
+    .unwrap();
+
+    let pane = FakePane::live(&session, "> ");
+    let why = send_message(&reg, "alpha", "ship it", Some("what-i-composed-for"), &pane)
+        .expect_err("refused");
+    assert!(!why.is_retryable(), "a new composer, not a retry");
+    assert!(why.is_stale(), "the draft must survive this: {why:?}");
+    assert!(
+        why.message().contains("identity changed"),
+        "it says which fact refused it: {}",
+        why.message()
+    );
+    assert!(pane.sends().is_empty(), "NOTHING was typed");
+
+    // The row it WAS composed for still takes the message, so this is a precondition not a wall.
+    assert_eq!(
+        send_message(&reg, "alpha", "ship it", Some("the-one-here-now"), &pane).unwrap(),
+        Done::Changed
+    );
+}
+
+/// A ROW WITH NO IDENTITY YET refuses a guarded verb and names the migration, which is a DIFFERENT
+/// fact from an identity that changed: one is waiting on an operation, the other is a replacement.
+/// Collapsing them would teach the first person to meet the harmless case to ignore the dangerous
+/// one.
+#[test]
+fn a_guarded_verb_on_an_unstamped_row_names_the_migration() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> ");
+
+    let why = send_message(&reg, "alpha", "ship it", Some("what-i-composed-for"), &pane)
+        .expect_err("refused");
+    assert!(why.is_stale());
+    assert!(
+        why.message().contains("migration"),
+        "it names what is missing: {}",
+        why.message()
+    );
+    assert!(pane.sends().is_empty());
+
+    // And the same fact through the removal arm, which shares the comparison.
+    let gone = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        None,
+        Some("what-i-confirmed"),
+        super::Broker::Take,
+    )
+    .expect_err("refused");
+    assert!(gone.is_stale());
+    assert!(gone.message().contains("migration"), "{}", gone.message());
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "the row is still listed"
+    );
+}
+
+/// AND A ROW THAT LEFT THE LIST refuses rather than falling through to reap an orphan pane: a caller
+/// that named an instance is deciding about a session, and that session is not here.
+#[test]
+fn a_guarded_removal_of_a_row_that_is_gone_changes_nothing() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    Registry::update(&reg, |r| r.projects.clear()).unwrap();
+
+    let pane = FakePane::live(&session, "> ");
+    let why = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        None,
+        Some("what-i-confirmed"),
+        super::Broker::Take,
+    )
+    .expect_err("refused");
+    assert!(why.is_stale());
+    assert!(
+        why.message().contains("no longer listed"),
+        "{}",
+        why.message()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "and it did NOT fall through to the rowless cleanup"
+    );
+}

@@ -1001,7 +1001,9 @@ fn a_local_send_refuses_when_the_row_is_no_longer_the_one_composed_for() {
         .unwrap()
         .migrate_instance_ids()
         .unwrap();
-    let composed = agent_manager::registry::Registry::load(&reg_path).unwrap().projects[0]
+    let composed = agent_manager::registry::Registry::load(&reg_path)
+        .unwrap()
+        .projects[0]
         .instance_id
         .clone()
         .unwrap();

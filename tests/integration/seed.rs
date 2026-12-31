@@ -65,7 +65,11 @@ pub(crate) fn seed_standard_loop_session_at(
 ) {
     let mut reg = Registry::load(reg_path).unwrap_or_default();
     reg.projects.push(agent_manager::registry::ProjectEntry {
-        instance_id: None,
+        // STAMPED, as a real row is after any dashboard has started. Seeding `None` made a
+        // dashboard's startup migration rewrite the file, which a test comparing the registry bytes
+        // across a quick switch correctly reported as "quick switching rewrote registry state" —
+        // the write was real, it was just the migration's rather than the switch's.
+        instance_id: Some(agent_manager::registry::mint_instance_id()),
         id: id.to_string(),
         display_name: None,
         root: root.to_path_buf(),
