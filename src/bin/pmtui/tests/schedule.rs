@@ -1999,8 +1999,14 @@ fn a_disabled_task_keeps_its_text_readable_and_labels_its_state() {
         "the task of a disabled row stays readable: {line}"
     );
     assert!(
-        off.add_modifier.contains(Modifier::REVERSED),
-        "`off` is a filled chip, which is what survives the selection highlight: {line}"
+        off.add_modifier.contains(Modifier::BOLD),
+        "`off` is weighted, which is what makes it a label: {line}"
+    );
+    // NOT A FILL. A reversed chip measured 2.999:1 selected on `catppuccin-mocha` and below 4.5:1 on
+    // 36 of 39 themes, because reversing swaps a pair rather than improving it.
+    assert!(
+        !off.add_modifier.contains(Modifier::REVERSED),
+        "and must not be reversed, which only swaps the pair: {line}"
     );
     // A DISABLED RULE HAS NO NEXT RUN, so the column must not name an instant that never arrives.
     assert!(

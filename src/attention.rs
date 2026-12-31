@@ -173,25 +173,30 @@ pub fn chip_brand() -> Style {
     crate::theme::fill(crate::theme::brand())
 }
 
-/// A scheduled task that will NOT run: a muted filled chip. 7.37 on `catppuccin-mocha`.
+/// A scheduled task that will NOT run: the row's own ink, weighted.
 ///
-/// FILLED, because this is the one state a reader can be wrong about for free. `off` drawn as dim
-/// text inside an already-dim row said "unimportant" when it means "this will never fire", and the
-/// whole row dimming left the task itself the hardest text on the page to read.
+/// `off` drawn as dim text inside an already-dim row said "unimportant" when it means "this will
+/// never fire", and the whole row dimming left the task itself the hardest text on the page to
+/// read. So the state is a LABEL — but weight is what makes it one, not colour.
 ///
-/// MUTED RATHER THAN A SEVERITY HUE: nothing is broken, so it must not read as an alarm — and
-/// [`fill_hard`] and [`fill_soft`] are the two that may.
+/// NOT A FILLED CHIP, which is what this was first. `theme::fill` is REVERSED, and reversing SWAPS
+/// two colours rather than improving the pair: `pmtui-codex` measured the selected chip at 2.999:1
+/// on `catppuccin-mocha`, 1.439:1 on `rose-pine-moon`, and below 4.5:1 on 36 of 39 themes. I had
+/// argued it was acceptable because `fill_hard`, `fill_soft` and `chip_brand` measure no better —
+/// which is an argument that those are also weak, not that this one is legible.
 ///
-/// `theme::fill` is REVERSED rather than `.bg()`, so the chip survives the list's `highlight_style`
-/// instead of flipping under it, which is exactly what a SELECTED disabled row needs.
+/// NO HUE CAN CARRY IT. Across all 39 themes the worst case as text is `muted` 1.44:1, `soft`
+/// 1.14:1, `accent` 1.77:1, `brand` 1.45:1 and `live` 1.42:1; the ordinary ink is the only one that
+/// holds up, at 3.64:1. And on a SELECTED row [`selection`] sets only the background, so this ink is
+/// exactly what every other cell of that row already uses — the one choice that makes no legibility
+/// claim the product was not making anyway.
 ///
-/// There is no `state_on` beside this. An enabled task is the resting case and keeps the row's
-/// ordinary ink: hueing it measured WORSE, not better — `theme::live()` as text falls to 1.42:1
-/// against the backgrounds on `gruvbox-light`, where ordinary ink holds 3.64:1 across all 39
-/// themes. Only the exceptional state gets a colour.
+/// There is no `state_on` beside this: an enabled task is the resting case and adds nothing.
 /// → `docs/decisions.md`, "a disabled task is a label, not faded text".
 pub fn state_off() -> Style {
-    crate::theme::fill(crate::theme::muted())
+    Style::default()
+        .fg(crate::theme::text())
+        .add_modifier(Modifier::BOLD)
 }
 
 /// The dashboard's own base pair: the theme's canvas and its ordinary ink.

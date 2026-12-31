@@ -12,6 +12,14 @@
 use std::path::Path;
 
 use agent_manager::registry::{Registry, UpdateError, WriteLease};
+
+/// How long a removal waits for a draining broker to hand the spawn-broker lease over.
+///
+/// A drain yields after the `refresh` that finishes a harvest, so the wait has to span FRAMES, not
+/// instants — `pmtui-codex` measured removals 650ms apart finding the lease still held. Bounded so a
+/// legitimately busy holder ends as exit 3 ("run this again") rather than a hang.
+const HANDOVER_TRIES: u32 = 40;
+const HANDOVER_GAP: std::time::Duration = std::time::Duration::from_millis(100);
 use agent_manager::state::{self, ProjectPaths, Tier};
 
 /// `AlreadyThere` is a SUCCESS: it is the outcome the caller asked for, and failing on it would
@@ -1274,22 +1282,49 @@ pub(crate) fn remove(
                 // over the whole time.
                 // → `docs/decisions.md`, "a refusal that says stop a process must have tried
                 // asking it first".
+                // ASK, THEN WAIT FOR THE ANSWER. Asking alone was not enough and telling the
+                // caller to run it again was not either: `pmtui-codex` measured four real removals
+                // 650ms apart all returning 3 while the holder kept its lease, because each one
+                // published its request and EXITED before the broker next sampled. A marker nobody
+                // is waiting behind is not a request. So this process stays for the handover it
+                // asked for, and takes its request back whatever happens — which is also what stops
+                // an abandoned marker moving an unrelated later broker.
+                //
+                // BOUNDED, because a holder may be legitimately busy: `broker_loop` yields after
+                // the refresh that finishes a harvest, never mid-harvest, so the wait spans frames
+                // rather than instants. On expiry this is still exit 3 — running it again IS the
+                // documented answer and the next attempt asks afresh.
+                // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who
+                // asked".
                 Ok(None) => {
                     let asked = crate::app::drain::ask_for_the_broker_lease_at(reg_path);
-                    return Err(Refusal::Retryable(format!(
-                        "{id} was not changed: it is a job, and another pmtui (a dashboard or \
-                         `pmtui broker`) holds the spawn-broker lock. {} Nothing was killed and \
-                         nothing was deleted.",
-                        match asked {
-                            Ok(()) =>
-                                "It has been asked to hand the lease over, which a draining \
-                                       broker does on its next frame, so run this again in a few \
-                                       seconds.",
-                            Err(_) =>
-                                "It could not be asked to hand over, so stop it and remove \
-                                       again.",
+                    let held = asked.is_ok().then(|| {
+                        agent_manager::lease::acquire_with_retry(
+                            &path,
+                            HANDOVER_TRIES,
+                            HANDOVER_GAP,
+                        )
+                    });
+                    crate::app::drain::stop_asking_at(reg_path);
+                    match held {
+                        Some(Ok(Some(held))) => Some(held),
+                        _ => {
+                            return Err(Refusal::Retryable(format!(
+                                "{id} was not changed: it is a job, and another pmtui (a dashboard \
+                                 or `pmtui broker`) holds the spawn-broker lock. {} Nothing was \
+                                 killed and nothing was deleted.",
+                                match asked {
+                                    Ok(()) =>
+                                        "It was asked to hand the lease over and had not done so \
+                                         within the wait, so it is busy rather than stuck: run \
+                                         this again.",
+                                    Err(_) =>
+                                        "It could not be asked to hand over, so stop it and \
+                                         remove again.",
+                                }
+                            )));
                         }
-                    )));
+                    }
                 }
                 // FAILS CLOSED, and retryable: an unopenable lock is not permission, and the next
                 // attempt opens it again.

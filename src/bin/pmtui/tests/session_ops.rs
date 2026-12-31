@@ -2624,9 +2624,13 @@ fn a_job_is_refused_while_another_process_brokers() {
         "and the caller is told the ask was made: {}",
         why.message()
     );
+    // AND IT TOOK ITS REQUEST BACK. Publishing a marker and exiting is what made asking useless: the
+    // broker samples after this process is gone. So the asker waits for the lease itself and leaves
+    // no marker behind for an unrelated later broker to honour.
+    // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who asked".
     assert!(
-        agent_manager::lease::broker_yield_path(&reg).exists(),
-        "the yield request is actually on disk, not only promised in the text"
+        !agent_manager::lease::broker_yield_path(&reg).exists(),
+        "no abandoned yield request is left behind once the attempt gives up"
     );
     assert!(
         pane.terminated().is_empty(),

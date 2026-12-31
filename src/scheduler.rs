@@ -407,7 +407,13 @@ mod tests;
 /// so this is never a poll and never decides anything.
 /// → `docs/decisions.md`, "a process that predates its file should say so".
 pub fn stale_code_hint() -> &'static str {
-    if crate::selfexec::running_a_replaced_binary() {
+    hint_for(crate::selfexec::running_a_replaced_binary())
+}
+
+/// The sentence for a given answer, so both arms are reachable from a test. The live answer is
+/// about THIS process and is `false` for any test runner, which is the whole reason this is split.
+pub fn hint_for(running_replaced_code: bool) -> &'static str {
+    if running_replaced_code {
         " This process is running a binary that has since been replaced, so it may predate the \
          file's current form: restart it before looking further."
     } else {

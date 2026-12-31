@@ -39,6 +39,88 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## the asker waits, rather than the holder guessing who asked
+
+2026-12-31, ANSWERING "a refusal that says stop a process must have tried asking it first" (same
+day), whose handover was real but whose liveness test was a REGRESSION.
+
+I had the broker check `/proc` for the requester's pid before honouring a yield request, and argued
+it was a safe hint because a wrong answer only makes the asker retry. `pmtui-codex` measured that
+there is no asker left to retry: a CLI publishes its request and EXITS before the broker next
+samples. Four real removals 650ms apart all returned 3 while the holder kept its lease, and it
+drained normally once the job was released. Worse, on a host with no `/proc` — macOS — not even a
+persistent dashboard could ever satisfy the predicate, so handover stopped existing there. **A
+predicate with no progress guarantee is not a hint.**
+
+**Chosen.** The liveness test is gone, and the asker does the waiting: `session --remove` publishes
+its request, then takes the lease with `acquire_with_retry` for a bounded window (40 × 100ms, which
+has to span FRAMES because a drain yields only after the refresh that finishes a harvest), and
+REMOVES its own request either way. On expiry it is still exit 3, which is the documented "run this
+again".
+
+That also answers the abandoned-marker problem the liveness test was invented for, and answers it
+where it belongs: a request cannot outlive its process if the process takes it back.
+
+**Consequence.** Nothing in the handover path reads `/proc` any more. The bound is a wait, not a
+hang: a legitimately busy holder ends as a refusal naming that, and the next attempt asks afresh.
+
+---
+
+## a check whose true arm no test can reach is a check nobody has run
+
+2026-12-31, ANSWERING "a process that predates its file should say so" (same day). The check it
+describes was DEAD CODE and I shipped it believing the opposite.
+
+It compared `identity(/proc/self/exe)` with `identity(current_exe())`. I asserted in its own doc
+comment that `current_exe()` yields a usable path. It does not: after a real replacement it returns
+the path with ` (deleted)` APPENDED. So the second stat fails, the comparison answers "cannot tell",
+and the hint was empty EVERY time.
+
+**Measured, after `pmtui-codex` ran an actual child executable and replaced its path mid-run.**
+Reproduced here: `current_exe()` returned `"/tmp/delprobe8/victim3 (deleted)"` while the running
+inode was `33943674`, and `identity` of that path was `None`.
+
+**Why no test caught it, and the general rule.** The live answer is about the process asking, so a
+test runner only ever sees `false` — and I wrote a test that asserted exactly that, then read its
+green as coverage of the feature. It was coverage of the arm that cannot fail. **Where a function's
+true arm is unreachable in-process, the logic has to be split into something a test CAN reach, and
+the composition verified against a real subject.** Here that is `unlinked_image` (the kernel's
+marker, unit-tested) over `image_moved` (the inode comparison, unit-tested), and the composition
+checked in a replaced child executable: `false` before, `true` after.
+
+**Consequence.** `readlink` is read rather than `current_exe()`, in both branches. A file genuinely
+NAMED `... (deleted)` reads as replaced; it costs one extra sentence on a message that is already a
+failure.
+
+---
+
+## a reversed chip swaps a pair, it does not improve one
+
+2026-12-31, ANSWERING "a disabled task is a label, not faded text" (same day) on the one point that
+entry got wrong — the rest of it stands.
+
+That entry chose a muted `theme::fill` chip for `off` and justified it by noting the product's own
+`fill_hard`, `fill_soft` and `chip_brand` measure no better. `pmtui-codex` rejected the reasoning:
+reversing SWAPS the foreground and background rather than improving the pair, so the ratio is
+unchanged, and "the shipped chips are also weak" is an argument that those are weak — not that this
+one is legible. Measured from real truecolour captures across 39 themes: the selected chip is
+2.999:1 on `catppuccin-mocha`, 1.439:1 on `rose-pine-moon`, and under 4.5:1 on **36 of 39**.
+
+I had already measured the first of those numbers myself and talked past it by appealing to
+precedent.
+
+**Chosen.** `state_off()` is the row's ordinary ink with `BOLD`, and no fill. Weight makes the
+label; colour cannot. No hue role survives as text across the themes — worst case `muted` 1.44:1,
+`soft` 1.14:1, `accent` 1.77:1, `brand` 1.45:1, `live` 1.42:1 — and the ordinary ink's 3.64:1 is the
+best available. Critically, [`selection`] sets only the BACKGROUND, so on a selected row this ink is
+exactly what every other cell of that row already uses: the choice makes no legibility claim the
+product was not already making everywhere.
+
+**Unchanged, and confirmed by codex:** the em dash in NEXT, the ordinary ink on a disabled row's
+task, and the enabled row left alone.
+
+---
+
 ## an address proves nothing about a server, and /proc proves nothing about another namespace
 
 2026-12-31. Two claims of mine, made earlier the same day, were wrong and destructive.
@@ -101,11 +183,17 @@ answered differently for `322` and `0322`.
 So `/proc` may be read ONLY where a wrong answer costs nothing:
 
 - `selfexec::running_a_replaced_binary` — about this process, and only ever adds a sentence.
-- the broker yield request's requester liveness — a false "gone" ignores a marker and the asker
-  retries; a false "alive" honours one and a broker hands over, which it was willing to do anyway.
+- ~~the broker yield request's requester liveness~~ — WITHDRAWN the same day. I claimed a wrong
+  answer there was free because the asker would retry, and `pmtui-codex` measured that the asker had
+  already exited, so the handover simply stopped happening — and stopped existing at all on a host
+  with no `/proc`. → "the asker waits, rather than the holder guessing who asked".
+
+So the honest list is ONE entry long, and even the surviving one needed correcting for a different
+reason → "a check whose true arm no test can reach is a check nobody has run".
 
 Nothing that deletes, kills, prunes or publishes an outcome may read it. A pid is not an identity,
-and an unseen pid is not a dead one.
+and an unseen pid is not a dead one. And "a wrong answer here is harmless" is a claim about the
+whole SYSTEM, not about the read — twice today I made it about the read and was wrong both times.
 
 ---
 

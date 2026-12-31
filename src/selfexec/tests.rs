@@ -141,3 +141,64 @@ fn an_intact_binary_is_not_reported_as_replaced() {
         "and a healthy process adds nothing to a read failure"
     );
 }
+
+/// EVERY ARM OF THE COMPARISON, which the live answer above cannot reach: it is about this process,
+/// so a test runner only ever sees `false`. Two ordinary paths reach all three.
+#[test]
+fn the_image_comparison_answers_same_moved_and_cannot_tell() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = dir.path().join("one");
+    let two = dir.path().join("two");
+    std::fs::write(&one, "a").unwrap();
+
+    assert!(
+        !crate::selfexec::image_moved(&one, &one),
+        "one file is not two"
+    );
+    std::fs::write(&two, "b").unwrap();
+    assert!(
+        crate::selfexec::image_moved(&one, &two),
+        "two files are a replacement"
+    );
+    assert!(
+        !crate::selfexec::image_moved(&one, &dir.path().join("absent")),
+        "a path that cannot be stat'ed is `cannot tell`, which must never read as replaced"
+    );
+}
+
+/// AND THE SENTENCE FOR THE ARM NOTHING IN-PROCESS CAN PRODUCE. A hint nobody can read is worse
+/// than none, and the true branch is only reachable through the parameter.
+#[test]
+fn the_stale_code_hint_names_the_restart_only_when_the_code_is_stale() {
+    assert_eq!(crate::scheduler::hint_for(false), "");
+    let said = crate::scheduler::hint_for(true);
+    assert!(
+        said.contains("replaced") && said.contains("restart it"),
+        "it says what happened and what to do: {said}"
+    );
+    assert!(
+        said.starts_with(' '),
+        "and joins the sentence before it: {said:?}"
+    );
+}
+
+/// THE MARKER THE KERNEL APPENDS, which is the half a test runner can never produce for itself.
+///
+/// `std::env::current_exe()` does NOT strip it, and assuming it did made the whole check dead code.
+/// → `docs/decisions.md`, "a process that predates its file should say so".
+#[test]
+fn only_the_kernels_deleted_marker_reads_as_an_unlinked_image() {
+    use crate::selfexec::unlinked_image;
+    assert!(unlinked_image("/usr/local/bin/pmtui (deleted)"));
+    for intact in [
+        "/usr/local/bin/pmtui",
+        "/usr/local/bin/pmtui(deleted)",
+        "/usr/local/bin/deleted",
+        "",
+    ] {
+        assert!(
+            !unlinked_image(intact),
+            "an intact path must not read as unlinked: {intact:?}"
+        );
+    }
+}

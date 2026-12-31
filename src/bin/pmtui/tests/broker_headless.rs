@@ -399,30 +399,32 @@ fn a_hand_over_is_honoured_only_for_a_live_request_from_somebody_else() {
     let fx = broker();
     let app = headless(&fx.registry, &fx.pane);
 
-    // pid 1 EXISTS and is not us, and a pid above any `pid_max` never does. `std::process::id() + 1`
-    // stood here and is a coin toss once the requester's liveness is read.
-    const SOMEBODY_ELSE_ALIVE: u32 = 1;
-    const NOBODY: u32 = 4294967295;
+    // Two pids that are not this process. Which of them EXISTS is deliberately irrelevant now: the
+    // holder does not read the requester's liveness, and the attempt to make it do so is the
+    // regression this test's last assertion records.
+    const SOMEBODY_ELSE: u32 = 1;
+    const ANOTHER: u32 = 4294967295;
 
     assert!(!app.asked_to_hand_over(), "no request at all");
     ask_from_pid(&fx.registry, std::process::id(), 0);
     assert!(!app.asked_to_hand_over(), "its own request is not a reason");
-    ask_from_pid(&fx.registry, SOMEBODY_ELSE_ALIVE, 0);
+    ask_from_pid(&fx.registry, SOMEBODY_ELSE, 0);
     assert!(app.asked_to_hand_over(), "a live request from elsewhere is");
-    ask_from_pid(&fx.registry, SOMEBODY_ELSE_ALIVE, 61);
+    ask_from_pid(&fx.registry, SOMEBODY_ELSE, 61);
     assert!(
         !app.asked_to_hand_over(),
         "a stale one has stopped counting"
     );
-    // AND AN ABANDONED ONE NEVER COUNTED. `pmtui-codex` started two fresh `--drain` brokers after
-    // both requesters had exited and BOTH printed `broker stopped: HandedOver`, receipt still
-    // `Ready`: age alone let a dead process's marker move an unrelated later broker. Once
-    // `session --remove` writes these too, a request outliving its short-lived CLI process is the
-    // ordinary case rather than the rare one.
-    ask_from_pid(&fx.registry, NOBODY, 0);
+    // AN ABANDONED MARKER IS NOT TESTED HERE, AND THAT IS THE POINT. I added a `/proc` liveness
+    // test for the requester and it was a regression: a CLI publishes its request and EXITS before
+    // the broker samples, so handover simply stopped, and on a host with no `/proc` it stopped
+    // existing at all. The asker now holds the lease request open and takes it back itself, so a
+    // marker does not outlive its process in the first place.
+    // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who asked".
+    ask_from_pid(&fx.registry, ANOTHER, 0);
     assert!(
-        !app.asked_to_hand_over(),
-        "a request whose process is gone is nobody waiting"
+        app.asked_to_hand_over(),
+        "a FRESH request is honoured whoever wrote it — the holder does not adjudicate the asker"
     );
 }
 
