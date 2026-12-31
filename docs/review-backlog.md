@@ -259,8 +259,16 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
   - **What is missing, and is ALL that is left** — WHICH assertion failed. The run was filtered to
     `^test result` lines, so the panic message was lost. Do not guess at the mechanism from the
     bound alone. This is the ONLY row here whose panic was never captured.
+  - **SEEN AGAIN 2026-12-31**, under the full `cargo test` on `feat/waiter-lock`, and the panic was
+    STILL not captured — because I was grepping the run for `test result: FAILED` instead of keeping
+    its output, so the panic text scrolled past. Three immediate reruns of the lib suite and one of
+    the test alone were all green, so it remains intermittent and timing-shaped. Occurrence count is
+    now at least two.
   - **Fix** — unknown until it is seen again. Next occurrence, capture the panic; a flake that fails
     CI costs a whole run, and `release.yml` gates on CI's `verify` for the tagged commit.
+    **AND THE WAY TO CAPTURE IT IS TO STOP GREPPING THE LIVE RUN.** Write the suite's output to a
+    file and grep the FILE, so the panic survives the run that produced it. Twice now the cost of
+    this row has been my own invocation, not the flake.
 
 - [ ] **`spawn_harvest.rs`** · `nothing attests that a server ENDED, so a lone job keeps its row`
   - **Claim** — the prune now waits for a `Liveness::Gone`, and a job that was the only session on
