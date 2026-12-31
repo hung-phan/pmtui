@@ -8,6 +8,8 @@
 
 use crate::clock::{Epoch, local_day_index, local_seconds_of_day};
 
+pub mod cron;
+
 /// How late an appointment may fire and still count.
 ///
 /// A WINDOW, NOT A DEADLINE, because the machine sleeps. Past this the day is recorded as missed

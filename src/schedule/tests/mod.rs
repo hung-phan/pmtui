@@ -3,6 +3,8 @@
 
 use super::{Due, GRACE_S, due, fmt_hhmm, parse_hhmm};
 
+mod cron;
+
 /// 1970-01-02T00:00:00Z, so a UTC day boundary is easy to reason about.
 const DAY_1: i64 = 86_400;
 
