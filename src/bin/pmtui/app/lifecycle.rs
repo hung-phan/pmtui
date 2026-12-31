@@ -20,23 +20,13 @@ impl App {
         if self.refuse_if_job() {
             return;
         }
-        // A PAUSED REMOTE ROW IS ANSWERED HERE, not over ssh. The refusal below reads the LOCAL
-        // REGISTRY, and a remote row is not in it — so a paused far row skipped it and sent a
-        // second `--pause` across the network, which pauses what is already paused and says
-        // "done over there" instead of naming the key that lifts it.
-        //
-        // REMOTE ONLY, deliberately. The local arm hands `refuse_unstartable` the first say, and a
-        // staged or incomplete row has something more specific to be told than "already paused";
-        // gating on `!enabled` alone preempted that and broke three tests. A far row has no local
-        // entry, so there is nothing more specific to say about it.
-        // → `docs/decisions.md`, "already paused is not a far write".
-        if let Some(v) = self.selected_view()
-            && v.host.is_some()
-            && !v.enabled
-        {
-            self.status = format!("{} is already paused — Enter resumes it", v.label());
-            return;
-        }
+        // WHY THERE IS NO LOCAL "already paused" SHORTCUT FOR A FAR ROW. One was added on
+        // 2026-12-31 and REVERTED the same day: the view is a snapshot, so after a successful
+        // resume it still reads `enabled: false` until the next poll, and `p` refused a pause the
+        // human could then not perform at all. `session_ops::set_enabled` already answers
+        // `Done::AlreadyThere` — a documented SUCCESS — so the far host is both authoritative and
+        // never stale. One round trip is the price of a correct answer.
+        // → `docs/decisions.md`, "already paused is not a far write", and its reversal.
         // A REMOTE row is paused by the host that owns it, through its own `pmtui session`.
         if self.dispatch_if_remote(&["--pause"]).is_remote() {
             return;
@@ -574,12 +564,22 @@ impl App {
         // ABOVE the remote arm because it is a statement about what the human confirmed, which is
         // true on either machine; every machine-specific gate still sits below.
         //
-        // The case `session_ops` cannot see: a confirmation that captured NOTHING against a row
-        // that now carries a token. Down there a caller with nothing to compare passes `None`,
-        // which is indistinguishable from asking for no guard at all, so only this side can tell
-        // the difference. Reopening fixes it, and no migration is needed.
+        // The case `session_ops` cannot see: a confirmation that captured NOTHING. Down there a
+        // caller with nothing to compare passes `None`, which is indistinguishable from asking for
+        // no guard at all, so only this side can tell the difference.
+        //
+        // A REMOTE ROW DOES NOT GET TO ASK THE SNAPSHOT. For a LOCAL row
+        // `row_carries_an_instance` reads the registry, which is current and authoritative, so an
+        // unstamped local row still closes — that is what keeps the startup stamp a convenience
+        // rather than a flag day (`removing_a_row_that_carries_no_instance_still_works`). For a FAR
+        // row it reads the board's SNAPSHOT, which is a cache: "this row carries no token" is also
+        // what it says about a row whose replacement it has not polled yet.
+        // `pmtui-codex` drove the consequence against a real target registry on 2026-12-31 — a
+        // fresh tokenized `alpha` owning the address, the captured token absent, and the
+        // REPLACEMENT removed with `remaining=0`. `remote_instance_id`'s doc already stated the
+        // rule this now keeps: `None` is a real answer and never a reason to proceed unguarded.
         // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
-        if instance.is_none() && self.row_carries_an_instance(key) {
+        if instance.is_none() && (key.0.is_some() || self.row_carries_an_instance(key)) {
             self.status = format!(
                 "{} was opened without an instance id, so nothing was removed — reopen the \
                  confirmation to review the session now at that name",

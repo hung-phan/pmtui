@@ -201,6 +201,8 @@ impl App {
                 self.status = attach_for_dialog_status(&name);
                 return;
             }
+            // KEPT for the refusal arm below, which must hand the prose back.
+            let typed = input.clone();
             match resolve_answer(input, choice, stop.options.as_slice(), false) {
                 AnswerResolution::Answer(answer) => {
                     // THE ROW THE STOP CAME FROM, not the selection a third time.
@@ -216,10 +218,28 @@ impl App {
                     // inline twin also discarded `Unreached::after_spawn`, so a lost answer was
                     // reported as "could not reach" over a stop that may already have been written.
                     // → `docs/decisions.md`, "the last inline write leaves the render thread".
-                    self.dispatch_for_id(
+                    //
+                    // A REFUSAL WROTE NOTHING, so the prose comes back. `submit_answer` closes the
+                    // overlay before the write goes out, and the per-session gate can refuse this
+                    // one outright — another verb for that far session already out. Letting that
+                    // fall through discarded what the human had typed, under a status line saying
+                    // nothing was sent. `pmtui-codex` drove it: held a rename, typed an answer,
+                    // Enter, and got `Normal` with no `--answer` across the wire. Reopened on the
+                    // SAME stop WITH the text, which is what the `NeedText` arm below already does
+                    // for its own dead end.
+                    if self.dispatch_for_id(
                         &(host.clone(), id.clone()),
                         &["--answer", &answer, "--stop", &stop.id],
-                    );
+                    ) == Delegation::Refused
+                    {
+                        self.mode = UiMode::Answering {
+                            input: Field::from(typed),
+                            choice,
+                            scroll: 0,
+                        };
+                        self.return_to_board_after_answer = return_to_board;
+                        self.answering_stop_id = Some(stop.id.clone());
+                    }
                 }
                 // Reopen on the SAME stop, exactly as the local path does: the human meant to
                 // answer, and sending them back to the dashboard to press `s` again is a dead end.

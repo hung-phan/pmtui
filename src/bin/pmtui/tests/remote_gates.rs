@@ -18,7 +18,15 @@ use crate::mode::{PickTarget, UiMode};
 const LISTING: &str = r#"{"registry":"/r/registry.json","sessions":[
   {"id":"alpha","name":"alpha","root":"/w/alpha","engine":"claude","job":false,
    "enabled":true,"mode":"agent_loop","state":"fresh","needs_you":false,
-   "next_action":"","working_confirmed":false,"attached":false,"live":false,"self":false}]}"#;
+   "next_action":"","working_confirmed":false,"attached":false,"live":false,"self":false,
+   "instance_id":"alpha-inst-1"}]}"#;
+
+/// The token the fixture's far `alpha` publishes. A CURRENT far host publishes one for every row,
+/// and a guarded verb must carry it: a removal whose confirmation captured nothing is refused,
+/// because the snapshot cannot tell "this row has no token" from "this row's replacement has not
+/// been polled yet". → `docs/decisions.md`, "a guarded verb compares a row instance, not a row
+/// address".
+const INSTANCE: &str = "alpha-inst-1";
 
 pub(super) fn summary() -> SessionSummary {
     parse_listing(LISTING).unwrap().remove(0)
@@ -1020,7 +1028,11 @@ fn removing_is_delegated() {
     let (mut app, _d) = remote_app();
     // The REMOTE row — the pair is the address now, and `None` here would aim at a local
     // namesake instead of delegating.
-    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1", None);
+    app.remove_project(
+        &(Some("devbox".into()), "alpha".into()),
+        "pm-alpha-1",
+        Some(INSTANCE),
+    );
     // DISPATCHED, so the answer arrives through the drain and the status names the host: the
     // selection can have moved before it lands.
     app.drain_sent_writes();
@@ -1500,7 +1512,11 @@ fn a_remote_row_that_left_the_listing_never_falls_back_to_the_namesake() {
     // the confirmation open. The key it captured is still the remote one.
     app.projects.clear();
 
-    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1", None);
+    app.remove_project(
+        &(Some("devbox".into()), "alpha".into()),
+        "pm-alpha-1",
+        Some(INSTANCE),
+    );
 
     let reg = Registry::load(&app.registry_path).expect("the local registry is readable");
     assert!(
@@ -2857,18 +2873,19 @@ fn a_paused_remote_row_is_resumed_rather_than_attached() {
     );
 }
 
-/// `p` ON A PAUSED REMOTE ROW IS ANSWERED HERE, and sends NOTHING. This test used to be called
-/// `p_on_a_paused_remote_row_resumes_it_too` and asserted only that something reached the host; a
-/// mutation of `--resume` passed under it, which is what put it on the backlog. Settling it found
-/// the real behaviour: `p` reached `pause_session`, whose already-paused refusal reads the LOCAL
-/// registry, so a far row skipped it and a second `--pause` went over ssh.
+/// `p` ON A PAUSED REMOTE ROW SENDS `--pause`, and its host answers. This test was once called
+/// `p_on_a_paused_remote_row_resumes_it_too` and asserted only that SOMETHING reached the host; a
+/// mutation of `--resume` passed under it, which is what put it on the backlog. What it asserts now
+/// is WHICH VERB crossed, which is the part that was missing.
 ///
-/// The refusal is what a human needs — it names the key that lifts the pause — and a far write that
-/// pauses what is already paused is worse than nothing. `Enter` is the resume route, covered by
-/// `a_paused_remote_row_is_resumed_rather_than_attached` above.
-/// → `docs/decisions.md`, "already paused is not a far write".
+/// A local shortcut that answered "already paused" without the round trip was added on 2026-12-31
+/// and REVERTED the same day: the view is a snapshot, so after a successful resume it still reads
+/// `enabled: false` until the next poll, and `p` then refused a pause the human could not perform
+/// at all. `session_ops::set_enabled` answers `Done::AlreadyThere`, a documented SUCCESS, so the
+/// far host is authoritative and never stale.
+/// → `docs/decisions.md`, "already paused is not a far write", and its reversal.
 #[test]
-fn p_on_a_paused_remote_row_is_refused_here_rather_than_paused_again() {
+fn p_on_a_paused_remote_row_sends_pause_and_lets_its_host_answer() {
     let doc = LISTING.replace("\"enabled\":true", "\"enabled\":false");
     let s = parse_listing(&doc).unwrap().remove(0);
     let dir = tempfile::tempdir().unwrap();
@@ -2901,15 +2918,8 @@ fn p_on_a_paused_remote_row_is_refused_here_rather_than_paused_again() {
     app.drain_sent_writes();
 
     assert!(
-        app.status.contains("already paused") && app.status.contains("Enter"),
-        "the refusal names the key that lifts it: {}",
-        app.status
-    );
-    // NOTHING CROSSED. The durable form: a status assertion about absence goes vacuous the moment
-    // the wording changes, and that is exactly how three of these rotted earlier today.
-    assert!(
-        nothing_in_flight(&app),
-        "a paused row must not be paused again over ssh: {}",
+        delegated_with_host("--pause")(&app.status),
+        "the host decides, and it is told which verb: {}",
         app.status
     );
     assert!(app.pending_remote_attach.is_none());
@@ -3671,7 +3681,7 @@ fn a_refused_remote_remove_keeps_the_draft_it_did_not_deliver() {
     // The far row left ONE poll; the human's `d` confirmation is still open.
     app.projects.clear();
 
-    app.remove_project(&key, "pm-alpha-1", None);
+    app.remove_project(&key, "pm-alpha-1", Some(INSTANCE));
 
     assert!(
         app.status.contains("gone from"),
@@ -3710,7 +3720,7 @@ fn a_far_side_failure_keeps_the_draft_it_did_not_deliver() {
     app.message_drafts
         .insert(key.clone(), crate::tests::msg_buf("do not lose me"));
 
-    app.remove_project(&key, "pm-alpha-1", None);
+    app.remove_project(&key, "pm-alpha-1", Some(INSTANCE));
     app.drain_sent_writes();
 
     assert!(
@@ -4392,4 +4402,204 @@ fn pause_resume_and_the_dial_dispatch_rather_than_blocking() {
     super::schedule::let_writes_answer(&held);
     app.drain_sent_writes();
     assert_eq!(sent_writes(dir.path()).lines().count(), 1);
+}
+
+/// A CONFIRMATION THAT CAPTURED NO TOKEN MUST REFUSE, whatever the cached listing says.
+///
+/// `remote_instance_id`'s own doc states the rule — "`None` IS A REAL ANSWER and never a reason to
+/// proceed unguarded ... The guarded verb refuses in both cases rather than acting on a row it
+/// cannot identify" — and the code did not keep it: `lifecycle.rs` refused only when
+/// `row_carries_an_instance` said the row has one NOW, read from the board's snapshot. A far host
+/// that publishes no `instance_id` therefore removed UNGUARDED, and `pmtui-codex` drove the
+/// consequence on 2026-12-31 against a real target registry: with a fresh tokenized `alpha` owning
+/// the address and the captured token absent, the REPLACEMENT was removed and `remaining=0`.
+///
+/// The snapshot cannot answer this question. It is a cache, so "the row carries no token" is also
+/// what it says about a row whose replacement it has not polled yet.
+/// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+#[test]
+fn a_removal_that_captured_no_instance_sends_nothing() {
+    let (mut app, _d) = remote_app();
+    // A SNAPSHOT THAT SAYS "no token", which is what an older far host publishes AND what a current
+    // one looks like until the replacement is polled. The guard may not tell those apart.
+    let mut tokenless = summary();
+    tokenless.instance_id = None;
+    app.remote
+        .seed_for_test("devbox.invalid", "/r/registry.json", vec![tokenless]);
+    assert!(
+        !app.row_carries_an_instance(&(Some("devbox".into()), "alpha".into())),
+        "the snapshot must say tokenless, or this tests the guarded path instead"
+    );
+
+    // The confirmation captured NOTHING.
+    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1", None);
+
+    // BEFORE THE DRAIN. `drain_sent_writes` REMOVES each finished slot, so asking this after one
+    // is vacuous — the map is empty either way. That is the same shape of mistake as asserting the
+    // absence of a delegation against a status prefix.
+    assert!(
+        nothing_in_flight(&app),
+        "an unidentifiable row must not be removed over ssh: {}",
+        app.status
+    );
+    assert!(
+        app.status.contains("without an instance id"),
+        "and the refusal says why: {}",
+        app.status
+    );
+}
+
+/// A REMOVAL RETIRES THE DRAFT IT WAS DISPATCHED WITH, not whatever sits at that address when the
+/// answer lands. `RowKey` is an ADDRESS, and a replacement session takes the same one: `pmtui-codex`
+/// installed a new `alpha` at the same address while a removal was out, typed prose into ITS
+/// composer, and the drain deleted that prose on A's success.
+///
+/// The text is what tells them apart, exactly as it does for the message composer and the Scheduler
+/// form — a tag alone cannot, because the slot's tag belongs to A either way.
+/// → `docs/decisions.md`, "a removal retires the draft it was sent with".
+#[test]
+fn a_removal_does_not_retire_a_draft_typed_after_it_was_sent() {
+    let (mut app, dir) = remote_app();
+    seed_local_namesake(&mut app, &dir, "alpha");
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+    app.message_drafts
+        .insert(key.clone(), crate::tests::msg_buf("A's prose"));
+
+    app.remove_project(&key, "pm-alpha-1", Some(INSTANCE));
+
+    // The replacement arrives and the human types for IT, at the same address.
+    app.message_drafts
+        .insert(key.clone(), crate::tests::msg_buf("B's prose, typed after"));
+
+    app.drain_sent_writes();
+
+    let kept = app.message_drafts.get(&key).map(|buf| buf.text());
+    assert_eq!(
+        kept.as_deref(),
+        Some("B's prose, typed after"),
+        "the replacement's prose was deleted by A's removal: {:?}",
+        app.status
+    );
+}
+
+/// AN IMMEDIATELY REFUSED ANSWER KEEPS THE PROSE A HUMAN TYPED. `submit_answer` closes the overlay
+/// before the write goes out, and the remote arm ignores the `Delegation` — so when the per-session
+/// gate refuses (another write for that far session is already out), the typed answer went nowhere
+/// and the overlay was gone with it. `pmtui-codex` drove it on 2026-12-31: held a rename, typed an
+/// answer, pressed Enter, and got `UiMode::Normal` with no `--answer` across the wire.
+///
+/// A refusal wrote nothing, so the human must be able to press Enter again on the same stop.
+#[test]
+fn an_answer_refused_by_the_gate_keeps_its_overlay_and_text() {
+    let (mut app, _d) = needy_app();
+    let held = super::schedule::hold_writes(&mut app);
+    // Occupy the far session's single write slot, exactly as any other verb would.
+    app.dispatch_for_id(
+        &(Some("devbox".into()), "alpha".into()),
+        &["--rename", "held"],
+    );
+
+    press_s(&mut app);
+    if let UiMode::Answering { input, .. } = &mut app.mode {
+        for c in "do the second thing".chars() {
+            input.insert(c);
+        }
+    }
+    app.submit_answer();
+
+    match &app.mode {
+        UiMode::Answering { input, .. } => assert_eq!(
+            input.as_str(),
+            "do the second thing",
+            "the overlay kept the wrong text"
+        ),
+        other => panic!(
+            "a refused answer threw away what was typed: {other:?} — {}",
+            app.status
+        ),
+    }
+    super::schedule::let_writes_answer(&held);
+}
+
+/// ONE FAR SESSION SERIALIZES ACROSS BOTH REGISTRIES. `sending_messages` and `sending_writes` are
+/// separate maps, so each gate saw only half the traffic: `pmtui-codex` accepted a message AND a
+/// fork on one session on 2026-12-31, and recorded the fork reaching the host FIRST. That is the
+/// hazard "an inline verb must not overtake a dispatched one" was written about, which outlived the
+/// deletion of the inline path — a map boundary is not a resource boundary.
+/// → `docs/decisions.md`, "one far session serializes across both registries".
+#[test]
+fn a_verb_is_refused_while_a_message_to_the_same_far_session_is_out() {
+    let (mut app, _d) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+    let target = crate::send::SendTarget {
+        instance: Some(INSTANCE.to_string()),
+        id: "alpha".into(),
+        host: Some("devbox".into()),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    app.deliver_remote(&target, "a turn for the agent")
+        .expect("the message dispatches")
+        .expect("a remote target");
+
+    let verdict = app.dispatch_for_id(&key, &["--fork"]);
+
+    assert_eq!(
+        verdict,
+        crate::app::Delegation::Refused,
+        "a fork overtook a message to the same session: {}",
+        app.status
+    );
+    assert!(
+        app.status.contains("was not sent"),
+        "and it says so: {}",
+        app.status
+    );
+    super::schedule::let_writes_answer(&held);
+}
+
+/// AND THE OTHER DIRECTION: a message is refused while a VERB is out for the same far session. Both
+/// halves are needed, because either gate alone leaves the ordering hazard open in one direction.
+/// → `docs/decisions.md`, "one far session serializes across both registries".
+#[test]
+fn a_message_is_refused_while_a_verb_on_the_same_far_session_is_out() {
+    let (mut app, _d) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    let key = (Some("devbox".to_string()), "alpha".to_string());
+    assert_eq!(
+        app.dispatch_for_id(&key, &["--rename", "held"]),
+        crate::app::Delegation::Dispatched,
+        "{}",
+        app.status
+    );
+
+    let target = crate::send::SendTarget {
+        instance: Some(INSTANCE.to_string()),
+        id: "alpha".into(),
+        host: Some("devbox".into()),
+        root: std::path::PathBuf::from("/w/alpha"),
+        session: "pm-alpha-1".into(),
+        agent_loop: true,
+        driven: false,
+        in_chat: false,
+        engine: None,
+    };
+    let refused = app.deliver_remote(&target, "a turn for the agent");
+
+    assert!(
+        refused.is_err(),
+        "a message overtook a verb on the same session: {:?}",
+        refused.map(|d| format!("{d:?}"))
+    );
+    let why = format!("{:#}", refused.unwrap_err());
+    assert!(
+        why.contains("was not sent") && why.contains("draft is kept"),
+        "and it says the draft survives: {why}"
+    );
+    super::schedule::let_writes_answer(&held);
 }
