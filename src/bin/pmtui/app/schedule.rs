@@ -93,6 +93,16 @@ pub(crate) struct ScheduleForm {
     /// THE SUBMISSION THIS FORM IS WAITING ON, once it has dispatched one. A completion carrying a
     /// different tag is about an earlier form and must not close this one.
     pub(crate) sent: Option<u64>,
+    /// THE THREE FIELDS AS THEY WERE SENT, so a late answer cannot close a form that has been typed
+    /// into since.
+    ///
+    /// THE TAG ALONE IS NOT ENOUGH, which the message composer already knew and this form did not.
+    /// A dispatch leaves the form OPEN and a person keeps typing into it; the answer then arrived,
+    /// matched the tag, closed the form and discarded words that had never been sent.
+    /// `pmtui-codex` measured it: the draft read "base first UNSENT", the field closed, and the disk
+    /// held "base first".
+    /// → `docs/decisions.md`, "a remote send leaves the render thread".
+    sent_text: Option<(String, String, String)>,
     pub(crate) form: CreateForm,
 }
 
@@ -131,8 +141,18 @@ impl ScheduleForm {
                     .as_nanos()
             ),
             sent: None,
+            sent_text: None,
             form,
         }
+    }
+
+    /// The three fields as they stand, which is what a submission records and a completion checks.
+    fn typed(&self) -> (String, String, String) {
+        (
+            self.form.dir.trim().to_string(),
+            self.form.name.trim().to_string(),
+            self.form.goal.trim().to_string(),
+        )
     }
 
     /// Tab / Shift+Tab over the rows, in the order they are drawn. Host leads, because the folder
@@ -717,14 +737,14 @@ impl App {
                 if let Some(owner) = slot.select_on_success {
                     self.schedule.selected = Some(owner);
                 }
-                // THE FORM CLOSES ONLY FOR ITS OWN SUBMISSION. A human who pressed Esc and opened a
-                // second form has a different tag in it, and this answer is not about that one.
-                if self
-                    .schedule
-                    .form
-                    .as_ref()
-                    .is_some_and(|form| form.sent == Some(slot.tag))
-                {
+                // THE FORM CLOSES ONLY FOR ITS OWN SUBMISSION, AND ONLY IF IT STILL HOLDS WHAT WAS
+                // SENT. The tag rules out an answer about an earlier form, which a human reaches by
+                // pressing Esc and opening a second one. The TEXT rules out an answer about THIS
+                // form, typed into since the dispatch — closing on the tag alone discarded words
+                // that had never been sent. Both halves are what the message composer requires.
+                if self.schedule.form.as_ref().is_some_and(|form| {
+                    form.sent == Some(slot.tag) && form.sent_text.as_ref() == Some(&form.typed())
+                }) {
                     self.schedule.form = None;
                 }
             }
@@ -1050,6 +1070,7 @@ impl App {
             && let Some(form) = self.schedule.form.as_mut()
         {
             form.sent = Some(tag);
+            form.sent_text = Some(form.typed());
         }
     }
 
