@@ -166,7 +166,26 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
   different paths each take their own lock and both broker. **Fix:** canonicalise the registry path
   before deriving the lock, or refuse a registry argument that is a symlink. Weigh against the
   blast radius: every lock path in the product is derived this way, not only this one.
-## observed, not yet diagnosed (6)
+## observed, not yet diagnosed (7)
+
+- [ ] **tests/integration/autopilot_dial.rs:529** · `the dial test trusts a sort order it does not set`
+  - **Claim** — `autopilot_off_stops_the_nudges_without_killing_the_session` failed once in CI on
+    PR #291 with `m` having landed on `z-ctl` instead of `a-loop`: the capture showed `z-ctl`
+    `monitoring [A] · every 5s` and `a-loop` `offline [S]`, with the `▸` on `z-ctl`. The run's own
+    local twin was 84/0 on the same commit, and the re-run after an unrelated push passed, so it is
+    intermittent.
+  - **Why it is suspected, not proven** — the test's comment (line 526) states the premise:
+    "`a-loop` sorts FIRST at every posture rank the driven row can reach, and `z-ctl` stays Fresh
+    (rank 2) ... so the selection, which starts at 0 and is never moved, is always `a-loop`". But
+    the failing capture lists `z-ctl` (2s) ABOVE `a-loop` (19s), which is what a newest-first
+    tiebreak between two same-rank rows would do — `rows_within_a_machine_run_newest_active_first`
+    names that rule. Before `m` lands, nothing has driven either row, so both are at the same rank
+    and the premise has nothing to stand on.
+  - **Fix** — do not change the sort. Either press `m` on a row the test has SELECTED explicitly,
+    or assert the selection before pressing. Read `row_order`'s tiebreak first: if same-rank rows
+    really are newest-first, the comment is wrong rather than the product, and PR #291's green
+    re-run means this costs a CI cycle rather than correctness.
+
 
 - [ ] **src/bin/pmtui/tests/broker_headless.rs:262** · `a drain test races its own launch`
   - **Claim** — `a_drain_keeps_running_until_the_request_it_found_is_answered` sometimes finds the
