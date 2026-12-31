@@ -32,6 +32,13 @@ rounds then changed both, and the prose stayed as it was, because prose has no c
 behaviour the text claims for it. A quoted line that is edited away fails the test by name, which is
 the same convention `plain_language.rs` already uses. Verified by restoring the original `5/10`
 sentence: `the_step_example_runs_to_the_top_of_the_field` fails on it.
+
+AND THE SIXTH SKILL BROKE A SILENT COUNT. `tests/repo_contract_test.sh` asserted `skills/` holds
+exactly five directories, as a bare `test ... -eq 5` with no message, so CI's `tests` step exited 1
+in 34 milliseconds printing nothing, on a branch whose `cargo test` was green. I had run the contract
+test on this work exactly once, BEFORE committing the skill, and never again — it is on the required
+list and I skipped it. The count now names what to change, and `pmtui-schedule` is in the loop that
+checks a published skill stays installable.
 ## 2026-12-31 — the merge blocker was backward compatibility
 
 Fifth `pmtui-codex` round, and the first to find something that had to be fixed BEFORE merge rather
