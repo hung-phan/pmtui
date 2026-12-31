@@ -271,7 +271,16 @@ impl App {
         } else {
             &["--restart"]
         };
-        if self.delegate_for_id(key, verb).is_remote() {
+        // DISPATCHED: a restart's answer only reports, and the per-session gate is what stops a
+        // SECOND restart while one is out — which matters here more than for a reporting verb,
+        // because a repeated `--restart` can stop the REPLACEMENT the first one started.
+        // → `docs/decisions.md`, "an inline verb must not overtake a dispatched one".
+        // `is_remote()` IS TRUE FOR A REFUSAL TOO, which is the whole reason it exists: a refused
+        // remote row must not fall through to the local path, where `r` would find this registry's
+        // namesake and restart THAT. A separate `Refused` arm here was dead code — a mutation proved
+        // it — and the guarantee is pinned by
+        // `a_refused_remote_restart_does_not_restart_a_local_namesake`.
+        if self.dispatch_for_id(key, verb).is_remote() {
             self.refresh();
             return;
         }

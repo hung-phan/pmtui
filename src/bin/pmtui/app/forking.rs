@@ -91,7 +91,10 @@ impl App {
             return;
         }
         if view.host.is_some() {
-            self.delegate_if_remote(&["--fork"]);
+            // DISPATCHED. The gate matters here too: a fork is NOT idempotent — `fork_core`
+            // reserves a fresh id per call, so a second one makes a second session.
+            let key = (view.host.clone(), view.id.clone());
+            self.dispatch_for_id(&key, &["--fork"]);
             self.refresh();
             return;
         }

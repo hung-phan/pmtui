@@ -96,7 +96,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   pane-input lock and final pane recheck.
 - A DELEGATED WRITE WHOSE ANSWER ONLY REPORTS IS DISPATCHED, NOT AWAITED, under
   `WriteKey { ssh, registry, kind, id }` in `App::sending_writes` — ONE registry and one drain for
-  every kind. `Delegation::Dispatched` is not `Sent`: nothing may be decorated, dropped or chained on
+  every kind, and every dispatch goes through the shared `--start-pmd` fallback. `Delegation::Dispatched` is not `Sent`: nothing may be decorated, dropped or chained on
   a verb that has not run. A second verb on a row already in flight is REFUSED. The drain does not
   re-read the board, because a session verb's change is on the far host and the fleet poll is what
   shows it. The verbs that BRANCH on their answer still run inline.
