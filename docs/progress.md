@@ -10,6 +10,22 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — `p` on a paused far row stops pausing it again
+
+Settling a backlog row about a test's NAME found a real defect. `p_on_a_paused_remote_row_resumes_it_too`
+asserted only that something reached the host, which a `--resume` mutation survived. Asserting WHICH
+verb crossed showed `--pause` going over ssh to a row whose listing already said `enabled:false`:
+the already-paused refusal reads the local registry, and a remote row is not in it.
+
+`pause_session` now answers a paused REMOTE row above the remote arm, naming the key that lifts the
+pause, and sends nothing. Remote only: gating on `!enabled` alone preempted `refuse_unstartable` and
+cost an incomplete fork row and a staged spawn row their specific refusals, which two tests caught.
+
+Mutations both ways: disabling the gate fails the remote refusal, widening it to local rows fails
+the two local ones.
+
+→ `docs/decisions.md`, "already paused is not a far write".
+
 ## 2026-12-31 — the last inline write leaves the render thread
 
 `--answer`/`--stop` dispatches, and the inline write path is deleted with it: `delegate_for_id`,
