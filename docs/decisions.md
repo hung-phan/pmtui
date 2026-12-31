@@ -68,6 +68,18 @@ purpose, because over ssh an empty argument is far more likely a shell that expa
 human meaning "leave it alone". The old goal stands, so "saved" would be a small lie; the dial still
 needs sending, which is the one case where stage two runs alone.
 
+**A REFUSED DIAL IS NOT A DIAL THAT IS OFF.** The first wording said "autopilot is NOT on", which the
+exit code cannot support: `session_ops` writes `config.json` BEFORE the resume that can fail, so a
+contended lease answers exit 3 `changed:false` with the dial already on disk. `pmtui-codex` measured
+it against a real scratch registry. Every refused or unknown dial now says "the autopilot change did
+not complete … read the row", and the partial write itself is a row in `docs/review-backlog.md` —
+reordering a file `Daemon` reads does not belong inside a dispatch change.
+
+**AND A SUCCESSFUL DIAL CAN CARRY A WARNING.** `session_cli` appends "— but pmd could not be started
+(…)" to the detail of a tier write that EXITED 0, so a receipt composed here that ignores the detail
+drops the one fact that matters: the dial is set and nothing is driving the row. Also `pmtui-codex`,
+by tracing the CLI.
+
 **Consequence:** the `--start-pmd` compatibility retry is now ONE free function,
 `run_verb_with_start_pmd_fallback`, shared by the inline path and this worker. It was about to be
 copied, and a second copy of a compatibility rule is exactly how six wordings of "no document" came to

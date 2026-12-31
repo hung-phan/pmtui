@@ -254,27 +254,41 @@ fn tier_outcome(
     use crate::app::schedule::WriteDone;
     match run {
         Err(e) if !e.after_spawn => WriteDone::Answered {
+            // NOT "autopilot is NOT on". `session_ops` writes the dial BEFORE the resume that can
+            // fail, so a non-zero exit can still have moved it — `pmtui-codex` held the registry
+            // lock and got exit 3 `changed:false` with `config.json` already saying autopilot and
+            // the row still `enabled:false`. The exit code cannot support the stronger claim.
+            // → `docs/review-backlog.md`, the partial tier write.
             detail: format!(
-                "{label}: goal {goal_half} on {host_label}, but autopilot is NOT on — could not \
-                 reach it again ({e})"
+                "{label}: goal {goal_half} on {host_label}, but the autopilot change did not \
+                 complete — could not reach it again ({e}); read the row"
             ),
             applied: false,
         },
         Err(e) => WriteDone::Unknown {
             detail: format!(
-                "{label}: goal {goal_half} on {host_label}; autopilot may or may not be on ({e}) — \
-                 read the row"
+                "{label}: goal {goal_half} on {host_label}; the autopilot change may or may not \
+                 have landed ({e}) — read the row"
             ),
         },
         Ok(out) if out.ssh_itself_failed() => WriteDone::Unknown {
             detail: format!(
-                "{label}: goal {goal_half} on {host_label}; autopilot may or may not be on — read \
-                 the row"
+                "{label}: goal {goal_half} on {host_label}; the autopilot change may or may not \
+                 have landed — read the row"
             ),
         },
         Ok(out) if out.code == Some(0) => WriteDone::Answered {
             detail: {
-                let said = format!("{label}: autopilot on, goal {goal_half} ({host_label})");
+                let mut said = format!("{label}: autopilot on, goal {goal_half} ({host_label})");
+                // THE FAR HOST'S OWN WARNING SURVIVES. `session_cli` appends "— but pmd could not
+                // be started (…)" to the detail of a SUCCESSFUL tier write, so a composed receipt
+                // that ignores the detail silently drops the one fact that matters: the dial is set
+                // and nothing is driving the row. Found by `pmtui-codex` tracing the CLI.
+                if let Some(detail) = parse_remote_result(&String::from_utf8_lossy(&out.stdout))
+                    && let Some(warning) = detail.split_once(" — but ").map(|(_, w)| w)
+                {
+                    said.push_str(&format!(" — but {warning}"));
+                }
                 if skewed {
                     format!("{said} — {host_label} could not start its pmd (needs a pmtui update)")
                 } else {
@@ -291,7 +305,8 @@ fn tier_outcome(
             };
             WriteDone::Answered {
                 detail: format!(
-                    "{label}: goal {goal_half} on {host_label}, but autopilot is NOT on: {why}"
+                    "{label}: goal {goal_half} on {host_label}, but the autopilot change did not \
+                     complete: {why}"
                 ),
                 applied: false,
             }

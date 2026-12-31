@@ -40,9 +40,18 @@ WIRE); arming it after an UNKNOWN goal (a separate case, because the wording dif
 an empty goal as "saved" rather than "kept". The retry extraction landed separately and changed no
 test. 1925 bin tests, coverage, real tmux.
 
-**Follow-ups** — `remove`, `restart` and `fork` are the last three inline. `remove` is the one to take
-carefully: it drops a row and a draft, and `lifecycle.rs` already spells out that a DISPATCHED removal
-must not clear either.
+**Reviewed by `pmtui-codex`, which confirmed the unknown-goal call and found three more** — the
+refused-dial wording overclaimed ("autopilot is NOT on" is not something the exit code can support,
+and it measured a refused write that had already set the dial); the GOAL field still lost its typed
+text on an immediate refusal, which I had fixed for the directive and rename fields in the same
+change and missed here; and a tier write that exits 0 can carry "— but pmd could not be started",
+which the composed receipt discarded. All three fixed with tests.
+
+**Follow-ups** — two new backlog rows: the pre-existing partial tier write (`config.json` is written
+before the resume that can fail), and `remove`'s prerequisite. `pmtui-codex` answered the question I
+took to it BEFORE writing: `remove` may go off-thread, but only once the wire carries the identity the
+human confirmed and the far side checks it before the kill. That shares the identity work with the
+`session --message` row, so the two land together. `restart` and `fork` are next.
 
 ## 2026-12-30 — four more delegated verbs stop blocking the render thread
 

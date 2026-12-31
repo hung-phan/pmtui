@@ -557,7 +557,7 @@ fn a_goal_that_never_ran_is_told_apart_from_one_whose_answer_was_lost() {
     app.dispatch_goal_for_id(&key, "ship it", true);
     app.drain_sent_writes();
     assert!(
-        app.status.contains("goal saved") && app.status.contains("may or may not be on"),
+        app.status.contains("goal saved") && app.status.contains("may or may not have landed"),
         "the goal landed; the dial did not answer: {}",
         app.status
     );
@@ -643,7 +643,8 @@ fn a_dial_that_never_ran_still_reports_the_goal_as_saved() {
     );
     app.drain_sent_writes();
     assert!(
-        app.status.contains("goal saved") && app.status.contains("autopilot is NOT on"),
+        app.status.contains("goal saved")
+            && app.status.contains("autopilot change did not complete"),
         "the goal landed and the dial never went: {}",
         app.status
     );
@@ -698,6 +699,75 @@ fn a_session_verb_whose_answer_was_too_large_is_unknown() {
         host_saw(dir.path()).contains("'--rename'"),
         "it ran: {}",
         host_saw(dir.path())
+    );
+}
+
+/// THE GOAL FIELD KEEPS ITS TEXT ON AN IMMEDIATE REFUSAL, like the directive and rename fields.
+///
+/// `pmtui-codex` found this one still open after I had fixed the other two in the same change: hold a
+/// rename, open the remote goal editor, type a goal, press Enter — no goal crossed the wire, the mode
+/// went to Normal and the text was gone.
+#[test]
+fn an_immediately_refused_goal_keeps_the_field_and_the_typed_text() {
+    let (mut app, dir) = remote_app();
+    let held = super::schedule::hold_writes(&mut app);
+    app.dispatch_for_id(
+        &(Some("devbox".to_string()), "alpha".to_string()),
+        &["--rename", "first"],
+    );
+
+    // `g` is offered only on a row pmd drives, matching the chip, and it opens on the goal READ from
+    // that host — a read, which the in-flight gate does not block.
+    far_steering(dir.path(), "ship it", "never push to main");
+    app.projects[0].tier = Some(agent_manager::state::Tier::Autopilot);
+    app.projects[0].mode = Mode::AgentLoop;
+    app.begin_goal_edit();
+    let UiMode::EditingGoal { .. } = &app.mode else {
+        panic!("the goal field opened: {:?}", app.mode)
+    };
+    if let UiMode::EditingGoal { input, .. } = &mut app.mode {
+        input.insert_str("ship the thing");
+    }
+    app.submit_goal_edit();
+
+    assert!(
+        matches!(&app.mode, UiMode::EditingGoal { input, .. }
+            if input.text().contains("ship the thing")),
+        "the refusal kept the field and the text: {:?}",
+        app.mode
+    );
+    assert!(
+        !sent_writes(dir.path()).contains("'--goal'"),
+        "and nothing crossed the wire: {}",
+        sent_writes(dir.path())
+    );
+    super::schedule::let_writes_answer(&held);
+}
+
+/// A FAR PMD THAT DID NOT START IS STILL REPORTED, even though the tier write SUCCEEDED.
+///
+/// `session_cli` appends "— but pmd could not be started (…)" to the detail of a successful tier
+/// write, so a receipt composed here that ignores the detail drops the one fact that matters: the
+/// dial is set and nothing is driving the row. Found by `pmtui-codex` tracing the CLI.
+#[test]
+fn a_far_pmd_that_failed_to_start_is_reported_beside_the_saved_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_whose_host_runs(
+        dir.path(),
+        "ssh-pmd-failed",
+        concat!(
+            r#"printf '%s\n' '{"command":"session","verb":"tier","id":"alpha","state":"done","#,
+            r#""changed":true,"detail":"alpha autopilot — but pmd could not be started (no tmux)"}'"#,
+            "\nexit 0"
+        ),
+    );
+    app.dispatch_goal_for_id(&(Some("devbox".to_string()), "alpha".to_string()), "", true);
+    app.drain_sent_writes();
+    assert!(app.status.contains("autopilot on"), "{}", app.status);
+    assert!(
+        app.status.contains("pmd could not be started"),
+        "the far warning survives the composed receipt: {}",
+        app.status
     );
 }
 
@@ -825,7 +895,8 @@ fn a_refused_goal_never_arms_the_dial_and_a_refused_dial_still_saves_the_goal() 
     app.dispatch_goal_for_id(&key, "ship it", true);
     app.drain_sent_writes();
     assert!(
-        app.status.contains("goal saved") && app.status.contains("autopilot is NOT on"),
+        app.status.contains("goal saved")
+            && app.status.contains("autopilot change did not complete"),
         "both halves, because a refused dial does not erase a saved goal: {}",
         app.status
     );
