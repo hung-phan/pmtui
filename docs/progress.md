@@ -10,6 +10,148 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — codex's fourth pass: the fixes hold, and I stopped at the documented limits
+
+`pmtui-codex` ran a real CLI against a real `--drain` on a private tmux. The handover works:
+ordinary removal succeeded in 428ms with the marker absent and the row cleared; against a
+deliberately stopped drain it returned 3 after 3908ms with the row retained, and the retry succeeded
+once the drain was back. The executable-replacement re-check passed too — `false` before, a non-empty
+restart hint after an atomic rename — so the hint that never fired now fires. `state_off` confirmed
+as ordinary ink and bold.
+
+Two reproducible limits remain in the single shared yield marker. Two waiters overwrite each
+other's, and whichever gives up first clears it for everyone: A published and paused, B overwrote
+and timed out and cleared, and A then spent a further 3805ms retrying and returned 3 with a willing
+drain still holding the lease. And `SIGKILL` skips the cleanup, so a killed waiter's marker lingers
+to the 60s age bound and a fresh drain hands over with nothing waiting.
+
+**I did not fix them, and that is the point of this entry.** Neither lost a job. The sound fix is
+codex's: one per-registry waiter lockfile, a SHARED `flock` held by each waiter and a non-blocking
+EXCLUSIVE probe by the drain, which fails exactly while a waiter lives — no `/proc`, no
+read-then-unlink, and it works where `/proc` does not. `rustix` already has the primitive and
+`src/lease.rs` already wraps it. But it needs the DASHBOARD to hold its lock across frames, and this
+would be my THIRD revision of a mechanism I have already broken once in this session. It is a change
+of its own, with its own review. Both limits and the four-second budget are documented at the code
+and in the backlog with codex's measurements.
+
+Also corrected: the wait is a budget, not a progress guarantee. 40 attempts carry 39 sleeps.
+
+## 2026-12-31 — codex's third pass: the revert was clean, and all three of my survivors were wrong
+
+`pmtui-codex` confirmed `fcae279` safe on the reverted guards — ENOENT and a stale socket each gave
+exit 1, one row, a `Ready` receipt, intact state and clean checkout, with an identical live pane pid
+before and after. Then it found three things wrong with what I had KEPT, and I had argued for all
+three.
+
+1. **A regression I introduced.** I made the broker check `/proc` for the yield requester's pid and
+   called it a safe hint because a wrong answer only makes the asker retry. There is no asker left
+   to retry: a CLI publishes its request and EXITS before the broker next samples. Four real
+   removals 650ms apart all returned 3 while the holder kept its lease. On macOS, with no `/proc`,
+   not even a persistent dashboard could satisfy the predicate — handover stopped existing. Fixed by
+   deleting the predicate and making the ASKER wait: publish, then `acquire_with_retry` for a
+   bounded window, then remove its own request either way. That also answers the abandoned-marker
+   problem the predicate was invented for, where it belongs.
+2. **The stale-binary hint never fired once.** `current_exe()` does NOT strip the kernel's
+   ` (deleted)` marker, which I asserted it did in the function's own doc comment. So the second
+   stat failed, the comparison answered "cannot tell", and the sentence was always empty.
+   Reproduced here with a real child executable: `current_exe()` returned
+   `".../victim3 (deleted)"` against running inode `33943674`. My unit test asserted the `false`
+   arm — the only one a test runner can reach — and I read its green as coverage of the feature.
+   Now `readlink` is parsed, the logic is split so every arm is reachable, and the composition is
+   verified in a replaced child: `false` before, `true` after.
+3. **The `off` chip.** Reversing swaps a pair rather than improving one, so the ratio is unchanged:
+   2.999:1 selected on `catppuccin-mocha`, 1.439:1 on `rose-pine-moon`, under 4.5:1 on 36 of 39
+   themes. I had measured the first number myself and talked past it by pointing at the product's
+   other weak chips — which argues those are weak, not that this is legible. `state_off()` is now
+   the row's ordinary ink with BOLD and no fill, which on a selected row is exactly the pair every
+   other cell of that row already uses. The em dash, the readable task ink and the untouched
+   enabled row all stood.
+
+Three times in one session I defended a guess with reasoning and codex refuted it with a running
+process. The pattern is the same each time: I claimed a wrong answer was harmless by looking at the
+read rather than at the system around it.
+
+→ `docs/decisions.md`, "the asker waits, rather than the holder guessing who asked", "a check whose
+true arm no test can reach is a check nobody has run", and "a reversed chip swaps a pair, it does not
+improve one".
+
+## 2026-12-31 — two of my fixes were destructive, and codex proved it with running code
+
+I shipped five fixes for a row a user could not remove. Two were wrong in the dangerous direction,
+and `pmtui-codex` broke both against real tmux rather than arguing about them.
+
+- A MOVED SOCKET answers "no server" while the child is untouched. codex ran a real scheduled job in
+  a clean worktree, renamed its private socket, and removed the row: exit 0, rows 0, checkout gone,
+  receipt `Cancelled` — with server pid 1091105 and pane pid 1091360 alive and `pane_dead=0` through
+  the moved path. I had ASKED whether that hazard was acceptable because the human types
+  `--remove --yes`, and talked myself into yes. It is not: the confirmation authorises ending the
+  job, and the receipt then claims that happened while the pane still ran.
+- `/proc` ANSWERED WRONGLY across a pid namespace — a live server read as gone — and the pid string
+  was never canonicalised: for live pid 322, `322` answered false and `0322` answered true, because
+  the lookup used the raw text. I reproduced that second half here in a minute.
+
+Per the standing rule, I REVERTED the commit to its parent rather than patching on top, then
+re-applied only what was not destructive: `{error:#}` at the three read-failure sites, the
+broker-lease ask with exit 3, and the stale-binary hint. `ServerAnswer::NoServer`,
+`Attested::NoServerThere` and `recorded_server_pid_is_gone` are gone entirely.
+
+Codex's fourth finding also landed: the yield request was age-only for 60s, so an ABANDONED marker
+moved unrelated later brokers — two fresh drains both printed `broker stopped: HandedOver` with the
+receipt still `Ready`. It now requires the requester to still exist, which is a hint and never
+evidence. Two tests used `std::process::id() + 1` as "somebody else", a coin toss once liveness is
+read; they now use pid 1 and a pid above any `pid_max`.
+
+The user's original problem is therefore still open in the product, though their row is gone: a row
+whose server is genuinely dead needs a person taking responsibility, or a `forget` that drops the
+row without claiming the child is dead. That is a new capability, not a relaxed guard.
+
+→ `docs/decisions.md`, "an address proves nothing about a server, and /proc proves nothing about
+another namespace".
+
+## 2026-12-31 — the scheduler's off state is a label now, and measuring it changed the design twice
+
+On the user's report that the colours were "not good" when a task is turned off.
+
+The whole row took one `text_dim()` style, so the one row they had deliberately changed became the
+hardest text on the page to read, and `off` said "unimportant" when it means "this will never fire".
+NEXT also showed an occurrence for a rule that cannot fire. Now the state cell is its own span with a
+muted filled chip, the task and folder keep ordinary ink, only the schedule columns dim, and NEXT
+shows an em dash.
+
+Measuring it changed the design twice. Hueing the ENABLED label looked symmetric and is worse —
+across all 39 themes `theme::live()` as text falls to 1.42:1 on `gruvbox-light`, where ordinary ink
+holds 3.64:1 everywhere — so only the exceptional state is coloured. And I nearly dropped the chip
+too, reading its 3.00:1 on a selected row against a 4.5 bar; the product's own shipped chips measure
+1.14 to 1.80 by that metric, and the figure that matters for a REVERSED chip is the field against the
+glyphs showing through, 7.37:1 unselected. The bar was mine, not the codebase's.
+
+Rendered under real tmux at 120x20 before and after, not only asserted. The tests read buffer CELLS,
+and must index by cell rather than `str::find`: a byte offset lands several columns past its glyph on
+a line carrying box-drawing and em-dash characters, which made my first assertion pass against
+anything.
+
+→ `docs/decisions.md`, "a disabled task is a label, not faded text".
+
+## 2026-12-31 — an adversarial review found six, and reversed two of the day's own decisions
+
+`pmtui-codex` attacked the far-write model at `f2c50b2` with five probes against a real target CLI
+and registry. All six reproduced here before anything changed.
+
+The worst was pre-existing and destructive: a removal whose confirmation captured no token went out
+UNGUARDED, because the guard asked the board snapshot whether the row has one — and a cache saying
+"no token" is also what it says about a row whose replacement it has not polled yet. A replacement
+session was removed.
+
+Two of the day's own decisions were reversed. `p` no longer shortcuts a paused far row locally: the
+view is a snapshot, so after a resume it refused a pause the human could not then perform. A create
+answering 255 no longer returns the form: codex made a third session with one more Enter.
+
+Both reversals were written-down decisions with stated reasons, and both failed the same way — the
+cost of refusing was priced and the cost of proceeding was not. Mutation testing missed both,
+because the tests encoded the same assumption as the code.
+
+→ `docs/decisions.md`, "six findings from one adversarial review, and two of my own rules reversed".
+
 ## 2026-12-31 — `p` on a paused far row stops pausing it again
 
 Settling a backlog row about a test's NAME found a real defect. `p_on_a_paused_remote_row_resumes_it_too`

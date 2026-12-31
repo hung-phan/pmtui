@@ -60,10 +60,13 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
             Ok(Some(schedules)) => schedules,
             // NO FILE IS NO WORK, not an error: a fleet with no scheduled task never creates one.
             Ok(None) => return fired,
+            // `{error:#}` prints the whole chain; a plain `{error}` showed only `parse <path>` and
+            // dropped serde's reason, which is the one fact a person needs.
             Err(error) => {
-                fired
-                    .problems
-                    .push(format!("the schedule list could not be read: {error}"));
+                fired.problems.push(format!(
+                    "the schedule list could not be read: {error:#}.{}",
+                    crate::scheduler::stale_code_hint()
+                ));
                 return fired;
             }
         };
@@ -104,9 +107,10 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
         Ok(Some(state)) => state,
         Ok(None) => SchedulerState::default(),
         Err(error) => {
-            fired
-                .problems
-                .push(format!("the scheduler state could not be read: {error}"));
+            fired.problems.push(format!(
+                "the scheduler state could not be read: {error:#}.{}",
+                crate::scheduler::stale_code_hint()
+            ));
             return fired;
         }
     };

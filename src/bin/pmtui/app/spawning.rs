@@ -961,7 +961,19 @@ pub(super) fn schedule_refusal(
     let path = scheduler::schedules_path(registry);
     let schedules = match state::read_json_opt::<scheduler::Schedules>(&path) {
         Ok(schedules) => schedules.unwrap_or_default(),
-        Err(error) => return Some(format!("the schedule list could not be read ({error})")),
+        // `{error:#}` RATHER THAN `{error}`: the outermost context here is only `parse <path>`, so a
+        // plain `{error}` printed the path and threw serde's own reason away. Measured on a live
+        // fleet: five consecutive firings failed with `the schedule list could not be read (parse
+        // …/registry.json.schedules.json)` and NOTHING else, against a file that was valid JSON —
+        // the real reason was a field the reading process was too old to know, and the receipt could
+        // not say so. The hint names that case, which is why the two shipped together.
+        // → `docs/decisions.md`, "a refusal that hides its reason is a refusal nobody can act on".
+        Err(error) => {
+            return Some(format!(
+                "the schedule list could not be read ({error:#}).{}",
+                scheduler::stale_code_hint()
+            ));
+        }
     };
     let Some(entry) = schedules.entries.iter().find(|entry| entry.id == id) else {
         return Some(format!("schedule entry {id:?} is not in the schedule list"));

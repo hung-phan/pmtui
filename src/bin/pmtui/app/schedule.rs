@@ -248,7 +248,7 @@ pub(crate) struct WriteSlot {
     /// that nothing happened. Inline removal could decide at the call site because the answer was
     /// already in hand; a dispatched one cannot, so the decision travels here.
     /// → `docs/review-backlog.md`, the row for the verbs that branch on their answer.
-    pub(crate) clear_draft_on_success: Option<crate::app::RowKey>,
+    pub(crate) clear_draft_on_success: Option<(crate::app::RowKey, String)>,
     /// WHAT IS STILL OUT, for the quit-time report, when the key cannot say it.
     ///
     /// The generic line is `"{key.id} on {key.ssh}"`, which names the row for every verb keyed by
@@ -769,7 +769,18 @@ impl App {
             // A REMOVAL THAT APPLIED RETIRES THE ROW'S DRAFT, and only then. The far host's own
             // answer is the authority: a refusal, a contended lease or a lost ssh all leave the
             // session alive, and the prose a human typed for it with them.
-            if applied && let Some(row) = &slot.clear_draft_on_success {
+            // AND ONLY THE DRAFT IT WAS SENT WITH. `RowKey` is an ADDRESS, and a replacement
+            // session takes the same one — so clearing by key alone deleted prose a human typed
+            // for the row that arrived AFTER this removal went out. The text is what tells them
+            // apart, as it does for the composer and the Scheduler form; a tag cannot, because the
+            // slot's tag belongs to the removal either way.
+            if applied
+                && let Some((row, sent)) = &slot.clear_draft_on_success
+                && self
+                    .message_drafts
+                    .get(row)
+                    .is_some_and(|buf| &buf.text() == sent)
+            {
                 self.message_drafts.remove(row);
             }
             if key.kind != "schedule" {

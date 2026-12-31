@@ -509,7 +509,7 @@ impl App {
         label: &str,
         host_label: &str,
         verb: &[&str],
-        clear_draft: Option<crate::app::RowKey>,
+        clear_draft: Option<(crate::app::RowKey, String)>,
     ) -> Delegation {
         let key = crate::app::schedule::WriteKey {
             ssh: host.ssh.clone(),
@@ -517,6 +517,8 @@ impl App {
             kind: "session",
             id: id.to_string(),
         };
+        // READ BEFORE THE LOCK: one map at a time, always in this order.
+        let message_out = self.message_in_flight(&host.ssh, registry, id);
         let slot = std::sync::Arc::clone(&self.sending_writes);
         {
             let Ok(mut map) = slot.lock() else {
@@ -524,7 +526,10 @@ impl App {
                     format!("{label}: the sending list could not be read, so nothing was sent");
                 return Delegation::Refused;
             };
-            if map.contains_key(&key) {
+            // BOTH REGISTRIES. A message out for this far session blocks a verb too: they are
+            // the same resource, and `--message` types a turn into the live agent that a restart
+            // or a fork is about to act on.
+            if map.contains_key(&key) || message_out {
                 self.status = format!(
                     "already sending a change to {label} on {host_label}. This one was not sent"
                 );
@@ -662,6 +667,8 @@ impl App {
             kind: "session",
             id: id.to_string(),
         };
+        // READ BEFORE THE LOCK: one map at a time, always in this order.
+        let message_out = self.message_in_flight(&host.ssh, registry, id);
         let slot = std::sync::Arc::clone(&self.sending_writes);
         {
             let Ok(mut map) = slot.lock() else {
@@ -669,7 +676,10 @@ impl App {
                     format!("{label}: the sending list could not be read, so nothing was sent");
                 return Delegation::Refused;
             };
-            if map.contains_key(&key) {
+            // BOTH REGISTRIES. A message out for this far session blocks a verb too: they are
+            // the same resource, and `--message` types a turn into the live agent that a restart
+            // or a fork is about to act on.
+            if map.contains_key(&key) || message_out {
                 self.status = format!(
                     "already sending a change to {label} on {host_label}. This one was not sent"
                 );
@@ -779,6 +789,44 @@ impl App {
         )
     }
 
+    /// IS A MESSAGE OUT FOR THIS FAR SESSION? Half of the answer to "is this far session busy".
+    ///
+    /// `sending_messages` and `sending_writes` are SEPARATE maps, so each gate only ever saw half
+    /// the traffic: `pmtui-codex` accepted a message and a fork on one session and recorded the
+    /// fork reaching the host FIRST. That is the hazard
+    /// "an inline verb must not overtake a dispatched one" was written about, surviving the
+    /// deletion of the inline path — the resource is THE FAR SESSION, and a map boundary is not a
+    /// resource boundary.
+    ///
+    /// EACH HELPER TOUCHES ONE MAP. `std::sync::Mutex` is not reentrant and a gate already holds
+    /// its own map's lock, so a combined "is it busy" that locked both would deadlock the moment
+    /// it was called from inside either gate.
+    /// → `docs/decisions.md`, "one far session serializes across both registries".
+    pub(crate) fn message_in_flight(&self, ssh: &str, registry: &str, id: &str) -> bool {
+        self.sending_messages
+            .lock()
+            .map(|map| {
+                map.contains_key(&crate::app::sending::SendKey {
+                    ssh: ssh.to_string(),
+                    registry: registry.to_string(),
+                    id: id.to_string(),
+                })
+            })
+            .unwrap_or(true)
+    }
+
+    /// IS A SESSION VERB OUT FOR THIS FAR SESSION? The other half; see [`Self::message_in_flight`].
+    pub(crate) fn verb_in_flight(&self, ssh: &str, registry: &str, id: &str) -> bool {
+        self.sending_writes
+            .lock()
+            .map(|map| {
+                map.keys().any(|k| {
+                    k.kind == "session" && k.ssh == ssh && k.registry == registry && k.id == id
+                })
+            })
+            .unwrap_or(true)
+    }
+
     /// Dispatch a removal, naming the row whose draft an APPLIED answer retires.
     ///
     /// SEPARATE FROM [`Self::dispatch_for_id`] because only this verb makes a draft meaningless, and
@@ -797,15 +845,12 @@ impl App {
             } => (host, registry, id, label),
         };
         let host_label = host.display().to_string();
-        self.dispatch_session_verb(
-            &host,
-            &registry,
-            &id,
-            &label,
-            &host_label,
-            verb,
-            Some(key.clone()),
-        )
+        // THE DRAFT AS IT STANDS NOW, so the drain can tell it from one typed afterwards.
+        let draft = self
+            .message_drafts
+            .get(key)
+            .map(|buf| (key.clone(), buf.text()));
+        self.dispatch_session_verb(&host, &registry, &id, &label, &host_label, verb, draft)
     }
 
     /// [`App::delegate_for_id`] for a verb whose answer ONLY REPORTS, dispatched off the render
@@ -1295,6 +1340,9 @@ impl App {
         };
         self.next_send_tag = self.next_send_tag.wrapping_add(1);
         let tag = self.next_send_tag;
+        // READ BEFORE THE LOCK, the other half of the same rule: a verb out for this far session
+        // blocks a message too.
+        let verb_out = self.verb_in_flight(&host.ssh, &registry, &t.id);
         let slot = std::sync::Arc::clone(&self.sending_messages);
         {
             let Ok(mut map) = slot.lock() else {
@@ -1306,7 +1354,7 @@ impl App {
             // conversation, the pane or the intent may have moved. `pmtui-codex` named both.
             // → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends
             // it".
-            if map.contains_key(&key) {
+            if map.contains_key(&key) || verb_out {
                 // SAYS WHAT HAPPENED TO THIS MESSAGE, and nothing about the far pane: nothing has
                 // gone wrong over there, and "check the far pane" is the sentence an UNKNOWN fate
                 // earns. Worded by `pmtui-codex`, which pointed out the first version sent a human
@@ -1649,18 +1697,24 @@ impl App {
             let label = label_owned;
             let done = match run {
                 // SSH'S OWN 255 LEAVES THE FATE UNKNOWN, not undone
-                // (`Answer::ssh_itself_failed`), so the words must not promise nothing happened.
-                // The form still comes BACK, because 255 is usually a host that is simply down and
-                // losing a filled-in form to that is the common cost; only a proven post-spawn loss
-                // takes it away.
+                // (`Answer::ssh_itself_failed`), SO THE FORM DOES NOT COME BACK. It did, on the
+                // reasoning that 255 is usually a host that is simply down and losing a filled-in
+                // form to that is the common cost. `pmtui-codex` priced the other side on
+                // 2026-12-31: real create committed, the shim answered 255, one more Enter made a
+                // THIRD session. A retyped form costs minutes; a duplicate costs a stray agent with
+                // a worktree, and `create_core` reserves a fresh id per call so nothing can
+                // recognise it as a retry. 255 is not proof the write failed, so it is handled as
+                // the post-spawn loss it may be.
+                // → `docs/decisions.md`, "a create that may have happened is not a create that
+                // failed", and its correction.
                 Ok(out) if out.ssh_itself_failed() => crate::app::schedule::WriteDone::Created {
                     detail: format!(
                         "{label} {} — it may or may not have created the session; read its list \
-                         before trying again",
+                         before creating another",
                         out.no_document_reason()
                     ),
                     id: None,
-                    form_returns: true,
+                    form_returns: false,
                 },
                 // NOTHING RAN, so the form is safe to hand back for one more try.
                 Err(e) if !e.after_spawn => crate::app::schedule::WriteDone::Created {

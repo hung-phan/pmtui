@@ -68,6 +68,58 @@ struct YieldRequest {
 /// seconds; this is the window in which a CRASHED requester stops being believed.
 const YIELD_GRACE_SECS: i64 = 60;
 
+/// Ask whoever holds the broker lease to let go, without an `App`.
+///
+/// `pmtui session --remove` has no dashboard and no broker loop, so it had no way to ask — it
+/// refused a job row outright and TOLD THE HUMAN TO STOP THE HOLDER. That instruction is what made
+/// a live fleet lose its broker: the holder was already willing to hand over, and the only thing
+/// missing was the request.
+/// → `docs/decisions.md`, "a refusal that says stop a process must have tried asking it first".
+pub(crate) fn ask_for_the_broker_lease_at(registry: &std::path::Path) -> anyhow::Result<()> {
+    let request = YieldRequest {
+        requested_by_pid: std::process::id(),
+        requested_at: SystemClock.now(),
+    };
+    agent_manager::state::write_json_atomic(&lease::broker_yield_path(registry), &request)
+}
+
+/// Drop a yield request made by THIS process, whatever came of it.
+///
+/// A marker is only ever honoured while its asker is waiting, so one must not outlive the process
+/// that wrote it: an abandoned request moved unrelated later brokers, which `pmtui-codex` measured
+/// as two fresh drains both handing over with nothing waiting for the lease.
+///
+/// TWO LIMITS IT DOES NOT CLOSE, both reproduced by `pmtui-codex` on real processes and both
+/// retained deliberately — neither lost a job:
+///
+/// 1. ONE MARKER PER REGISTRY, so two waiters share it. A published and paused; B overwrote the
+///    marker, timed out and cleared it; A was still alive and waiting, spent a further 3805ms
+///    retrying and returned 3 while a willing drain held the lease. Whoever gives up first clears
+///    the request for everyone. The read-then-unlink pair below can likewise remove a DIFFERENT
+///    writer's fresh marker if it lands between the two calls.
+/// 2. `SIGKILL` SKIPS THIS, so a killed waiter's marker persists until the 60s age bound. Both a
+///    resumed holder and a fresh drain then hand over with nothing waiting. Once a holder has
+///    decided to yield, clearing cannot undo the decision, so the cost is one unnecessary handover.
+///
+/// The fix for both, when it is worth making, is NOT a liveness guess — that was tried and
+/// regressed. It is one persistent per-registry waiter lockfile: each waiter holds a SHARED `flock`
+/// for as long as it waits, and the drain probes with a non-blocking EXCLUSIVE lock, which fails
+/// exactly while at least one waiter lives. That covers overlapping waiters and crashes alike,
+/// needs no `/proc` and no read-then-unlink, and works where `/proc` does not. `pmtui-codex`
+/// proposed it; `rustix::fs::FlockOperation` already has the primitive. It needs the DASHBOARD to
+/// hold its lock across frames, which is why it is a change of its own rather than a third revision
+/// of this one. → `docs/review-backlog.md`.
+pub(crate) fn stop_asking_at(registry: &std::path::Path) {
+    let path = lease::broker_yield_path(registry);
+    let ours = agent_manager::state::read_json_opt::<YieldRequest>(&path)
+        .ok()
+        .flatten()
+        .is_some_and(|request| request.requested_by_pid == std::process::id());
+    if ours {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 impl App {
     /// Ask whoever holds the broker lease to let go.
     ///
@@ -77,12 +129,7 @@ impl App {
         if self.dashboard_owner_nonce.is_none() {
             return;
         }
-        let request = YieldRequest {
-            requested_by_pid: std::process::id(),
-            requested_at: SystemClock.now(),
-        };
-        let path = lease::broker_yield_path(&self.registry_path);
-        if let Err(error) = agent_manager::state::write_json_atomic(&path, &request) {
+        if let Err(error) = ask_for_the_broker_lease_at(&self.registry_path) {
             self.note_once(
                 "broker-yield:write".into(),
                 format!("spawn: could not ask the broker to hand over ({error:#})"),
@@ -99,6 +146,20 @@ impl App {
             .is_some_and(|request| {
                 request.requested_by_pid != std::process::id()
                     && SystemClock.now() - request.requested_at <= YIELD_GRACE_SECS
+                // NO LIVENESS TEST HERE, and the attempt to add one was a REGRESSION. I argued
+                // a `/proc` read was a safe hint because a wrong answer only makes the asker
+                // retry. `pmtui-codex` measured that there is no asker left to retry: a CLI
+                // publishes its request and EXITS before the broker next samples, so four real
+                // removals 650ms apart all returned 3 while the holder kept its lease. And on a
+                // host with no `/proc` — macOS — not even a persistent dashboard could ever
+                // satisfy it, so handover stopped existing. A predicate with no progress
+                // guarantee is not a hint.
+                //
+                // The abandoned-marker problem it was meant to answer is solved where it
+                // belongs: the asker now stays alive to acquire and REMOVES its own request
+                // either way, so a marker does not outlive its process in the first place.
+                // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who
+                // asked".
             })
     }
 

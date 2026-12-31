@@ -583,3 +583,25 @@ fn a_scheduled_row_staged_as_a_chat_does_not_launch() {
         "a scheduled task runs only as a job",
     );
 }
+
+/// AND IT SAYS WHY IT COULD NOT BE READ. The refusal is written into a receipt a person reads hours
+/// later, so the reason is the whole value of the line. Measured on a live fleet: five consecutive
+/// firings failed with `the schedule list could not be read (parse …/schedules.json)` and nothing
+/// else, against a file that WAS valid JSON — the reading process was simply too old to know a
+/// field in it, and `{error}` had dropped serde's own sentence. The file here is valid JSON whose
+/// shape is wrong, which is exactly that case and which `{error}` alone cannot distinguish from a
+/// truncated write.
+/// → `docs/decisions.md`, "a refusal that hides its reason is a refusal nobody can act on".
+#[test]
+fn an_unreadable_schedule_list_says_what_was_wrong_with_it() {
+    changed_after_staging(
+        |b| {
+            std::fs::write(
+                scheduler::schedules_path(&b.registry),
+                r#"{"entries":[{"id":"entry-1"}]}"#,
+            )
+            .unwrap();
+        },
+        "missing field",
+    );
+}

@@ -282,18 +282,33 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
     let widest = labels.iter().map(|l| text_cols(l)).max().unwrap_or(0);
     let folder_w = widest.max("FOLDER".len()).min(space * 2 / 5);
     let task_w = space - folder_w;
-    let columns = |next: &str, when: &str, on: &str, host: &str, task: &str, folder: &str| {
+    // THREE PIECES, BECAUSE THE MIDDLE ONE CARRIES ITS OWN STYLE. The ON cell is a state LABEL and
+    // has to be drawn in its own span; the widths either side are unchanged, so nothing shifts.
+    // → `docs/decisions.md`, "a disabled task is a label, not faded text".
+    let before_on = |next: &str, when: &str| {
         format!(
-            "{}  {}{on:<3}  {}{}  {}",
+            "{}  {}",
             // A STRUCTURAL CAP, AND DELIBERATELY UNREACHABLE: `row_next` already bounds what it
             // returns, so no test can distinguish this truncate from a bare pad. It is here so a
             // later change to the marker cannot silently displace every column again, which is the
             // defect it answers. shortcut: untested by construction, and the reason it may stay.
             pad_cols(&truncate(next, NEXT_COLS), NEXT_COLS),
             pad_cols(&truncate(when, when_w.saturating_sub(2)), when_w),
+        )
+    };
+    let after_on = |host: &str, task: &str, folder: &str| {
+        format!(
+            "  {}{}  {}",
             pad_cols(host, host_w),
             pad_cols(task, task_w),
             truncate_left(folder, folder_w)
+        )
+    };
+    let columns = |next: &str, when: &str, on: &str, host: &str, task: &str, folder: &str| {
+        format!(
+            "{}{on:<3}{}",
+            before_on(next, when),
+            after_on(host, task, folder)
         )
     };
     let header = format!(
@@ -309,21 +324,45 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
         .iter()
         .zip(labels.iter().zip(&hosts))
         .map(|(row, (folder, host))| {
-            let style = if row.entry.enabled {
-                Style::default().fg(attention::text())
+            // THE TASK STAYS READABLE WHEN THE TASK IS OFF. Dimming the WHOLE row said "unimportant"
+            // about the one row a person had deliberately changed, and made its text the hardest to
+            // read on the page. Only the schedule facts dim — they are the part that no longer
+            // applies — and the state says itself, in its own cell.
+            let (when_style, body_style) = if row.entry.enabled {
+                let ink = Style::default().fg(attention::text());
+                (ink, ink)
             } else {
-                attention::text_dim()
+                (
+                    attention::text_dim(),
+                    Style::default().fg(attention::text()),
+                )
             };
-            let text = columns(
-                &row_next(row, viewer_zone, now),
-                &row.entry.cron,
-                if row.entry.enabled { "on" } else { "off" },
-                host,
-                // One row per entry, whatever a hand-edited file holds.
-                &row.entry.task.replace('\n', " "),
-                folder,
-            );
-            ListItem::new(Line::styled(text, style))
+            // A DISABLED RULE HAS NO NEXT RUN, so the column must not name an instant that will
+            // never arrive. It used to compute and show one exactly as an enabled row does.
+            let next = match row.entry.enabled {
+                true => row_next(row, viewer_zone, now),
+                false => "\u{2014}".to_string(),
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(before_on(&next, &row.entry.cron), when_style),
+                Span::styled(
+                    format!("{:<3}", if row.entry.enabled { "on" } else { "off" }),
+                    match row.entry.enabled {
+                        // The resting case keeps the row's own ink; only `off` is coloured.
+                        true => body_style,
+                        false => attention::state_off(),
+                    },
+                ),
+                Span::styled(
+                    after_on(
+                        host,
+                        // One row per entry, whatever a hand-edited file holds.
+                        &row.entry.task.replace('\n', " "),
+                        folder,
+                    ),
+                    body_style,
+                ),
+            ]))
         })
         .collect();
     let mut state = ListState::default().with_selected(Some(app.schedule_index(rows)));

@@ -2608,11 +2608,29 @@ fn a_job_is_refused_while_another_process_brokers() {
 
     let why = remove(&reg, "kid", &pane_name(&reg, "kid"), &pane).expect_err("refused");
 
-    assert!(!why.is_retryable(), "{}", why.message());
+    // RETRYABLE, AND IT ASKED. This asserted `!is_retryable` and that the refusal "names what to
+    // stop", which was the defect rather than the contract: `broker_loop` honours a yield request
+    // BEFORE its own debt, so a draining holder hands over on its next frame and retrying is exactly
+    // what helps. Measured on a live fleet, where `Stop it, then remove again` sent a human to kill
+    // a broker that was willing to hand over for 2h30m.
+    // → `docs/decisions.md`, "a refusal that says stop a process must have tried asking it first".
     assert!(
-        why.message().contains("spawn-broker lock"),
-        "the refusal names what to stop: {}",
+        why.is_retryable(),
+        "a held lease is answered by running it again: {}",
         why.message()
+    );
+    assert!(
+        why.message().contains("asked to hand the lease over"),
+        "and the caller is told the ask was made: {}",
+        why.message()
+    );
+    // AND IT TOOK ITS REQUEST BACK. Publishing a marker and exiting is what made asking useless: the
+    // broker samples after this process is gone. So the asker waits for the lease itself and leaves
+    // no marker behind for an unrelated later broker to honour.
+    // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who asked".
+    assert!(
+        !agent_manager::lease::broker_yield_path(&reg).exists(),
+        "no abandoned yield request is left behind once the attempt gives up"
     );
     assert!(
         pane.terminated().is_empty(),

@@ -94,6 +94,11 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   confirmations, or lifecycle routing.
 - Quick-switch results commit by stable session id, and composer input always keeps the existing
   pane-input lock and final pane recheck.
+- ONE FAR SESSION SERIALIZES ACROSS BOTH REGISTRIES. `sending_messages` and `sending_writes` are
+  separate maps, and each gate consults the other: a message out for a far session refuses a verb on
+  it, and a verb refuses a message. The resource is THE FAR SESSION, not one map — each check reads
+  ONE map, because `Mutex` is not reentrant.
+  → `docs/decisions.md`, "one far session serializes across both registries".
 - A DELEGATED WRITE WHOSE ANSWER ONLY REPORTS IS DISPATCHED, NOT AWAITED, under
   `WriteKey { ssh, registry, kind, id }` in `App::sending_writes` — ONE registry and one drain for
   every kind, and every dispatch goes through the shared `--start-pmd` fallback. `Delegation::Dispatched` is not `Sent`: nothing may be decorated, dropped or chained on

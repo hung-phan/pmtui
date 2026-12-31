@@ -12,6 +12,20 @@
 use std::path::Path;
 
 use agent_manager::registry::{Registry, UpdateError, WriteLease};
+
+/// How long a removal waits for a draining broker to hand the spawn-broker lease over.
+///
+/// A drain yields after the `refresh` that finishes a harvest, so the wait has to span FRAMES, not
+/// instants — `pmtui-codex` measured removals 650ms apart finding the lease still held. Bounded so a
+/// legitimately busy holder ends as exit 3 ("run this again") rather than a hang.
+///
+/// A BUDGET, NOT A PROGRESS GUARANTEE, and the difference is measured. An ordinary handover took
+/// 428ms; against a stopped drain the attempt spent 3908ms and returned 3, and the retry succeeded
+/// once the drain was back. 40 attempts carry 39 sleeps (`lease::acquire_with_retry`), so the real
+/// ceiling is just under four seconds of sleeping plus the attempts themselves. Exit 3 is the
+/// contract that covers the rest; do not read a timeout here as "the holder is stuck".
+const HANDOVER_TRIES: u32 = 40;
+const HANDOVER_GAP: std::time::Duration = std::time::Duration::from_millis(100);
 use agent_manager::state::{self, ProjectPaths, Tier};
 
 /// `AlreadyThere` is a SUCCESS: it is the outcome the caller asked for, and failing on it would
@@ -1261,12 +1275,62 @@ pub(crate) fn remove(
             let path = agent_manager::lease::spawn_broker_lock_path(reg_path);
             match agent_manager::lease::try_acquire(&path) {
                 Ok(Some(held)) => Some(held),
+                // ASK FOR IT, THEN SAY ASK AGAIN. This was `Terminal` — exit 1, "retrying will not
+                // help" — and told the human to STOP the holder, which is the opposite of true: a
+                // `--drain` broker hands the lease over on its next frame, before it looks at its
+                // own debt (`broker_loop.rs`), so retrying is exactly what helps. The dashboard's
+                // `d` had asked all along (`take_broker_role`); only this path refused without
+                // asking.
+                //
+                // Measured, on a live fleet, as the cost of that wording: the holder could not
+                // reach a final receipt because its job's tmux server was gone, so it held the
+                // lease for 2h30m, and the message sent a human to kill it. It was willing to hand
+                // over the whole time.
+                // → `docs/decisions.md`, "a refusal that says stop a process must have tried
+                // asking it first".
+                // ASK, THEN WAIT FOR THE ANSWER. Asking alone was not enough and telling the
+                // caller to run it again was not either: `pmtui-codex` measured four real removals
+                // 650ms apart all returning 3 while the holder kept its lease, because each one
+                // published its request and EXITED before the broker next sampled. A marker nobody
+                // is waiting behind is not a request. So this process stays for the handover it
+                // asked for, and takes its request back whatever happens — which is also what stops
+                // an abandoned marker moving an unrelated later broker.
+                //
+                // BOUNDED, because a holder may be legitimately busy: `broker_loop` yields after
+                // the refresh that finishes a harvest, never mid-harvest, so the wait spans frames
+                // rather than instants. On expiry this is still exit 3 — running it again IS the
+                // documented answer and the next attempt asks afresh.
+                // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who
+                // asked".
                 Ok(None) => {
-                    return Err(Refusal::Terminal(format!(
-                        "{id} was not changed: it is a job, and another pmtui (a dashboard or \
-                         `pmtui broker`) holds the spawn-broker lock, so that one may be finishing \
-                         it. Stop it, then remove again."
-                    )));
+                    let asked = crate::app::drain::ask_for_the_broker_lease_at(reg_path);
+                    let held = asked.is_ok().then(|| {
+                        agent_manager::lease::acquire_with_retry(
+                            &path,
+                            HANDOVER_TRIES,
+                            HANDOVER_GAP,
+                        )
+                    });
+                    crate::app::drain::stop_asking_at(reg_path);
+                    match held {
+                        Some(Ok(Some(held))) => Some(held),
+                        _ => {
+                            return Err(Refusal::Retryable(format!(
+                                "{id} was not changed: it is a job, and another pmtui (a dashboard \
+                                 or `pmtui broker`) holds the spawn-broker lock. {} Nothing was \
+                                 killed and nothing was deleted.",
+                                match asked {
+                                    Ok(()) =>
+                                        "It was asked to hand the lease over and had not done so \
+                                         within the wait, so it is busy rather than stuck: run \
+                                         this again.",
+                                    Err(_) =>
+                                        "It could not be asked to hand over, so stop it and \
+                                         remove again.",
+                                }
+                            )));
+                        }
+                    }
                 }
                 // FAILS CLOSED, and retryable: an unopenable lock is not permission, and the next
                 // attempt opens it again.

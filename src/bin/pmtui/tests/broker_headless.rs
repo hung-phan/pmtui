@@ -399,15 +399,32 @@ fn a_hand_over_is_honoured_only_for_a_live_request_from_somebody_else() {
     let fx = broker();
     let app = headless(&fx.registry, &fx.pane);
 
+    // Two pids that are not this process. Which of them EXISTS is deliberately irrelevant now: the
+    // holder does not read the requester's liveness, and the attempt to make it do so is the
+    // regression this test's last assertion records.
+    const SOMEBODY_ELSE: u32 = 1;
+    const ANOTHER: u32 = 4294967295;
+
     assert!(!app.asked_to_hand_over(), "no request at all");
     ask_from_pid(&fx.registry, std::process::id(), 0);
     assert!(!app.asked_to_hand_over(), "its own request is not a reason");
-    ask_from_pid(&fx.registry, std::process::id() + 1, 0);
+    ask_from_pid(&fx.registry, SOMEBODY_ELSE, 0);
     assert!(app.asked_to_hand_over(), "a live request from elsewhere is");
-    ask_from_pid(&fx.registry, std::process::id() + 1, 61);
+    ask_from_pid(&fx.registry, SOMEBODY_ELSE, 61);
     assert!(
         !app.asked_to_hand_over(),
         "a stale one has stopped counting"
+    );
+    // AN ABANDONED MARKER IS NOT TESTED HERE, AND THAT IS THE POINT. I added a `/proc` liveness
+    // test for the requester and it was a regression: a CLI publishes its request and EXITS before
+    // the broker samples, so handover simply stopped, and on a host with no `/proc` it stopped
+    // existing at all. The asker now holds the lease request open and takes it back itself, so a
+    // marker does not outlive its process in the first place.
+    // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who asked".
+    ask_from_pid(&fx.registry, ANOTHER, 0);
+    assert!(
+        app.asked_to_hand_over(),
+        "a FRESH request is honoured whoever wrote it — the holder does not adjudicate the asker"
     );
 }
 
@@ -419,7 +436,8 @@ fn a_drain_hands_the_lease_over_when_a_dashboard_asks() {
     let mut app = headless(&fx.registry, &fx.pane);
     app.step_spawns();
     assert!(app.is_spawn_broker());
-    ask_from_pid(&fx.registry, std::process::id() + 1, 0);
+    // pid 1 is alive and is not us; the requester's liveness is now read.
+    ask_from_pid(&fx.registry, 1, 0);
 
     assert_eq!(run_frames_draining(&mut app, 40, true), Stopped::HandedOver);
     assert!(
@@ -436,7 +454,8 @@ fn a_broker_without_drain_keeps_the_lease_even_when_asked() {
     let fx = broker();
     let mut app = headless(&fx.registry, &fx.pane);
     app.step_spawns();
-    ask_from_pid(&fx.registry, std::process::id() + 1, 0);
+    // pid 1 is alive and is not us; the requester's liveness is now read.
+    ask_from_pid(&fx.registry, 1, 0);
 
     assert_eq!(run_frames_draining(&mut app, 40, false), Stopped::Asked);
 }

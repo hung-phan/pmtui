@@ -238,7 +238,9 @@ fn a_create_whose_ssh_never_answered_says_so_rather_than_naming_an_update() {
     // DISPATCHED: the far answer arrives through the drain.
     app.drain_sent_writes();
 
-    assert!(matches!(app.mode, UiMode::Creating(_)), "{:?}", app.mode);
+    // THE FORM GOES on 255: see `a_create_whose_link_died_warns_that_it_may_have_landed`. This
+    // test is about the WORDING — a dead link must not read as version skew.
+    assert!(!matches!(app.mode, UiMode::Creating(_)), "{:?}", app.mode);
     assert!(
         app.status.contains("could not be reached"),
         "{:?}",
@@ -494,7 +496,11 @@ fn a_create_whose_link_died_warns_that_it_may_have_landed() {
     // DISPATCHED: the far answer arrives through the drain.
     app.drain_sent_writes();
 
-    assert!(matches!(app.mode, UiMode::Creating(_)), "{:?}", app.mode);
+    assert!(
+        !matches!(app.mode, UiMode::Creating(_)),
+        "255 may already have created it, so the form must not be one Enter from a duplicate: {:?}",
+        app.mode
+    );
     assert!(
         app.status.contains("may or may not have created"),
         "the fate is unknown, and the words must say so: {:?}",

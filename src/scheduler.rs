@@ -397,3 +397,26 @@ pub mod fire;
 
 #[cfg(test)]
 mod tests;
+
+/// What to add to a read failure when THIS process may be too old to understand the file.
+///
+/// A role holder keeps its lease for a process life, so an upgrade plus a schema change wedges it
+/// silently: it parses the new file with the old structs and every occurrence fails. Measured on a
+/// live fleet — five scheduled firings failed against a valid file, and the message named only the
+/// path, so the cause took an hour to find. Asked only WHERE A READ ALREADY FAILED, which is rare,
+/// so this is never a poll and never decides anything.
+/// → `docs/decisions.md`, "a process that predates its file should say so".
+pub fn stale_code_hint() -> &'static str {
+    hint_for(crate::selfexec::running_a_replaced_binary())
+}
+
+/// The sentence for a given answer, so both arms are reachable from a test. The live answer is
+/// about THIS process and is `false` for any test runner, which is the whole reason this is split.
+pub fn hint_for(running_replaced_code: bool) -> &'static str {
+    if running_replaced_code {
+        " This process is running a binary that has since been replaced, so it may predate the \
+         file's current form: restart it before looking further."
+    } else {
+        ""
+    }
+}
