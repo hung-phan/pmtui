@@ -730,3 +730,36 @@ fn a_dismissed_creates_refusal_leaves_the_next_form_alone() {
         app.select_when_listed
     );
 }
+
+/// NOTHING RAN, SO THE FORM COMES BACK. `spawn` itself failing is the one answer that proves the far
+/// `session --create` never started (`Unreached` without `after_spawn`), and it is the only ending
+/// that may hand the form over for another try without qualification. The other two — a dead link
+/// and a lost answer — both leave a session that may exist.
+#[test]
+fn a_create_that_never_started_hands_the_form_straight_back() {
+    let (mut app, dir) = remote_app();
+    answering_host(&mut app, dir.path(), "", 0, &["devbox"]);
+    // Take the stub ssh away: with no such binary the command cannot be spawned at all, which is
+    // what `Unreached` without `after_spawn` means.
+    std::fs::remove_file(dir.path().join("ssh-create")).unwrap();
+    far_form(&mut app);
+
+    app.submit_create();
+    app.drain_sent_writes();
+
+    assert!(
+        matches!(&app.mode, UiMode::Creating(f) if !f.locked()),
+        "nothing ran, so the form comes back unlocked: {:?}",
+        app.mode
+    );
+    assert!(
+        app.status.contains("could not reach devbox"),
+        "{:?}",
+        app.status
+    );
+    assert!(
+        !app.status.contains("may or may not"),
+        "nothing ran, so this one may say so plainly: {:?}",
+        app.status
+    );
+}

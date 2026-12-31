@@ -1631,28 +1631,24 @@ impl App {
         form_returns: bool,
     ) {
         self.status = detail;
-        let ours = matches!(
-            &self.mode,
-            UiMode::Creating(form) if form.submitted == Some(tag)
-        );
-        if !ours {
-            // The form this answer belongs to is gone. Saying so is the whole of the job.
-            self.record_status();
-            return;
-        }
-        if form_returns {
-            // UNLOCK IN PLACE. The far side provably wrote nothing, so the human gets their own
-            // text back exactly as the inline path handed it over — not a fresh form.
-            if let UiMode::Creating(form) = &mut self.mode {
-                form.submitted = None;
+        // ONE READ OF THE MODE decides all three endings, so there is no second borrow that could
+        // disagree with the first — and no arm for "it was ours a moment ago", which cannot happen.
+        let ours = match &mut self.mode {
+            UiMode::Creating(form) if form.submitted == Some(tag) => {
+                if form_returns {
+                    // UNLOCK IN PLACE. The far side provably wrote nothing, so the human gets their
+                    // own text back exactly as the inline path handed it over — not a fresh form.
+                    form.submitted = None;
+                    None
+                } else {
+                    Some(form.clone())
+                }
             }
-            self.record_status();
-            return;
-        }
-        let Some(form) = (match &self.mode {
-            UiMode::Creating(form) => Some(form.clone()),
+            // The form this answer belongs to is gone, or was never this one. Saying so is the
+            // whole of the job: no close, no selection, no destination change.
             _ => None,
-        }) else {
+        };
+        let Some(form) = ours else {
             self.record_status();
             return;
         };
@@ -1720,36 +1716,34 @@ impl App {
             id: CREATE_SLOT.to_string(),
         };
         let writes = std::sync::Arc::clone(&self.sending_writes);
-        let tag = {
-            let Ok(mut map) = writes.lock() else {
-                return keep(
-                    self,
-                    form,
-                    format!("{label}: the sending list could not be read, so nothing was sent"),
+        // ONE LOCK, ONE REFUSAL. An occupied slot and a list that cannot be read at all call for the
+        // same thing from the human — the create was not sent, press Enter again — and writing them
+        // as two sentences meant two near-identical arms, one of which no test can reach: a poisoned
+        // mutex needs a thread that panicked while holding it.
+        let tag = match writes.lock() {
+            Ok(mut map) if !map.contains_key(&key) => {
+                self.next_send_tag = self.next_send_tag.wrapping_add(1);
+                map.insert(
+                    key.clone(),
+                    crate::app::schedule::WriteSlot {
+                        tag: self.next_send_tag,
+                        select_on_success: None,
+                        clear_draft_on_success: None,
+                        // WHAT IS BEING MADE, for the quit-time report: the generic line reads
+                        // `"{key.id} on {key.ssh}"`, and this key's id is a constant.
+                        pending_detail: Some(format!("a session in {dir} on {label}")),
+                        done: None,
+                    },
                 );
-            };
-
-            if map.contains_key(&key) {
+                self.next_send_tag
+            }
+            _ => {
                 return keep(
                     self,
                     form,
                     format!("already creating a session on {label}. This one was not sent"),
                 );
             }
-            self.next_send_tag = self.next_send_tag.wrapping_add(1);
-            map.insert(
-                key.clone(),
-                crate::app::schedule::WriteSlot {
-                    tag: self.next_send_tag,
-                    select_on_success: None,
-                    clear_draft_on_success: None,
-                    // WHAT IS BEING MADE, for the quit-time report: the generic line reads
-                    // `"{key.id} on {key.ssh}"`, and this key's id is a constant.
-                    pending_detail: Some(format!("a session in {dir} on {label}")),
-                    done: None,
-                },
-            );
-            self.next_send_tag
         };
         // READ-ONLY UNDER ITS TAG from here: the create has crossed and cannot be recalled.
         if let UiMode::Creating(open) = &mut self.mode {
