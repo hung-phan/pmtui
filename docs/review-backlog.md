@@ -99,6 +99,36 @@ Its sibling — `remove` deciding whether it needs the lease from its pre-lock s
 by neither proposed fix: the fence is the registry write lease. → `docs/decisions.md`, "a removal's
 fence is the registry write lease, not the broker lock" (2026-12-30).
 
+- [ ] **`src/bin/pmtui/app/drain.rs`, `src/bin/pmtui/session_ops.rs`** · `the broker yield request is
+  one marker shared by every waiter, and a killed waiter leaves it behind`
+  - **Claim** — the handover request is a single per-registry file. Two waiters overwrite each
+    other's, and whichever gives up FIRST clears it for everyone; a waiter killed with `SIGKILL`
+    leaves one behind until the 60s age bound.
+  - **Evidence (2026-12-31, `pmtui-codex`, real CLI against a real `--drain` on a private tmux)** —
+    ordinary handover succeeded in 428ms. Then: A published and paused; B overwrote the marker,
+    timed out normally and cleared it; A was still alive and waiting, spent a further 3805ms
+    retrying and returned 3 with the willing drain still holding the lease. No instruction-level
+    race needed. Separately, a waiter killed right after publication left its marker, and both the
+    resumed holder and a fresh drain printed `HandedOver` with the receipt still `Ready`.
+  - **Why it is retained** — neither limit lost a job. Once a holder has decided to yield, clearing
+    cannot undo it, so the cost is one unnecessary handover; the shared-marker case costs a waiter
+    its budget and returns exit 3, which already means "run this again". Both are documented at the
+    code.
+  - **DO NOT FIX IT WITH A LIVENESS GUESS.** A `/proc` check on the requester's pid was tried and
+    REGRESSED: the asker exits before the broker samples, so handover stopped happening, and on a
+    host with no `/proc` it stopped existing at all.
+    → `docs/decisions.md`, "the asker waits, rather than the holder guessing who asked".
+  - **Fix** — `pmtui-codex`'s design: one persistent per-registry waiter lockfile. Each waiter holds
+    a SHARED `flock` while it waits; the drain probes with a NON-BLOCKING EXCLUSIVE lock, which fails
+    exactly while at least one waiter lives. Covers overlapping waiters and crashes alike, with no
+    `/proc` and no read-then-unlink, and works where `/proc` does not.
+    `rustix::fs::FlockOperation` already has both operations and `src/lease.rs` already wraps them.
+    The work is that the DASHBOARD must hold its lock across frames — `take_broker_role` asks once
+    per frame today — so this is its own change with its own review.
+  - **Also** — the four-second wait is a BUDGET, not a progress guarantee: 40 attempts carry 39
+    sleeps. Measured 3908ms to exit 3 against a stopped drain, with the retry succeeding once it was
+    back.
+
 - [ ] **`src/bin/pmtui/session_ops.rs`** · `a row whose tmux server is genuinely gone still needs a
   person, and there is no way for them to say so`
   - **Claim** — where a launch records a server that has since died, `remove` refuses for ever.

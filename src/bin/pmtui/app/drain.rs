@@ -88,6 +88,27 @@ pub(crate) fn ask_for_the_broker_lease_at(registry: &std::path::Path) -> anyhow:
 /// A marker is only ever honoured while its asker is waiting, so one must not outlive the process
 /// that wrote it: an abandoned request moved unrelated later brokers, which `pmtui-codex` measured
 /// as two fresh drains both handing over with nothing waiting for the lease.
+///
+/// TWO LIMITS IT DOES NOT CLOSE, both reproduced by `pmtui-codex` on real processes and both
+/// retained deliberately — neither lost a job:
+///
+/// 1. ONE MARKER PER REGISTRY, so two waiters share it. A published and paused; B overwrote the
+///    marker, timed out and cleared it; A was still alive and waiting, spent a further 3805ms
+///    retrying and returned 3 while a willing drain held the lease. Whoever gives up first clears
+///    the request for everyone. The read-then-unlink pair below can likewise remove a DIFFERENT
+///    writer's fresh marker if it lands between the two calls.
+/// 2. `SIGKILL` SKIPS THIS, so a killed waiter's marker persists until the 60s age bound. Both a
+///    resumed holder and a fresh drain then hand over with nothing waiting. Once a holder has
+///    decided to yield, clearing cannot undo the decision, so the cost is one unnecessary handover.
+///
+/// The fix for both, when it is worth making, is NOT a liveness guess — that was tried and
+/// regressed. It is one persistent per-registry waiter lockfile: each waiter holds a SHARED `flock`
+/// for as long as it waits, and the drain probes with a non-blocking EXCLUSIVE lock, which fails
+/// exactly while at least one waiter lives. That covers overlapping waiters and crashes alike,
+/// needs no `/proc` and no read-then-unlink, and works where `/proc` does not. `pmtui-codex`
+/// proposed it; `rustix::fs::FlockOperation` already has the primitive. It needs the DASHBOARD to
+/// hold its lock across frames, which is why it is a change of its own rather than a third revision
+/// of this one. → `docs/review-backlog.md`.
 pub(crate) fn stop_asking_at(registry: &std::path::Path) {
     let path = lease::broker_yield_path(registry);
     let ours = agent_manager::state::read_json_opt::<YieldRequest>(&path)

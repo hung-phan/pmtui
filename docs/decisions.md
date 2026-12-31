@@ -64,6 +64,14 @@ where it belongs: a request cannot outlive its process if the process takes it b
 **Consequence.** Nothing in the handover path reads `/proc` any more. The bound is a wait, not a
 hang: a legitimately busy holder ends as a refusal naming that, and the next attempt asks afresh.
 
+**VERIFIED, AND BOUNDED (2026-12-31).** `pmtui-codex` ran a real CLI against a real `--drain`:
+ordinary handover and removal succeeded in 428ms with the marker absent and the row cleared, and
+against a deliberately stopped drain the attempt returned 3 after 3908ms with the row retained and
+the retry succeeding once the drain was back. So the window is a BUDGET, not a progress guarantee —
+40 attempts carry 39 sleeps. Two limits of the single shared marker survive and are retained with
+their evidence; the sound fix is a shared-`flock` waiter file rather than any liveness guess.
+→ `docs/review-backlog.md`.
+
 ---
 
 ## a check whose true arm no test can reach is a check nobody has run

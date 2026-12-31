@@ -18,6 +18,12 @@ use agent_manager::registry::{Registry, UpdateError, WriteLease};
 /// A drain yields after the `refresh` that finishes a harvest, so the wait has to span FRAMES, not
 /// instants — `pmtui-codex` measured removals 650ms apart finding the lease still held. Bounded so a
 /// legitimately busy holder ends as exit 3 ("run this again") rather than a hang.
+///
+/// A BUDGET, NOT A PROGRESS GUARANTEE, and the difference is measured. An ordinary handover took
+/// 428ms; against a stopped drain the attempt spent 3908ms and returned 3, and the retry succeeded
+/// once the drain was back. 40 attempts carry 39 sleeps (`lease::acquire_with_retry`), so the real
+/// ceiling is just under four seconds of sleeping plus the attempts themselves. Exit 3 is the
+/// contract that covers the rest; do not read a timeout here as "the holder is stuck".
 const HANDOVER_TRIES: u32 = 40;
 const HANDOVER_GAP: std::time::Duration = std::time::Duration::from_millis(100);
 use agent_manager::state::{self, ProjectPaths, Tier};
