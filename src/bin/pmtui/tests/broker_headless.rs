@@ -541,3 +541,59 @@ fn a_waiters_lock_that_cannot_be_opened_is_reported_and_not_fatal() {
         "and nothing was created"
     );
 }
+
+/// A CONTENDED JOIN IS NOT A FAILURE FOR A DASHBOARD EITHER. `is_held` holds the waiters file
+/// exclusively for the microseconds of its test, so a dashboard's join can lose that race — and
+/// unlike the CLI, which must retry inside its own deadline, a dashboard simply asks again on the
+/// next frame. What it must NOT do is report a fault or record a lock it never took.
+/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+#[test]
+fn a_dashboard_whose_join_is_contended_records_nothing_and_says_nothing() {
+    let fx = fixture(LaunchKind::Job, "", None, None);
+    let mut app = app_for(&fx, FakePane::default());
+    // Held EXCLUSIVELY by "another process", so every shared join answers `None`.
+    let _blocked = acquire_free_lease(&agent_manager::lease::broker_waiters_path(&fx.registry))
+        .expect("the waiters file is free to hold");
+
+    app.ask_for_the_broker_lease();
+
+    assert!(
+        app.spawn_is_not_waiting(),
+        "it records no lock it did not take"
+    );
+    let log = std::fs::read_to_string(&app.status_log).unwrap_or_default();
+    assert!(
+        !log.contains("could not join the waiters"),
+        "and losing a race is not a fault to report: {log}"
+    );
+}
+
+/// A PROBE THAT CANNOT RUN KEEPS THE LEASE, AND SAYS SO ONCE. An error here used to be discarded,
+/// which `pmtui-codex` reached with the waiters path as a directory: a holder that silently never
+/// hands over looks exactly like one nobody asked. Keeping the lease is still the right answer —
+/// a probe that cannot run proves nothing — but the reason has to reach a person.
+#[test]
+fn a_waiters_probe_that_cannot_run_keeps_the_lease_and_is_reported() {
+    let fx = broker();
+    let mut app = headless(&fx.registry, &fx.pane);
+    // UNREADABLE, not a directory: `OpenOptions::read` SUCCEEDS on a directory on Linux and `flock`
+    // accepts the fd, so that route answers `Ok` and never reaches this arm. A mode-000 file is the
+    // error any non-root process can produce on demand.
+    use std::os::unix::fs::PermissionsExt as _;
+    let waiters = agent_manager::lease::broker_waiters_path(&fx.registry);
+    std::fs::write(&waiters, b"").unwrap();
+    let mut mode = std::fs::metadata(&waiters).unwrap().permissions();
+    mode.set_mode(0o000);
+    std::fs::set_permissions(&waiters, mode).unwrap();
+
+    assert!(
+        !app.asked_to_hand_over(),
+        "an unprobeable waiters file is not somebody waiting, so the lease stays"
+    );
+
+    let log = std::fs::read_to_string(&app.status_log).unwrap_or_default();
+    assert!(
+        log.contains("could not check whether anybody is waiting"),
+        "and the reason is on the shared log: {log}"
+    );
+}
