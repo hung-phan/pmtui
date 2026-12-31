@@ -168,6 +168,11 @@ impl Fleet {
             // THE PANE'S PATH IS THE CREATING CLIENT'S PATH, measured on a real server, so the stub
             // has to be on the broker's own `PATH` rather than set inside tmux.
             .env("PATH", &self.path)
+            // A PANE'S PATH IS ITS SHELL'S: zsh rewrites it from `~/.zshenv`, which would put a
+            // REAL engine in front of this fixture's stub and make the assertion a live
+            // model's verdict. → `docs/decisions.md`, "a pane's PATH is its shell's, not the
+            // server's".
+            .env("SHELL", "/bin/sh")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -587,6 +592,8 @@ fn a_due_task_runs_with_no_dashboard_because_pmd_starts_a_draining_broker() {
         .arg(&fleet.registry)
         .args(["--socket", fleet.agent.name(), "--once"])
         .env("PATH", &fleet.path)
+        // See the note on the other `SHELL` here: without it a real engine answers.
+        .env("SHELL", "/bin/sh")
         .env("ECC_GATEGUARD", "off")
         .output()
         .expect("run pmd --once");

@@ -221,6 +221,13 @@ fn run_restart(socket: &str, registry: &Path, bin: &Path, claude_home: &Path) ->
         ])
         .env_clear()
         .env("PATH", path)
+        // A PANE'S PATH IS ITS SHELL'S. tmux runs a pane command through `$SHELL -c`, and zsh
+        // sources `~/.zshenv` on EVERY invocation — so a developer rc that prepends to `PATH`
+        // puts the real engine in front of the stub this test just wrote, whatever `PATH` says
+        // here. `env_clear` drops the outer `SHELL`, so tmux would fall back to the passwd
+        // shell. `/bin/sh` sources nothing. → `docs/decisions.md`, "a pane's PATH is its
+        // shell's, not the server's".
+        .env("SHELL", "/bin/sh")
         .env("HOME", std::env::var("HOME").unwrap_or_default())
         // THIS TEST'S OWN claude store, never the developer's: the resume-vs-create probe reads it.
         .env("CLAUDE_CONFIG_DIR", claude_home)
