@@ -834,6 +834,9 @@ deletes a task there, and switches it on or off. A delete asks first.
   It MUST NOT report a missed occurrence from before it began watching that task.
   **An occurrence MUST run while the clock is still inside the minute it names.** Past that minute it
   runs only while it is nearer than the next occurrence, and never more than an hour late.
+  A task carried over from a build that recorded only the DAY it last ran MAY run one occurrence
+  twice, and only when its zone changed across that upgrade. A day holds no zone, so the product
+  reads it in the zone the task keeps now.
 - The dashboard writes only the tasks. It does not record that a task ran.
 - The product MUST NOT show a task list that it cannot read as an empty one, and MUST NOT write over it.
 

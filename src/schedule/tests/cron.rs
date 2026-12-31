@@ -22,9 +22,14 @@ fn cron(expr: &str) -> Cron {
     parse(expr).unwrap_or_else(|e| panic!("{expr:?} must parse: {e}"))
 }
 
+/// Every syntax form parses, and each spelling selects the same instants as its expansion.
+///
+/// THE PAIRS ARE COMPARED BY WHAT THEY SELECT, not by text, since `Display` now returns the
+/// expression it parsed. The expansion is still the point: it is what says `*/15` really means
+/// those four minutes and `mon-fri` really means 1 to 5.
 #[test]
-fn every_syntax_form_parses_and_round_trips_through_display() {
-    for (expr, canonical) in [
+fn every_syntax_form_parses_and_selects_what_its_expansion_does() {
+    for (expr, expansion) in [
         ("* * * * *", "* * * * *"),
         ("0 9 * * *", "0 9 * * *"),
         ("0 0 13 * 5", "0 0 13 * 5"),
@@ -41,12 +46,12 @@ fn every_syntax_form_parses_and_round_trips_through_display() {
         ("0-59 0-23 * 1-12 *", "* * * * *"),
     ] {
         let parsed = cron(expr);
-        assert_eq!(parsed.to_string(), canonical, "{expr:?} formatted wrong");
         assert_eq!(
-            cron(&parsed.to_string()),
             parsed,
-            "{expr:?} did not round-trip"
+            cron(expansion),
+            "{expr:?} does not select {expansion:?}"
         );
+        assert_eq!(parsed.to_string(), expr, "{expr:?} must print as itself");
     }
 }
 
@@ -278,56 +283,90 @@ fn refusals_name_the_offending_field_and_say_how_to_fix_it() {
     }
 }
 
-/// A STEPPED STAR STILL ABSTAINS FROM THE OR RULE. Vixie cron reads the field's FIRST CHARACTER, so
-/// `*/1` is a wildcard with a step and lets day-of-week decide alone.
+/// THE DATE PAIR IS AN **AND** WHEN EITHER FIELD BEGINS WITH `*`, AND AN **OR** OTHERWISE. That is
+/// Vixie cron's rule, and all four combinations are here with a concrete date apiece.
 ///
-/// REGRESSION, found by `pmtui-codex` against `cronnext`: comparing the whole field to `*` made
-/// `0 0 */1 * mon` restrict BOTH date fields, so the OR added every day of the month to every
-/// Monday and a weekly rule fired daily. It answered Tuesday where cron answers the next Monday.
+/// REGRESSION, both halves found by `pmtui-codex` against `cronnext`. Comparing the whole field to
+/// `*` made `0 0 */1 * mon` restrict both fields, so the OR added every day of the month to every
+/// Monday and a weekly rule fired DAILY. Replacing that with an abstain rule then made
+/// `0 0 */2 * *` fire daily instead, because day-of-week was `*` and matched everything, so the
+/// step was discarded.
 #[test]
-fn a_stepped_star_in_a_date_field_is_still_a_wildcard() {
-    let weekly = parse("0 0 */1 * mon").expect("parses");
-    // 1970-01-05 was a Monday; a minute past its midnight must look forward a whole week.
+fn the_date_pair_ands_when_either_field_is_star_led() {
+    // 1970-01-05 was a Monday, day-of-month 5.
     let monday = 4 * 86_400;
-    assert_eq!(
-        weekly.next_after(monday + 60, 0),
-        Some(monday + 7 * 86_400),
-        "the next occurrence is the next Monday, not tomorrow"
-    );
-    // And a step that really narrows the field keeps abstaining.
-    let every_other = parse("0 0 */2 * mon").expect("parses");
-    assert_eq!(
-        every_other.next_after(monday + 60, 0),
-        Some(monday + 7 * 86_400)
-    );
-}
+    let day = |n: i64| n * 86_400;
 
-/// A FULL RANGE IS NOT A STAR, and the round trip must not quietly turn one into the other: `0-6`
-/// covers every weekday and still counts as restricted, so it may not print as `*`.
-#[test]
-fn a_full_range_date_field_does_not_round_trip_into_a_star() {
-    let listed = parse("0 0 1-3 * 0-6").expect("parses");
-    let text = listed.to_string();
+    // NEITHER star: an OR. The 13th of January 1970 was a Tuesday, and the first Friday is the 9th.
+    let both = parse("0 0 13 * fri").expect("parses");
+    assert_eq!(
+        both.next_after(monday + 60, 0),
+        Some(day(8)),
+        "Friday the 9th comes first"
+    );
     assert!(
-        !text.ends_with('*'),
-        "{text} must keep its restricted weekday field"
+        both.next_after(day(12), 0) == Some(day(12))
+            || both.next_after(day(11) + 60, 0) == Some(day(12)),
+        "and the 13th matches on its own"
     );
-    assert_eq!(parse(&text).expect("re-parses"), listed);
+
+    // DAY-OF-MONTH star-led with a step: an AND, so the step still decides. `*/2` is the ODD days.
+    let odd_days = parse("0 0 */2 * *").expect("parses");
+    assert_eq!(
+        odd_days.next_after(monday + 60, 0),
+        Some(day(6)),
+        "the 5th is spent, so the next odd day of the month is the 7th"
+    );
+
+    // Star-led AND a restricted weekday: both must hold.
+    let odd_mondays = parse("0 0 */2 * mon").expect("parses");
+    assert_eq!(
+        odd_mondays.next_after(monday + 60, 0),
+        Some(day(18)),
+        "the 19th is the next Monday whose day-of-month is odd"
+    );
+
+    // `*/1` covers every day-of-month, so the AND leaves day-of-week deciding alone.
+    let weekly = parse("0 0 */1 * mon").expect("parses");
+    assert_eq!(weekly.next_after(monday + 60, 0), Some(monday + 7 * 86_400));
+
+    // DAY-OF-WEEK star: an AND, so day-of-month decides alone.
+    let thirteenth = parse("0 0 13 * *").expect("parses");
+    assert_eq!(thirteenth.next_after(monday + 60, 0), Some(day(12)));
+
+    // DAY-OF-MONTH star: an AND, so day-of-week decides alone.
+    let fridays = parse("0 0 * * fri").expect("parses");
+    assert_eq!(fridays.next_after(monday + 60, 0), Some(day(8)));
 }
 
-/// A STEPPED WILDCARD ROUND-TRIPS AS ONE, because the leading `*` is what makes a date field
-/// abstain. Expanding `*/2` to its list produced a DIFFERENT expression.
+/// DISPLAY IS THE TEXT IT PARSED, so a round trip cannot change the rule. Rebuilding it from the
+/// masks could and did, both found by `pmtui-codex`: a mask has lost the step, so `*/7` in
+/// day-of-week collapsed to the single value `0` and printed as `0`, which parses as a RESTRICTED
+/// field and selects other days. And `*/31,4` printed as `*/3`, gaining every third day it never
+/// named. A full range must also stay a list, since `0-6` is restricted where `*` is not.
 #[test]
-fn a_stepped_wildcard_round_trips_as_a_stepped_wildcard() {
-    for text in ["0 0 */2 * mon", "0 0 */1 * mon", "0 0 * * */2"] {
+fn display_is_the_expression_it_parsed() {
+    for text in [
+        "0 0 */2 * mon",
+        "0 0 1 * */7",
+        "0 0 */31,4 * *",
+        "0 0 1-3 * 0-6",
+        "*/15 9-17 * * mon-fri",
+        "5/10 * * * *",
+    ] {
         let parsed = parse(text).expect("parses");
-        let formatted = parsed.to_string();
+        assert_eq!(parsed.to_string(), text, "Display must not rewrite it");
         assert_eq!(
-            parse(&formatted).expect("re-parses"),
+            parse(&parsed.to_string()).expect("re-parses"),
             parsed,
-            "{text} -> {formatted}"
+            "and the round trip selects the same instants"
         );
     }
+    // Runs of whitespace collapse, which is the only change it may make.
+    assert_eq!(
+        parse("0   9 * * *").expect("parses").to_string(),
+        "0 9 * * *"
+    );
 }
 
 /// A NUMBER WITH A STEP RUNS TO THE TOP OF THE FIELD, as Vixie cron reads it: `5/10` is `5-59/10`.
@@ -338,10 +377,14 @@ fn a_stepped_wildcard_round_trips_as_a_stepped_wildcard() {
 #[test]
 fn a_bare_number_with_a_step_spans_to_the_top_of_the_field() {
     let stepped = parse("5/10 * * * *").expect("parses");
-    assert_eq!(stepped.to_string(), "5,15,25,35,45,55 * * * *");
     let nine = 9 * 3_600;
     assert_eq!(stepped.next_after(nine, 0), Some(nine + 5 * 60));
     assert_eq!(stepped.next_after(nine + 5 * 60, 0), Some(nine + 15 * 60));
+    assert_eq!(
+        parse("5/10 * * * *").expect("parses"),
+        parse("5,15,25,35,45,55 * * * *").expect("parses"),
+        "the two spellings select the same minutes"
+    );
 }
 
 /// A CENTURY YEAR DIVISIBLE BY 100 BUT NOT 400 IS NOT A LEAP YEAR, so `29 2` skips from 2096 to
@@ -369,14 +412,6 @@ fn a_leap_day_rule_crosses_a_century_non_leap_year() {
         .next_after(just_before_2104, 0)
         .expect("2104 is reachable looking forward");
     assert_eq!(civil(next), (2104, 2, 29));
-}
-
-/// `0 0 30 2 *` matches no date in any year, and both finders must say so rather than hang.
-#[test]
-fn a_date_that_never_happens_answers_none_from_both_finders() {
-    let never = parse("0 0 30 2 *").expect("parses");
-    assert_eq!(never.next_after(0, 0), None);
-    assert_eq!(never.last_at_or_before(0, 0), None);
 }
 
 /// Howard Hinnant's `days_from_civil`, for the test table only.

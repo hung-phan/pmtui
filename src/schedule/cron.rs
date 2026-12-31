@@ -22,8 +22,17 @@ const MONTH_NAMES: [&str; 12] = [
 const DAY_NAMES: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 /// A parsed 5-field cron expression. Each field is a bitmask over its own range.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Cron {
+    /// The text this was parsed from, for [`fmt::Display`] alone.
+    ///
+    /// REBUILDING THE EXPRESSION FROM THE MASKS CANNOT BE MADE RIGHT, and nothing in production ever
+    /// needed it: every caller formats the stored `ScheduleEntry::cron` string. A mask has lost the
+    /// step, so `*/7` in day-of-week collapsed to the single value `0` and printed as `0`, which
+    /// parses as a RESTRICTED field and means something else. A list whose first elements happen to
+    /// sit evenly, like `*/31,4`, printed as `*/3` and gained days it never named. Both measured by
+    /// `pmtui-codex`. Holding the text makes the round trip exact by construction.
+    text: String,
     minute: u64,
     hour: u64,
     dom: u64,
@@ -60,6 +69,7 @@ pub fn parse(expr: &str) -> Result<Cron, String> {
     let dow = field(dow, "day-of-week", 0, 7, &DAY_NAMES)?;
     let dow = (dow & !(1 << 7)) | ((dow >> 7) & 1);
     Ok(Cron {
+        text: expr.split_whitespace().collect::<Vec<_>>().join(" "),
         minute,
         hour,
         dom,
@@ -112,8 +122,15 @@ impl Cron {
 
     /// Whether the date fields name `day`.
     ///
-    /// DAY-OF-MONTH AND DAY-OF-WEEK ARE OR'D, NOT AND'D, when both are restricted: `0 0 13 * fri`
-    /// is the 13th AND every Friday. A `*` field abstains instead, letting the other one decide.
+    /// EITHER DATE FIELD BEGINNING WITH `*` MAKES THE PAIR AN **AND**; otherwise it is an **OR**.
+    /// That is Vixie cron's rule exactly, and both halves matter. `0 0 13 * fri` restricts both, so
+    /// it is the 13th OR every Friday. `0 0 */2 * *` is star-led, so the step still decides and the
+    /// rule is every other DAY OF THE MONTH.
+    ///
+    /// AN ABSTAIN RULE IS NOT THE SAME THING, and was wrong twice over. Letting a star-led field
+    /// hand the decision to the other one made `0 0 */2 * *` fire daily, because day-of-week was
+    /// `*` and matched everything — the step was discarded. `pmtui-codex` measured it against
+    /// `cronnext`, which answers the next odd day of the month.
     fn date_matches(&self, day: i64) -> bool {
         let (_, month, dom) = civil_from_days(day);
         if !bit(self.month, month) {
@@ -122,12 +139,9 @@ impl Cron {
         // 1970-01-01 was a Thursday.
         let dow_hit = bit(self.dow, (day + 4).rem_euclid(7) as u32);
         let dom_hit = bit(self.dom, dom);
-        if self.dom_star {
-            dow_hit
-        } else if self.dow_star {
-            dom_hit
-        } else {
-            dom_hit || dow_hit
+        match self.dom_star || self.dow_star {
+            true => dom_hit && dow_hit,
+            false => dom_hit || dow_hit,
         }
     }
 
@@ -151,24 +165,36 @@ impl Cron {
     }
 }
 
-impl fmt::Display for Cron {
-    /// The canonical expression: `*` for a field that covers its whole range, `*/n` for a stepped
-    /// wildcard, else an ascending list. A parse/format round trip is stable, though it is not the
-    /// original text — [`crate::scheduler::when_to_cron`] keeps what the human typed.
-    ///
-    /// THE STEPPED WILDCARD IS WRITTEN BACK AS ONE, not expanded to its list, because the leading
-    /// `*` is what makes a date field abstain from the OR rule. Expanding `*/1` to `1,2,3,…,31`
-    /// turned a round trip into a DIFFERENT expression.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} {} {} {} {}",
-            show(self.minute, 0, 59, self.minute == full(0, 59)),
-            show(self.hour, 0, 23, self.hour == full(0, 23)),
-            show(self.dom, 1, 31, self.dom_star),
-            show(self.month, 1, 12, self.month == full(1, 12)),
-            show(self.dow, 0, 6, self.dow_star),
+/// Two expressions are equal when they SELECT the same instants, whatever they were spelled.
+/// `0 0 * * 7` and `0 0 * * 0` are one rule, because day-of-week 7 folds onto 0 at parse time.
+impl PartialEq for Cron {
+    fn eq(&self, other: &Self) -> bool {
+        (
+            self.minute,
+            self.hour,
+            self.dom,
+            self.month,
+            self.dow,
+            self.dom_star,
+            self.dow_star,
+        ) == (
+            other.minute,
+            other.hour,
+            other.dom,
+            other.month,
+            other.dow,
+            other.dom_star,
+            other.dow_star,
         )
+    }
+}
+
+impl Eq for Cron {}
+
+impl fmt::Display for Cron {
+    /// The expression as it was written, with runs of whitespace collapsed to one space.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
     }
 }
 
@@ -178,35 +204,6 @@ fn bit(mask: u64, value: u32) -> bool {
 
 fn full(lo: u32, hi: u32) -> u64 {
     (lo..=hi).fold(0, |mask, v| mask | 1 << v)
-}
-
-/// One field as text. `star` says this field may collapse to `*`.
-///
-/// A FULL RANGE IS NOT A STAR IN A DATE FIELD. `0-6` covers every weekday and still counts as
-/// RESTRICTED for the OR rule, so printing it as `*` would make the round trip a different
-/// expression. The caller passes `dom_star`/`dow_star` there and a plain fullness test elsewhere.
-fn show(mask: u64, lo: u32, hi: u32, star: bool) -> String {
-    if star && mask == full(lo, hi) {
-        return "*".to_string();
-    }
-    let set: Vec<u32> = (lo..=hi).filter(|&v| bit(mask, v)).collect();
-    if star && let [first, second, ..] = set[..] {
-        let step = second - first;
-        // Only when the whole field really is that one progression from `lo`; a hand-written list
-        // that merely starts evenly is not a stepped wildcard.
-        if first == lo
-            && set
-                .iter()
-                .enumerate()
-                .all(|(i, &v)| v == lo + step * i as u32)
-        {
-            return format!("*/{step}");
-        }
-    }
-    set.iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 fn instant(day: i64, sod: u32, offset_secs: i64) -> Epoch {

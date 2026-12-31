@@ -234,6 +234,14 @@ pub struct SchedulerState {
     /// `pmtui-codex` measured both halves of getting this wrong. Over-stamping in serde to "the end
     /// of that day in the easternmost zone" lost TWO midnights for a `0 0 * * *` entry at UTC+14;
     /// under-stamping let a spent day fire again at a western offset the CLI accepts.
+    ///
+    /// shortcut: IT IS RESOLVED IN THE ZONE THE ENTRY KEEPS NOW, which is the only zone there is.
+    /// A day index does not record the zone it was written in, so changing an entry's zone between
+    /// the last old-build sweep and the first new one can spend a different day and duplicate ONE
+    /// firing. `pmtui-codex` verified 691,204 unchanged-zone combinations pass, and reproduced the
+    /// duplicate by moving an entry from UTC-10 to UTC+14 across that boundary. Upgrade it by
+    /// stamping the zone beside the day, which only a build that still wrote `fired_day` could have
+    /// done. Bounding it conservatively instead is the over-stamp that lost two midnights.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fired_day: BTreeMap<String, i64>,
     #[serde(default)]
