@@ -820,6 +820,34 @@ fn a_wide_terminal_states_the_whole_answer_and_a_narrow_one_keeps_its_summary() 
     );
 }
 
+/// A MACHINE MID-RENAME STILL HAS AN INSTALLER. A launcher refreshes its stored script only on its
+/// next update, so a dashboard from a release after the rename routinely runs where the installer
+/// is still under the legacy root — and reporting "no installer" there is the one thing this row
+/// must not do. Which root holds it is a fact about the disk, so existence decides, newest first.
+#[test]
+fn the_legacy_installer_root_is_answered_until_the_new_one_exists() {
+    use crate::app::updates::installer_in;
+
+    let data = tempfile::tempdir().unwrap();
+    let plant = |app: &str| {
+        let dir = data.path().join(app);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("install.sh"), "#!/usr/bin/env bash\n").unwrap();
+    };
+    let resolve = || installer_in(Some(data.path().as_os_str().to_owned()), None);
+
+    // Neither present: the row still names where one WOULD go, under the current name.
+    assert_eq!(resolve(), data.path().join("pmtui/install.sh"));
+
+    plant("agent-manager");
+    assert_eq!(resolve(), data.path().join("agent-manager/install.sh"));
+
+    // Both present, which is every machine the new installer has run on: the current root wins, so
+    // a repair never runs a script the rename has left behind.
+    plant("pmtui");
+    assert_eq!(resolve(), data.path().join("pmtui/install.sh"));
+}
+
 #[test]
 fn the_installer_is_looked_for_where_the_installer_puts_it() {
     // `install.sh` keeps a copy of itself at `$STATE_DIR/install.sh` precisely so `--update` works
@@ -830,28 +858,28 @@ fn the_installer_is_looked_for_where_the_installer_puts_it() {
 
     let resolved = crate::app::updates::installer_from_env();
     assert!(
-        resolved.ends_with("agent-manager/install.sh"),
+        resolved.ends_with("pmtui/install.sh") || resolved.ends_with("agent-manager/install.sh"),
         "{resolved:?}"
     );
 
     // `$XDG_DATA_HOME` wins when it is set…
     assert_eq!(
         installer_in(Some("/xdg".into()), Some("/home/someone".into())),
-        std::path::PathBuf::from("/xdg/agent-manager/install.sh")
+        std::path::PathBuf::from("/xdg/pmtui/install.sh")
     );
     // …and an EMPTY one counts as unset, which is what the shell means by it and what `install.sh`
     // does with the same two variables.
     for empty in [None, Some(std::ffi::OsString::new())] {
         assert_eq!(
             installer_in(empty, Some("/home/someone".into())),
-            std::path::PathBuf::from("/home/someone/.local/share/agent-manager/install.sh")
+            std::path::PathBuf::from("/home/someone/.local/share/pmtui/install.sh")
         );
     }
     // No HOME either: a relative path, which `is_file()` will simply fail — better than a panic on a
     // machine that is already unusual.
     assert_eq!(
         installer_in(None, None),
-        std::path::PathBuf::from(".local/share/agent-manager/install.sh")
+        std::path::PathBuf::from(".local/share/pmtui/install.sh")
     );
     // And the update invocation stays `--if-newer`: the installer, not this row's presentational
     // comparison, is the authority on whether replacing the binaries is warranted.

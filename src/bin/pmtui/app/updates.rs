@@ -31,6 +31,9 @@ pub(crate) fn installer_from_env() -> PathBuf {
 /// tests, so a function that reads the environment itself keeps a branch no test can reach.
 ///
 /// An empty `XDG_DATA_HOME` counts as unset, which is what the shell means by it.
+///
+/// It DOES touch the filesystem, for the legacy root only: which of two roots holds the installer
+/// is not derivable from the environment, and answering it wrong is the one failure this row has.
 pub(crate) fn installer_in(
     data_home: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
@@ -39,7 +42,20 @@ pub(crate) fn installer_in(
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => PathBuf::from(home.unwrap_or_default()).join(".local/share"),
     };
-    data.join("agent-manager/install.sh")
+    // THE LEGACY ROOT IS STILL ANSWERED, and existence decides between them. A dashboard from a
+    // release after the rename can perfectly well be running on a machine whose installer is still
+    // at `agent-manager/install.sh` — that is the whole convergence window, because a launcher
+    // refreshes its stored script only on its next update. Preferring the new path alone would
+    // report "no installer" on a machine that has one, which is the row's one job.
+    let current = data.join("pmtui/install.sh");
+    if current.exists() {
+        return current;
+    }
+    let legacy = data.join("agent-manager/install.sh");
+    if legacy.exists() {
+        return legacy;
+    }
+    current
 }
 
 /// Where a repair should fetch the published installer from, for this dashboard.

@@ -100,7 +100,7 @@ test_checksum_mismatch_is_fatal() (
     case "$2" in
       *checksums.txt)
         printf '%s\n' \
-          "deadbeef  agent-manager_1.0.0_linux_amd64.tar.gz" >"$2"
+          "deadbeef  pmtui_1.0.0_linux_amd64.tar.gz" >"$2"
         ;;
       *) printf 'payload' >"$2" ;;
     esac
@@ -116,7 +116,7 @@ test_checksum_mismatch_is_fatal() (
   [ -z "$marker" ]
 )
 
-test_missing_asset_is_the_only_fallback() (
+test_missing_both_asset_names_is_the_fallback() (
   OS=linux
   ARCH=amd64
   QUIET=1
@@ -129,10 +129,78 @@ test_missing_asset_is_the_only_fallback() (
   [ "$rc" -eq 10 ]
 )
 
+# A RELEASE PUBLISHED BEFORE THE RENAME carries only the legacy asset name, and the new name
+# answers 404 there. `download` reports that as plain failure, which is indistinguishable from "no
+# build for this platform" — so taking the first miss as the answer would send every install of an
+# older tag to a source build.
+test_a_release_before_the_rename_is_found_under_the_old_asset_name() (
+  OS=linux
+  ARCH=amd64
+  QUIET=1
+  local work src rc marker asked
+  work="$(mktemp -d)"
+  src="$(stage_fake_release "$work" 'exit 0' 'exit 0')"
+  LIBEXEC_DIR="$work/libexec"
+  asked="$work/asked"
+  : >"$asked"
+  download() {
+    printf '%s\n' "$1" >>"$asked"
+    case "$2" in
+      *checksums.txt) printf 'aa  agent-manager_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
+      *pmtui_1.0.0_linux_amd64.tar.gz) return 1 ;;
+      *) cp "$src" "$2" ;;
+    esac
+  }
+  sha256_of() { printf 'aa\n'; }
+  install_skills() { :; }
+
+  set +e
+  marker="$(install_prebuilt v1.0.0 2>/dev/null)"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || { echo "FAIL: legacy asset was not installed (rc=$rc)" >&2; return 1; }
+  [ "$marker" = "v1.0.0" ]
+  # BOTH were asked for, newest first.
+  grep -q 'pmtui_1.0.0_linux_amd64.tar.gz' "$asked"
+  grep -q 'agent-manager_1.0.0_linux_amd64.tar.gz' "$asked"
+  [ -x "$LIBEXEC_DIR/pmd" ]
+  rm -rf "$work"
+)
+
+# `--check` AND `--update --if-newer` BOTH read `$STATE_DIR/version`, so a fresh new-path state
+# directory reads as "not installed by this installer" on a machine that is installed. The marker
+# is COPIED, never moved: a legacy launcher may be mid-update in that directory right now.
+test_the_version_marker_is_adopted_from_the_legacy_state_dir() (
+  local dir
+  dir="$(mktemp -d)"
+  STATE_DIR="$dir/share/pmtui"
+  LEGACY_STATE_DIR="$dir/share/agent-manager"
+  mkdir -p "$LEGACY_STATE_DIR"
+  printf 'v0.4.12\n' >"$LEGACY_STATE_DIR/version"
+  printf '%s\n' "$dir/libexec/pmd" >"$LEGACY_STATE_DIR/install-manifest"
+
+  adopt_legacy_state
+  [ "$(cat "$STATE_DIR/version")" = "v0.4.12" ]
+  # The legacy copy stays, so a launcher still pointed at it keeps working.
+  [ -f "$LEGACY_STATE_DIR/version" ]
+  # The manifest comes too, or `--uninstall` would not know what the old install left behind.
+  grep -q "$dir/libexec/pmd" "$STATE_DIR/install-manifest"
+
+  # IDEMPOTENT, and a marker already at the new path is never replaced by an older one.
+  printf 'v0.5.1\n' >"$STATE_DIR/version"
+  adopt_legacy_state
+  [ "$(cat "$STATE_DIR/version")" = "v0.5.1" ]
+
+  # Nothing to adopt is not an error.
+  rm -rf "$LEGACY_STATE_DIR"
+  adopt_legacy_state
+  rm -rf "$dir"
+)
+
 # A fake release tarball whose two binaries behave however a test needs them to, so the run-probe
 # in `install_prebuilt` can be driven without a real cross-platform binary.
 stage_fake_release() { # stage_fake_release <dir> <pmd-body> <pmtui-body> -> tarball path
-  local dir="$1" pmd_body="$2" pmtui_body="$3" name=agent-manager_1.0.0_linux_amd64
+  local dir="$1" pmd_body="$2" pmtui_body="$3" name=pmtui_1.0.0_linux_amd64
   mkdir -p "$dir/$name"
   printf '#!/bin/sh\n%s\n' "$pmd_body" >"$dir/$name/pmd"
   printf '#!/bin/sh\n%s\n' "$pmtui_body" >"$dir/$name/pmtui"
@@ -158,7 +226,7 @@ test_a_binary_that_cannot_run_falls_back_to_source() (
   LIBEXEC_DIR="$work/libexec"
   download() {
     case "$2" in
-      *checksums.txt) printf 'aa  agent-manager_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
+      *checksums.txt) printf 'aa  pmtui_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
       *) cp "$src" "$2" ;;
     esac
   }
@@ -203,7 +271,7 @@ test_an_install_invalidates_a_displaced_backup() (
   printf 'old\n' >"$LIBEXEC_DIR/pmtui.release"
   download() {
     case "$2" in
-      *checksums.txt) printf 'aa  agent-manager_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
+      *checksums.txt) printf 'aa  pmtui_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
       *) cp "$src" "$2" ;;
     esac
   }
@@ -235,7 +303,7 @@ test_a_refused_release_keeps_the_displaced_backup() (
   printf 'old\n' >"$LIBEXEC_DIR/pmtui.release"
   download() {
     case "$2" in
-      *checksums.txt) printf 'aa  agent-manager_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
+      *checksums.txt) printf 'aa  pmtui_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
       *) cp "$src" "$2" ;;
     esac
   }
@@ -266,7 +334,7 @@ test_a_binary_without_a_version_flag_still_installs() (
   LIBEXEC_DIR="$work/libexec"
   download() {
     case "$2" in
-      *checksums.txt) printf 'aa  agent-manager_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
+      *checksums.txt) printf 'aa  pmtui_1.0.0_linux_amd64.tar.gz\n' >"$2" ;;
       *) cp "$src" "$2" ;;
     esac
   }
@@ -595,7 +663,9 @@ test_skills_install_gives_up_on_a_hung_npx
 test_a_bad_skills_timeout_falls_back_to_120
 test_an_up_to_date_update_still_installs_the_skills
 test_checksum_mismatch_is_fatal
-test_missing_asset_is_the_only_fallback
+test_a_release_before_the_rename_is_found_under_the_old_asset_name
+test_missing_both_asset_names_is_the_fallback
+test_the_version_marker_is_adopted_from_the_legacy_state_dir
 test_check_reports_current_and_latest
 test_check_reports_an_unknown_current_version
 test_check_distinguishes_unreachable_from_no_releases

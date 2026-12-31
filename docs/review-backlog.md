@@ -187,23 +187,36 @@ question with its own evidence to gather; each says so in its own `Fix` line.
 
 ## the installed name is not the project name (1)
 
-- [ ] **`install.sh`'s `APP` is still `agent-manager`, and that is deliberate until a migration
-  release.** The project is called `pmtui` everywhere a person reads it — the repository, the
-  commands, every document, both shipped skills, the installer's own banner. `APP` is not prose: it
-  is the RELEASE ASSET name (`${APP}_${ver}_${OS}_${ARCH}.tar.gz`, built in `.github/workflows/release.yml`)
-  and the `libexec`/state/cache directory name, and the same string appears in `src/lease.rs` and
-  `src/remote/host.rs` as the runtime lock root and the ssh control directory.
+- [x] **`install.sh`'s `APP` is now `pmtui`, and the legacy name is a compatibility surface.**
+  DONE 2026-12-31: the asset is published under both names, `install_prebuilt` asks for both newest
+  first, `adopt_legacy_state` carries the version marker into the new state directory, the Updates
+  row answers either installer root by existence, and `PMTUI_*` env vars are read with the
+  `AGENT_MANAGER_*` ones as fallback. → `docs/decisions.md`, "the installed name becomes the
+  project name, in two releases".
 
-  **Two reasons a text replace is wrong here.** An installed copy self-updates by fetching that exact
-  asset name, so renaming it makes every already-installed version look for a file no release
-  publishes — and they stop updating with no error. And the dashboard's single-instance lock lives
-  under those directories, so a build using the new path cannot see the lock held by one still using
-  the old path, which is two dashboards on one `(registry, socket)`.
-  → `docs/DESIGN.md`, [Ownership and writes](DESIGN.md#1-ownership-and-writes).
+- [ ] **The RUNTIME LOCK ROOT and the ssh control directory still say `agent-manager`, and moving
+  the first one needs a dual take.** `src/lease.rs` roots `socket_owner_lock_path` at
+  `$XDG_RUNTIME_DIR/agent-manager`, and `src/remote/host.rs` puts the ssh ControlMaster sockets
+  under the same name.
 
-  **Fix:** one release that publishes BOTH asset names and reads BOTH path roots, then a later one
-  that drops the old. Also `docs/GUIDE.md` names the real paths, so they move together with the code.
-  Not urgent: the only cost today is that a person who looks in `~/.local/libexec` sees the old name.
+  **Not a text replace, and not for the reason this row used to give.** The earlier note said the
+  DASHBOARD's single-instance lock lives there; it does not — `pmtui_lock_path` and
+  `daemon_lock_path` are both relative to the REGISTRY directory, so they are untouched by the app
+  name. What lives under the runtime root is `pmd-owner`, the socket-global lock that stops a
+  second registry's pmd from reaping and typing into the first registry's sessions on one tmux
+  server. A build at a new path cannot see a lock held by a build at the old path, so the move
+  itself is the hazard: two pmds, one socket, each reaping the other's rows.
+
+  **Fix:** the release that moves it takes BOTH lock paths for one cycle, then a later one takes
+  only the new. The ssh control directory has no such constraint — a moved path just opens a second
+  ControlMaster — but it costs an extra connection per host for one cycle, so it moves with the
+  lock rather than alone. Deferred deliberately: both names are invisible to a person, and the
+  visible rename shipped without them. `docs/GUIDE.md` names the ssh socket paths, so they move
+  together.
+
+- [ ] **A later release must drop the legacy asset name, and nothing yet says when.** Publishing
+  both forever is the cost of never knowing whether a pre-rename install remains. The release that
+  drops it needs a reason to believe none does; until then the extra tarball is the price.
 
 ## a remote send names a row, not a terminal (1)
 

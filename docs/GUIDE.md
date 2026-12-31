@@ -716,8 +716,10 @@ occurs when `~/.local/bin` points to a local build.
 | `no installer at …` | `install.sh` did not install this build. Nothing is wrong |
 
 The row runs the copy of `install.sh` that the installer keeps at
-`$XDG_DATA_HOME/agent-manager/install.sh`. The `pmd` and `pmtui` launchers also look for an update once a day. To
-update only from this row, set `AGENT_MANAGER_NO_UPDATE=1`.
+`$XDG_DATA_HOME/pmtui/install.sh`. An install made before that directory was renamed keeps its copy
+at `$XDG_DATA_HOME/agent-manager/install.sh`, and the row still reads it, so a machine part-way
+through the move always finds its installer. The `pmd` and `pmtui` launchers also look for an update
+once a day. To update only from this row, set `PMTUI_NO_UPDATE=1`.
 
 ## Troubleshooting
 
@@ -817,8 +819,8 @@ and `tmux` to run.
 <details>
 <summary><b>How do I turn off auto-update?</b></summary>
 
-Set `AGENT_MANAGER_NO_UPDATE=1` in your environment. Or install with `--no-wrapper`, which installs
-the binaries with no launcher.
+Set `PMTUI_NO_UPDATE=1` in your environment (`AGENT_MANAGER_NO_UPDATE=1` still works). Or install
+with `--no-wrapper`, which installs the binaries with no launcher.
 </details>
 
 <details>
