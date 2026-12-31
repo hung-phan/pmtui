@@ -151,11 +151,24 @@ pub(crate) struct Output {
     /// must tell "no tasks" from "I could not ask".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) entries: Option<Vec<ScheduleEntry>>,
+    /// THIS HOST'S CURRENT UTC OFFSET, seconds east, on every document.
+    ///
+    /// Read for ONE case: an entry whose own `tz_offset_secs` is absent means "the owning
+    /// machine's zone", and a dashboard looking at a far list has no other way to learn what that
+    /// machine means by a bare `09:00`. An entry that carries its own offset needs nothing from
+    /// here, which is most of them after one save.
+    ///
+    /// Absent from an older host, where a bare time stays unconvertible and the tab says so rather
+    /// than guessing that this machine's zone is that one's.
+    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tz_offset_secs: Option<i64>,
 }
 
 /// A usage error keeps this surface's shape, so the discriminator survives it.
 pub(crate) fn usage(message: String) -> Output {
     Output {
+        tz_offset_secs: Some(agent_manager::clock::local_utc_offset_secs()),
         command: "schedule",
         verb: "usage",
         id: String::new(),
@@ -586,6 +599,7 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             id,
             expect,
             at_sod,
+            tz_offset_secs,
             task,
             ..
         } => {
@@ -602,6 +616,13 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             }
             if let Some(at_sod) = at_sod {
                 next.at_sod = *at_sod;
+                // A NEW TIME CARRIES A NEW ZONE, and the fallback is THIS machine's rather than the
+                // expectation's: a caller that sends a time without saying whose clock it is on
+                // means the clock of the machine it is talking to, which is this one. Applied
+                // alongside `at_sod` so the pair can never disagree.
+                next.tz_offset_secs = Some(
+                    tz_offset_secs.unwrap_or_else(agent_manager::clock::local_utc_offset_secs),
+                );
             }
             if let Some(task) = task {
                 next.task = task.clone();
@@ -658,6 +679,7 @@ fn stale(id: &str) -> String {
 pub(crate) fn run(args: &Args, deps: &ScheduleDeps<'_>) -> Output {
     let reg = registry_path(args, deps);
     let mut out = Output {
+        tz_offset_secs: Some(agent_manager::clock::local_utc_offset_secs()),
         command: "schedule",
         verb: args.verb.name(),
         id: args.verb.entry_id(),

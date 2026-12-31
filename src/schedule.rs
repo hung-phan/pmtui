@@ -77,6 +77,33 @@ pub fn parse_hhmm(text: &str) -> Result<u32, String> {
     Ok(hours * 3_600 + minutes * 60)
 }
 
+/// The same wall-clock moment, read in another zone. Both offsets are seconds EAST of UTC.
+///
+/// PURE, AND IT ONLY MOVES THE CLOCK FACE. `09:00` at `+0700` is the same instant as `02:00` at
+/// UTC, so this answers `2 * 3_600` for `(9 * 3_600, 7 * 3_600, 0)`. It does NOT say which calendar
+/// day that instant falls on: a time that crosses midnight wraps, which is why the tab draws a day
+/// marker beside a converted time rather than letting `HH:MM` imply "today".
+///
+/// `rem_euclid` rather than `%`: a westward conversion goes negative, and `-1` must read as 23:59
+/// and not panic.
+/// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+pub fn in_zone(at_sod: u32, from_offset_secs: i64, to_offset_secs: i64) -> u32 {
+    let shifted = i64::from(at_sod) + (to_offset_secs - from_offset_secs);
+    u32::try_from(shifted.rem_euclid(86_400)).unwrap_or(0)
+}
+
+/// Whether a time read in `to` lands on the day before, the same day, or the day after the day it
+/// names in `from`. `-1`, `0` or `1`.
+///
+/// NEEDED BECAUSE `HH:MM` ALONE LIES ACROSS A ZONE. `23:30` at `+0700` is `16:30` UTC the same day,
+/// but `01:00` at `+0700` is `18:00` UTC the day BEFORE — and a tab that drew `18:00` with no mark
+/// would have a person read it as tonight when it is last night's instant recurring.
+/// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+pub fn day_shift(at_sod: u32, from_offset_secs: i64, to_offset_secs: i64) -> i64 {
+    let shifted = i64::from(at_sod) + (to_offset_secs - from_offset_secs);
+    shifted.div_euclid(86_400)
+}
+
 /// `at_sod` as `HH:MM`, for the tab and for a status line.
 pub fn fmt_hhmm(at_sod: u32) -> String {
     let at_sod = at_sod.min(86_399);

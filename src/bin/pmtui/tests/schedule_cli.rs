@@ -305,6 +305,7 @@ fn help_is_not_an_error() {
 fn the_exit_code_families_are_fixed() {
     for (state, code) in [("done", 0), ("busy", 3), ("failed", 1), ("usage_error", 2)] {
         let out = Output {
+            tz_offset_secs: None,
             command: "schedule",
             verb: "create",
             id: "sched-1".into(),
@@ -960,6 +961,7 @@ fn a_tilde_folder_is_this_hosts_own_home() {
 fn a_document_that_cannot_be_serialized_still_names_the_command() {
     use std::os::unix::ffi::OsStringExt;
     let mut out = Output {
+        tz_offset_secs: None,
         command: "schedule",
         verb: "list",
         id: String::new(),

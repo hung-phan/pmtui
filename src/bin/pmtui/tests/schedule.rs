@@ -798,6 +798,7 @@ fn far_entry(id: &str, at_sod: u32, task: &str, enabled: bool) -> ScheduleEntry 
 /// One host that answered with `entries`, read from the registry IT named.
 fn listed(entries: Vec<ScheduleEntry>) -> RemoteSchedules {
     RemoteSchedules::Listed {
+        tz_offset_secs: None,
         registry: "/home/far/.config/pmd/registry.json".into(),
         entries,
     }
@@ -1685,4 +1686,71 @@ fn the_scheduler_overlays_draw_no_words_in_the_pages_quiet_ink() {
     create(&mut app, &folder, "09:00", "triage");
     press(&mut app, KeyCode::Char('d'));
     check(&app, "Confirm remove");
+}
+
+/// THE COLUMN IS ONE CLOCK, the reader's. A far task at 09:00 in a zone seven hours east of this
+/// machine is drawn at 02:00 here — the same instant, the reader's clock face — because a column
+/// holding each machine's own `HH:MM` showed two different instants under one heading.
+#[test]
+fn a_far_task_is_drawn_on_the_readers_clock() {
+    let (_dir, mut app) = scheduler_app();
+    app.settings.tz_offset_secs = Some(0);
+    let mut nine_east = far_entry("sched-east", 9 * 3_600, "the far morning", true);
+    nine_east.tz_offset_secs = Some(7 * 3_600);
+    // A bare time with no zone of its own, from a host that publishes one: it means THAT host's.
+    let bare = far_entry("sched-bare", 9 * 3_600, "an unstamped task", true);
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        RemoteSchedules::Listed {
+            registry: "/home/far/.config/pmd/registry.json".into(),
+            entries: vec![nine_east, bare],
+            tz_offset_secs: Some(7 * 3_600),
+        },
+    );
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "far.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "/bin/true".into(),
+    }]);
+
+    let screen = frame(&app, 120, 24);
+    assert!(
+        screen.contains("02:00"),
+        "09:00 seven hours east is 02:00 here: {screen}"
+    );
+    assert!(
+        !screen.contains("09:00"),
+        "and the far machine's own clock face is NOT shown: {screen}"
+    );
+}
+
+/// A BARE TIME FROM A HOST THAT PUBLISHES NO ZONE IS MARKED, not guessed. Reading it as if this
+/// machine's zone were that one's is the error the whole field exists to remove.
+#[test]
+fn a_time_from_a_host_with_no_zone_is_marked_rather_than_converted() {
+    let (_dir, mut app) = scheduler_app();
+    app.settings.tz_offset_secs = Some(0);
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        listed(vec![far_entry("sched-old", 9 * 3_600, "an old host", true)]),
+    );
+    app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
+        ssh: "far.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "/bin/true".into(),
+    }]);
+
+    let screen = frame(&app, 120, 24);
+    assert!(
+        screen.contains("09:00?"),
+        "it is drawn as stored and marked unknown: {screen}"
+    );
 }

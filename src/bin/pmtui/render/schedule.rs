@@ -226,6 +226,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
     let [head, body] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas::<2>(area);
     let width = usize::from(area.width);
+    let viewer_zone = app.viewer_utc_offset_secs();
     let view = &app.schedule;
     let labels: Vec<String> = rows
         .iter()
@@ -280,7 +281,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
                 attention::text_dim()
             };
             let text = columns(
-                &fmt_hhmm(row.entry.at_sod),
+                &row_time(row, viewer_zone),
                 if row.entry.enabled { "on" } else { "off" },
                 host,
                 // One row per entry, whatever a hand-edited file holds.
@@ -295,6 +296,35 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
         .highlight_symbol("\u{25b8} ")
         .highlight_style(attention::selection());
     f.render_stateful_widget(list, body, &mut state);
+}
+
+/// A row's time AS THE PERSON READING IT KEEPS TIME.
+///
+/// The column held each machine's own clock face, so a `09:00` on a UTC host sat beside a `09:00`
+/// on a laptop seven hours east with nothing to tell them apart — two different instants, one
+/// column. Every row is now drawn in the viewer's zone, which is also what makes the column
+/// comparable at all.
+///
+/// TWO MARKERS, BOTH FOR THINGS `HH:MM` CANNOT SAY. `+1`/`-1` when the instant falls on the next or
+/// previous day in this zone, because a bare `18:00` for a task that is "01:00 tomorrow over there"
+/// reads as tonight. `?` when the row's zone is unknown — a bare time from a host that does not
+/// publish one — where the time is drawn UNCONVERTED and marked, rather than being read as if this
+/// machine's zone were that one's.
+/// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+fn row_time(row: &ScheduleRow, viewer: i64) -> String {
+    let Some(zone) = row.zone else {
+        return format!("{}?", fmt_hhmm(row.entry.at_sod));
+    };
+    let shown = fmt_hhmm(agent_manager::schedule::in_zone(
+        row.entry.at_sod,
+        zone,
+        viewer,
+    ));
+    match agent_manager::schedule::day_shift(row.entry.at_sod, zone, viewer) {
+        0 => shown,
+        d if d > 0 => format!("{shown}+{d}"),
+        d => format!("{shown}{d}"),
+    }
 }
 
 /// One labelled text row of the form, with the caret (and the folder's ghost) when focused.
