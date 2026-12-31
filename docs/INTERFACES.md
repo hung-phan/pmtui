@@ -367,7 +367,7 @@ pmtui session --jobs [--json] [--registry <path>]
 
 ## 4. Schedule command surface
 
-A fourth surface, for the daily tasks one host holds. A scheduled task belongs to a FOLDER and
+A fourth surface, for the scheduled tasks one host holds. A scheduled task belongs to a FOLDER and
 lives in `<registry>.schedules.json`, which one pmtui writes. The host of a task is simply where
 that file lives, so this command is how a dashboard on another machine manages a task there. The
 `3` tab is the only other way. → `docs/decisions.md`, "a scheduled task's host is its registry, not
@@ -375,10 +375,10 @@ a field on the task".
 
 ```bash
 pmtui schedule --list [--json] [--registry <path>] [--socket <name>]
-pmtui schedule --create --folder <path> --at HH:MM --task <text> --op-id <id>
-                        [--tz-offset <secs>] [--start-pmd]
+pmtui schedule --create --folder <path> (--at HH:MM | --cron <expr>) --task <text>
+                        --op-id <id> [--tz-offset <secs>] [--start-pmd]
 pmtui schedule --edit <entry-id> --expect <entry JSON> [--folder <path>]
-                        [--at HH:MM [--tz-offset <secs>]] [--task <text>]
+                        [(--at HH:MM | --cron <expr>) [--tz-offset <secs>]] [--task <text>]
 pmtui schedule --delete <entry-id> --expect <entry JSON>
 pmtui schedule --enable <entry-id> | --disable <entry-id>
 ```
@@ -395,24 +395,38 @@ pmtui schedule --enable <entry-id> | --disable <entry-id>
   `registry` this host RESOLVED, and it names that registry even when there are no tasks, because
   host selection must still offer a host with none. A file this build cannot read answers exit 1
   with NO `entries` key at all, so a reader tells "no tasks" from "I could not read them".
-- `--tz-offset <secs>` SAYS WHOSE CLOCK `--at` IS ON, in seconds east of UTC (`25200` for
-  `+07:00`, `0` for UTC). A time of day means nothing on its own once two machines are involved, so
-  the entry records the zone its time is a time in and this host fires it at that moment: a
+- `--cron <expr>` IS THE RULE, and `--at HH:MM` is sugar for the daily one. Five whitespace-separated
+  fields — minute, hour, day-of-month, month, day-of-week — accepting `*`, a number, `a-b`, a list,
+  a `*/n` or `a-b/n` step, and three-letter month and day names. `--at 09:00` writes `0 9 * * *`, so
+  ONE field reaches disk either way and the two spellings cannot disagree. Giving both is exit 2.
+  DAY-OF-MONTH AND DAY-OF-WEEK ARE OR'D when BOTH are restricted, and a full `1-31` is deliberately
+  NOT the same as `*`: `0 0 13 * fri` is the 13th AND every Friday. The expression is stored AS
+  TYPED, because canonicalising `*/15` into `0,15,30,45` would make every later `--expect` argue with
+  the text the caller is looking at.
+  WHITESPACE PICKS WHICH REFUSAL YOU GET, since a rule always has five fields with gaps and a time
+  never has any — so `9am` hears "is not a time; write it as HH:MM" and `0 9 * *` hears which field
+  is missing.
+  → `docs/decisions.md`, "a scheduled occurrence is keyed by its instant, not by its day".
+- `--tz-offset <secs>` SAYS WHOSE CLOCK THE RULE IS ON, in seconds east of UTC (`25200` for
+  `+07:00`, `0` for UTC). A rule means nothing on its own once two machines are involved, so
+  the entry records the zone it is a rule in and this host fires it at that moment: a
   dashboard passes the zone the PERSON typed in, which is why `--at 09:00 --tz-offset 25200` on a
-  UTC host fires at 02:00 there.
+  UTC host fires at 02:00 there. UNDER CRON IT DECIDES THE DATE FIELDS TOO, not just the hour: the
+  zone is what says which day-of-week an instant falls on, so a wrong offset can move
+  `0 0 * * mon` onto Sunday.
   OMITTING IT MEANS THIS HOST'S OWN CLOCK — a person running this command in a terminal here means
   here — and so does an entry written before the field existed, which is why such an entry keeps
   firing at the moment it already fired at. An offset outside a day is exit 2.
-  It only qualifies a time, so `--edit --tz-offset` without `--at` is exit 2: a zone with no time to
-  be a zone OF would either restamp a time the caller never touched or let a caller believe they set
-  a zone that nothing applied. `--list` publishes each entry's
+  It only qualifies a rule, so `--edit --tz-offset` without `--at` or `--cron` is exit 2: a zone with
+  no rule to be a zone OF would either restamp a rule the caller never touched or let a caller
+  believe they set a zone that nothing applied. `--list` publishes each entry's
   `tz_offset_secs` and, beside them, the host's OWN `tz_offset_secs`, which is the only way a reader
   can tell what a bare time on that machine means.
   → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
 - `--create` IS IDEMPOTENT ON `--op-id`. The entry id is `sched-` plus the operation id, so the
   schedules file is itself the record of the operation. An ssh reply can be lost, and the retry
   then finds the entry its own first attempt wrote and answers 0 with `changed: false`. An
-  operation id already naming a DIFFERENT folder, time or task is exit 1, because answering
+  operation id already naming a DIFFERENT folder, rule or task is exit 1, because answering
   "already in that state" for it would report somebody else's task as this caller's. `enabled` is
   not part of that comparison: a create makes a task on, and turning one off is another verb.
   The id takes up to 64 letters, digits, `-` and `_`, because it becomes a key in pmd's own state
@@ -420,16 +434,16 @@ pmtui schedule --enable <entry-id> | --disable <entry-id>
 - `--enable` and `--disable` are ABSOLUTE, never a toggle. A toggle is not safe to retry. On a
   lost reply, reconcile by listing; never blind-retry a create or a toggle.
 - `--edit` and `--delete` NEED `--expect`, the entry as `--list` printed it. The write lands only
-  while the entry on disk still equals it IN EVERY FIELD (`id`, `folder`, `at_sod`, `task`,
+  while the entry on disk still equals it IN EVERY FIELD (`id`, `folder`, `cron`, `task`,
   `enabled`), and anything else is exit 1. That is the stated conflict policy: a caller over ssh
   cannot share this host's lock, so the comparison happens HERE, under it. The whole entry is
   compared rather than only the fields being written, because a partial comparison leaves the two
   cases the dashboard's own `opened_with` does not cover: two people changing the SAME field, and
   a delete of an entry somebody else is editing. An `--expect` whose `id` is not the entry being
   changed is a usage error.
-- THIS HOST INTERPRETS THE TASK. `--at` is parsed by `schedule::parse_hhmm` as seconds after THIS
-  machine's local midnight, and `--folder` is validated and completed here, with this host's own
-  `~`. A caller cannot confirm a path that exists only on its own machine, and reading the time
+- THIS HOST INTERPRETS THE TASK. The rule is read against THIS machine's clock unless
+  `--tz-offset` says otherwise, and `--folder` is validated and completed here, with this host's own
+  `~`. A caller cannot confirm a path that exists only on its own machine, and reading the rule
   there would fire at the wrong hour. A folder this host does not have is exit 1, not a usage
   error: the arguments are well formed and the host refuses them.
 - EVERY WRITE GOES THROUGH THE SCHEDULES-FILE WRITE LEASE and an atomic replacement, through

@@ -2,6 +2,7 @@
 //! wall time.
 
 use super::{Due, GRACE_S, due, fmt_hhmm, parse_hhmm};
+use crate::schedule::cron::{self as expr, Cron};
 
 mod cron;
 
@@ -15,68 +16,186 @@ fn at(day: i64, sod: u32) -> i64 {
     day * 86_400 + i64::from(sod)
 }
 
+/// `0 9 * * *` — the daily nine o'clock every `at_sod` test used to be about.
+fn nine() -> Cron {
+    expr::parse("0 9 * * *").expect("0 9 * * * parses")
+}
+
+fn every(text: &str) -> Cron {
+    expr::parse(text).unwrap_or_else(|why| panic!("{text:?} must parse: {why}"))
+}
+
 #[test]
 fn before_the_hour_is_idle() {
-    assert_eq!(due(NINE, None, at(1, 8 * 3_600 + 59 * 60), 0), Due::Idle);
+    let just_before = at(1, 8 * 3_600 + 59 * 60);
+    assert_eq!(
+        due(&nine(), Some(at(0, NINE)), just_before, 0),
+        Due::Idle,
+        "yesterday's 09:00 is spent and today's has not come"
+    );
+    // WITH NO LATCH the answer is about YESTERDAY's occurrence, which is a day old and therefore
+    // missed. `fire::keep_schedules` spends it without reporting it, because an entry with no latch
+    // has no history to have missed anything.
+    assert_eq!(due(&nine(), None, just_before, 0), Due::Missed(at(0, NINE)));
 }
 
 #[test]
 fn on_the_hour_fires() {
-    assert_eq!(due(NINE, None, at(1, NINE), 0), Due::Fire);
+    assert_eq!(due(&nine(), None, at(1, NINE), 0), Due::Fire(at(1, NINE)));
 }
 
 #[test]
 fn inside_the_grace_still_fires() {
-    assert_eq!(due(NINE, None, at(1, NINE + GRACE_S), 0), Due::Fire);
+    assert_eq!(
+        due(&nine(), None, at(1, NINE + GRACE_S), 0),
+        Due::Fire(at(1, NINE)),
+        "the verdict names the occurrence, not the instant it was noticed"
+    );
 }
 
 #[test]
 fn past_the_grace_is_missed_and_sends_nothing() {
-    assert_eq!(due(NINE, None, at(1, NINE + GRACE_S + 1), 0), Due::Missed);
+    assert_eq!(
+        due(&nine(), None, at(1, NINE + GRACE_S + 1), 0),
+        Due::Missed(at(1, NINE))
+    );
 }
 
 #[test]
-fn a_day_already_stamped_is_idle_however_late() {
-    let today = DAY_1 / 86_400;
-    assert_eq!(due(NINE, Some(today), at(1, NINE), 0), Due::Idle);
-    assert_eq!(due(NINE, Some(today), at(1, 23 * 3_600), 0), Due::Idle);
+fn an_occurrence_already_stamped_is_idle_however_late() {
+    let fired = Some(at(1, NINE));
+    assert_eq!(due(&nine(), fired, at(1, NINE), 0), Due::Idle);
+    assert_eq!(due(&nine(), fired, at(1, 23 * 3_600), 0), Due::Idle);
 }
 
-/// THE WHOLE POINT OF A DAY INDEX. Three nights asleep collapse to one firing, not three.
+/// THE WHOLE POINT OF LOOKING AT ONE OCCURRENCE. Three nights asleep collapse to one firing, not
+/// three, because the two older occurrences are never asked about.
 #[test]
 fn three_slept_through_days_fire_once() {
-    let fired = Some(1_i64);
-    assert_eq!(due(NINE, fired, at(4, NINE), 0), Due::Fire);
+    let fired = Some(at(1, NINE));
+    assert_eq!(due(&nine(), fired, at(4, NINE), 0), Due::Fire(at(4, NINE)));
 }
 
 #[test]
 fn yesterdays_stamp_does_not_block_today() {
-    assert_eq!(due(NINE, Some(0), at(1, NINE), 0), Due::Fire);
+    assert_eq!(
+        due(&nine(), Some(at(0, NINE)), at(1, NINE), 0),
+        Due::Fire(at(1, NINE))
+    );
 }
 
 /// The offset decides which day and which hour, so a west-of-UTC machine must not fire a day early.
 #[test]
 fn the_offset_moves_both_the_day_and_the_hour() {
     let utc_1600_on_day_1 = at(1, 16 * 3_600);
-    // At UTC-08:00 that instant is 08:00 local, before a 09:00 appointment.
-    assert_eq!(due(NINE, None, utc_1600_on_day_1, -8 * 3_600), Due::Idle);
-    // At UTC+00:00 it is 16:00, well past the grace.
-    assert_eq!(due(NINE, None, utc_1600_on_day_1, 0), Due::Missed);
+    // At UTC-08:00 that instant is 08:00 local, before a 09:00 appointment — so the occurrence in
+    // hand is YESTERDAY's, a full day old.
+    assert_eq!(
+        due(&nine(), None, utc_1600_on_day_1, -8 * 3_600),
+        Due::Missed(at(0, NINE + 8 * 3_600))
+    );
+    // At UTC+00:00 it is 16:00, seven hours past a window of one.
+    assert_eq!(
+        due(&nine(), None, utc_1600_on_day_1, 0),
+        Due::Missed(at(1, NINE))
+    );
 }
 
-/// A late-evening appointment's window is clamped to the day rather than wrapping into the next,
-/// so 23:30 never fires as though it were tomorrow's 00:30.
+/// A late appointment now keeps its WHOLE window across midnight, which the day-index latch could
+/// not express: it shortened the grace at the end of the day because "yesterday is spent" and "this
+/// occurrence is spent" were the same sentence. An instant separates them.
 #[test]
-fn a_late_window_does_not_wrap_past_midnight() {
-    let half_past_eleven = 23 * 3_600 + 30 * 60;
-    assert_eq!(due(half_past_eleven, None, at(1, 86_399), 0), Due::Fire);
-    assert_eq!(due(half_past_eleven, None, at(2, 0), 0), Due::Idle);
+fn a_late_window_carries_across_midnight() {
+    let half_past_eleven = every("30 23 * * *");
+    let occurrence = at(1, 23 * 3_600 + 30 * 60);
+    assert_eq!(
+        due(&half_past_eleven, None, at(1, 86_399), 0),
+        Due::Fire(occurrence)
+    );
+    assert_eq!(
+        due(&half_past_eleven, None, at(2, 0), 0),
+        Due::Fire(occurrence),
+        "thirty minutes late is inside the window, whatever the calendar did in between"
+    );
+    assert_eq!(
+        due(&half_past_eleven, None, at(2, 1_800), 0),
+        Due::Fire(occurrence),
+        "and the window closes an hour after the occurrence, not at midnight"
+    );
+    assert_eq!(
+        due(&half_past_eleven, None, at(2, 1_801), 0),
+        Due::Missed(occurrence)
+    );
 }
 
 #[test]
 fn midnight_is_a_valid_appointment() {
-    assert_eq!(due(0, None, at(1, 0), 0), Due::Fire);
-    assert_eq!(due(0, None, at(1, GRACE_S + 1), 0), Due::Missed);
+    let midnight = every("0 0 * * *");
+    assert_eq!(due(&midnight, None, at(1, 0), 0), Due::Fire(at(1, 0)));
+    assert_eq!(
+        due(&midnight, None, at(1, GRACE_S + 1), 0),
+        Due::Missed(at(1, 0))
+    );
+}
+
+/// WHAT A DAY INDEX COULD NOT DO AT ALL. Four firings in one day, each spent on its own.
+#[test]
+fn a_sub_daily_expression_fires_more_than_once_a_day() {
+    let quarter = every("0,15,30,45 * * * *");
+    let nine = at(1, NINE);
+    assert_eq!(due(&quarter, None, nine, 0), Due::Fire(nine));
+    assert_eq!(due(&quarter, Some(nine), nine, 0), Due::Idle);
+    for step in 1..=3 {
+        let occurrence = nine + step * 900;
+        assert_eq!(
+            due(&quarter, Some(occurrence - 900), occurrence, 0),
+            Due::Fire(occurrence),
+            "the occurrence {step} quarters past nine is its own"
+        );
+    }
+}
+
+/// THE MIDPOINT RULE. `GRACE_S` alone is longer than an hourly interval, so a laptop waking at 09:59
+/// would fire 09:00 a minute before firing 10:00. Past the midpoint the next one is nearer and this
+/// one is let go.
+#[test]
+fn catching_up_stops_at_the_midpoint_to_the_next_occurrence() {
+    let hourly = every("0 * * * *");
+    let nine = at(1, NINE);
+    assert_eq!(
+        due(&hourly, None, nine + 1_799, 0),
+        Due::Fire(nine),
+        "29:59 past the hour is still nearer to 09:00 than to 10:00"
+    );
+    assert_eq!(
+        due(&hourly, None, nine + 1_800, 0),
+        Due::Fire(nine),
+        "the midpoint itself is a tie, and a tie fires"
+    );
+    assert_eq!(
+        due(&hourly, None, nine + 1_801, 0),
+        Due::Missed(nine),
+        "past it, waiting for 10:00 costs nothing"
+    );
+    assert_eq!(
+        due(&hourly, None, nine + 3_540, 0),
+        Due::Missed(nine),
+        "and 09:59 must NOT fire a minute before 10:00 does"
+    );
+}
+
+/// The midpoint never shortens a window the grace already bounds: a daily task's next occurrence is
+/// a day away, so the hour still decides.
+#[test]
+fn the_midpoint_does_not_shorten_a_daily_window() {
+    assert_eq!(
+        due(&nine(), None, at(1, NINE + GRACE_S), 0),
+        Due::Fire(at(1, NINE))
+    );
+    assert_eq!(
+        due(&nine(), None, at(1, NINE + GRACE_S + 1), 0),
+        Due::Missed(at(1, NINE))
+    );
 }
 
 #[test]
@@ -111,67 +230,43 @@ fn format_round_trips_every_minute_of_the_day() {
 
 /// REGRESSION, found by `pmtui-codex` running the code: equality let a day fire twice when the
 /// clock moved backwards. It fired days 1 and 2, moved the clock to day 1, and got a second day-1
-/// firing. A clock goes back for ordinary reasons, so a day at or before the mark is spent.
+/// firing. A clock goes back for ordinary reasons, so an occurrence at or before the mark is spent.
 #[test]
-fn a_clock_moved_backwards_does_not_re_fire_a_spent_day() {
-    let fired = Some(2_i64);
+fn a_clock_moved_backwards_does_not_re_fire_a_spent_occurrence() {
+    let fired = Some(at(2, NINE));
     assert_eq!(
-        due(NINE, fired, at(1, NINE), 0),
+        due(&nine(), fired, at(1, NINE), 0),
         Due::Idle,
         "day 1 is spent"
     );
     assert_eq!(
-        due(NINE, fired, at(2, NINE), 0),
+        due(&nine(), fired, at(2, NINE), 0),
         Due::Idle,
         "day 2 is the mark"
     );
     assert_eq!(
-        due(NINE, fired, at(3, NINE), 0),
-        Due::Fire,
+        due(&nine(), fired, at(3, NINE), 0),
+        Due::Fire(at(3, NINE)),
         "day 3 is later"
     );
 }
 
 /// The same hazard through the OFFSET rather than the clock: carrying a laptop west moves the local
-/// day index back, and must not buy a second firing.
+/// day back, and must not buy a second firing.
 #[test]
-fn moving_west_does_not_re_fire_a_spent_day() {
+fn moving_west_does_not_re_fire_a_spent_occurrence() {
     let utc_0200_on_day_2 = at(2, 2 * 3_600);
-    let today_utc = super::local_day_index(utc_0200_on_day_2, 0);
-    // At UTC-08:00 that instant is still day 1 locally, 18:00.
-    let today_west = super::local_day_index(utc_0200_on_day_2, -8 * 3_600);
+    // At UTC-08:00 that instant is 18:00 on day 1 locally, so the occurrence in hand is day 1's
+    // 09:00 local — which is 17:00 UTC on day 1, BEFORE a mark set from the UTC reading.
+    let marked_in_utc = Some(at(1, NINE + 8 * 3_600));
     assert_eq!(
-        today_west,
-        today_utc - 1,
-        "the offset must move the day back"
-    );
-    assert_eq!(
-        due(NINE, Some(today_utc), utc_0200_on_day_2, -8 * 3_600),
+        due(&nine(), marked_in_utc, utc_0200_on_day_2, -8 * 3_600),
         Due::Idle,
-        "a day behind the mark is spent, however the index moved"
+        "the occurrence is spent, however the local day index moved"
     );
-}
-
-/// 09:00 at +0700 IS 02:00 UTC, and the reverse. The conversion only moves the clock face.
-#[test]
-fn a_time_reads_the_same_instant_in_another_zone() {
-    use crate::schedule::{day_shift, in_zone};
-
-    assert_eq!(in_zone(9 * 3_600, 7 * 3_600, 0), 2 * 3_600);
-    assert_eq!(in_zone(2 * 3_600, 0, 7 * 3_600), 9 * 3_600);
-    // Same zone is identity, which is the ordinary local case and must cost nothing.
-    assert_eq!(in_zone(9 * 3_600, 0, 0), 9 * 3_600);
-
-    // WRAPPING IS NOT AN ERROR, and the day marker is how a reader is told. 01:00 at +0700 is
-    // 18:00 the day BEFORE in UTC; 23:00 UTC is 06:00 the day AFTER at +0700.
-    assert_eq!(in_zone(3_600, 7 * 3_600, 0), 18 * 3_600);
-    assert_eq!(day_shift(3_600, 7 * 3_600, 0), -1);
-    assert_eq!(in_zone(23 * 3_600, 0, 7 * 3_600), 6 * 3_600);
-    assert_eq!(day_shift(23 * 3_600, 0, 7 * 3_600), 1);
-    assert_eq!(day_shift(9 * 3_600, 7 * 3_600, 0), 0);
-
-    // A WESTWARD CONVERSION GOES NEGATIVE before the wrap, which must read as an hour and not
-    // panic: 00:30 at UTC is 17:30 the day before at -0700.
-    assert_eq!(in_zone(1_800, 0, -7 * 3_600), 17 * 3_600 + 1_800);
-    assert_eq!(day_shift(1_800, 0, -7 * 3_600), -1);
+    assert_eq!(
+        DAY_1 / 86_400,
+        1,
+        "day 1 is the day the constants above are about"
+    );
 }

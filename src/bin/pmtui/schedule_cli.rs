@@ -12,7 +12,6 @@
 
 use std::path::{Path, PathBuf};
 
-use agent_manager::schedule::{fmt_hhmm, parse_hhmm};
 use agent_manager::scheduler::{self, ScheduleEntry, Schedules, schedules_path};
 use serde::Serialize;
 
@@ -29,8 +28,8 @@ pub(crate) enum Verb {
     /// not mint a second schedule.
     Create {
         folder: String,
-        at_sod: u32,
-        /// Seconds east of UTC that `at_sod` is a wall-clock time in. `None` means THIS machine's
+        cron: String,
+        /// Seconds east of UTC that `cron` is a wall-clock rule in. `None` means THIS machine's
         /// current offset, which is what a person typing into a terminal here means.
         tz_offset_secs: Option<i64>,
         task: String,
@@ -41,7 +40,7 @@ pub(crate) enum Verb {
         id: String,
         expect: Box<ScheduleEntry>,
         folder: Option<String>,
-        at_sod: Option<u32>,
+        cron: Option<String>,
         tz_offset_secs: Option<i64>,
         task: Option<String>,
     },
@@ -92,12 +91,11 @@ impl Verb {
     /// What the outcome line says happened.
     fn past_tense(&self) -> String {
         match self {
-            // The RESULTING time, for both, so a no-op edit reads as the state it is already in.
-            Self::Create { at_sod, .. } => format!("scheduled daily at {}", fmt_hhmm(*at_sod)),
-            Self::Edit { at_sod, expect, .. } => format!(
-                "scheduled daily at {}",
-                fmt_hhmm(at_sod.unwrap_or(expect.at_sod))
-            ),
+            // The RESULTING rule, for both, so a no-op edit reads as the state it is already in.
+            Self::Create { cron, .. } => format!("scheduled {cron}"),
+            Self::Edit { cron, expect, .. } => {
+                format!("scheduled {}", cron.as_deref().unwrap_or(&expect.cron))
+            }
             Self::Delete { .. } => "deleted".into(),
             Self::SetEnabled { on: true, .. } => "on".into(),
             Self::SetEnabled { on: false, .. } => "off".into(),
@@ -221,6 +219,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--disable",
     "--folder",
     "--at",
+    "--cron",
     "--tz-offset",
     "--task",
     "--op-id",
@@ -254,7 +253,8 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     let mut socket = agent_manager::remote::DEFAULT_SOCKET.to_string();
     let mut start_pmd = false;
     let mut folder: Option<String> = None;
-    let mut at_sod: Option<u32> = None;
+    let mut cron: Option<String> = None;
+    let mut when_flag = "--at";
     let mut tz_offset_secs: Option<i64> = None;
     let mut task: Option<String> = None;
     let mut op_id: Option<String> = None;
@@ -356,9 +356,22 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 tz_offset_secs = Some(secs);
                 i += 2;
             }
-            "--at" => {
-                let raw = value("a time of day as HH:MM")?;
-                at_sod = Some(parse_hhmm(&raw).map_err(usage)?);
+            // `--at HH:MM` IS SUGAR FOR `--cron "M H * * *"`, kept because a daily time is what
+            // most tasks want and because every caller written before `--cron` sends it. One field
+            // reaches disk either way, so the two can never disagree about what was asked for.
+            "--at" | "--cron" => {
+                let daily = argv[i] == "--at";
+                let raw = value(match daily {
+                    true => "a time of day as HH:MM",
+                    false => "a 5-field cron expression",
+                })?;
+                if cron.is_some() {
+                    return bad("give --at or --cron, not both".into());
+                }
+                // REPORTED BY THE NAME THAT WAS GIVEN, so "--cron belongs to --create" never comes
+                // back as a complaint about `--at`, a flag this caller never typed.
+                when_flag = if daily { "--at" } else { "--cron" };
+                cron = Some(scheduler::when_to_cron(&raw).map_err(usage)?);
                 i += 2;
             }
             "--task" => {
@@ -403,7 +416,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     };
     let given = [
         ("--folder", folder.is_some()),
-        ("--at", at_sod.is_some()),
+        (when_flag, cron.is_some()),
         ("--task", task.is_some()),
         ("--op-id", op_id.is_some()),
         ("--expect", expect.is_some()),
@@ -411,8 +424,8 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     // A MODIFIER BELONGS TO ITS VERB. Accepting one the verb never reads would let a caller
     // believe it asked for something this invocation did not do.
     let allowed: &[&str] = match word {
-        "create" => &["--folder", "--at", "--task", "--op-id"],
-        "edit" => &["--folder", "--at", "--task", "--expect"],
+        "create" => &["--folder", "--at", "--cron", "--task", "--op-id"],
+        "edit" => &["--folder", "--at", "--cron", "--task", "--expect"],
         "delete" => &["--expect"],
         _ => &[],
     };
@@ -439,7 +452,8 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
         "list" => Verb::List,
         "create" => Verb::Create {
             folder: folder.ok_or_else(|| usage("--create needs --folder".into()))?,
-            at_sod: at_sod.ok_or_else(|| usage("--create needs --at HH:MM".into()))?,
+            cron: cron
+                .ok_or_else(|| usage("--create needs --at HH:MM or --cron \"M H * * *\"".into()))?,
             tz_offset_secs,
             task: task.ok_or_else(|| usage("--create needs --task".into()))?,
             op_id: op_id.ok_or_else(|| {
@@ -447,22 +461,25 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             })?,
         },
         "edit" => {
-            if folder.is_none() && at_sod.is_none() && task.is_none() {
-                return bad("--edit needs at least one of --folder/--at/--task".into());
+            if folder.is_none() && cron.is_none() && task.is_none() {
+                return bad("--edit needs at least one of --folder/--at/--cron/--task".into());
             }
             // A ZONE WITH NO TIME TO BE A ZONE OF IS A USAGE ERROR, not a silent no-op. It would
             // otherwise restamp a time the caller never touched, or — read the other way — let a
             // caller believe they set a zone when nothing applied it. The same rule `--stop`,
             // `--launched-on` and `--expect-instance` follow on the `session` surface.
             // → `docs/INTERFACES.md`, the schedule surface.
-            if tz_offset_secs.is_some() && at_sod.is_none() {
-                return bad("--tz-offset says whose clock --at is on, so it needs --at".into());
+            if tz_offset_secs.is_some() && cron.is_none() {
+                return bad(
+                    "--tz-offset says whose clock the rule is on, so it needs --at or --cron"
+                        .into(),
+                );
             }
             Verb::Edit {
                 expect: expected(expect, &id)?,
                 id,
                 folder,
-                at_sod,
+                cron,
                 tz_offset_secs,
                 task,
             }
@@ -549,7 +566,7 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
         Verb::Create {
             op_id,
             task,
-            at_sod,
+            cron,
             tz_offset_secs,
             ..
         } => {
@@ -577,7 +594,7 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
                 ));
             }
             match schedules.entries.iter().find(|e| e.id == id) {
-                Some(e) if e.folder == folder && e.at_sod == *at_sod && e.task == *task => {
+                Some(e) if e.folder == folder && e.cron == *cron && e.task == *task => {
                     Applied::Already
                 }
                 Some(_) => Applied::Refused(format!(
@@ -587,7 +604,7 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
                     schedules.entries.push(ScheduleEntry {
                         id,
                         folder,
-                        at_sod: *at_sod,
+                        cron: cron.clone(),
                         // STAMPED AT WRITE, never left to the reader: an entry with no offset
                         // means "whatever this machine means", which is precisely the ambiguity
                         // this records away. The caller's zone when one was given, else this
@@ -606,7 +623,7 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
         Verb::Edit {
             id,
             expect,
-            at_sod,
+            cron,
             tz_offset_secs,
             task,
             ..
@@ -622,12 +639,12 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             if let Some(folder) = folder {
                 next.folder = folder.to_path_buf();
             }
-            if let Some(at_sod) = at_sod {
-                next.at_sod = *at_sod;
-                // A NEW TIME CARRIES A NEW ZONE, and the fallback is THIS machine's rather than the
-                // expectation's: a caller that sends a time without saying whose clock it is on
+            if let Some(cron) = cron {
+                next.cron.clone_from(cron);
+                // A NEW RULE CARRIES A NEW ZONE, and the fallback is THIS machine's rather than the
+                // expectation's: a caller that sends a rule without saying whose clock it is on
                 // means the clock of the machine it is talking to, which is this one. Applied
-                // alongside `at_sod` so the pair can never disagree.
+                // alongside `cron` so the pair can never disagree.
                 next.tz_offset_secs = Some(
                     tz_offset_secs.unwrap_or_else(agent_manager::clock::local_utc_offset_secs),
                 );
@@ -713,7 +730,8 @@ pub(crate) fn run(args: &Args, deps: &ScheduleDeps<'_>) -> Output {
     if args.verb == Verb::List {
         let mut entries = current.entries;
         // The tab's own order, so one reader sees one list.
-        entries.sort_by(|a, b| (a.at_sod, &a.id).cmp(&(b.at_sod, &b.id)));
+        entries
+            .sort_by(|a, b| (scheduler::sort_key(a), &a.id).cmp(&(scheduler::sort_key(b), &b.id)));
         out.detail = format!(
             "{} scheduled task{}",
             entries.len(),

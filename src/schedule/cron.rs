@@ -125,6 +125,15 @@ impl Cron {
         }
     }
 
+    /// The earliest seconds-of-day this expression names, on any day it runs at all.
+    ///
+    /// FOR ORDERING A LIST WITHOUT A CLOCK. Sorting by the next occurrence would need `now`, and the
+    /// dashboard sorts while reloading a file; this answers "where in a day does this task sit",
+    /// which is the order a reader of the column expects and is stable between frames.
+    pub fn first_sod(&self) -> Option<u32> {
+        self.minute_sods().next()
+    }
+
     /// The seconds-of-day this expression names, ascending.
     fn minute_sods(&self) -> impl DoubleEndedIterator<Item = u32> {
         let (hours, minutes) = (self.hour, self.minute);

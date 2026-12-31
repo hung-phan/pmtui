@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 
 use crate::*;
 use agent_manager::remote::{RemoteHost, RemoteSchedules};
-use agent_manager::schedule::{fmt_hhmm, parse_hhmm};
 use agent_manager::scheduler::{self, ScheduleEntry, Schedules, schedules_path};
 
 /// WHICH MACHINE, WHICH FILE, WHICH ENTRY — the only safe address for a scheduled task.
@@ -107,28 +106,17 @@ impl ScheduleForm {
     /// because a task cannot change machine — its fields are changed where it lives. `form.host`
     /// then names that machine for the title and suppresses this machine's folder completion,
     /// without offering a row that could move the task.
-    /// `viewer` is the zone the human reads and types times in, so an EDIT opens on the same clock
-    /// face the list drew — a form that showed the entry's own zone while the list showed the
-    /// viewer's would have a person retype a time they were not looking at.
-    fn new(
-        row: Option<&ScheduleRow>,
-        hosts: Vec<String>,
-        host: Option<String>,
-        viewer: i64,
-    ) -> Self {
+    fn new(row: Option<&ScheduleRow>, hosts: Vec<String>, host: Option<String>) -> Self {
         let mut form = CreateForm::new();
         form.field = Self::FOLDER;
         form.hosts = hosts;
         form.host = host;
         if let Some(row) = row {
             form.dir = Field::from(row.entry.folder.display().to_string());
-            // An unconvertible time is shown AS STORED, matching the `?` the list draws: there is
-            // nothing to convert from, and inventing a zone to convert from would be worse.
-            let shown = match row.zone {
-                Some(zone) => agent_manager::schedule::in_zone(row.entry.at_sod, zone, viewer),
-                None => row.entry.at_sod,
-            };
-            form.name = Field::from(fmt_hhmm(shown));
+            // THE RULE AS STORED, in the entry's own zone — the form cannot redraw it on the
+            // viewer's clock, because a cron expression has no equivalent in another zone once its
+            // day-of-week can shift. The list's NEXT column is what converts; this is the rule.
+            form.name = Field::from(row.entry.cron.clone());
             form.goal = Field::from(row.entry.task.clone());
         }
         form.refresh_dir_completion();
@@ -435,9 +423,9 @@ impl App {
             std::env::var_os("HOME").and_then(|home| std::fs::canonicalize(home).ok());
         match load_schedules(&self.registry_path) {
             Ok(mut schedules) => {
-                schedules
-                    .entries
-                    .sort_by(|a, b| (a.at_sod, &a.id).cmp(&(b.at_sod, &b.id)));
+                schedules.entries.sort_by(|a, b| {
+                    (scheduler::sort_key(a), &a.id).cmp(&(scheduler::sort_key(b), &b.id))
+                });
                 self.schedule.entries = schedules.entries;
                 self.schedule.error = None;
             }
@@ -452,10 +440,11 @@ impl App {
     /// Every scheduled task this dashboard knows, in one list: this machine first, then each
     /// configured host in the order `pmtui.json` names them.
     ///
-    /// SORTED WITHIN A MACHINE, NOT ACROSS ONE. Each group is ordered by its own `at_sod`, which is
-    /// the order that machine's day runs in. Ordering the fleet as one list would need every row's
-    /// zone to be known, and a bare time on a host that publishes none has no place in such an
-    /// order — so the grouping stays, and the VIEWER'S zone is applied when a time is drawn.
+    /// SORTED WITHIN A MACHINE, NOT ACROSS ONE. Each group is ordered by where in its own day the
+    /// task first runs, which is the order that machine's day runs in. Ordering the fleet as one
+    /// list would need every row's zone to be known, and an expression from a host that publishes
+    /// none has no place in such an order — so the grouping stays, and the VIEWER'S zone is applied
+    /// to the NEXT OCCURRENCE when one is drawn.
     pub(crate) fn schedule_rows(&self) -> Vec<ScheduleRow> {
         let mut rows: Vec<ScheduleRow> = Vec::new();
         let mut push = |ssh: Option<&str>,
@@ -464,7 +453,9 @@ impl App {
                         entries: &[ScheduleEntry],
                         host_zone: Option<i64>| {
             let mut sorted: Vec<&ScheduleEntry> = entries.iter().collect();
-            sorted.sort_by(|a, b| (a.at_sod, &a.id).cmp(&(b.at_sod, &b.id)));
+            sorted.sort_by(|a, b| {
+                (scheduler::sort_key(a), &a.id).cmp(&(scheduler::sort_key(b), &b.id))
+            });
             rows.extend(sorted.into_iter().map(|entry| ScheduleRow {
                 owner: Owner {
                     ssh: ssh.map(str::to_string),
@@ -787,7 +778,7 @@ impl App {
             .then(|| self.schedule_selection())
             .flatten()
             .map(|row| row.entry.folder.display().to_string());
-        let mut open = ScheduleForm::new(None, hosts, host, self.viewer_utc_offset_secs());
+        let mut open = ScheduleForm::new(None, hosts, host);
         if let Some(dir) = far_dir {
             open.form.dir = Field::from(dir);
             open.form.refresh_dir_completion();
@@ -800,8 +791,7 @@ impl App {
     pub(crate) fn begin_schedule_edit(&mut self) {
         if let Some(row) = self.schedule_selection() {
             let host = row.host.clone();
-            let viewer = self.viewer_utc_offset_secs();
-            self.schedule.form = Some(ScheduleForm::new(Some(&row), Vec::new(), host, viewer));
+            self.schedule.form = Some(ScheduleForm::new(Some(&row), Vec::new(), host));
         }
     }
 
@@ -836,11 +826,11 @@ impl App {
             self.status = refuse("name a folder".into());
             return;
         }
-        // PARSED HERE ONLY TO REFUSE "9am" AND TO SEE WHETHER THE TIME CHANGED. A far save sends
-        // the text, because `HH:MM` is the OWNING machine's local time.
+        // PARSED HERE ONLY TO REFUSE "9am" AND TO SEE WHETHER THE RULE CHANGED. A far save sends the
+        // text, because the rule is read in the OWNING machine's zone.
         let typed_time = open.form.name.trim().to_string();
-        let at_sod = match parse_hhmm(&typed_time) {
-            Ok(at_sod) => at_sod,
+        let cron = match scheduler::when_to_cron(&typed_time) {
+            Ok(cron) => cron,
             Err(why) => {
                 self.status = refuse(why);
                 return;
@@ -867,7 +857,7 @@ impl App {
             },
         };
         if owner.ssh.is_some() {
-            self.submit_far_schedule(owner, base, &raw, &typed_time, &task, &op_id);
+            self.submit_far_schedule(owner, base, &raw, &cron, &task, &op_id);
             return;
         }
         // VALIDATED AND COMPLETED ON THE MACHINE THAT WILL RUN IT. For a far task that is the far
@@ -893,18 +883,14 @@ impl App {
                     if base.as_ref().is_none_or(|b| b.folder != folder) {
                         e.folder = folder;
                     }
-                    // THE COMPARISON IS IN THE VIEWER'S SPACE, because that is what the form
-                    // holds: `base.at_sod` is stored in the ENTRY's zone, so comparing the two raw
-                    // numbers would rewrite an untouched time on every save, and restamp its zone
-                    // with it. A time the human did not touch keeps both of its fields.
-                    let base_shown = base.as_ref().map(|b| {
-                        let from = b.tz_offset_secs.unwrap_or(zone);
-                        agent_manager::schedule::in_zone(b.at_sod, from, zone)
-                    });
-                    if base_shown != Some(at_sod) {
-                        e.at_sod = at_sod;
-                        // A TYPED TIME MEANS THE ZONE IT WAS TYPED IN, so changing the time also
-                        // records whose clock it is now on.
+                    // A PLAIN TEXT COMPARISON, because the form holds the rule in the entry's own
+                    // zone rather than the viewer's. An untouched rule is therefore byte-identical
+                    // and keeps both of its fields; the zone-space dance this used to need went
+                    // away with the clock-face conversion.
+                    if base.as_ref().map(|b| b.cron.as_str()) != Some(cron.as_str()) {
+                        e.cron.clone_from(&cron);
+                        // A TYPED RULE MEANS THE ZONE IT WAS TYPED IN, so changing it also records
+                        // whose clock it is now on.
                         e.tz_offset_secs = Some(zone);
                     }
                     if base.as_ref().is_none_or(|b| b.task != task) {
@@ -914,7 +900,7 @@ impl App {
                 None if !editing => schedules.entries.push(ScheduleEntry {
                     id: id.clone(),
                     folder,
-                    at_sod,
+                    cron: cron.clone(),
                     // THE ZONE THE PERSON TYPED IN, which is this dashboard's, not the destination
                     // machine's. A time typed here means a time here; the far machine fires it at
                     // that instant and the tab renders it back.
@@ -935,7 +921,7 @@ impl App {
             return;
         }
         self.schedule.selected = Some(owner);
-        self.status = format!("scheduled daily at {}", fmt_hhmm(at_sod));
+        self.status = format!("scheduled {cron}");
     }
 
     /// Which machine a NEW task is for, and the file it will be written in. `None` refuses, with
@@ -980,12 +966,12 @@ impl App {
         owner: Owner,
         base: Option<ScheduleEntry>,
         folder: &str,
-        time: &str,
+        cron: &str,
         task: &str,
         op_id: &str,
     ) {
-        // THE ZONE THE PERSON TYPED IN TRAVELS WITH THE TIME. Without it the far host stamps its
-        // own, which is the whole bug: a time typed here for a UTC box would mean 09:00 there.
+        // THE ZONE THE PERSON TYPED IN TRAVELS WITH THE RULE. Without it the far host stamps its
+        // own, which is the whole bug: a rule typed here for a UTC box would mean 09:00 there.
         // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
         let zone = self.viewer_utc_offset_secs().to_string();
         let applied = match &base {
@@ -997,8 +983,8 @@ impl App {
                     "--create",
                     "--folder",
                     folder,
-                    "--at",
-                    time,
+                    "--cron",
+                    cron,
                     "--tz-offset",
                     &zone,
                     "--task",
@@ -1015,16 +1001,10 @@ impl App {
                 if base.folder.to_string_lossy() != folder {
                     verb.extend_from_slice(&["--folder", folder]);
                 }
-                // COMPARED ON THE VIEWER'S CLOCK FACE, which is what the form holds and what the
-                // list drew. `base.at_sod` is in the entry's own zone.
-                let base_shown = fmt_hhmm(agent_manager::schedule::in_zone(
-                    base.at_sod,
-                    base.tz_offset_secs
-                        .unwrap_or_else(|| self.viewer_utc_offset_secs()),
-                    self.viewer_utc_offset_secs(),
-                ));
-                if base_shown != time {
-                    verb.extend_from_slice(&["--at", time, "--tz-offset", &zone]);
+                // COMPARED AS TEXT, because the form holds the rule in the entry's own zone. The
+                // far host is sent `--cron` with the zone it was typed in, exactly as a create is.
+                if base.cron != cron {
+                    verb.extend_from_slice(&["--cron", cron, "--tz-offset", &zone]);
                 }
                 if base.task != task {
                     verb.extend_from_slice(&["--task", task]);

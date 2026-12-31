@@ -26,14 +26,26 @@ fn fixture(entries: Vec<ScheduleEntry>) -> (tempfile::TempDir, PathBuf) {
 }
 
 fn entry(id: &str, folder: &Path, at_sod: u32) -> ScheduleEntry {
+    at_cron(id, folder, &crate::scheduler::daily_at(at_sod))
+}
+
+fn at_cron(id: &str, folder: &Path, cron: &str) -> ScheduleEntry {
     ScheduleEntry {
         tz_offset_secs: None,
         id: id.into(),
         folder: folder.to_path_buf(),
-        at_sod,
+        cron: cron.into(),
         task: format!("do the {id} work"),
         enabled: true,
     }
+}
+
+/// Seed the runtime latch, for a test about an entry pmd has already been watching.
+fn latch(registry: &Path, id: &str, occurrence: i64) {
+    let mut state = crate::scheduler::SchedulerState::default();
+    state.fired_at.insert(id.into(), occurrence);
+    crate::state::write_json_atomic(&crate::scheduler::state_path(registry), &state)
+        .expect("seed the latch");
 }
 
 fn requests(registry: &Path) -> Vec<SpawnRequest> {
@@ -79,7 +91,7 @@ fn a_due_entry_publishes_one_job_naming_its_folder() {
         crate::registry::LaunchKind::Job,
         "a scheduled task is a job that exits, not a session"
     );
-    assert_eq!(spent(&registry).fired_day.get("morning"), Some(&1));
+    assert_eq!(spent(&registry).fired_at.get("morning"), Some(&at(1, NINE)));
 }
 
 /// AT MOST ONCE A DAY, however often the sweep runs. pmd sweeps twice a second.
@@ -108,21 +120,25 @@ fn a_disabled_entry_publishes_nothing_and_spends_no_day() {
 
     assert!(fired.is_quiet(), "{fired:?}");
     assert!(requests(&registry).is_empty());
-    assert_eq!(spent(&registry).fired_day.get("morning"), None);
+    assert_eq!(spent(&registry).fired_at.get("morning"), None);
 }
 
-/// A WINDOW THAT CLOSED SPENDS THE DAY AND SENDS NOTHING. A 09:00 task arriving at 23:00 is worse
-/// than silence, because the hour it ran reads as the hour it mattered.
+/// A WINDOW THAT CLOSED SPENDS THE OCCURRENCE AND SENDS NOTHING. A 09:00 task arriving at 23:00 is
+/// worse than silence, because the hour it ran reads as the hour it mattered.
+///
+/// SEEDED WITH YESTERDAY'S LATCH, because the report is withheld for an entry that has none — an
+/// unwatched task cannot have missed anything, and this test is about a watched one.
 #[test]
 fn a_missed_window_is_spent_and_publishes_nothing() {
     let work = tempfile::tempdir().unwrap();
     let (_d, registry) = fixture(vec![entry("morning", work.path(), NINE)]);
+    latch(&registry, "morning", at(0, NINE));
 
     let fired = keep_schedules(&registry, at(1, 23 * 3_600), 0);
 
     assert_eq!(fired.missed, vec!["morning".to_string()]);
     assert!(requests(&registry).is_empty());
-    assert_eq!(spent(&registry).fired_day.get("morning"), Some(&1));
+    assert_eq!(spent(&registry).fired_at.get("morning"), Some(&at(1, NINE)));
 }
 
 /// THREE SLEPT-THROUGH DAYS ARE ONE OCCURRENCE, not a backlog. A laptop closed over a weekend must
@@ -137,7 +153,7 @@ fn days_slept_through_publish_one_request() {
     keep_schedules(&registry, at(3, NINE), 0);
 
     assert_eq!(requests(&registry).len(), 3, "one for each separate day");
-    assert_eq!(spent(&registry).fired_day.get("morning"), Some(&3));
+    assert_eq!(spent(&registry).fired_at.get("morning"), Some(&at(3, NINE)));
 }
 
 /// EACH ENTRY KEEPS ITS OWN LATCH. One folder firing must not spend another folder's day.
@@ -153,7 +169,15 @@ fn two_entries_fire_independently() {
     let fired = keep_schedules(&registry, at(1, NINE), 0);
 
     assert_eq!(fired.published, vec!["early".to_string()]);
-    assert_eq!(spent(&registry).fired_day.get("late"), None);
+    assert_eq!(
+        spent(&registry).fired_at.get("late"),
+        Some(&at(0, 18 * 3_600)),
+        "the evening task's last occurrence is yesterday's, spent without a word"
+    );
+    assert!(
+        fired.missed.is_empty(),
+        "and an entry with no latch reports no missed window: {fired:?}"
+    );
     let later = keep_schedules(&registry, at(1, 18 * 3_600), 0);
     assert_eq!(later.published, vec!["late".to_string()]);
     assert_eq!(requests(&registry).len(), 2);
@@ -228,7 +252,7 @@ fn a_sweep_that_cannot_take_the_lease_fires_nothing() {
     assert!(blocked.is_quiet(), "{blocked:?}");
     assert!(requests(&registry).is_empty(), "nothing was published");
     assert_eq!(
-        spent(&registry).fired_day.get("morning"),
+        spent(&registry).fired_at.get("morning"),
         None,
         "and the day is NOT spent, so the holder still fires it"
     );
@@ -269,7 +293,7 @@ fn a_lock_that_cannot_be_opened_is_reported_and_fires_nothing() {
         "{}",
         fired.problems[0]
     );
-    assert_eq!(spent(&registry).fired_day.get("morning"), None);
+    assert_eq!(spent(&registry).fired_at.get("morning"), None);
 }
 
 /// A CORRUPT LATCH FILE IS REPORTED, NOT TREATED AS AN UNSPENT DAY. Reading it as empty would
@@ -312,7 +336,7 @@ fn a_day_that_cannot_be_recorded_publishes_nothing() {
     assert!(fired.published.is_empty(), "{fired:?}");
     assert_eq!(fired.problems.len(), 1, "{:?}", fired.problems);
     assert!(
-        fired.problems[0].contains("day could not be recorded"),
+        fired.problems[0].contains("occurrence could not be recorded"),
         "{}",
         fired.problems[0]
     );
@@ -346,9 +370,9 @@ fn a_publish_that_fails_is_reported_and_the_day_stays_spent() {
         fired.problems[0]
     );
     assert_eq!(
-        spent(&registry).fired_day.get("morning"),
-        Some(&1),
-        "the day is spent, so the next sweep does not retry it"
+        spent(&registry).fired_at.get("morning"),
+        Some(&at(1, NINE)),
+        "the occurrence is spent, so the next sweep does not retry it"
     );
 }
 
@@ -437,7 +461,7 @@ fn an_entry_fires_at_its_own_offset_and_not_the_machines() {
 }
 
 /// AND IT DOES NOT FIRE AT THE MACHINE'S 09:00. Same entry, same day, the hour a reader of the bare
-/// `at_sod` would have expected — by then the latch has it, and before it the time has not come.
+/// a daily rule would have expected — by then the latch has it, and before it the time has not come.
 #[test]
 fn an_entry_with_its_own_offset_is_idle_at_the_machines_version_of_that_hour() {
     let folder = tempfile::tempdir().unwrap();
@@ -471,4 +495,64 @@ fn an_entry_without_an_offset_keeps_meaning_this_machine() {
     let fired = keep_schedules(&registry, 2 * 3_600, 7 * 3_600);
     assert_eq!(fired.problems, Vec::<String>::new());
     assert_eq!(requests(&registry).len(), 1);
+}
+
+/// WHAT THE DAY-INDEX KEY MADE IMPOSSIBLE. Six occurrences of `*/10` in an hour must be six
+/// children with six distinct request ids — the old key hashed the DAY, so the broker's claim folded
+/// all six into one and the entry fired once a day in silence.
+#[test]
+fn a_sub_daily_rule_publishes_one_child_per_occurrence() {
+    let work = tempfile::tempdir().unwrap();
+    let (_d, registry) = fixture(vec![at_cron("often", work.path(), "*/10 * * * *")]);
+
+    for step in 0..6 {
+        keep_schedules(&registry, at(1, NINE + step * 600), 0);
+    }
+
+    let published = requests(&registry);
+    assert_eq!(published.len(), 6, "one per ten minutes");
+    let ids: std::collections::BTreeSet<&str> =
+        published.iter().map(|r| r.request_id.as_str()).collect();
+    assert_eq!(ids.len(), 6, "and every request id is its own");
+    assert_eq!(
+        spent(&registry).fired_at.get("often"),
+        Some(&at(1, NINE + 5 * 600))
+    );
+}
+
+/// A SWEEP TWICE A SECOND STILL PUBLISHES ONCE PER OCCURRENCE, which is the latch doing its job at
+/// pmd's real cadence rather than at one sample per occurrence.
+#[test]
+fn many_sweeps_inside_one_occurrence_publish_once() {
+    let work = tempfile::tempdir().unwrap();
+    let (_d, registry) = fixture(vec![at_cron("often", work.path(), "*/10 * * * *")]);
+
+    for half_second in 0..40 {
+        keep_schedules(&registry, at(1, NINE) + half_second / 2, 0);
+    }
+
+    assert_eq!(requests(&registry).len(), 1, "one occurrence, one child");
+}
+
+/// A HAND-EDITED TYPO IS SKIPPED IN SILENCE, and takes no other entry with it. `cron_refusal` is
+/// what stops one reaching the file; this loop runs twice a second, so reporting it would print
+/// forever rather than once.
+#[test]
+fn an_unreadable_rule_is_skipped_without_a_word() {
+    let good = tempfile::tempdir().unwrap();
+    let bad = tempfile::tempdir().unwrap();
+    let (_d, registry) = fixture(vec![
+        at_cron("broken", bad.path(), "every morning please"),
+        entry("fine", good.path(), NINE),
+    ]);
+
+    let fired = keep_schedules(&registry, at(1, NINE), 0);
+
+    assert_eq!(fired.published, vec!["fine".to_string()]);
+    assert!(fired.problems.is_empty(), "{:?}", fired.problems);
+    assert_eq!(spent(&registry).fired_at.get("broken"), None);
+    assert_eq!(
+        fired.watching, 2,
+        "it still counts as a reason for pmd to run, so a fixed typo fires without a restart"
+    );
 }

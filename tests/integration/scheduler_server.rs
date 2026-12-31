@@ -92,7 +92,7 @@ impl Fleet {
                     tz_offset_secs: None,
                     id: ENTRY.into(),
                     folder: folder.clone(),
-                    at_sod: 9 * 3_600,
+                    cron: "0 9 * * *".into(),
                     task: "sweep the logs".into(),
                     enabled: true,
                 }],
@@ -535,9 +535,9 @@ fn a_finished_job_whose_server_cannot_be_reached_keeps_its_row_log_and_checkout(
 
 /// Make the fleet's one entry DUE right now, so a real pmd sweep fires it.
 ///
-/// `at_sod` is seconds after LOCAL midnight, and `keep_schedules` fires an entry at or after its
-/// time within a one-hour grace. A minute ago is inside that grace at every hour of the day, which
-/// a hard-coded `09:00` is not — that would pass only between 09:00 and 10:00.
+/// The rule names the minute a minute ago in LOCAL time, which is inside the grace at every hour of
+/// the day — a hard-coded `09:00` would pass only between 09:00 and 10:00. A single minute rather
+/// than a daily time, so the midpoint rule cannot shorten the window under it.
 fn make_due(registry: &Path, folder: &Path) {
     use agent_manager::clock::Clock as _;
     let now = agent_manager::clock::SystemClock.now();
@@ -551,7 +551,7 @@ fn make_due(registry: &Path, folder: &Path) {
                 tz_offset_secs: None,
                 id: ENTRY.into(),
                 folder: folder.to_path_buf(),
-                at_sod,
+                cron: agent_manager::scheduler::daily_at(at_sod),
                 task: "sweep the logs".into(),
                 enabled: true,
             }],

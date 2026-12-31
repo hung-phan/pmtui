@@ -111,7 +111,7 @@ fn a_new_task_is_written_and_listed() {
     let entries = on_disk(&app);
     assert_eq!(entries.len(), 1, "saved entries: {}", app.status);
     assert_eq!(entries[0].folder, folder);
-    assert_eq!(entries[0].at_sod, 9 * 3600 + 5 * 60);
+    assert_eq!(entries[0].cron, "5 9 * * *");
     assert_eq!(entries[0].task, "triage the failures");
     assert!(entries[0].enabled);
     assert!(app.schedule.form.is_none(), "the form closes");
@@ -143,7 +143,7 @@ fn the_list_is_in_time_order_and_shortens_the_folder_when_narrow() {
             .unwrap_or_else(|| panic!("{needle}: {text}"))
     };
     assert!(
-        at("09:00") < at("12:00") && at("12:00") < at("18:30"),
+        at("0 9 * * *") < at("0 12 * * *") && at("0 12 * * *") < at("30 18 * * *"),
         "{text}"
     );
     assert!(
@@ -258,19 +258,21 @@ fn e_edits_the_selected_task_in_place() {
     let id = app.schedule.selected.clone().unwrap().id;
     press(&mut app, KeyCode::Char('e'));
     let form = &app.schedule.form.as_ref().unwrap().form;
-    assert_eq!(form.name.as_str(), "09:00");
+    assert_eq!(form.name.as_str(), "0 9 * * *", "the form holds the RULE");
     assert_eq!(form.goal.as_str(), "triage the failures");
     assert!(frame(&app, 100, 28).contains("Edit scheduled task"));
     press(&mut app, KeyCode::Tab);
-    for _ in 0..5 {
+    for _ in 0..("0 9 * * *".len()) {
         press(&mut app, KeyCode::Backspace);
     }
+    // TYPED AS A TIME, which the form turns into the rule — the sugar has to survive the round trip
+    // to the far host, because `--at` is what most people reach for.
     type_in(&mut app, "23:00");
     press(&mut app, KeyCode::Enter);
     let after = on_disk(&app);
     assert_eq!(after.len(), before.len(), "edited, not added");
     let edited = after.iter().find(|e| e.id == id).unwrap();
-    assert_eq!(edited.at_sod, 23 * 3600);
+    assert_eq!(edited.cron, "0 23 * * *");
     assert!(!edited.enabled, "an edit keeps it off");
     assert_eq!(
         app.schedule
@@ -341,7 +343,7 @@ fn an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it() {
         "a one-line field takes one line"
     );
     assert_eq!(open.form.dir.as_str(), folder, "folder untouched");
-    assert_eq!(open.form.name.as_str(), "09:00", "time untouched");
+    assert_eq!(open.form.name.as_str(), "0 9 * * *", "rule untouched");
     assert_eq!(open.opened_with, opened_with, "still the same open form");
     assert_eq!(open.editing, editing, "still editing the same task");
     assert_eq!(app.status, "task updated (2 lines joined into one)");
@@ -481,7 +483,10 @@ fn d_deletes_only_after_y_and_lands_on_the_neighbour() {
     press(&mut app, KeyCode::Char('j'));
     press(&mut app, KeyCode::Char('d'));
     let text = frame(&app, 100, 28);
-    assert!(text.contains("Delete the 12:00 daily task?"), "{text}");
+    assert!(
+        text.contains("Delete the 0 12 * * * scheduled task?"),
+        "{text}"
+    );
     assert!(
         app.top_hits.borrow().is_empty(),
         "no tab is clickable under it"
@@ -504,7 +509,7 @@ fn space_turns_the_selected_task_off_and_on() {
     create(&mut app, dir.path().to_str().unwrap(), "09:00", "x");
     press(&mut app, KeyCode::Char(' '));
     assert!(!on_disk(&app)[0].enabled);
-    assert!(frame(&app, 100, 28).contains("09:00  off"));
+    assert!(frame(&app, 100, 28).contains("0 9 * * *  off"));
     press(&mut app, KeyCode::Char(' '));
     assert!(on_disk(&app)[0].enabled);
 }
@@ -741,7 +746,7 @@ fn a_time_only_edit_keeps_another_dashboards_new_task_text() {
 
     let after = on_disk(&b);
     assert_eq!(after.len(), 1, "{}", b.status);
-    assert_eq!(after[0].at_sod, 18 * 3600 + 30 * 60, "B's time landed");
+    assert_eq!(after[0].cron, "30 18 * * *", "B's rule landed");
     assert_eq!(
         after[0].task, "the task A wants",
         "and B's stale form did NOT put the old task text back"
@@ -789,7 +794,7 @@ fn far_entry(id: &str, at_sod: u32, task: &str, enabled: bool) -> ScheduleEntry 
         tz_offset_secs: None,
         id: id.into(),
         folder: PathBuf::from("/home/far/work/platform"),
-        at_sod,
+        cron: agent_manager::scheduler::daily_at(at_sod),
         task: task.into(),
         enabled,
     }
@@ -1263,7 +1268,7 @@ fn a_far_delete_sends_the_entry_as_it_was_shown_as_expect() {
     let (dir, mut app) = fleet_app(vec![far_entry("sched-far", 9 * 3600, "sweep", true)]);
     press(&mut app, KeyCode::Char('d'));
     let text = frame(&app, 100, 28);
-    assert!(text.contains("daily task on devbox"), "{text}");
+    assert!(text.contains("scheduled task on devbox"), "{text}");
     assert_eq!(
         text.matches("@devbox").count(),
         2,
@@ -1336,7 +1341,7 @@ fn a_far_create_retries_under_the_same_op_id() {
         line.contains("'--folder' '/home/far/work/platform'"),
         "{line}"
     );
-    assert!(line.contains("'--at' '07:30'"), "{line}");
+    assert!(line.contains("'--cron' '30 7 * * *'"), "{line}");
     assert!(
         !line.contains("--expect"),
         "a create has nothing to expect: {line}"
@@ -1354,14 +1359,16 @@ fn a_far_edit_sends_only_what_changed_and_binds_it_to_what_was_read() {
         "the overlay names its machine"
     );
     press(&mut app, KeyCode::Tab);
-    for _ in 0..5 {
+    for _ in 0..("0 9 * * *".len()) {
         press(&mut app, KeyCode::Backspace);
     }
+    // TYPED AS A TIME, which the form turns into the rule — the sugar has to survive the round trip
+    // to the far host, because `--at` is what most people reach for.
     type_in(&mut app, "23:00");
     press(&mut app, KeyCode::Enter);
     let line = sent(dir.path());
     assert!(line.contains("'--edit' 'sched-far'"), "{line}");
-    assert!(line.contains("'--at' '23:00'"), "{line}");
+    assert!(line.contains("'--cron' '0 23 * * *'"), "{line}");
     assert!(
         !line.contains("'--task'"),
         "the task was not touched: {line}"
@@ -1448,7 +1455,7 @@ fn an_older_far_pmtui_and_an_unreachable_one_are_both_reported_and_neither_is_a_
     press(&mut app, KeyCode::Char('d'));
     app.remote = RemoteFleet::idle_for_test(Vec::new());
     assert!(
-        frame(&app, 100, 28).contains("daily task on far"),
+        frame(&app, 100, 28).contains("scheduled task on far"),
         "the confirmation still names the machine it would act on"
     );
     press(&mut app, KeyCode::Char('y'));
@@ -1760,7 +1767,11 @@ fn a_time_from_a_host_with_no_zone_is_marked_rather_than_converted() {
 
     let screen = frame(&app, 120, 24);
     assert!(
-        screen.contains("09:00?"),
-        "it is drawn as stored and marked unknown: {screen}"
+        screen.contains("0 9 * * *"),
+        "the rule is drawn as its own machine stores it: {screen}"
+    );
+    assert!(
+        screen.contains("?"),
+        "and the next occurrence is unknowable without a zone: {screen}"
     );
 }

@@ -215,30 +215,54 @@ about 3 MiB. If pmtui cannot write the file, it continues without it.
 
 ## The Scheduler view (`3`)
 
-A scheduled task runs once a day in a folder. It has a folder, a time, and a task. You do not need a
-session in the folder, and a run makes no session. It starts a child job, which does the task,
+A scheduled task runs in a folder on a rule you set. It has a folder, a rule, and a task. You do not
+need a session in the folder, and a run makes no session. It starts a child job, which does the task,
 reports and exits.
 
-The view lists your scheduled tasks, in time order.
+The view lists your scheduled tasks, in the order their day runs.
 
-**Times are YOUR times.** A task records the clock you typed it on, and the machine that owns it
-fires it at that moment — so a 09:00 task you make for a devbox kept on UTC fires at 02:00 there and
-the view still shows you 09:00. Every machine's tasks are drawn on your clock, so one column means
-one thing. A time appears with `+1` or `-1` when the moment falls on the next or previous day where
-you are, and with a `?` when the task's clock is unknown: a task written before tasks recorded one,
-on a machine that does not say what its own clock is. A `?` time is shown exactly as it is stored and
-is not converted.
+**Write a time, or write a cron rule.** Type `09:00` and the task runs at nine every day. Type five
+fields and it runs by those:
+
+| Rule | Runs |
+|---|---|
+| `0 9 * * *` | 09:00 every day — the same as typing `09:00` |
+| `*/15 * * * *` | every fifteen minutes |
+| `0 9 * * mon-fri` | 09:00 on weekdays |
+| `30 6,18 * * *` | 06:30 and 18:30 |
+| `0 3 1 * *` | 03:00 on the first of the month |
+
+The fields are minute, hour, day-of-month, month and day-of-week, and each takes `*`, a number, a
+range `a-b`, a list `a,b`, a step `*/n`, or a three-letter name such as `mon` or `jan`. Day-of-month
+and day-of-week are OR'd when you restrict both, which is how cron has always read them: `0 0 13 * fri`
+is the 13th **and** every Friday.
+
+**Rules are on YOUR clock.** A task records the clock you typed it on, and the machine that owns it
+fires it at that moment — so a 09:00 task you make for a devbox kept on UTC fires at 02:00 there. The
+**NEXT** column shows when each task next runs on your clock, with `+1` when that lands tomorrow where
+you are. The **WHEN** column shows the rule exactly as its own machine stores it, because a rule has
+no equivalent on another clock once its day of the week can shift — `0 9 * * mon` in Bangkok is
+Sunday evening in UTC, which is not a Monday rule at all.
+
+A `?` in NEXT means there is nothing to answer with: the task's clock is unknown (one written before
+tasks recorded one, on a machine that does not say what its own clock is), or the rule is one this
+build cannot read. The rule itself is still shown.
+
+**A missed run is skipped, not stacked up.** If your machine was asleep, a task runs once when it
+wakes and only while its moment is still the nearer one — within an hour, and never past the halfway
+point to its next run. So a laptop opened at 09:59 does not fire an hourly task a minute before it
+fires anyway. Nothing is queued: twenty missed quarter-hours are one run, not twenty.
 
 Settings (`0`) → **Time zone** chooses between this machine's clock and UTC. For any other zone, put
 the seconds east of UTC in `pmtui.json` as `tz_offset_secs` — `25200` for `+07:00`.
 
 A fixed offset does not follow a daylight-saving change: in a zone that observes one, a task made
 before the change fires an hour out until you save it again. A task on a machine kept on UTC is never
-affected.
+affected. In exchange, no rule can name a time your clock skips or repeats on a changeover day.
 
 | Key | Does |
 |---|---|
-| `n` | new task: a folder, then a time as `HH:MM`, then the task |
+| `n` | new task: a folder, then a time as `HH:MM` or a cron rule, then the task |
 | `e` | edit the selected task |
 | `d` | delete it. Only `y` removes it, and any other key cancels |
 | `Space` | switch it on or off |
