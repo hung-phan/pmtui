@@ -1600,6 +1600,7 @@ fn reg_with_agent_loop(dir: &Path, id: &str) -> (PathBuf, PathBuf) {
     let reg_path = dir.join("registry.json");
     let mut reg = Registry::default();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: id.into(),
         display_name: None,
         root: root.clone(),
@@ -1823,6 +1824,7 @@ fn send_via_keys(app: &mut App, text: &str) {
 /// A target for the pure-decision tests.
 fn send_target(driven: bool) -> SendTarget {
     SendTarget {
+        instance: None,
         id: "bot".into(),
         host: None,
         root: PathBuf::from("/nonexistent"),

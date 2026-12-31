@@ -339,6 +339,7 @@ fn startup_status_counts_multiple_enabled_autopilot_sessions() {
     let second_root = dir.path().join("second");
     let mut registry = Registry::load(&reg_path).unwrap();
     registry.projects.push(ProjectEntry {
+        instance_id: None,
         id: "second".into(),
         display_name: None,
         root: second_root.clone(),

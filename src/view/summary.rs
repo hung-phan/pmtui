@@ -42,6 +42,12 @@ pub struct SessionSummary {
     /// and absent from an older host, which reads as not staged — what it was before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub staged: bool,
+    /// THE ROW INSTANCE, published so a dashboard can capture it when a confirmation opens and hand
+    /// it back as `--expect-instance`. Absent from a host that predates the field, and from a row
+    /// no migration has stamped — in both cases the guarded verb refuses rather than guessing.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 
     /// Whether anything drives it: `false` is paused.
     pub enabled: bool,
@@ -116,6 +122,7 @@ impl SessionSummary {
     pub fn of(entry: &ProjectEntry, view: &ProjectView, now: Epoch, confirmed: bool) -> Self {
         Self {
             id: entry.id.clone(),
+            instance_id: entry.instance_id.clone(),
             // The DRIFT FIX. `message --list` took this raw; the dashboard normalizes it.
             name: crate::registry::normalize_display_name(
                 entry.display_name.as_deref().unwrap_or_default(),

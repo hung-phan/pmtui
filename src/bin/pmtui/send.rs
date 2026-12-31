@@ -27,6 +27,15 @@ pub(crate) struct SendTarget {
     /// local pane gate for a LOCAL row, which is the one thing `send_decision` exists to do. One
     /// resolution when the field opens, the same rule the rest of this struct follows.
     pub(crate) host: Option<String>,
+    /// THE ROW INSTANCE AS THE COMPOSER FOUND IT — resolved once when the field opens, like every
+    /// other field here, and compared before any bytes are typed. `None` for a row no migration
+    /// has stamped, and for a far host that publishes none.
+    ///
+    /// Measured by `pmtui-codex`: with the row recreated under a DIFFERENT root, `--message`
+    /// reported `Changed` against the REPLACEMENT, whose new pane was the only one live, while the
+    /// composer still held the old root.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    pub(crate) instance: Option<String>,
     /// The PROJECT ROOT (the path the human entered on create), from which the
     /// interlock rebuilds the per-session state dir and the `pmchat-…` name.
     pub(crate) root: PathBuf,

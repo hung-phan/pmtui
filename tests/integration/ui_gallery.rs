@@ -708,6 +708,7 @@ fn entry(
     cadence_s: Option<u64>,
 ) -> ProjectEntry {
     ProjectEntry {
+        instance_id: None,
         id: id.into(),
         display_name: None,
         root: root.to_path_buf(),

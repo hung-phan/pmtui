@@ -1005,7 +1005,7 @@ fn removing_is_delegated() {
     let (mut app, _d) = remote_app();
     // The REMOTE row — the pair is the address now, and `None` here would aim at a local
     // namesake instead of delegating.
-    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1");
+    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1", None);
     assert!(app.status.starts_with(DELEGATED));
 }
 
@@ -1472,7 +1472,7 @@ fn a_remote_row_that_left_the_listing_never_falls_back_to_the_namesake() {
     // the confirmation open. The key it captured is still the remote one.
     app.projects.clear();
 
-    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1");
+    app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1", None);
 
     let reg = Registry::load(&app.registry_path).expect("the local registry is readable");
     assert!(
@@ -1575,6 +1575,7 @@ fn seed_local_namesake(
     app.registry_path = dir.path().join("registry.json");
     let mut reg = Registry::default();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: id.into(),
         display_name: None,
         root: root.clone(),
@@ -2235,6 +2236,7 @@ fn a_refresh_merges_every_hosts_rows_into_the_one_list() {
     std::fs::create_dir_all(&root).unwrap();
     let mut r = agent_manager::registry::Registry::default();
     r.projects.push(agent_manager::registry::ProjectEntry {
+        instance_id: None,
         id: "here".into(),
         display_name: None,
         root,
@@ -2277,6 +2279,7 @@ fn the_selection_survives_a_tick_by_host_and_id() {
     let mut r = agent_manager::registry::Registry::default();
     // The SAME id as the remote row, which is the case an id-only key gets wrong.
     r.projects.push(agent_manager::registry::ProjectEntry {
+        instance_id: None,
         id: "alpha".into(),
         display_name: None,
         root,
@@ -2444,6 +2447,7 @@ fn a_dispatched_sends_answer_is_collected_by_the_frame_itself() {
 fn two_sends_answering_in_one_frame_both_reach_the_log() {
     let (mut app, _d) = remote_app();
     let one = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
@@ -2878,6 +2882,7 @@ fn a_local_row_sharing_an_id_with_a_remote_one_keeps_every_local_gate() {
 
     // A LOCAL target of that id is NOT delegated, whatever the other row says.
     let local_target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: None,
         root: std::path::PathBuf::from("/w/alpha"),
@@ -2940,6 +2945,7 @@ fn a_stop_on_another_machines_row_does_not_refuse_this_one() {
 
     let mut app = crate::tests::app_with(vec![local, remote], UiMode::Normal);
     let local_target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: None,
         root: std::path::PathBuf::from("/w/alpha"),
@@ -3329,6 +3335,7 @@ fn an_overlay_acting_on_a_remote_row_names_its_host() {
             (
                 "remove",
                 UiMode::Confirming {
+                    instance: None,
                     // The host the CONFIRMATION captured, not one re-derived from the id — which
                     // found the local namesake on a collision and dropped the chip.
                     host: Some("devbox".into()),
@@ -3340,6 +3347,7 @@ fn an_overlay_acting_on_a_remote_row_names_its_host() {
             (
                 "restart",
                 UiMode::Confirming {
+                    instance: None,
                     // The host the CONFIRMATION captured, not one re-derived from the id — which
                     // found the local namesake on a collision and dropped the chip.
                     host: Some("devbox".into()),
@@ -3583,7 +3591,7 @@ fn a_refused_remote_remove_keeps_the_draft_it_did_not_deliver() {
     // The far row left ONE poll; the human's `d` confirmation is still open.
     app.projects.clear();
 
-    app.remove_project(&key, "pm-alpha-1");
+    app.remove_project(&key, "pm-alpha-1", None);
 
     assert!(
         app.status.contains("gone from"),
@@ -3619,7 +3627,7 @@ fn a_far_side_failure_keeps_the_draft_it_did_not_deliver() {
     app.message_drafts
         .insert(key.clone(), crate::tests::msg_buf("do not lose me"));
 
-    app.remove_project(&key, "pm-alpha-1");
+    app.remove_project(&key, "pm-alpha-1", None);
 
     assert!(
         app.status.contains("busy"),

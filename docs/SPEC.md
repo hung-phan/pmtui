@@ -257,6 +257,19 @@ nothing. State of another session in the same folder MUST stay.
   files of a session are named by its folder and its id, which a later session can hold again. If a
   new session takes that id and folder first, the removal MUST change nothing, and it MUST report
   that the session is no longer the one it was deciding about.
+- **A SESSION HAS AN IDENTITY OF ITS OWN, and a destructive or delivering action MUST compare it.**
+  A session's folder, its id and its terminal name are all held again by a later session in the same
+  folder, so none of them identifies the session a person decided about. Each session carries an
+  identity given to it when it is registered, which a rename, a restart and a change of autonomy all
+  keep, and which a new session in the same folder never inherits. A confirmation, and a message a
+  person composes, MUST record that identity when it OPENS and MUST act only on the session that
+  still holds it.
+  A refusal MUST say that nothing was changed, MUST distinguish a session that is no longer listed
+  from one whose identity changed and from one that has no identity recorded yet, and MUST NOT
+  discard what the person typed — the session their text was for still exists.
+  A session list written before identities existed MUST keep working: it is given identities once,
+  by an operation that is safe to repeat, and a dashboard that can write its own list does this
+  before it first offers to act on anything.
 - Each session runs on one named terminal server. The product MUST read where a session runs from
   its own record, and it MUST ask that server only. The product MUST NOT answer, stop, or retire a
   session that no record can place. It reports that it cannot place the session, and it MUST name

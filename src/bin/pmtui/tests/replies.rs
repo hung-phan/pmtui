@@ -31,6 +31,7 @@ fn fixture(live_pane: bool) -> (crate::app::App, tempfile::TempDir, String, Fake
     let registry = dir.path().join("registry.json");
     let mut reg = Registry::default();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: "asker".into(),
         display_name: None,
         root: root.clone(),

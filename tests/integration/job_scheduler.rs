@@ -1121,6 +1121,7 @@ fn the_next_nudge_echoes_the_agents_reported_next_step() {
     let reg_path = root.join("registry.json");
     let mut reg = Registry::default();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: id.to_string(),
         display_name: None,
         root: root.clone(),

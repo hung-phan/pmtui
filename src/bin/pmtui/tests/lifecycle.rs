@@ -12,6 +12,7 @@ fn confirming_removes_on_y_but_cancels_on_enter_or_other_keys() {
         let mut app = app_with(
             vec![agent_loop_view("sess")],
             UiMode::Confirming {
+                instance: None,
                 host: None,
                 id: "sess".into(),
                 session: session_name("sess", root),
@@ -513,6 +514,7 @@ fn removing_an_already_missing_row_is_honest_and_safe() {
     let mut app = app_with_driver(
         vec![agent_loop_view("ghost")],
         UiMode::Confirming {
+            instance: None,
             host: None,
             id: "ghost".into(),
             session: "pm-ghost".into(),
@@ -522,7 +524,7 @@ fn removing_an_already_missing_row_is_honest_and_safe() {
     );
     app.registry_path = reg_path;
 
-    app.remove_project(&(None, "ghost".into()), "pm-ghost");
+    app.remove_project(&(None, "ghost".into()), "pm-ghost", None);
 
     assert_eq!(pane.terminated(), vec!["pm-ghost"]);
     assert!(matches!(app.mode, UiMode::Normal));
@@ -1176,7 +1178,7 @@ fn removing_a_human_session_takes_its_own_state_and_leaves_its_neighbour() {
         Box::new(FakePane::default()),
     );
     app.registry_path = reg_path;
-    app.remove_project(&(None, "mine".into()), &session_name("mine", &root));
+    app.remove_project(&(None, "mine".into()), &session_name("mine", &root), None);
 
     assert!(
         !gone.state_dir().exists(),
@@ -1215,7 +1217,7 @@ fn removing_the_last_session_leaves_no_state_folder_behind() {
         Box::new(FakePane::default()),
     );
     app.registry_path = reg_path;
-    app.remove_project(&(None, "only".into()), &session_name("only", &root));
+    app.remove_project(&(None, "only".into()), &session_name("only", &root), None);
 
     assert!(
         !state.exists(),
@@ -1387,4 +1389,147 @@ fn every_resume_status_arm_is_worded_and_clears_the_first_message_when_it_starte
     );
     assert_eq!(s, "no pmd is running there");
     assert!(!s.contains("resumed"), "it did not come back: {s}");
+}
+
+/// THE WINDOW IS `d` -> `y`, AND IT NEEDS NO FAR HOST. `pmtui-codex` measured this at 814659a with
+/// no ssh and no dispatch: open the real delete confirmation, let the row be removed and recreated
+/// at the same id and root, press `y`, and the REPLACEMENT died — its driver recorded the
+/// termination and its state directory was gone. Nothing derivable told the two apart, because
+/// `session_name` is a pure function of `(id, root)` and an ordinary create leaves
+/// `conversation_id` `None`.
+#[test]
+fn confirming_a_removal_after_the_row_was_replaced_kills_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, root) = reg_with_agent_loop(dir.path(), "alpha");
+    // The row as the human sees it: stamped, like every row after startup.
+    Registry::lease(&reg_path)
+        .unwrap()
+        .migrate_instance_ids()
+        .unwrap();
+    let confirmed = Registry::load(&reg_path).unwrap().projects[0]
+        .instance_id
+        .clone()
+        .expect("the row is stamped");
+
+    // Between `d` and `y`: the same address, a different session.
+    Registry::update(&reg_path, |reg| {
+        reg.projects[0].instance_id = Some("a-different-session".into());
+    })
+    .unwrap();
+    let replacement = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(replacement.state_dir()).unwrap();
+    std::fs::write(replacement.brief(), "the replacement's goal").unwrap();
+
+    let pane = FakePane::default();
+    let mut app = app_with_driver(
+        vec![agent_loop_view("alpha")],
+        UiMode::Normal,
+        Box::new(pane),
+    );
+    app.registry_path = reg_path.clone();
+    app.message_drafts.insert(
+        (None, "alpha".into()),
+        crate::tests::msg_buf("prose I typed"),
+    );
+
+    app.remove_project(
+        &(None, "alpha".into()),
+        &session_name("alpha", &root),
+        Some(&confirmed),
+    );
+
+    assert!(
+        app.status.contains("changed nothing") || app.status.contains("identity changed"),
+        "it says the removal did not happen: {}",
+        app.status
+    );
+    assert_eq!(
+        Registry::load(&reg_path).unwrap().projects.len(),
+        1,
+        "the replacement row is still listed"
+    );
+    assert!(
+        replacement.brief().is_file(),
+        "the replacement's state survives"
+    );
+    // A MISMATCH IS NO AUTHORITY TO DISCARD TYPED TEXT: the session the draft belongs to exists.
+    assert_eq!(
+        app.message_drafts
+            .get(&(None, "alpha".into()))
+            .map(|d| d.text().to_string()),
+        Some("prose I typed".to_string()),
+        "the draft survives a refusal"
+    );
+}
+
+/// A CONFIRMATION THAT CAPTURED NOTHING against a row that now carries a token is STALE, and it is
+/// a different fact from a row with no token at all — one wants reopening, the other wants the
+/// migration. `session_ops` cannot tell them apart, because a caller with nothing to compare passes
+/// `None`, which is what asking for no guard also looks like.
+#[test]
+fn confirming_a_removal_opened_before_the_migration_refuses_and_says_to_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, root) = reg_with_agent_loop(dir.path(), "alpha");
+    Registry::lease(&reg_path)
+        .unwrap()
+        .migrate_instance_ids()
+        .unwrap();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    std::fs::write(paths.brief(), "the goal").unwrap();
+
+    let mut app = app_with_driver(
+        vec![agent_loop_view("alpha")],
+        UiMode::Normal,
+        Box::new(FakePane::default()),
+    );
+    app.registry_path = reg_path.clone();
+    app.message_drafts.insert(
+        (None, "alpha".into()),
+        crate::tests::msg_buf("prose I typed"),
+    );
+
+    // What a confirmation opened before the stamp carries.
+    app.remove_project(&(None, "alpha".into()), &session_name("alpha", &root), None);
+
+    assert!(
+        app.status.contains("reopen the confirmation"),
+        "it says what to do, and asks for no migration: {}",
+        app.status
+    );
+    assert!(paths.brief().is_file(), "the session is untouched");
+    assert_eq!(
+        app.message_drafts
+            .get(&(None, "alpha".into()))
+            .map(|d| d.text().to_string()),
+        Some("prose I typed".to_string())
+    );
+}
+
+/// AND AN UNSTAMPED ROW STILL CLOSES. The guard is requested by the token, so a registry no
+/// migration has reached keeps working exactly as it did — which is what makes the startup stamp a
+/// convenience rather than a flag day.
+#[test]
+fn removing_a_row_that_carries_no_instance_still_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, root) = reg_with_agent_loop(dir.path(), "alpha");
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    std::fs::write(paths.brief(), "the goal").unwrap();
+
+    let mut app = app_with_driver(
+        vec![agent_loop_view("alpha")],
+        UiMode::Normal,
+        Box::new(FakePane::default()),
+    );
+    app.registry_path = reg_path.clone();
+    app.remove_project(&(None, "alpha".into()), &session_name("alpha", &root), None);
+
+    assert!(
+        app.status.contains("removed"),
+        "it removed the row: {}",
+        app.status
+    );
+    assert!(Registry::load(&reg_path).unwrap().projects.is_empty());
+    assert!(!paths.state_dir().exists());
 }

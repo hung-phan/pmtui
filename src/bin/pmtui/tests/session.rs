@@ -184,6 +184,7 @@ fn reserved_id_disambiguates_registry_entries() {
     let dir = tempfile::tempdir().unwrap();
     let mut reg = Registry::default();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: "proj".into(),
         display_name: None,
         root: PathBuf::from("/a"),
@@ -889,6 +890,7 @@ fn terminal_request_drain_handles_every_request_type() {
     });
     app.pending_send = Some(SendReq {
         target: SendTarget {
+            instance: None,
             id: "bot".into(),
             host: None,
             root,

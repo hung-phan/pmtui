@@ -164,6 +164,7 @@ fn task_summary_prefers_task_title_then_goal_then_initial_message() {
     std::fs::create_dir_all(paths.state_dir()).unwrap();
     std::fs::write(paths.brief(), "Goal from brief\nmore").unwrap();
     let mut entry = ProjectEntry {
+        instance_id: None,
         id: "task".into(),
         display_name: None,
         root,
@@ -1190,6 +1191,7 @@ fn task_origin_confirm_edit_and_audit_actions_return_to_tasks() {
 
     let mut confirm = board_app();
     confirm.mode = UiMode::Confirming {
+        instance: None,
         host: None,
         session: "pm-needs".into(),
         id: "needs".into(),
@@ -1233,6 +1235,7 @@ fn confirmed_task_removal_returns_to_tasks() {
     let mut app = app_with(
         vec![agent_loop_view("needs")],
         UiMode::Confirming {
+            instance: None,
             host: None,
             session: session_name("needs", &root),
             id: "needs".into(),
@@ -1306,6 +1309,7 @@ fn task_origin_overlays_render_over_the_task_view() {
     let mut sending = board_app();
     sending.mode = UiMode::Sending {
         target: SendTarget {
+            instance: None,
             id: "needs".into(),
             host: None,
             root: PathBuf::from("/tmp"),
@@ -1363,6 +1367,7 @@ fn task_origin_overlays_render_over_the_task_view() {
 
     let mut confirm = board_app();
     confirm.mode = UiMode::Confirming {
+        instance: None,
         host: None,
         session: "pm-needs".into(),
         id: "needs".into(),

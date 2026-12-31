@@ -11,6 +11,7 @@ const NOW: crate::clock::Epoch = 1_700_000_000;
 
 fn entry(id: &str) -> ProjectEntry {
     ProjectEntry {
+        instance_id: None,
         id: id.into(),
         display_name: None,
         root: PathBuf::from(format!("/tmp/{id}")),

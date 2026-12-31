@@ -499,6 +499,7 @@ fn the_cursor_follows_the_session_when_a_refresh_reorders_the_list() {
         {
             let mut reg = Registry::load(&reg_path).unwrap();
             reg.projects.push(ProjectEntry {
+                instance_id: None,
                 id: "other".into(),
                 display_name: None,
                 root: root.clone(),
@@ -571,6 +572,7 @@ fn refresh_resets_preview_state_when_the_selected_session_disappears() {
     let (reg_path, root) = reg_with_tier(dir.path(), "removed", Tier::Standard);
     Registry::update(&reg_path, |registry| {
         registry.projects.push(ProjectEntry {
+            instance_id: None,
             id: "remaining".into(),
             display_name: None,
             root: root.clone(),

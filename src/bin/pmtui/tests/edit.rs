@@ -425,6 +425,7 @@ fn cadence_edit_updates_control_and_registry_then_becomes_a_no_op() {
     let registry_path = dir.path().join("registry.json");
     let mut registry = Registry::default();
     registry.projects.push(ProjectEntry {
+        instance_id: None,
         id: "bot".into(),
         display_name: None,
         root: dir.path().to_path_buf(),

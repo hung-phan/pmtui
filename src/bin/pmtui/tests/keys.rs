@@ -358,6 +358,7 @@ fn explicit_restart_confirmation_routes_to_the_restart_action() {
     let mut app = app_with_driver(
         vec![agent_loop_view("bot")],
         UiMode::Confirming {
+            instance: None,
             host: None,
             id: "bot".into(),
             session,

@@ -40,6 +40,7 @@ fn every_view() -> Vec<ViewCase> {
             scroll: 0,
         }),
         ("confirm", || UiMode::Confirming {
+            instance: None,
             host: None,
             id: "auth-rewrite".into(),
             session: "pmi-x".into(),
@@ -69,6 +70,7 @@ fn every_view() -> Vec<ViewCase> {
         }),
         ("send", || UiMode::Sending {
             target: SendTarget {
+                instance: None,
                 id: "auth-rewrite".into(),
                 host: None,
                 root: PathBuf::from("/nonexistent"),

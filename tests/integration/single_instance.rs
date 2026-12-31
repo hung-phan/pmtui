@@ -194,6 +194,7 @@ fn a_second_registry_cannot_own_or_reap_the_same_tmux_socket() {
     let id = "kept";
     Registry {
         projects: vec![ProjectEntry {
+            instance_id: None,
             id: id.into(),
             display_name: None,
             root: root.clone(),

@@ -308,6 +308,11 @@ pub(crate) enum UiMode {
         host: Option<String>,
         id: String,
         session: String,
+        /// THE ROW INSTANCE THE CONFIRMATION WAS OPENED AGAINST — captured here, never re-read when
+        /// the human answers, because the whole window this guards is the one between `d` and `y`.
+        /// `None` for a row no migration has stamped, and for a far host that publishes none.
+        /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+        instance: Option<String>,
         what: Confirmable,
     },
     /// Full-screen, readable, auto-following view of the SELECTED agent-loop row's

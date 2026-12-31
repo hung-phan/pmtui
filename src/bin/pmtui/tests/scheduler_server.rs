@@ -33,6 +33,7 @@ fn make_scheduled(registry: &Path) -> String {
 /// A row with `launch`, as the registry holds one.
 fn row_with(launch: Option<LaunchRecord>, parent: Option<&str>) -> ProjectEntry {
     ProjectEntry {
+        instance_id: None,
         id: "kid".into(),
         display_name: None,
         root: PathBuf::from("/tmp/kid"),
@@ -119,7 +120,7 @@ fn d_reaches_the_scheduler_server_and_the_kill_lands_there() {
     let mut app = app_for(&fx, FakePane::default());
     app.driver_for_socket = Box::new(move |_| Box::new(handle.clone()));
 
-    app.remove_project(&(None, "kid".into()), &fx.child_session);
+    app.remove_project(&(None, "kid".into()), &fx.child_session, None);
 
     assert!(!rows(&fx).contains(&"kid".to_string()), "{}", app.status);
     assert_eq!(

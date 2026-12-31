@@ -195,6 +195,7 @@ fn composing_wheel_scrolls_text_panes_but_never_moves_the_session_selection() {
         vec![agent_loop_view("one"), agent_loop_view("two")],
         UiMode::Sending {
             target: SendTarget {
+                instance: None,
                 id: "one".into(),
                 host: None,
                 root: PathBuf::from("/nonexistent"),
@@ -1022,6 +1023,7 @@ fn directive_edits_report_saved_empty_and_failed_results() {
 #[test]
 fn send_editor_requests_report_empty_error_and_submit_saved_text() {
     let target = SendTarget {
+        instance: None,
         id: "bot".into(),
         host: None,
         root: PathBuf::from("/tmp/bot"),

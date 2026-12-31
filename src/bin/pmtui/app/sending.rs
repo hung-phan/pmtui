@@ -92,6 +92,7 @@ impl App {
                 .unwrap_or_default();
             self.mode = UiMode::Sending {
                 target: SendTarget {
+                    instance: self.remote_instance_id(&host, &id),
                     id,
                     host: Some(host),
                     root,
@@ -123,6 +124,7 @@ impl App {
             .unwrap_or_default();
         self.mode = UiMode::Sending {
             target: SendTarget {
+                instance: e.instance_id.clone(),
                 id,
                 // A LOCAL row, decided here rather than re-derived at delivery from an id that
                 // another machine may share.
@@ -304,6 +306,21 @@ impl App {
         // reading survives — and it is contained here, where the next line is the local write.
         if let Some(outcome) = self.deliver_remote(t, text)? {
             return Ok(outcome);
+        }
+        // A LOCAL SEND NEEDS THE SAME PRECONDITION, and it cannot borrow the far side's: the bytes
+        // are typed on the next line, by this process, with no `pmtui session` in between to
+        // compare anything. `session` and `root` were resolved when the field opened and
+        // `session_name` is a pure function of `(id, root)`, so a replacement at the same address
+        // has the IDENTICAL pane name — the composer's prose would land in the new session's agent.
+        // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+        if let Some(expected) = t.instance.as_deref()
+            && !self.row_still_carries(&t.id, expected)
+        {
+            anyhow::bail!(
+                "{} is not the session this message was composed for — its identity changed, so \
+                 nothing was sent. Review the session now at that name first.",
+                self.sentence_name(None, &t.id)
+            );
         }
         send::write_to_pane(&*self.agent_tmux, t, text).map(|()| Delivered::Locally)
     }

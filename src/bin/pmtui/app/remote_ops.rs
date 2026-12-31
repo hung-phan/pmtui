@@ -92,6 +92,54 @@ impl App {
     }
 
     /// The configured host and the session's remote project root, from the last poll.
+    /// Whether the LOCAL row at `id` still carries exactly this instance token.
+    ///
+    /// A fresh read, deliberately: the question is about the row as it stands now, and anything
+    /// cached is the stale answer this guard exists to catch. An unreadable registry answers
+    /// `false`, which refuses — the safe direction for a send about to type into a pane.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    pub(crate) fn row_still_carries(&self, id: &str, expected: &str) -> bool {
+        Registry::load(&self.registry_path)
+            .ok()
+            .and_then(|reg| reg.projects.into_iter().find(|row| row.id == id))
+            .and_then(|row| row.instance_id)
+            .is_some_and(|current| current == expected)
+    }
+
+    /// Whether the row at this address carries an instance token RIGHT NOW, on either machine.
+    ///
+    /// Asked only to tell two refusals apart: a confirmation that captured nothing against a row
+    /// that HAS a token is stale and wants reopening, while a row with no token at all is waiting
+    /// on the migration and says so. Collapsing them would teach the first person to meet the
+    /// harmless case to ignore the dangerous one.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    pub(crate) fn row_carries_an_instance(&self, key: &RowKey) -> bool {
+        match key.0.as_deref() {
+            Some(host) => self.remote_instance_id(host, &key.1).is_some(),
+            None => Registry::load(&self.registry_path)
+                .ok()
+                .and_then(|reg| reg.projects.into_iter().find(|row| row.id == key.1))
+                .is_some_and(|row| row.instance_id.is_some()),
+        }
+    }
+
+    /// The row-instance token a far host publishes for one of its rows, from the snapshot the
+    /// board already holds.
+    ///
+    /// `None` IS A REAL ANSWER and never a reason to proceed unguarded: a host that predates the
+    /// field publishes none, and so does a row no migration has stamped. The guarded verb refuses
+    /// in both cases rather than acting on a row it cannot identify.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    pub(crate) fn remote_instance_id(&self, host_label: &str, id: &str) -> Option<String> {
+        let host = self.remote.host_by_label(host_label)?.clone();
+        self.remote
+            .snapshot(&host.ssh)
+            .sessions
+            .into_iter()
+            .find(|s| s.id == id)?
+            .instance_id
+    }
+
     pub(crate) fn remote_session_root(
         &self,
         host_label: &str,
@@ -1301,7 +1349,15 @@ impl App {
         let label = self.shown_name(Some(&host_label), &t.id);
         // Resolved HERE, on the render thread: the answer runs where `self.projects` is not.
         let row = self.sentence_name(Some(&host_label), &t.id);
-        let argv = host.session_argv(&t.id, &registry, &["--message", text]);
+        // THE COMPOSER'S OWN TOKEN TRAVELS WITH THE TEXT, so the far host compares it against the
+        // row it is about to type into rather than against the one that answered when the field
+        // opened. → `docs/decisions.md`, "a guarded verb compares a row instance, not a row
+        // address".
+        let mut verb: Vec<&str> = vec!["--message", text];
+        if let Some(token) = t.instance.as_deref() {
+            verb.extend_from_slice(&["--expect-instance", token]);
+        }
+        let argv = host.session_argv(&t.id, &registry, &verb);
         let key = crate::app::sending::SendKey {
             ssh: host.ssh.clone(),
             registry: registry.clone(),
@@ -1409,7 +1465,15 @@ impl App {
 /// needs.
 pub(crate) enum ConfirmTarget {
     /// A row in THIS machine's registry.
-    Local { id: String, session: String },
+    Local {
+        id: String,
+        session: String,
+        /// THE ROW INSTANCE AS IT STOOD WHEN THE CONFIRMATION OPENED, so `y` acts on the row the
+        /// human was looking at and not on whatever now answers to that id. `None` for a row no
+        /// migration has stamped yet. → `docs/decisions.md`, "a guarded verb compares a row
+        /// instance, not a row address".
+        instance: Option<String>,
+    },
     /// A row another host owns. The name is computed from the listing's own root rather than read
     /// from a registry this machine does not have. `host` must travel with the id to the ACTION:
     /// re-deriving it there found the local namesake.
@@ -1417,6 +1481,9 @@ pub(crate) enum ConfirmTarget {
         host: String,
         id: String,
         session: String,
+        /// As `Local::instance`, read from the far listing — so a far host that does not publish
+        /// one yet leaves it `None` rather than inventing one here.
+        instance: Option<String>,
     },
     /// Selected a moment ago, not in the list now.
     Gone(String),
@@ -1440,12 +1507,19 @@ impl App {
                     agent_manager::tmux::session_name(&id, std::path::Path::new(&root))
                 })
                 .unwrap_or_else(|| id.clone());
-            return Some(ConfirmTarget::Remote { host, id, session });
+            let instance = self.remote_instance_id(&host, &id);
+            return Some(ConfirmTarget::Remote {
+                host,
+                id,
+                session,
+                instance,
+            });
         }
         let reg = Registry::load(&self.registry_path).unwrap_or_default();
         Some(match reg.projects.iter().find(|p| p.id == id) {
             Some(e) => ConfirmTarget::Local {
                 session: agent_manager::tmux::session_name(&e.id, &e.root),
+                instance: e.instance_id.clone(),
                 id,
             },
             None => ConfirmTarget::Gone(id),

@@ -135,6 +135,7 @@ pub(crate) fn create(
     .map_err(|e| Refusal::Terminal(format!("could not set up the session: {e}")))?;
     let name = display_name.clone().unwrap_or_else(|| id.clone());
     let entry = ProjectEntry {
+        instance_id: Some(agent_manager::registry::mint_instance_id()),
         id: id.clone(),
         display_name,
         root: dir.to_path_buf(),

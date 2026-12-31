@@ -979,6 +979,19 @@ fn start_app_with_takeover(
     // Do this BEFORE taking over the screen: it is a lock probe plus at most one
     // detached spawn (both fast, both non-fatal), and running it pre-`init` keeps any
     // stray child output away from the live dashboard.
+    // IDENTITY BEFORE THE FIRST ACTIONABLE FRAME. A guarded `d` refuses a row that carries no
+    // instance token, and every row written before the field existed carries none — so without
+    // this the first thing a person meets after an update is their own sessions refusing to close.
+    // The owner chose this over a migration command they run by hand.
+    //
+    // Here rather than in `App::build`, because `build` runs in every unit test against a scratch
+    // registry: a migration there would write to every fixture at construction. The SINGLE-INSTANCE
+    // CLAIM IS ALREADY HELD at this line, so no second dashboard is racing this one, and
+    // `migrate_instance_ids` still refuses an unheld write lease on its own account.
+    //
+    // Non-fatal and silent on success, as the owner asked: a dashboard that cannot stamp its rows
+    // is still a dashboard, and the guarded verbs say what is missing when one is reached.
+    app.stamp_row_identities();
     app.ensure_daemon_for_enabled_autopilot();
     dashboard(&mut app)
 }

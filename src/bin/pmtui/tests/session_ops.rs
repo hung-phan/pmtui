@@ -152,6 +152,7 @@ fn the_wording_is_shared() {
 /// A plain Standard row, the shape every test here starts from.
 fn row(id: &str, root: &std::path::Path) -> ProjectEntry {
     ProjectEntry {
+        instance_id: None,
         id: id.into(),
         display_name: None,
         root: root.to_path_buf(),
@@ -343,7 +344,7 @@ fn remove(
     session: &str,
     driver: &dyn agent_manager::tmux::Driver,
 ) -> Result<Removed, super::Refusal> {
-    super::remove(reg, id, session, driver, None, super::Broker::Take)
+    super::remove(reg, id, session, driver, None, None, super::Broker::Take)
 }
 
 /// REMOVE ends the terminal, drops the row, and leaves a sibling alone.
@@ -553,6 +554,7 @@ fn a_person_who_names_the_server_can_clear_a_row_nothing_could_place() {
         &session,
         &pane,
         Some("pm-test"),
+        None,
         super::Broker::Take,
     )
     .expect("cleared");
@@ -589,6 +591,7 @@ fn a_vouch_for_another_server_refuses_here_and_kills_nothing() {
         &session,
         &pane,
         Some("am-elsewhere"),
+        None,
         super::Broker::Take,
     )
     .expect_err("refused: not this server");
@@ -630,6 +633,7 @@ fn a_vouch_never_overrules_the_server_a_row_records() {
         &session,
         &pane,
         Some("pm-here"),
+        None,
         super::Broker::Take,
     )
     .expect_err("the record decides, so this is still elsewhere");
@@ -667,6 +671,7 @@ fn a_vouched_socket_answered_by_a_stranger_is_still_refused() {
         &session,
         &pane,
         Some("pm-test"),
+        None,
         super::Broker::Take,
     )
     .expect_err("a stranger answered the named socket");
@@ -1040,7 +1045,7 @@ fn send_message_writes_through_the_gate() {
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live(&session, "> ");
     assert_eq!(
-        send_message(&reg, "alpha", "ship it", &pane).unwrap(),
+        send_message(&reg, "alpha", "ship it", None, &pane).unwrap(),
         Done::Changed
     );
 }
@@ -1051,7 +1056,7 @@ fn send_message_refuses_while_a_human_is_attached() {
     let (_d, reg, root) = fixture();
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live_attached(&session, "> ");
-    let why = send_message(&reg, "alpha", "ship it", &pane).expect_err("refused");
+    let why = send_message(&reg, "alpha", "ship it", None, &pane).expect_err("refused");
     assert!(why.is_retryable(), "a human can detach: {}", why.message());
 }
 
@@ -1060,7 +1065,7 @@ fn send_message_refuses_while_a_human_is_attached() {
 fn send_message_refuses_an_unknown_id() {
     let (_d, reg, _root) = fixture();
     let pane = FakePane::default();
-    let why = send_message(&reg, "ghost", "hi", &pane).expect_err("refused");
+    let why = send_message(&reg, "ghost", "hi", None, &pane).expect_err("refused");
     assert!(!why.is_retryable());
 }
 
@@ -1088,7 +1093,7 @@ fn send_message_refuses_a_job_row() {
     r.projects.push(job);
     r.save(&reg).unwrap();
     let pane = FakePane::default();
-    let why = send_message(&reg, "kid", "hi", &pane).expect_err("refused");
+    let why = send_message(&reg, "kid", "hi", None, &pane).expect_err("refused");
     assert!(!why.is_retryable());
     assert!(why.message().contains("job"), "{}", why.message());
 }
@@ -1152,8 +1157,16 @@ fn a_named_endpoint_with_no_comparison_and_no_identity_is_refused() {
     let session = agent_manager::tmux::session_name("alpha", &root);
     let pane = FakePane::live(&session, "> a live agent").socket_unknown();
 
-    let why = super::remove(&reg, "alpha", &session, &pane, None, super::Broker::Take)
-        .expect_err("nothing could compare the address or prove the identity");
+    let why = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        None,
+        None,
+        super::Broker::Take,
+    )
+    .expect_err("nothing could compare the address or prove the identity");
 
     assert!(!why.is_retryable());
     assert!(
@@ -1229,6 +1242,7 @@ fn a_readable_receipt_naming_another_server_beats_a_vouch() {
         &session,
         &pane,
         Some("pm-here"),
+        None,
         super::Broker::Take,
     )
     .expect_err("a readable record names the server, so no vouch applies");
@@ -1278,6 +1292,7 @@ fn an_unreadable_receipt_refuses_rather_than_accepting_a_vouch() {
         &session,
         &pane,
         Some("pm-here"),
+        None,
         super::Broker::Take,
     )
     .expect_err("an unreadable record is not an absent one");
@@ -1454,11 +1469,11 @@ fn an_unproven_submit_is_the_only_terminal_send_failure() {
 
     let unproven =
         FakePane::live_send_fails_with(&session, "> ", agent_manager::tmux::SUBMIT_UNPROVEN);
-    let why = send_message(&reg, "alpha", "ship it", &unproven).expect_err("refused");
+    let why = send_message(&reg, "alpha", "ship it", None, &unproven).expect_err("refused");
     assert!(!why.is_retryable(), "only a person can clear the box");
 
     let other = FakePane::live_send_fails_with(&session, "> ", "tmux went away");
-    let why = send_message(&reg, "alpha", "ship it", &other).expect_err("refused");
+    let why = send_message(&reg, "alpha", "ship it", None, &other).expect_err("refused");
     assert!(why.is_retryable(), "{}", why.message());
 }
 
@@ -1540,7 +1555,7 @@ fn send_message_refuses_a_corrupt_registry() {
     let reg = dir.path().join("registry.json");
     std::fs::write(&reg, "{not json").unwrap();
     let pane = FakePane::default();
-    let why = send_message(&reg, "alpha", "hi", &pane).expect_err("refused");
+    let why = send_message(&reg, "alpha", "hi", None, &pane).expect_err("refused");
     assert!(!why.is_retryable());
     assert!(
         why.message().contains("could not read"),
@@ -2628,6 +2643,7 @@ fn the_process_that_already_brokers_removes_the_job() {
         &pane_name(&reg, "kid"),
         &FakePane::default(),
         None,
+        None,
         super::Broker::Held,
     )
     .expect("removed");
@@ -2702,5 +2718,107 @@ fn an_unreadable_scheduler_directory_is_not_the_absence_of_a_parent() {
     assert!(
         refused,
         "a file that cannot be stat'ed is not an absent one"
+    );
+}
+
+/// THE MESSAGE PATH IS GUARDED BY THE SAME COMPARISON, asked before the pane is touched. Measured by
+/// `pmtui-codex`: with the row recreated under a different root, this reported `Changed` against the
+/// REPLACEMENT, whose new pane was the only one live, while the composer still held the old root.
+#[test]
+fn a_message_refuses_a_row_that_is_not_the_one_it_was_composed_for() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    Registry::update(&reg, |r| {
+        r.projects[0].instance_id = Some("the-one-here-now".into());
+    })
+    .unwrap();
+
+    let pane = FakePane::live(&session, "> ");
+    let why = send_message(&reg, "alpha", "ship it", Some("what-i-composed-for"), &pane)
+        .expect_err("refused");
+    assert!(!why.is_retryable(), "a new composer, not a retry");
+    assert!(why.is_stale(), "the draft must survive this: {why:?}");
+    assert!(
+        why.message().contains("identity changed"),
+        "it says which fact refused it: {}",
+        why.message()
+    );
+    assert!(pane.sends().is_empty(), "NOTHING was typed");
+
+    // The row it WAS composed for still takes the message, so this is a precondition not a wall.
+    assert_eq!(
+        send_message(&reg, "alpha", "ship it", Some("the-one-here-now"), &pane).unwrap(),
+        Done::Changed
+    );
+}
+
+/// A ROW WITH NO IDENTITY YET refuses a guarded verb and names the migration, which is a DIFFERENT
+/// fact from an identity that changed: one is waiting on an operation, the other is a replacement.
+/// Collapsing them would teach the first person to meet the harmless case to ignore the dangerous
+/// one.
+#[test]
+fn a_guarded_verb_on_an_unstamped_row_names_the_migration() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> ");
+
+    let why = send_message(&reg, "alpha", "ship it", Some("what-i-composed-for"), &pane)
+        .expect_err("refused");
+    assert!(why.is_stale());
+    assert!(
+        why.message().contains("migration"),
+        "it names what is missing: {}",
+        why.message()
+    );
+    assert!(pane.sends().is_empty());
+
+    // And the same fact through the removal arm, which shares the comparison.
+    let gone = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        None,
+        Some("what-i-confirmed"),
+        super::Broker::Take,
+    )
+    .expect_err("refused");
+    assert!(gone.is_stale());
+    assert!(gone.message().contains("migration"), "{}", gone.message());
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "the row is still listed"
+    );
+}
+
+/// AND A ROW THAT LEFT THE LIST refuses rather than falling through to reap an orphan pane: a caller
+/// that named an instance is deciding about a session, and that session is not here.
+#[test]
+fn a_guarded_removal_of_a_row_that_is_gone_changes_nothing() {
+    let (_d, reg, root) = fixture();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    Registry::update(&reg, |r| r.projects.clear()).unwrap();
+
+    let pane = FakePane::live(&session, "> ");
+    let why = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        None,
+        Some("what-i-confirmed"),
+        super::Broker::Take,
+    )
+    .expect_err("refused");
+    assert!(why.is_stale());
+    assert!(
+        why.message().contains("no longer listed"),
+        "{}",
+        why.message()
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "and it did NOT fall through to the rowless cleanup"
     );
 }

@@ -371,6 +371,7 @@ fn a_remote_message_is_delivered_by_its_host() {
     );
     let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
     let target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
@@ -403,6 +404,7 @@ fn a_local_target_is_not_delegated() {
     v.host = None;
     let mut app = crate::tests::app_with(vec![v], UiMode::Normal);
     let target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: None,
         root: std::path::PathBuf::from("/w/alpha"),
@@ -487,6 +489,7 @@ fn an_attach_with_nothing_selected_is_a_no_op() {
 #[test]
 fn a_remote_message_needs_a_configured_host_that_has_answered() {
     let target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
@@ -544,6 +547,7 @@ fn a_remote_message_needs_a_configured_host_that_has_answered() {
 fn a_refused_remote_message_is_an_error() {
     let d = tempfile::tempdir().unwrap();
     let target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
@@ -615,6 +619,7 @@ fn a_send_whose_answer_was_lost_after_it_ran_is_unknown_rather_than_failed() {
 
     let (mut app, _k) = app_with_answering_host(&path.display().to_string(), "/r/registry.json");
     let target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
@@ -670,6 +675,7 @@ fn quitting_reports_both_the_sends_still_out_and_the_one_that_just_answered() {
         }
     });
     let one = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
@@ -735,6 +741,7 @@ fn two_rows_losing_one_link_are_each_named() {
     let dropped = stub_ssh(d.path(), "ssh-send-dropped-two", "", 255);
     let (mut app, _k) = app_with_answering_host(&dropped, "/r/registry.json");
     let one = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
@@ -773,6 +780,7 @@ fn a_dropped_link_leaves_the_send_unknown_rather_than_failed() {
     let dropped = stub_ssh(d.path(), "ssh-send-dropped", "", 255);
     let (mut app, _k) = app_with_answering_host(&dropped, "/r/registry.json");
     let target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),
@@ -803,6 +811,7 @@ fn a_silent_but_successful_send_is_still_reported() {
     let stub = stub_ssh(d.path(), "ssh-send-quiet", "", 0);
     let (mut app, _k) = app_with_answering_host(&stub, "/r/registry.json");
     let target = crate::send::SendTarget {
+        instance: None,
         id: "alpha".into(),
         host: Some("devbox".into()),
         root: std::path::PathBuf::from("/w/alpha"),

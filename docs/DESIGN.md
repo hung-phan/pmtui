@@ -201,6 +201,23 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   session recreated on that same server is not distinguished. A caller with no recorded identity (a
   chat child, by design) passes `None` and keeps the unbound path.
   → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+- A GUARDED VERB COMPARES A ROW INSTANCE, NOT A ROW ADDRESS. `ProjectEntry.instance_id` is minted by
+  the three writes that REGISTER a row — create, fork, broker staging — and carried unchanged by
+  rename, restart and every tier change. `d` and `s` capture it when the confirmation or composer
+  OPENS, and `--expect-instance` carries it to the verb, which compares it before any kill, receipt,
+  prune or keystroke. It closes what the attestation above cannot: a row recreated at the same id
+  and root is byte-identical in every derivable field, because `tmux::session_name` is a pure
+  function of `(id, root)` and ordinary create leaves `conversation_id` `None`.
+  An EQUALITY PRECONDITION, not a credential — it guards a stale request, not a forger, and a
+  deleted field fails CLOSED. Four refusals, asked in this order so two missing tokens never read as
+  a replacement: the row is gone, the current row has no token, the confirmation captured none, the
+  two differ. Each says nothing was changed, none routes to the rowless cleanup path, and NONE
+  discards the human's draft — a missing or mismatched identity is no authority to throw away typed
+  text. `Some` IS the request for the guard, so an unguarded CLI invocation keeps its old behaviour.
+  Existing rows are stamped by an explicit idempotent migration under an actually-held lease, which
+  a write-capable dashboard runs on its own registry before its first actionable frame; nothing
+  mints in deserialize, in `--list`, or while evaluating the guard.
+  → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
 - A human attach is detected by tmux clients plus a short-lived attach-intent marker. Terminal
   liveness alone never means a human is present.
 - The foreground `tmux attach-session` carries `arm_parent_death` (`PR_SET_PDEATHSIG`, linux only).

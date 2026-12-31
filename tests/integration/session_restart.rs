@@ -64,6 +64,7 @@ fn seed(registry: &Path, root: &Path, id: &str) {
     state::write_text_atomic(&paths.config(), "{\"autonomy\": \"standard\"}\n").unwrap();
     let mut reg = Registry::default();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: id.to_string(),
         display_name: None,
         root: root.to_path_buf(),

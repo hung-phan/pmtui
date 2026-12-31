@@ -91,7 +91,7 @@ fn removing_a_job_is_refused_while_another_process_brokers() {
     .expect("free lease");
     let mut app = app_for(&fx, FakePane::default());
 
-    app.remove_project(&(None, "kid".into()), &fx.child_session);
+    app.remove_project(&(None, "kid".into()), &fx.child_session, None);
 
     assert!(rows(&fx).contains(&"kid".to_string()), "the row stays");
     assert!(
@@ -112,7 +112,7 @@ fn removing_a_chat_child_that_is_not_a_job_needs_no_broker_lease() {
     .expect("free lease");
     let mut app = app_for(&fx, FakePane::default());
 
-    app.remove_project(&(None, "kid".into()), &fx.child_session);
+    app.remove_project(&(None, "kid".into()), &fx.child_session, None);
 
     assert!(!rows(&fx).contains(&"kid".to_string()), "{}", app.status);
 }

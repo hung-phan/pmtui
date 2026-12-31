@@ -70,6 +70,7 @@ fn r_always_confirms_and_the_confirm_names_what_it_costs() {
     for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('n')] {
         let mut app = app_with(vec![agent_loop_view("bot")], UiMode::Normal);
         app.mode = UiMode::Confirming {
+            instance: None,
             host: None,
             id: "bot".into(),
             session: "pmloop-bot".into(),
@@ -278,6 +279,7 @@ fn startup_does_not_ensure_the_daemon_when_nothing_is_on_autopilot() {
     let paused_root = dir.path().join("paused");
     let mut reg = Registry::load(&reg_path).unwrap();
     reg.projects.push(ProjectEntry {
+        instance_id: None,
         id: "paused".into(),
         display_name: None,
         root: paused_root.clone(),
@@ -373,6 +375,7 @@ fn the_restart_confirmation_only_mentions_pmd_when_pmd_is_cycled() {
         view.tier = Some(tier);
         let mut app = app_with(vec![view], UiMode::Normal);
         app.mode = UiMode::Confirming {
+            instance: None,
             host: None,
             id: "bot".into(),
             session: "pm-bot-1".into(),

@@ -152,6 +152,11 @@ pub(crate) struct Args {
     /// clear — and is never read for a row that records one.
     /// → `docs/decisions.md`, "a person may name the server a record never did".
     pub(crate) launched_on: Option<String>,
+    /// `--expect-instance`: the row-instance token the asking confirmation was opened against, for
+    /// `--remove` and `--message`. Giving it IS asking for the guard, so an invocation with no
+    /// confirmation behind it keeps the behaviour this surface always had.
+    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    pub(crate) expect_instance: Option<String>,
 }
 
 /// The families the exit code is derived from.
@@ -286,6 +291,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     let mut start_pmd = false;
     let mut launched_on: Option<String> = None;
     let mut stop: Option<String> = None;
+    let mut expect_instance: Option<String> = None;
     let mut verb: Option<Verb> = None;
     let json = argv.iter().any(|a| a == "--json");
     let mut i = 0;
@@ -428,6 +434,11 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 set(Verb::Remove, &mut verb)?;
                 i += 1;
             }
+            // A QUALIFIER, like `--stop`, and it may be given on either side of its verb.
+            "--expect-instance" => {
+                expect_instance = Some(value("a row instance id")?);
+                i += 2;
+            }
             "--restart" => {
                 set(Verb::Restart, &mut verb)?;
                 i += 1;
@@ -535,6 +546,12 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     if launched_on.is_some() && verb != Verb::Remove {
         return bad("--launched-on only qualifies --remove".into());
     }
+    // THE TWO VERBS THAT ACT ON A ROW A HUMAN CONFIRMED. Accepting it elsewhere would read as a
+    // guard that is not there: nothing else compares it, so a caller passing it to `--pause` would
+    // be told its stale confirmation was honoured when it was ignored.
+    if expect_instance.is_some() && !matches!(verb, Verb::Remove | Verb::Message(_)) {
+        return bad("--expect-instance only qualifies --remove and --message".into());
+    }
     Ok(Some(Args {
         id,
         verb,
@@ -543,6 +560,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
         json,
         start_pmd,
         launched_on,
+        expect_instance,
     }))
 }
 
@@ -774,7 +792,13 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
         (Verb::Message(text), Some(root)) => {
             let _ = root;
             let driver = (deps.driver)(&args.socket);
-            session_ops::send_message(&reg_path, &args.id, text, driver.as_ref())
+            session_ops::send_message(
+                &reg_path,
+                &args.id,
+                text,
+                args.expect_instance.as_deref(),
+                driver.as_ref(),
+            )
         }
         (Verb::Restart, Some(root)) => {
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
@@ -810,6 +834,10 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 outcome.map_err(|e| match e {
                     Refusal::Retryable(why) => Refusal::Retryable(format!("{}: {why}", args.id)),
                     Refusal::Terminal(why) => Refusal::Terminal(format!("{}: {why}", args.id)),
+                    // Unreachable for `--restart`, which takes no `--expect-instance`, and written
+                    // out rather than folded in: if a restart ever becomes guarded, its refusal
+                    // must keep saying that nothing happened.
+                    Refusal::Stale(why) => Refusal::Stale(format!("{}: {why}", args.id)),
                 })
             })
         }
@@ -853,6 +881,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 &session,
                 driver.as_ref(),
                 args.launched_on.as_deref(),
+                args.expect_instance.as_deref(),
                 // The CLI brokers nothing, so a job row's removal takes the lease here or refuses.
                 session_ops::Broker::Take,
             )

@@ -3,6 +3,7 @@ use tempfile::tempdir;
 
 fn entry(id: &str, enabled: bool) -> ProjectEntry {
     ProjectEntry {
+        instance_id: None,
         id: id.into(),
         display_name: None,
         root: PathBuf::from(format!("/tmp/{id}")),
@@ -324,4 +325,126 @@ fn the_write_lease_actually_excludes() {
     // Released, the same write succeeds.
     Registry::update(&path, |reg| reg.projects.push(entry("fine", true))).expect("now it writes");
     assert_eq!(Registry::load(&path).unwrap().projects.len(), 1);
+}
+
+/// THE MIGRATION STAMPS ONLY WHAT IS MISSING, and is safe to run on every dashboard start.
+#[test]
+fn stamping_row_identities_mints_only_the_missing_ones_and_preserves_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    reg.projects.push(entry("a", true));
+    reg.projects.push(entry("b", true));
+    reg.projects[1].instance_id = Some("already-mine".into());
+    reg.save(&path).unwrap();
+
+    let stamped = Registry::lease(&path)
+        .unwrap()
+        .migrate_instance_ids()
+        .unwrap();
+    assert_eq!(stamped, 1, "only the row with no token is stamped");
+    let after = Registry::load(&path).unwrap();
+    let minted = after.projects[0]
+        .instance_id
+        .clone()
+        .expect("a was stamped");
+    assert_eq!(
+        after.projects[1].instance_id.as_deref(),
+        Some("already-mine"),
+        "an existing token is never replaced"
+    );
+
+    // IDEMPOTENT, and a second run writes NOTHING: a no-op rewrite would touch the mtime of a file
+    // other processes watch for nothing.
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(
+        Registry::lease(&path)
+            .unwrap()
+            .migrate_instance_ids()
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        before
+    );
+    assert_eq!(
+        Registry::load(&path).unwrap().projects[0]
+            .instance_id
+            .as_deref(),
+        Some(minted.as_str()),
+        "a rerun keeps the token it already minted"
+    );
+}
+
+/// A WRITER THAT PREDATES THE FIELD drops it on save, so a machine can go from stamped back to
+/// unstamped. The rerun must mint a NEW token there — any confirmation captured against the old one
+/// is then correctly refused, which is the whole point of failing closed.
+#[test]
+fn a_row_whose_token_was_erased_is_stamped_again_with_a_different_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    reg.projects.push(entry("a", true));
+    reg.save(&path).unwrap();
+    Registry::lease(&path)
+        .unwrap()
+        .migrate_instance_ids()
+        .unwrap();
+    let first = Registry::load(&path).unwrap().projects[0]
+        .instance_id
+        .clone()
+        .unwrap();
+
+    // What an old `session --rename` does to the row: rewrite it without the field.
+    Registry::update(&path, |reg| reg.projects[0].instance_id = None).unwrap();
+    assert_eq!(
+        Registry::lease(&path)
+            .unwrap()
+            .migrate_instance_ids()
+            .unwrap(),
+        1
+    );
+    let second = Registry::load(&path).unwrap().projects[0]
+        .instance_id
+        .clone()
+        .unwrap();
+    assert_ne!(first, second, "the replacement token is a new one");
+}
+
+/// LOSING A ROW IS WORSE THAN NOT STAMPING ONE. An unlocked lease means the lock file itself could
+/// not be used, and a read-modify-write under it can drop a concurrent writer's row — so identity
+/// stamping, unlike an ordinary mutation, refuses rather than proceeding.
+#[test]
+fn stamping_refuses_a_lease_that_does_not_actually_hold_its_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.json");
+    let mut reg = Registry::default();
+    reg.projects.push(entry("a", true));
+    reg.save(&path).unwrap();
+
+    // The shape `Registry::lease` hands back when `acquire_with_retry` itself errored. Built here
+    // rather than simulated, because a read-only mount is not reproducible in a unit test.
+    let unlocked = WriteLease {
+        path: &path,
+        _lease: None,
+    };
+    assert!(!unlocked.is_locked());
+    let err = unlocked
+        .migrate_instance_ids()
+        .expect_err("an unheld lease refuses");
+    assert!(
+        !err.is_retryable(),
+        "a broken lock path does not fix itself: {err}"
+    );
+    assert!(
+        err.to_string().contains("write lease"),
+        "it says what it refused for: {err}"
+    );
+    assert!(
+        Registry::load(&path).unwrap().projects[0]
+            .instance_id
+            .is_none(),
+        "and it stamped nothing"
+    );
 }
