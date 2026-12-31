@@ -509,19 +509,55 @@ fn skipping_an_excluded_month_lands_on_its_neighbours() {
     assert_eq!(februaries.last_at_or_before(mar_1, 0), Some(feb_2024));
 }
 
-/// NEITHER FINDER PANICS AT THE INTEGER EXTREMES. No operational date comes near `i64::MAX`, but a
-/// supervisor that panics on a hand-edited clock does matter. Found by `pmtui-codex`.
+/// NEITHER FINDER PANICS AT THE INTEGER EXTREMES, AND NEITHER LIES. Saturating stopped the panic
+/// and replaced it with a representable WRONG ANSWER: `last_at_or_before` returned an instant 30,592
+/// seconds in the FUTURE and `next_after` one 50,400 seconds in the past, each breaking the contract
+/// its name states. Found by `pmtui-codex`, who also wrote the prescription — a wide intermediate
+/// with a checked conversion, so an unrepresentable answer is `None`.
+///
+/// No operational date is near `i64::MAX`. A supervisor that panics, or answers backwards, on a
+/// hand-edited clock is still a defect.
 #[test]
-fn the_finders_saturate_rather_than_overflowing() {
-    let leap_sundays = parse("0 0 29 feb */7").expect("parses");
-    let odd = 5 * 3_600 + 45 * 60;
-    assert!(leap_sundays.next_after(i64::MIN + 8, odd).is_some());
-    assert!(
-        leap_sundays
-            .last_at_or_before(i64::MAX - 19_808, 14 * 3_600)
-            .is_some()
-    );
-    let every_minute = parse("* * * * *").expect("parses");
-    assert!(every_minute.next_after(i64::MAX - 1, 0).is_some());
-    assert!(every_minute.last_at_or_before(i64::MIN + 1, 0).is_some());
+fn the_finders_never_answer_in_the_wrong_direction() {
+    let rules = [
+        parse("* * * * *").expect("parses"),
+        parse("0 0 29 feb */7").expect("parses"),
+        parse("0 9 * * mon-fri").expect("parses"),
+    ];
+    let extremes = [
+        i64::MIN,
+        i64::MIN + 8,
+        i64::MIN / 2,
+        -1,
+        0,
+        1,
+        1_767_000_000,
+        i64::MAX / 2,
+        i64::MAX - 19_808,
+        i64::MAX,
+    ];
+    for rule in &rules {
+        for &at in &extremes {
+            for offset in [
+                -14 * 3_600,
+                -(5 * 3_600 + 45 * 60),
+                0,
+                5 * 3_600 + 45 * 60,
+                14 * 3_600,
+            ] {
+                if let Some(last) = rule.last_at_or_before(at, offset) {
+                    assert!(
+                        last <= at,
+                        "last_at_or_before({at}, {offset}) answered {last}, which is LATER"
+                    );
+                }
+                if let Some(next) = rule.next_after(at, offset) {
+                    assert!(
+                        next > at,
+                        "next_after({at}, {offset}) answered {next}, which is not later"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -1775,3 +1775,65 @@ fn a_time_from_a_host_with_no_zone_is_marked_rather_than_converted() {
         "and the next occurrence is unknowable without a zone: {screen}"
     );
 }
+
+/// THE `NEXT` COLUMN MAY NOT OUTGROW ITS BUDGET. A format width is a MINIMUM, not a cap, so a
+/// distant occurrence drew `00:00+1886` — three cells wider than `FIXED_W` reserves — and displaced
+/// every column after it, clipping the folder at every pane width.
+///
+/// REGRESSION, measured by `pmtui-codex` under real tmux at 128 and 80 columns against a leap-day
+/// Sunday rule. The day count past nine is now a bare `+`, which says what a reader wants from it:
+/// the number was both unbounded and uninformative.
+#[test]
+fn a_distant_occurrence_keeps_the_next_column_inside_its_budget() {
+    let (dir, mut app) = scheduler_app();
+    agent_manager::state::write_json_atomic(
+        &schedules_path(&app.registry_path),
+        &agent_manager::scheduler::Schedules {
+            entries: vec![
+                ScheduleEntry {
+                    tz_offset_secs: Some(0),
+                    id: "leap".into(),
+                    folder: dir.path().to_path_buf(),
+                    cron: "0 0 29 feb */7".into(),
+                    task: "leap-day Sundays".into(),
+                    enabled: true,
+                },
+                ScheduleEntry {
+                    tz_offset_secs: Some(0),
+                    id: "soon".into(),
+                    folder: dir.path().to_path_buf(),
+                    cron: "0 9 * * *".into(),
+                    task: "every morning".into(),
+                    enabled: true,
+                },
+            ],
+            ..Default::default()
+        },
+    )
+    .expect("seed");
+    // Leaving the tab and returning is what reloads the file, as it does for a person.
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Char('3'));
+
+    for width in [128_u16, 100, 80] {
+        let text = frame(&app, width, 16);
+        assert!(
+            !text.contains("+1886") && !text.contains("+18"),
+            "at {width} the day count must be bounded: {text}"
+        );
+        assert!(
+            text.contains("00:00+ "),
+            "at {width} a distant occurrence reads as a later day: {text}"
+        );
+        // EVERY ROW OPENS ITS TASK IN THE SAME CELL, which is what a displaced NEXT broke.
+        // THE FOLDER IS WHAT A DISPLACED COLUMN CLIPPED, which is the observable `pmtui-codex`
+        // reported: `/far/work` became `/far/wo` on every row once the leap-day row pushed them.
+        // Both rows name the same folder, so it must appear TWICE in full.
+        let folder = dir.path().display().to_string();
+        assert_eq!(
+            text.matches(&folder).count(),
+            2,
+            "both folders are drawn whole at {width}: {text}"
+        );
+    }
+}

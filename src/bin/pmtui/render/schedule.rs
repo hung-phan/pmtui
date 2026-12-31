@@ -9,9 +9,13 @@ use agent_manager::scheduler::ScheduleEntry;
 
 /// Below this many columns inside the frame the folder shows its last component only.
 const FULL_FOLDER_W: usize = 70;
-/// `NEXT`, `ON` and the gaps between the columns. `NEXT` takes seven so a `+1` marker fits beside
+/// `NEXT`, `ON` and the gaps between the columns. `NEXT` takes seven so a `+9` marker fits beside
 /// `HH:MM` without the column shifting under it.
 const FIXED_W: usize = 7 + 2 + 3 + 2 + 2;
+/// What `NEXT` may take, which [`FIXED_W`] budgets EXACTLY. A format width is a minimum, not a cap,
+/// so a wider value displaced every column after it: a leap-day Sunday drew `00:00+1886` and clipped
+/// the folder at every pane width. Measured by `pmtui-codex` at 128 and 80 columns.
+const NEXT_COLS: usize = 7;
 /// Columns the `WHEN` column may take, where the pane has room for it at all. Sixteen, so
 /// `0 9 * * mon-fri` fits whole — a weekday rule is the commonest thing anyone writes that is not a
 /// plain daily time. A longer rule truncates; the form shows it whole.
@@ -280,7 +284,12 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
     let task_w = space - folder_w;
     let columns = |next: &str, when: &str, on: &str, host: &str, task: &str, folder: &str| {
         format!(
-            "{next:<7}  {}{on:<3}  {}{}  {}",
+            "{}  {}{on:<3}  {}{}  {}",
+            // A STRUCTURAL CAP, AND DELIBERATELY UNREACHABLE: `row_next` already bounds what it
+            // returns, so no test can distinguish this truncate from a bare pad. It is here so a
+            // later change to the marker cannot silently displace every column again, which is the
+            // defect it answers. shortcut: untested by construction, and the reason it may stay.
+            pad_cols(&truncate(next, NEXT_COLS), NEXT_COLS),
             pad_cols(&truncate(when, when_w.saturating_sub(2)), when_w),
             pad_cols(host, host_w),
             pad_cols(task, task_w),
@@ -349,9 +358,13 @@ fn row_next(row: &ScheduleRow, viewer: i64, now: Epoch) -> String {
         return "?".to_string();
     };
     let shown = fmt_hhmm(local_seconds_of_day(next, viewer));
+    // A BARE `+` FOR ANYTHING PAST NINE DAYS, because the number is what overflowed the column and a
+    // precise count is not what a reader wants from it: `00:00+1886` says less than "a later day"
+    // and cost every column after it. The rule itself is in WHEN, and the form shows it whole.
     match local_day_index(next, viewer) - local_day_index(now, viewer) {
         0 => shown,
-        d => format!("{shown}+{d}"),
+        d if (1..=9).contains(&d) => format!("{shown}+{d}"),
+        _ => format!("{shown}+"),
     }
 }
 

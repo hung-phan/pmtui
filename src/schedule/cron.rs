@@ -90,6 +90,7 @@ impl Cron {
     /// zone `offset_secs` (seconds EAST of UTC). `None` when no occurrence falls in
     /// [`SEARCH_DAYS`].
     pub fn last_at_or_before(&self, at: Epoch, offset_secs: i64) -> Option<Epoch> {
+        at.checked_add(offset_secs)?;
         let (day, sod) = (
             local_day_index(at, offset_secs),
             local_seconds_of_day(at, offset_secs),
@@ -99,12 +100,13 @@ impl Cron {
             self.minute_sods()
                 .rev()
                 .find(|&m| m <= ceiling)
-                .map(|m| instant(day, m, offset_secs))
+                .and_then(|m| instant(day, m, offset_secs))
         })
     }
 
     /// The first occurrence strictly after `at`. `None` past the search bound.
     pub fn next_after(&self, at: Epoch, offset_secs: i64) -> Option<Epoch> {
+        at.checked_add(offset_secs)?;
         let (day, sod) = (
             local_day_index(at, offset_secs),
             local_seconds_of_day(at, offset_secs),
@@ -113,7 +115,7 @@ impl Cron {
             let floor = if first { sod + 1 } else { 0 };
             self.minute_sods()
                 .find(|&m| m >= floor)
-                .map(|m| instant(day, m, offset_secs))
+                .and_then(|m| instant(day, m, offset_secs))
         })
     }
 
@@ -243,12 +245,16 @@ fn full(lo: u32, hi: u32) -> u64 {
     (lo..=hi).fold(0, |mask, v| mask | 1 << v)
 }
 
-/// Saturating, because a corrupt clock can put `day` near `i64::MAX` and the multiply panicked in
-/// debug. No operational date comes close; a supervisor that panics on a hand-edited file does.
-fn instant(day: i64, sod: u32, offset_secs: i64) -> Epoch {
-    day.saturating_mul(86_400)
-        .saturating_add(i64::from(sod))
-        .saturating_sub(offset_secs)
+/// The instant of `sod` on `day`, or `None` when it does not fit an [`Epoch`].
+///
+/// WIDE INTERMEDIATE, CHECKED AT THE END. Saturating was the first fix, for a multiply that panicked
+/// in debug near `i64::MAX`. It stopped the panic and replaced it with something worse: a clamped
+/// value is a REPRESENTABLE WRONG ANSWER, so `last_at_or_before` returned an instant 30,592 seconds
+/// in the FUTURE and `next_after` one 50,400 seconds in the past. Both break the contract their
+/// names state. `pmtui-codex` measured both; `None` is the only honest answer.
+fn instant(day: i64, sod: u32, offset_secs: i64) -> Option<Epoch> {
+    let at = i128::from(day) * 86_400 + i128::from(sod) - i128::from(offset_secs);
+    Epoch::try_from(at).ok()
 }
 
 /// One field: `*`, `n`, `a-b`, a comma list of those, or any of them with a `/step`.
