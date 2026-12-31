@@ -29,6 +29,11 @@ pub const MESSAGE_SKILL_MD: &str = include_str!("../skills/pmtui-message/SKILL.m
 
 pub const MESSAGE_SKILL_NAME: &str = "pmtui-message";
 
+/// The procedure an agent follows to put a task on a clock through `"$PMTUI_BIN" schedule`.
+pub const SCHEDULE_SKILL_MD: &str = include_str!("../skills/pmtui-schedule/SKILL.md");
+
+pub const SCHEDULE_SKILL_NAME: &str = "pmtui-schedule";
+
 /// The standing loop that turns `pmtui spawn` into a queue a session runs over many wakes.
 pub const COORDINATOR_SKILL_MD: &str = include_str!("../skills/pmtui-coordinator/SKILL.md");
 
@@ -150,6 +155,10 @@ mod coordinator_tests;
 #[cfg(test)]
 #[path = "skills/tests/plain_language.rs"]
 mod plain_language_tests;
+
+#[cfg(test)]
+#[path = "skills/tests/schedule.rs"]
+mod schedule_tests;
 
 #[cfg(test)]
 #[path = "skills/tests/skill_files.rs"]

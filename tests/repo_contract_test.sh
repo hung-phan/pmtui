@@ -16,14 +16,20 @@ cmp -s \
 for internal in skills/pmtui-decider/SKILL.md .agents/skills/pmtui-ui-testing/SKILL.md; do
   sed -n '2,/^---$/p' "$internal" | grep -qx '  internal: true'
 done
-for published in worker spawn message coordinator; do
+for published in worker spawn message schedule coordinator; do
   grep -qx "name: pmtui-$published" "skills/pmtui-$published/SKILL.md"
   if sed -n '2,/^---$/p' "skills/pmtui-$published/SKILL.md" | grep -q 'internal:'; then
     echo "skills/pmtui-$published must stay installable" >&2
     exit 1
   fi
 done
-test "$(find skills -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 5
+# A BARE COUNT SAYS NOTHING WHEN IT FAILS, and this one cost a CI run: adding a sixth skill made
+# the step exit 1 in 34ms with no output, on a branch whose `cargo test` was green.
+skill_dirs=$(find skills -mindepth 1 -maxdepth 1 -type d | wc -l)
+if [ "$skill_dirs" -ne 6 ]; then
+  echo "skills/ holds $skill_dirs directories, expected 6 — add the new one to the loop above and to src/skills.rs, then change this count" >&2
+  exit 1
+fi
 
 if grep -R -nE 'uses: [^#]+@(v[0-9]+|main|master|stable)([[:space:]]|$)' .github/workflows; then
   echo "workflow actions must be pinned to immutable SHAs" >&2

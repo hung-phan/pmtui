@@ -653,13 +653,13 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   `pmd doctor` warns about a missing skill and the folders older releases wrote into a project (`agent-manager-*`, named only where the folder resolves inside the project and outside the
   user's own skill folders, because doctor prints an `rm -rf` for it). `src/skills.rs` embeds the text for its tests and for
   the decider, which rides the consult prompt and is marked `internal: true` so the CLI hides it.
-  `pmtui-worker` is the heartbeat, `pmtui-spawn` is one dispatch,
-  `pmtui-coordinator` is the standing loop over many wakes. They compose and NONE repeats
+  `pmtui-worker` is the heartbeat, `pmtui-spawn` is one dispatch, `pmtui-schedule` puts a task on a
+  clock, and `pmtui-coordinator` is the standing loop over many wakes. They compose and NONE repeats
   another — tests assert the coordinator does not restate the spawn skill's outcome vocabulary.
   Write every skill in Simplified Technical English (ASD-STE100): one instruction per sentence, 20
   words at most, no metaphor, no em-dash aside; keep a technical name (wake, nudge, marker, stop,
   job, peer) and DEFINE it on first use. `src/skills/tests/plain_language.rs` enforces sentence
-  length and the em dash across all six; when a rule's wording changes, change its test in the same
+  length and the em dash across all seven; when a rule's wording changes, change its test in the same
   commit.
 - `.agents/skills/`: the repo's own contributor skill, `pmtui-ui-testing` (`internal: true`, so
   `npx skills` never installs it); `.claude/skills/` holds its symlink only. It lives only here, and `plain_language.rs` reaches it with `include_str!`.

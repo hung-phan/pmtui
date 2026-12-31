@@ -54,7 +54,7 @@ version, build from source, turn off updates), see [the FAQ](docs/GUIDE.md#faq).
 ### Skills
 
 The installer also installs four skills for Claude Code and Codex: `pmtui-worker`, `pmtui-spawn`,
-`pmtui-message` and `pmtui-coordinator`. A release install takes the skills from the same release. A source install takes them from `main`. The
+`pmtui-message`, `pmtui-schedule` and `pmtui-coordinator`. A release install takes the skills from the same release. A source install takes them from `main`. The
 installer needs `npx` for this step. Without `npx`, it prints the command, and the install continues.
 
 To install or update the skills yourself, run this command:
@@ -101,7 +101,7 @@ time in each of those projects:
 2. Remove the skills. `--uninstall` does not remove them:
 
    ```bash
-   npx skills remove -g -y pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator
+   npx skills remove -g -y pmtui-worker pmtui-spawn pmtui-message pmtui-schedule pmtui-coordinator
    ```
 
 `--uninstall` does not change your registry or your project state.

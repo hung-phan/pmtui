@@ -640,7 +640,7 @@ verify_install() {
 # the release just installed (empty = main). Never fails the install: without npx, on an npx error,
 # or after SKILLS_TIMEOUT seconds, it prints the command to run instead. npx is idempotent, so every
 # install and update runs it, including one that finds the binaries current.
-SKILLS="pmtui-worker pmtui-spawn pmtui-message pmtui-coordinator"
+SKILLS="pmtui-worker pmtui-spawn pmtui-message pmtui-schedule pmtui-coordinator"
 SKILLS_TIMEOUT="${AGENT_MANAGER_SKILLS_TIMEOUT:-120}"
 install_skills() {
   local cmd pid watchdog rc=1 timeout="$SKILLS_TIMEOUT"
