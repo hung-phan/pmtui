@@ -189,11 +189,26 @@ terminal of 105 columns shows three, and 72 columns shows two. The lanes scroll 
 
 ### The Scheduler view (`3`)
 
-A scheduled task runs once a day in a folder. It has a folder, a time, and a task. The time is the local
-time of the machine. You do not need a session in the folder, and a run makes no session. It starts a
-child job, which does the task, reports and exits.
+A scheduled task runs once a day in a folder. It has a folder, a time, and a task. You do not need a
+session in the folder, and a run makes no session. It starts a child job, which does the task,
+reports and exits.
 
 The view lists your scheduled tasks, in time order.
+
+**Times are YOUR times.** A task records the clock you typed it on, and the machine that owns it
+fires it at that moment — so a 09:00 task you make for a devbox kept on UTC fires at 02:00 there and
+the view still shows you 09:00. Every machine's tasks are drawn on your clock, so one column means
+one thing. A time appears with `+1` or `-1` when the moment falls on the next or previous day where
+you are, and with a `?` when the task's clock is unknown: a task written before tasks recorded one,
+on a machine that does not say what its own clock is. A `?` time is shown exactly as it is stored and
+is not converted.
+
+Settings (`0`) → **Time zone** chooses between this machine's clock and UTC. For any other zone, put
+the seconds east of UTC in `pmtui.json` as `tz_offset_secs` — `25200` for `+07:00`.
+
+A fixed offset does not follow a daylight-saving change: in a zone that observes one, a task made
+before the change fires an hour out until you save it again. A task on a machine kept on UTC is never
+affected.
 
 | Key | Does |
 |---|---|
