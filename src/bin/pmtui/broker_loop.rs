@@ -8,7 +8,7 @@ use crate::event_dispatch::REFRESH_MS;
 
 /// How long a draining broker waits before trying a replacement that would not exec AGAIN.
 ///
-/// The check itself is two stats and runs EVERY frame; only a FAILED exec backs off, because
+/// The check itself is ONE metadata lookup and runs EVERY frame; only a FAILED exec backs off, because
 /// `refresh_or_log` writes two lines per attempt and a per-frame retry buries `pmd.log`.
 /// `pmtui-codex` measured 18 attempts, and so 36 lines, in one failed-exec drain.
 ///
@@ -100,7 +100,7 @@ pub(crate) fn run(
             // SPLIT, so a replacement that cannot be exec'd is not retried every frame.
             // `refresh_or_log` returns ONLY on failure — a success replaces this image — and it logs
             // two lines each time, which at the frame rate is a flood: `pmtui-codex` measured 18
-            // failed attempts and 36 lines in one 8s drain, landing in `pmd.log` for a pmd-launched
+            // failed attempts and 36 lines in one failed-exec drain, landing in `pmd.log` for a
             // broker. Asking `replaced` first tells the two cases apart, so the cheap recheck keeps
             // the frame cadence and only a FAILURE backs off.
             //

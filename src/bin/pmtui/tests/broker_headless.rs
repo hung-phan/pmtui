@@ -625,7 +625,7 @@ fn a_failed_refresh_backs_off_and_an_unchanged_one_is_eligible_next_frame() {
     // stale-code staging the frame-top check exists to prevent.
     assert_eq!(
         unchanged, 1_000,
-        "an unchanged check costs two stats and must not delay the next one"
+        "an unchanged check is one metadata lookup and must not delay the next one"
     );
     assert!(
         failed >= 1_000 + 60_000,

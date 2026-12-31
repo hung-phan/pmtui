@@ -97,7 +97,18 @@ not: phases advance at `READINESS_GAP_MS`, five times faster. codex replaced the
 +440ms BOTH ran on the old inode, the new image appearing only at +631ms — which is precisely the
 stale-code staging the frame-top check exists to prevent, reintroduced by the delay meant to quieten
 it. My test had pinned that 500ms as if it were the contract. An unchanged check now returns `now`,
-so the next frame is eligible, and two stats a frame is the price of the guarantee.
+so the next frame is eligible.
+
+**AND THE EVERY-FRAME CHECK IS MEASURED, NOT ASSUMED.** I had called it cheap twice without a
+number, which is the same move that produced the regression above, so I asked. It is ONE metadata
+lookup, not the two I kept writing: `build` caches the baseline at startup, and only a DETECTED
+replacement goes on to look again. `pmtui-codex` compiled that function optimized and timed the
+canonical installed `pmtui` path on local XFS at one call per 100ms over 200 samples — ambient
+median/p99 13.02/21.68us, and with two busy workers pinned to the probe's own logical CPU
+13.15/17.84us. The loaded p99 is 0.018% of the 100ms frame interval; 500,000 tight calls minus an
+empty-loop control came to 3.08us ambient and 3.03us loaded, about 0.003% of one core for a drain at
+ten calls a second. That is call latency once scheduled, and does not cover a cold cache, a network
+filesystem or macOS — but there is no performance reason to reintroduce a delay.
 
 **All three remaining states are now measured, by codex on merged `12b3cc8`**, using a private COPY
 of the broker under the existing `scheduler_server` fixture so the test runner never replaced

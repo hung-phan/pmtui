@@ -28,7 +28,8 @@ lines in one failed-exec drain** (I first reported that as "inside one 8s drain"
 whole four-case run). `refresh_or_log` returns only on failure and writes two lines per attempt,
 and I had put it on the frame cadence — so a replacement that would not exec buries `pmd.log`, which
 for a pmd-launched broker is the file a person reads when something is wrong. Asking `replaced`
-first separates "nothing changed" (two stats, frame cadence) from "the exec failed" (back off 60s).
+first separates "nothing changed" (ONE metadata lookup, every frame — `build` caches the baseline,
+which is why the "two stats" I kept writing was wrong) from "the exec failed" (back off 60s).
 The same inode is still retried, because a missing exec bit someone fixes has to be picked up.
 
 Two things I took from this beyond the fix. The private-copy trick means the cheap in-process halves
