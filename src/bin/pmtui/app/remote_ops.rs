@@ -1588,6 +1588,24 @@ pub(crate) struct FarDirCompletion {
 pub(crate) const FAR_ASK_MAX: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl App {
+    /// The open form whose folder row a FAR host completes, whichever surface holds it.
+    ///
+    /// BOTH SURFACES, because `CreateForm::refresh_dir_completion` suppresses local completion the
+    /// moment a host is named and leaves the answer to this ask — so a surface this misses offers
+    /// NO completion at all on a far folder, not merely a slower one. Measured: the `3` Scheduler
+    /// form aimed at a far host completed nothing, because it lives beside the mode rather than in
+    /// it. The two modes are exclusive, so there is no contest between them; an ask outstanding
+    /// across a switch still has to match host AND text to apply.
+    fn far_completing_form(&mut self) -> Option<&mut crate::create_form::CreateForm> {
+        if matches!(self.mode, UiMode::Schedule) {
+            return self.schedule.form.as_mut().map(|open| &mut open.form);
+        }
+        match &mut self.mode {
+            UiMode::Creating(form) => Some(form),
+            _ => None,
+        }
+    }
+
     /// Collect a far directory completion, then ask for the next one the open form wants.
     ///
     /// ON A THREAD, because it is one ssh round trip and the frame must not wait for it. A failed
@@ -1605,23 +1623,25 @@ impl App {
                 // Timed out, or the thread is gone: either way, no answer for this text.
                 Err(_) => None,
             };
-            if let UiMode::Creating(form) = &mut self.mode {
-                form.apply_far_completion(&ask.host, &ask.text, answer.unwrap_or_default());
+            let (host, text) = (ask.host.clone(), ask.text.clone());
+            let completion = answer.unwrap_or_default();
+            if let Some(form) = self.far_completing_form() {
+                form.apply_far_completion(&host, &text, completion);
             }
             self.far_dir_completion = None;
         }
-        let UiMode::Creating(form) = &self.mode else {
-            return;
-        };
-        let Some((label, text)) = form.far_completion_wanted() else {
+        let Some((label, text)) = self
+            .far_completing_form()
+            .and_then(|form| form.far_completion_wanted())
+            .map(|(label, text)| (label.to_string(), text.to_string()))
+        else {
             return;
         };
         // A shared or removed label is refused when the form submits; here it just offers nothing.
-        let Some(host) = self.remote.host_by_label(label) else {
+        let Some(host) = self.remote.host_by_label(&label) else {
             return;
         };
-        let argv = host.complete_dir_argv(text);
-        let (label, text) = (label.to_string(), text.to_string());
+        let argv = host.complete_dir_argv(&text);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let answer = agent_manager::remote::fleet::run_delegated_read(&argv)

@@ -24,6 +24,24 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-31 — the Scheduler's folder row completes on a remote box
+
+**What changed** — `tend_far_dir_completion` tends the Scheduler form as well as the create
+overlay, through one `far_completing_form` accessor; a SPEC rule for the Scheduler form's Folder
+row.
+
+**Why** — reported from use: no completion at all for a task aimed at a remote box, normal
+completion for a local one. Naming a host suppresses local completion by design, and the far ask
+that was meant to replace it only ran for the create overlay.
+
+**Evidence** — `the_schedule_form_on_a_far_host_offers_that_hosts_directories` FAILS with the
+accessor's Schedule arm removed and passes with it (verified both ways), asserting the ghost, the
+candidate path and the `'--complete-dir' '/srv/far/pro'` that reached the host. 12 far-completion
+tests green. Audited the other two `CreateForm` holders: `UiMode::ConfirmCreateDir` has no folder
+row to complete.
+
+**Follow-ups** — none.
+
 ## 2026-12-31 — restart and fork stop blocking the render thread
 
 **What changed** — `--restart` and `--fork` dispatch through `dispatch_for_id`;
