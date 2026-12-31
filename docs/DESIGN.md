@@ -99,8 +99,12 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   every kind, and every dispatch goes through the shared `--start-pmd` fallback. `Delegation::Dispatched` is not `Sent`: nothing may be decorated, dropped or chained on
   a verb that has not run. A second verb on a row already in flight is REFUSED. The drain does not
   re-read the board, because a session verb's change is on the far host and the fleet poll is what
-  shows it. The verbs that BRANCH on their answer still run inline.
-  → `docs/decisions.md`, "one registry for every delegated write, and a fourth state for \"not yet\"".
+  shows it. A verb that BRANCHES on its answer moves its decision INTO THE DRAIN rather than staying
+  inline: a removal names the row on `WriteSlot::clear_draft_on_success`, and only an APPLIED answer
+  retires that row's draft. `--answer`/`--stop` is the one verb still inline, because it reads the
+  far reply back.
+  → `docs/decisions.md`, "one registry for every delegated write, and a fourth state for \"not yet\"",
+  and "a dispatched removal retires its draft in the drain, not at the call".
 - A REMOTE `s` IS DISPATCHED, NOT AWAITED: it runs off the render thread keyed by
   `(ssh, registry, id)`, and the composer is closed only by the answer to the SUBMISSION TAG that
   composer minted — never by its row or its bytes, which cannot tell a reopened composer holding

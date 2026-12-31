@@ -91,19 +91,21 @@ question with its own evidence to gather; each says so in its own `Fix` line.
   not riding this path, refuse-not-queue, the draft surviving an unknown outcome — is implemented.
   → `docs/decisions.md`, "a remote send leaves the render thread".
 
-  **WHAT IS ACTUALLY LEFT, as of 2026-12-31.** Seven verbs dispatch off the render thread
-  (`--message`, `--restart`, `--fork`, `--rename`, `--directive`, `--rescind-directive`,
-  `--cadence`, and the goal-then-tier pair), and `session_write_in_flight` gates them per far
-  SESSION, which is what stops an inline verb overtaking a dispatched one. FOUR STILL RUN INLINE and
-  still freeze the dashboard for up to ssh's `ConnectTimeout`:
+  **WHAT IS ACTUALLY LEFT, as of 2026-12-31.** Every verb but one dispatches off the render thread,
+  and `session_write_in_flight` gates them per far SESSION, which is what stops an inline verb
+  overtaking a dispatched one.
 
   - ~~`--pause`~~, ~~`--resume`~~, ~~`--tier`~~ — **DONE (#284, 2026-12-31)**, all three now
     `dispatch_if_remote`, and `delegate_if_remote` was deleted as dead.
-  - `--remove` (`app/lifecycle.rs:579`) — the only verb left on the render thread.
+  - ~~`--remove`~~ — **DONE (2026-12-31)**. `dispatch_removal` names the row whose draft an APPLIED
+    answer retires, and the drain is where that happens. Two mutations pin the placement.
+  - ~~`--fork`'s queued path~~ — **DONE (2026-12-31)**. `request_fork` had been converted and
+    `fork_for_row` had not, so the same verb froze the dashboard through one entry point and not
+    the other.
 
-  `--remove` is the one to leave for last: its caller branches on the answer to decide whether the
-  row's draft goes, and `Delegation::Dispatched` deliberately clears nothing — so converting it
-  needs the draft decision to move to the drain, not just the call.
+  `--answer`/`--stop` (`app/prompts.rs:213`) is the one verb left inline, and the last caller of
+  `delegate_for_id`. It is harder than the rest: the far reply is READ BACK, so converting it means
+  moving that read into the drain, not just the call.
 
   The CREATE slot is still unbuilt: a session create has no id to key a gate on, so it needs a
   stable pending-submission token held across re-entry or a conservative per-host create slot.

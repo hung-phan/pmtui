@@ -191,17 +191,13 @@ const DELEGATED: &str = "alpha: done over there";
 ///
 /// Two hosts can each hold an `alpha` labelled the same way, and a dispatched answer is sometimes
 /// the only record it leaves — `record_status` drops a repeat of the newest line, so two identical
-/// details collapse into one. The INLINE verbs below still answer [`DELEGATED`], naming the row
-/// alone, because their status is composed on the keypress that a human is watching.
+/// details collapse into one. The one INLINE verb left, `--answer`/`--stop`, still answers
+/// [`DELEGATED`], naming the row alone, because its status is composed on the keypress that a human
+/// is watching.
 const DELEGATED_WITH_HOST: &str = "alpha on devbox: done over there";
 
-/// The status a delegation leaves when the far host ran `verb`. The stub echoes its own argv into
-/// the detail, so this asserts WHICH verb crossed the wire.
-fn delegated_with(verb: &str) -> impl Fn(&str) -> bool + '_ {
-    move |status: &str| status.starts_with(DELEGATED) && status.contains(verb)
-}
-
-/// [`delegated_with`] for a DISPATCHED verb, whose receipt names the host as well as the row.
+/// The status a DISPATCHED verb leaves once the drain has read the far host's answer. The stub
+/// echoes its own argv into the detail, so this asserts WHICH verb crossed the wire.
 fn delegated_with_host(verb: &str) -> impl Fn(&str) -> bool + '_ {
     move |status: &str| status.starts_with(DELEGATED_WITH_HOST) && status.contains(verb)
 }
@@ -1014,7 +1010,14 @@ fn removing_is_delegated() {
     // The REMOTE row — the pair is the address now, and `None` here would aim at a local
     // namesake instead of delegating.
     app.remove_project(&(Some("devbox".into()), "alpha".into()), "pm-alpha-1", None);
-    assert!(app.status.starts_with(DELEGATED));
+    // DISPATCHED, so the answer arrives through the drain and the status names the host: the
+    // selection can have moved before it lands.
+    app.drain_sent_writes();
+    assert!(
+        app.status.starts_with(DELEGATED_WITH_HOST),
+        "{:?}",
+        app.status
+    );
 }
 
 /// `m` — the dial lives in the far host's own `config.json`. BOTH directions are reachable: the
@@ -3178,8 +3181,10 @@ fn the_fork_action_checks_the_host_itself_not_only_the_key() {
     let (mut app, _d) = remote_app();
     app.projects[0].agent_working = Some(false);
     app.fork_selected();
+    // DISPATCHED, so the far answer arrives through the drain.
+    app.drain_sent_writes();
     assert!(
-        delegated_with("--fork")(&app.status),
+        delegated_with_host("--fork")(&app.status),
         "the action delegated: {}",
         app.status
     );
@@ -3222,9 +3227,12 @@ fn a_queued_fork_never_follows_the_selection_onto_another_machine() {
     );
 
     app.run_pending_fork();
+    // DRAIN FIRST, or this assertion passes on the wrong evidence: a dispatched fork leaves
+    // "sending to…" in the status, which is not the far detail either.
+    app.drain_sent_writes();
 
     assert!(
-        !delegated_with("--fork")(&app.status),
+        !delegated_with_host("--fork")(&app.status),
         "the queued fork was sent to devbox under a gesture aimed at this machine: {}",
         app.status
     );
@@ -3633,6 +3641,9 @@ fn a_refused_remote_remove_keeps_the_draft_it_did_not_deliver() {
 /// contended — NOTHING was written), exit 1, an older pmtui's exit 2 and ssh's own 255 all read as
 /// "removed" and `remove_project` discarded the row's unsent draft. `deliver_remote` had always
 /// checked the code first; this was the one remote caller that did not. Found by the fifth review.
+///
+/// NOW THROUGH THE DRAIN, since removal was dispatched off the render thread: the draft decision
+/// moved to `WriteSlot::clear_draft_on_success`, so this asserts the same guarantee one layer over.
 #[test]
 fn a_far_side_failure_keeps_the_draft_it_did_not_deliver() {
     let (mut app, dir) = remote_app();
@@ -3651,6 +3662,7 @@ fn a_far_side_failure_keeps_the_draft_it_did_not_deliver() {
         .insert(key.clone(), crate::tests::msg_buf("do not lose me"));
 
     app.remove_project(&key, "pm-alpha-1", None);
+    app.drain_sent_writes();
 
     assert!(
         app.status.contains("busy"),

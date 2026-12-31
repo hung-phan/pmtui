@@ -240,6 +240,15 @@ pub(crate) struct WriteSlot {
     /// looking at is the one the choice belongs to — and applied only on success, so a refused
     /// write leaves the cursor where it was.
     pub(crate) select_on_success: Option<Owner>,
+    /// THE ROW WHOSE DRAFT THIS WRITE WOULD RETIRE, applied only when the far host says it APPLIED.
+    ///
+    /// A DISPATCHED REMOVAL HAS NOT HAPPENED. Only `--remove` sets this: the draft is prose a human
+    /// typed for a session, and a removal that was refused, contended or lost to ssh leaves that
+    /// session alive — so clearing at dispatch would delete the prose under a status line reporting
+    /// that nothing happened. Inline removal could decide at the call site because the answer was
+    /// already in hand; a dispatched one cannot, so the decision travels here.
+    /// → `docs/review-backlog.md`, the row for the verbs that branch on their answer.
+    pub(crate) clear_draft_on_success: Option<crate::app::RowKey>,
     pub(crate) done: Option<WriteDone>,
 }
 
@@ -618,6 +627,7 @@ impl App {
             map.insert(
                 key.clone(),
                 WriteSlot {
+                    clear_draft_on_success: None,
                     tag,
                     select_on_success,
                     done: None,
@@ -724,6 +734,12 @@ impl App {
             } else {
                 detail
             };
+            // A REMOVAL THAT APPLIED RETIRES THE ROW'S DRAFT, and only then. The far host's own
+            // answer is the authority: a refusal, a contended lease or a lost ssh all leave the
+            // session alive, and the prose a human typed for it with them.
+            if applied && let Some(row) = &slot.clear_draft_on_success {
+                self.message_drafts.remove(row);
+            }
             if key.kind != "schedule" {
                 // THE ROW IS LEFT ALONE UNTIL THE NEXT POLL, exactly as the inline path leaves it.
                 // Re-reading here to force a redraw was tried and REVERTED on that path: it made
