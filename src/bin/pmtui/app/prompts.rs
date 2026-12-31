@@ -210,7 +210,13 @@ impl App {
                     // machine. `src/job_engine/marker.rs` mints a stop id with no uuid, so two
                     // namesakes CAN collide there — though the id also carries `{now}`, so it
                     // needs the same epoch SECOND as well. See `docs/decisions.md`.
-                    self.delegate_for_id(
+                    // DISPATCHED, like every other far write. Nothing here reads the answer: the
+                    // overlay is already closed (above), the resolution happened locally over the
+                    // listing's options, and the far host's own words arrive through the drain. The
+                    // inline twin also discarded `Unreached::after_spawn`, so a lost answer was
+                    // reported as "could not reach" over a stop that may already have been written.
+                    // → `docs/decisions.md`, "the last inline write leaves the render thread".
+                    self.dispatch_for_id(
                         &(host.clone(), id.clone()),
                         &["--answer", &answer, "--stop", &stop.id],
                     );

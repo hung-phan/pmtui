@@ -102,8 +102,8 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   shows it. A verb that BRANCHES on its answer moves its decision INTO THE DRAIN rather than staying
   inline: a removal names the row on `WriteSlot::clear_draft_on_success`, and only an APPLIED answer
   retires that row's draft, and a CREATE holds its form read-only under a submission tag, keyed by a
-  constant so one far registry takes one create at a time. `--answer`/`--stop` is the one verb still
-  inline, because it reads the far reply back.
+  constant so one far registry takes one create at a time. EVERY far write dispatches: there is no inline twin
+  left, which is what makes one gate per far session sufficient.
   → `docs/decisions.md`, "one registry for every delegated write, and a fourth state for \"not yet\"",
   and "a dispatched removal retires its draft in the drain, not at the call".
 - A REMOTE `s` IS DISPATCHED, NOT AWAITED: it runs off the render thread keyed by

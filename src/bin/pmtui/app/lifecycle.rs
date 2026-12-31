@@ -577,18 +577,6 @@ impl App {
             argv.extend_from_slice(&["--expect-instance", token]);
         }
         match self.dispatch_removal(key, &argv) {
-            // THE DRAFT GOES ONLY WITH THE SESSION. A refusal wrote nothing on either machine, so
-            // clearing it there deleted prose the human typed for a session that still exists —
-            // and said so under a status line reporting that nothing happened.
-            // NOT `initial_message_retries`: it is keyed by bare id and holds only LOCAL launches
-            // (written by the create form, consumed by `Enter`), so clearing it here made closing
-            // the REMOTE row forget the local namesake's un-submitted first Message.
-            crate::app::Delegation::Sent => {
-                self.message_drafts.remove(key);
-                self.mode = UiMode::Normal;
-                self.refresh();
-                return;
-            }
             // A DISPATCHED REMOVAL HAS NOT HAPPENED, so the draft stays here. `WriteSlot::
             // clear_draft_on_success` carries the decision to the drain, which retires the draft
             // only on the far host's own `applied: true`. A refusal, a contended lease or a lost
