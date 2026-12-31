@@ -24,6 +24,25 @@ This is a JOURNAL, not a specification. It records what happened and when.
 **Follow-ups** — what is still open. Write "none" if nothing is.
 ```
 
+## 2026-12-31 — the Scheduler is findable, and its zone flag is documented
+
+**What changed** — `docs/GUIDE.md`: the Scheduler is a top-level section with a contents entry
+instead of a `###` nested under "Watch your sessions" (the heading TEXT is unchanged, so every
+existing `#the-scheduler-view-3` link still resolves). `docs/INTERFACES.md`: `--tz-offset` in the
+usage block and its own rule. `schedule_cli`: `--tz-offset` without `--at` is now exit 2.
+
+**Why** — reported: "I think we forgot the guide for scheduler". The section existed, but it was
+invisible in the contents, filed under watching when scheduling is not watching. And `--tz-offset`
+shipped in #279 documented in GUIDE and SPEC but NOT in INTERFACES, which is the file that owns
+command surfaces — a straight miss.
+
+**Evidence** — writing the rule down exposed that the flag was silently IGNORED without `--at`,
+which would let a caller believe they set a zone that nothing applied. That is the inconsistency
+`--stop`, `--launched-on` and `--expect-instance` all avoid by refusing, so this refuses too, with
+a test for both halves.
+
+**Follow-ups** — none.
+
 ## 2026-12-31 — the dial is written after the half that can be refused
 
 **What changed** — `set_tier` in `src/bin/pmtui/session_ops.rs` writes `config.json` after

@@ -8,6 +8,7 @@ are in [`INTERFACES.md`](INTERFACES.md).
 - [Keys](#keys)
 - [Start a session](#start-a-session)
 - [Watch your sessions](#watch-your-sessions)
+- [The Scheduler view](#the-scheduler-view-3)
 - [Answer a decision](#answer-a-decision)
 - [Attach to a session](#attach-to-a-session)
 - [Send a message](#send-a-message)
@@ -187,7 +188,32 @@ On a paused card, `p` resumes the session. `m` works only in the card detail. `c
 `w` and `a` work only in the Sessions view. A terminal of 150 columns shows all five lanes. A
 terminal of 105 columns shows three, and 72 columns shows two. The lanes scroll with the selection.
 
-### The Scheduler view (`3`)
+### The audit (`v`)
+
+Press `v` on an Autopilot row to see what Autopilot did.
+
+1. The **Decisions** tab opens first. It shows each decision, the decider, the outcome, the reason
+   and the duration.
+2. Press `Tab` to see **Turns**. It shows each nudge, the report that followed, and the next step.
+   It also shows each nudge that `pmd` held back, and why.
+3. Scroll with the wheel, `j` / `k`, the arrows or the Page keys.
+4. Press `Esc` or `q` to close it.
+
+The audit records inputs and outcomes. It does not show the reasoning of a model.
+
+### The status log
+
+The keybar shows only the newest status line. pmtui writes all status lines to `pmtui.log`,
+beside your registry (`~/.config/pmd/pmtui.log` by default). `?` shows the exact path.
+
+```bash
+tail -f ~/.config/pmd/pmtui.log
+```
+
+Each line has a UTC time. At 1 MiB the file rotates to `pmtui.log.1`, then `.2`, so pmtui keeps
+about 3 MiB. If pmtui cannot write the file, it continues without it.
+
+## The Scheduler view (`3`)
 
 A scheduled task runs once a day in a folder. It has a folder, a time, and a task. You do not need a
 session in the folder, and a run makes no session. It starts a child job, which does the task,
@@ -258,31 +284,6 @@ nothing.
   the job can start hours later, when a broker next runs.
 - `pmd` and `pmtui` read the time zone once, when they start. After a time zone or daylight saving
   change, restart both.
-
-### The audit (`v`)
-
-Press `v` on an Autopilot row to see what Autopilot did.
-
-1. The **Decisions** tab opens first. It shows each decision, the decider, the outcome, the reason
-   and the duration.
-2. Press `Tab` to see **Turns**. It shows each nudge, the report that followed, and the next step.
-   It also shows each nudge that `pmd` held back, and why.
-3. Scroll with the wheel, `j` / `k`, the arrows or the Page keys.
-4. Press `Esc` or `q` to close it.
-
-The audit records inputs and outcomes. It does not show the reasoning of a model.
-
-### The status log
-
-The keybar shows only the newest status line. pmtui writes all status lines to `pmtui.log`,
-beside your registry (`~/.config/pmd/pmtui.log` by default). `?` shows the exact path.
-
-```bash
-tail -f ~/.config/pmd/pmtui.log
-```
-
-Each line has a UTC time. At 1 MiB the file rotates to `pmtui.log.1`, then `.2`, so pmtui keeps
-about 3 MiB. If pmtui cannot write the file, it continues without it.
 
 ## Answer a decision
 

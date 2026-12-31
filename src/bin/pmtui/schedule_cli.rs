@@ -450,6 +450,14 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             if folder.is_none() && at_sod.is_none() && task.is_none() {
                 return bad("--edit needs at least one of --folder/--at/--task".into());
             }
+            // A ZONE WITH NO TIME TO BE A ZONE OF IS A USAGE ERROR, not a silent no-op. It would
+            // otherwise restamp a time the caller never touched, or — read the other way — let a
+            // caller believe they set a zone when nothing applied it. The same rule `--stop`,
+            // `--launched-on` and `--expect-instance` follow on the `session` surface.
+            // → `docs/INTERFACES.md`, the schedule surface.
+            if tz_offset_secs.is_some() && at_sod.is_none() {
+                return bad("--tz-offset says whose clock --at is on, so it needs --at".into());
+            }
             Verb::Edit {
                 expect: expected(expect, &id)?,
                 id,

@@ -1085,3 +1085,49 @@ fn a_schedule_verb_runs_through_the_dispatch() {
     let (_code, text) = dispatch_schedule(&["schedule", "--list", "--json"]);
     assert!(text.contains("\"command\": \"schedule\""), "{text}");
 }
+
+/// A ZONE WITH NO TIME TO BE A ZONE OF IS A USAGE ERROR. Silently ignoring it would let a caller
+/// believe they set a zone that nothing applied — the same reason `--stop`, `--launched-on` and
+/// `--expect-instance` refuse outside the verbs they qualify.
+#[test]
+fn a_tz_offset_without_a_time_is_a_usage_error() {
+    let seen = ScheduleEntry {
+        tz_offset_secs: None,
+        id: "sched-1".into(),
+        folder: "/tmp".into(),
+        at_sod: 32_400,
+        task: "sweep".into(),
+        enabled: true,
+    };
+    let out = rejected(&[
+        "--edit",
+        "sched-1",
+        "--expect",
+        &expectation(&seen),
+        "--task",
+        "new text",
+        "--tz-offset",
+        "25200",
+    ]);
+    assert_eq!(out.state, "usage_error");
+    assert!(out.detail.contains("needs --at"), "{}", out.detail);
+
+    // WITH a time it is accepted, so this is a precondition and not a ban.
+    let ok = parsed(&[
+        "--edit",
+        "sched-1",
+        "--expect",
+        &expectation(&seen),
+        "--at",
+        "09:00",
+        "--tz-offset",
+        "25200",
+    ]);
+    assert!(matches!(
+        ok.verb,
+        Verb::Edit {
+            tz_offset_secs: Some(25_200),
+            ..
+        }
+    ));
+}
