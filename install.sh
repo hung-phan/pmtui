@@ -626,6 +626,45 @@ path_advice() {
   printf '%s\n' "    ${C_BLD}export PATH=\"$BIN_DIR:\$PATH\"${C_RST}" >&2
 }
 
+# Name any process still running the build this install REPLACED.
+#
+# The install is deliberately ETXTBSY-safe — it renames over the path, so a running process keeps
+# its old inode (see install_binary). That safety is also the problem: a role holder keeps its code
+# for its process life, so an upgraded machine can still have a pre-upgrade broker holding the
+# spawn-broker lease. Measured on a live fleet: a `pmtui broker --drain` started at 16:59:59 against
+# a binary replaced at 19:09:59 failed five consecutive scheduled firings, because it was parsing a
+# new schedules file with old structs.
+#
+# IT NAMES THEM AND STOPS. Killing a broker from here is NOT safe: a claim precedes every side
+# effect, so an exit between a claim and its launch loses that run, and an installer cannot know it
+# is between frames — which is why the broker only ever yields after the refresh that finishes a
+# harvest. So this reports, and the person decides.
+#
+# `pgrep -f` is the only portable-enough probe: `-f` matches the full command line on both Linux and
+# macOS. A machine without `pgrep` simply gets no note, which is the same as today.
+report_stale_holders() {
+  command -v pgrep >/dev/null 2>&1 || return 0
+  local pids pid started
+  pids="$(pgrep -f 'pmtui (broker|--daemon)|pmd --socket' 2>/dev/null || true)"
+  [ -n "$pids" ] || return 0
+  for pid in $pids; do
+    # Elapsed time, not a start clock: `ps -o etime` is in POSIX and needs no date arithmetic.
+    started="$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+    [ -n "$started" ] || continue
+    case "$started" in
+      # Anything with an hours or days field has outlived a normal drain by a wide margin.
+      *-*|*:*:*)
+        warn "pid $pid has been running for $started and still has the build this install replaced."
+        printf '%s\n' "  A draining broker from this build onwards picks up a new build itself, at" >&2
+        printf '%s\n' "  a frame boundary. One started BEFORE this install cannot: it keeps its code" >&2
+        printf '%s\n' "  for its process life, so this needs a MANUAL handover, not a refresh." >&2
+        printf '%s\n' "  Restart it when nothing is mid-launch:" >&2
+        printf '%s\n' "    ${C_BLD}kill $pid${C_RST}   # its supervisor starts a fresh one" >&2
+        ;;
+    esac
+  done
+}
+
 verify_install() {
   local pmd="$BIN_DIR/pmd"
   [ -x "$pmd" ] || pmd="$LIBEXEC_DIR/pmd"
@@ -634,6 +673,7 @@ verify_install() {
   else
     warn "installed the files but 'pmd --help' did not run cleanly — check $LIBEXEC_DIR"
   fi
+  report_stale_holders
 }
 
 # install_skills <tag or empty>: install the published skills for Claude Code and Codex, pinned to

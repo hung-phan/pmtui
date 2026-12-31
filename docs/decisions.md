@@ -39,6 +39,57 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## a draining broker becomes the new build at a frame boundary
+
+2026-12-31, ANSWERING the comment in `broker_loop.rs` that said "a broker must not self-exec and
+drop its lease", and alternative (3) of "a process that predates its file should say so", which
+rejected making a holder exit when it notices.
+
+**The comment was reasoning, not evidence**, and I nearly honoured it as a measured rule. It had no
+decision entry; the entry it leaned on rejects a holder EXITING MID-PHASE, which is a different act
+from exec'ing at a boundary. `pmtui-codex` found that distinction after I asked rather than
+assuming, and then measured the thing itself.
+
+**Measured.** A real `--drain` with one waiting scheduled job, its binary atomically replaced at
+`Ready`: the SAME pid (1834326) mapped the new inode, the engine job's argv ran exactly ONCE, the
+receipt went `Done`, zero rows were left, and the drain exited normally. The lease does not survive
+the exec and that is measured too — without a contender the new image takes it straight back; in a
+controlled gap another process took it and the new image then found it held, which is the ordinary
+`Contended` exit; and a replacement that cannot be exec'd returns an error with the OLD image still
+holding the lease and still working.
+
+**Chosen: the TOP of the frame, before `step_spawns`** — not after `refresh`, which is where I would
+have put it. After the refresh leaves a whole pass of old-code work in front of the check:
+`step_spawns` advances staging, where a schema read error can become a FINAL refusal
+(`spawn_phases.rs`), and a launch rechecks the schedule. The top of the next frame is already
+between synchronous operations, so it is the EARLIEST safe point rather than the latest. It cannot
+undo a refusal already written and does not make the upgrade atomic with a frame; it shortens the
+exposure.
+
+**Draining only.** A broker without `--drain` is a human's own process that keeps its lease on
+purpose — `a_broker_without_drain_keeps_the_lease_even_when_asked` — so re-exec'ing it would be a
+surprise rather than a service.
+
+**What this does NOT reach, and must not claim to.** A drain already running from an older build
+cannot be refreshed by anything: it has no check to run. `install.sh` therefore reports such a
+holder and says MANUAL HANDOVER, not "refreshed". A Rust successor could wait for and take that
+lease where the registry and socket are known and the old drain speaks the waiter protocol, but a
+drain older than that protocol is unreachable by any means short of stopping it.
+
+**Rejected: the installer taking the shared waiter lock** to make the broker stand down. It has no
+registry selector, so it could make successive NEW drains stand down for a waiter that never takes
+the role; it cannot reach a pre-waiter-protocol drain at all; and `flock(1)` is util-linux, which
+macOS does not ship.
+
+**Consequence, and a caution `pmtui-codex` added.** pmd only replaces a drain conditionally — an
+ongoing pmd, a readable registry, a resolvable sibling, outstanding debt, and a 60s backoff; `--once`
+exits — so an unclaimed ordinary parent request alone cannot wake a new one. And not every process
+that acquires the broker lease is a worker: a short CLI removal can win it and then exit. Acceptance
+beyond the `Ready` case still wants a replacement with a request `Claimed`/`Staged`, a competing
+dashboard or CLI, and a failed exec retaining work.
+
+---
+
 ## a waiter proves itself by holding a lock, not by describing itself
 
 2026-12-31, replacing the yield MARKER introduced the same day by "a refusal that says stop a

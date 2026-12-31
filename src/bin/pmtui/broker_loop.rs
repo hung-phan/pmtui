@@ -27,7 +27,30 @@ pub(crate) enum Stopped {
 /// harvests finished children and answers orphan receipts. Reading it after `step_spawns` alone
 /// would call a registry drained on the strength of a queue that nothing had yet filled.
 ///
-/// It never drains a pending update check: a broker must not self-exec and drop its lease.
+/// A DRAINING BROKER BECOMES THE NEW BUILD, at the top of a frame.
+///
+/// This said "a broker must not self-exec and drop its lease", and that was reasoning rather than
+/// evidence. The decision it leaned on rejects a holder EXITING mid-phase — see
+/// `docs/decisions.md`, "a process that predates its file should say so", alternative (3) — which is
+/// a different act from exec'ing at a boundary. `pmtui-codex` measured the real thing: a `--drain`
+/// with one waiting scheduled job, its binary atomically replaced at `Ready`, kept its PID, mapped
+/// the new inode, ran the engine job's argv exactly ONCE, wrote `Done`, and exited normally.
+///
+/// THE TOP OF THE FRAME, NOT AFTER `refresh`. After the refresh is later than necessary and leaves
+/// a whole pass of old-code work in front of it: `step_spawns` advances staging, where a schema
+/// read error can become a FINAL refusal, and a launch rechecks the schedule. The top of the next
+/// frame is already between synchronous operations, so it is the earliest safe point rather than
+/// the latest. It cannot undo an old refusal already written, and it does not make the upgrade
+/// atomic with a frame — it only shortens the exposure.
+///
+/// DRAINING ONLY. A broker without `--drain` is a human's own process that keeps its lease on
+/// purpose, and re-exec'ing it would be a surprise rather than a service.
+///
+/// The lease does not survive the exec, and that is measured too: without a contender the new image
+/// takes it straight back; in a controlled gap another process took it and the new image then found
+/// it held, which is the ordinary `Contended` exit. A replacement that cannot be exec'd returns an
+/// error with the OLD image still holding the lease and still working.
+/// → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
 pub(crate) fn run(
     app: &mut App,
     now_ms: &dyn Fn() -> u128,
@@ -35,7 +58,16 @@ pub(crate) fn run(
     pause: &mut dyn FnMut(Duration) -> bool,
 ) -> Stopped {
     let mut last_refresh = now_ms();
+    // Resolved ONCE, like pmd's: the question is "is the file at my path still the one I am", so a
+    // baseline taken later would compare the new build against itself.
+    let exe = agent_manager::selfexec::current_exe();
+    let build = agent_manager::selfexec::identity(&exe);
     loop {
+        if drain {
+            // Returns unless it became the new image, and logs either way — one statement with no
+            // branch a test cannot reach, exactly as pmd's call is.
+            agent_manager::selfexec::refresh_or_log(&exe, build, "broker");
+        }
         app.step_spawns();
         // CONTENTION IS NOT DRAINAGE. Without the lease this process advances nothing, so waiting
         // would only hold a second idle program open; whoever holds it is doing the work. pmd's
