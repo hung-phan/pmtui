@@ -16,6 +16,49 @@ Everything still open was found AFTER it — by the reviews of the fixes themsel
 the suite. Several are deliberately recorded rather than fixed, because the fix is a design
 question with its own evidence to gather; each says so in its own `Fix` line.
 
+## a refused tier write can still have moved the dial (1)
+
+- [ ] **`session --tier autopilot` writes `config.json` BEFORE the resume that can fail, so exit 3
+  `changed:false` can leave the dial set and the row still paused.** `session_ops.rs` writes
+  `cfg.autonomy` and then calls `set_enabled(reg_path, id, true)?` — and the `?` is the problem: a
+  contended registry lease fails there, after the dial is already on disk.
+
+  **MEASURED 2026-12-31** by `pmtui-codex` on a real scratch registry: it paused `alpha`, saved its
+  goal, held `registry.json.write.lock`, and invoked `session --tier autopilot`. The answer was exit
+  3, `busy`, `changed:false` — and `config.json` said autopilot while the registry still said
+  `enabled:false`. A row in exactly that state is one `Daemon` sweep returns on before it reads the
+  tier, so nothing drives it and nothing says so.
+
+  **Found because a status lied about it.** The dispatched goal-then-tier path said "autopilot is NOT
+  on" for a refused dial, which the exit code cannot support. That WORDING is fixed — every refused or
+  unknown dial now says "the autopilot change did not complete … read the row" — but the partial write
+  itself is untouched and pre-existing.
+
+  **Fix:** make the pair atomic under the registry write lease, or write the dial only AFTER the
+  resume succeeds. The second is smaller and keeps the one-direction rule ("turning autopilot off must
+  not resume a paused row"), but it reorders a file write that `Daemon` reads, so it wants its own
+  test. Do not fix it inside a dispatch change.
+
+## remove cannot dispatch until the wire carries an identity (1)
+
+- [ ] **`--remove --yes` sends only an id, so a dispatched removal could kill a replacement.**
+  `lifecycle.rs` sends `["--remove", "--yes"]` and the far side resolves the row when the command
+  runs. A session recreated between the human's confirmation and the first far lookup passes every
+  later tmux check, because every check is against the row as it then stands.
+
+  Raised by `pmtui-codex` on 2026-12-31 when asked whether `remove` should dispatch at all. Its
+  answer: yes to off-thread execution, but ONLY once the far side checks the identity the human
+  confirmed, BEFORE the kill or the prune — and the far lease, the attestation and the bound kill
+  stay together, which `docs/DESIGN.md`'s
+  [Lifecycle](DESIGN.md#4-lifecycle) already requires of a destructive step.
+
+  **Fix, in order:** carry an expected identity on `session --remove`, refuse an older host that
+  cannot enforce it (never fall back to the unguarded form), and on an UNKNOWN outcome retain the
+  draft, reconcile by READ, and never replay the kill. On confirmed success scope the draft cleanup to
+  the ORIGINAL row and draft generation, so a replacement's draft or a freshly typed one survives.
+  This shares the identity-on-the-wire work with the `session --message` row above, so the two should
+  land together.
+
 ## a second flaky test, on Linux this time (1)
 
 - [ ] **`src/bin/pmtui/tests/schedule.rs` · `an_older_far_pmtui_and_an_unreachable_one_are_both_reported_and_neither_is_a_success`

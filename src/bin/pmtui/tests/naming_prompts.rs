@@ -137,6 +137,9 @@ fn a_far_goal_save_names_the_far_row() {
         input.insert_str("ship it");
     }
     app.submit_goal_edit();
+    // DISPATCHED: the goal and the dial it may arm are one operation off the render thread, and the
+    // receipt arrives through the drain. This fixture runs the job inline.
+    app.drain_sent_writes();
     assert!(
         app.status.contains("goal saved on devbox"),
         "{}",

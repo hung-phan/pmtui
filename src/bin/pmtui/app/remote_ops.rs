@@ -192,6 +192,167 @@ enum Target {
     },
 }
 
+/// WHETHER THE GOAL IS CONFIRMED WRITTEN. `Ok(())` is the only answer that may arm the dial.
+///
+/// `Err` carries the whole sentence the human reads, because every one of these ends the operation:
+/// a refusal, a link that never started, and a link that died after dispatch are three different
+/// things and only the middle one means nothing was written.
+fn goal_outcome(
+    run: &Result<agent_manager::remote::fleet::Answer, agent_manager::remote::fleet::Unreached>,
+    id: &str,
+    label: &str,
+    host_label: &str,
+) -> Result<(), crate::app::schedule::WriteDone> {
+    use crate::app::schedule::WriteDone;
+    match run {
+        // NEVER RAN: the goal was not written, and the dial is not armed.
+        Err(e) if !e.after_spawn => Err(WriteDone::Answered {
+            detail: format!("{label}: could not reach {host_label} ({e}) — goal not saved"),
+            applied: false,
+        }),
+        // RAN AND THE ANSWER WAS LOST. The goal may be written; autopilot is NOT armed on a maybe.
+        Err(e) => Err(WriteDone::Unknown {
+            detail: format!(
+                "{label}: could not read {host_label}'s answer ({e}) — the goal may or may not be \
+                 saved, and autopilot was NOT turned on; read the row"
+            ),
+        }),
+        Ok(out) if out.ssh_itself_failed() => Err(WriteDone::Unknown {
+            detail: format!(
+                "{label}: could not reach {host_label} — the goal may or may not be saved, and \
+                 autopilot was NOT turned on; read the row"
+            ),
+        }),
+        Ok(out) if out.code == Some(0) => Ok(()),
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            Err(WriteDone::Answered {
+                detail: match parse_remote_result(&stdout) {
+                    Some(detail) => {
+                        with_row_named(&detail, id, &format!("{label} on {host_label}"))
+                    }
+                    None => format!("{label}: {host_label} {}", out.no_document_reason()),
+                },
+                applied: false,
+            })
+        }
+    }
+}
+
+/// THE WHOLE SENTENCE for the dial, which always says what became of the GOAL as well.
+///
+/// A refused or unknown dial does not erase a saved goal, and the inline version lost exactly that:
+/// `if tier == Sent { report }` with no else reported only the dial's refusal.
+fn tier_outcome(
+    run: &Result<agent_manager::remote::fleet::Answer, agent_manager::remote::fleet::Unreached>,
+    skewed: bool,
+    goal_half: &str,
+    id: &str,
+    label: &str,
+    host_label: &str,
+) -> crate::app::schedule::WriteDone {
+    use crate::app::schedule::WriteDone;
+    match run {
+        Err(e) if !e.after_spawn => WriteDone::Answered {
+            // NOT "autopilot is NOT on". `session_ops` writes the dial BEFORE the resume that can
+            // fail, so a non-zero exit can still have moved it — `pmtui-codex` held the registry
+            // lock and got exit 3 `changed:false` with `config.json` already saying autopilot and
+            // the row still `enabled:false`. The exit code cannot support the stronger claim.
+            // → `docs/review-backlog.md`, the partial tier write.
+            detail: format!(
+                "{label}: goal {goal_half} on {host_label}, but the autopilot change did not \
+                 complete — could not reach it again ({e}); read the row"
+            ),
+            applied: false,
+        },
+        Err(e) => WriteDone::Unknown {
+            detail: format!(
+                "{label}: goal {goal_half} on {host_label}; the autopilot change may or may not \
+                 have landed ({e}) — read the row"
+            ),
+        },
+        Ok(out) if out.ssh_itself_failed() => WriteDone::Unknown {
+            detail: format!(
+                "{label}: goal {goal_half} on {host_label}; the autopilot change may or may not \
+                 have landed — read the row"
+            ),
+        },
+        Ok(out) if out.code == Some(0) => WriteDone::Answered {
+            detail: {
+                let mut said = format!("{label}: autopilot on, goal {goal_half} ({host_label})");
+                // THE FAR HOST'S OWN WARNING SURVIVES. `session_cli` appends "— but pmd could not
+                // be started (…)" to the detail of a SUCCESSFUL tier write, so a composed receipt
+                // that ignores the detail silently drops the one fact that matters: the dial is set
+                // and nothing is driving the row. Found by `pmtui-codex` tracing the CLI.
+                if let Some(detail) = parse_remote_result(&String::from_utf8_lossy(&out.stdout))
+                    && let Some(warning) = detail.split_once(" — but ").map(|(_, w)| w)
+                {
+                    said.push_str(&format!(" — but {warning}"));
+                }
+                if skewed {
+                    format!("{said} — {host_label} could not start its pmd (needs a pmtui update)")
+                } else {
+                    said
+                }
+            },
+            applied: true,
+        },
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let why = match parse_remote_result(&stdout) {
+                Some(detail) => with_row_named(&detail, id, label),
+                None => format!("{label}: {host_label} {}", out.no_document_reason()),
+            };
+            WriteDone::Answered {
+                detail: format!(
+                    "{label}: goal {goal_half} on {host_label}, but the autopilot change did not \
+                     complete: {why}"
+                ),
+                applied: false,
+            }
+        }
+    }
+}
+
+/// Run one delegated `session` verb, retrying WITHOUT `--start-pmd` when the far pmtui answers that
+/// flag as a usage error. Answers the run and whether the retry happened.
+///
+/// AN OLDER FAR PMTUI DOES NOT KNOW `--start-pmd`. Without the flag the verb is exactly what it did
+/// before, so it is sent once more without it — told by the CONTRACT (exit 2, `usage_error`, and the
+/// flag was sent), never by the wording, because a new build's usage error also exits 2. Never on an
+/// unknown transport outcome: a retry there could repeat a verb that already applied.
+///
+/// ONE DEFINITION, because this is a compatibility rule, and two copies of one of those is how six
+/// wordings of "no document" came to disagree. → `docs/decisions.md`.
+fn run_verb_with_start_pmd_fallback(
+    host: &agent_manager::remote::RemoteHost,
+    registry: &str,
+    id: &str,
+    verb: &[&str],
+) -> (
+    Result<agent_manager::remote::fleet::Answer, agent_manager::remote::fleet::Unreached>,
+    bool,
+) {
+    let run =
+        agent_manager::remote::fleet::run_delegated_write(&host.session_argv(id, registry, verb));
+    if verb.contains(&"--start-pmd")
+        && let Ok(out) = &run
+        && out.code == Some(2)
+        && is_usage_error(&String::from_utf8_lossy(&out.stdout))
+    {
+        let plain: Vec<&str> = verb
+            .iter()
+            .copied()
+            .filter(|w| *w != "--start-pmd")
+            .collect();
+        let again = agent_manager::remote::fleet::run_delegated_write(
+            &host.session_argv(id, registry, &plain),
+        );
+        return (again, true);
+    }
+    (run, false)
+}
+
 impl App {
     /// Resolve `(host, id)` to the machine that owns it. ONE implementation, because every rule
     /// below has already cost a bug: the key is `(host, id)` and never the id alone, a remote key
@@ -427,6 +588,158 @@ impl App {
         Delegation::Dispatched
     }
 
+    /// DISPATCH the goal, and the dial it may arm, as ONE operation under ONE session slot.
+    ///
+    /// TWO STAGES IN ONE WORKER, not two dispatches chained through the drain. The second write is
+    /// allowed ONLY by the first one's confirmed success, and that ordering cannot be expressed by
+    /// two slots: between them a poll can move the row, the gate would refuse the second as a
+    /// duplicate, and a dropped chain would leave AUTOPILOT ARMED OVER AN UNWRITTEN GOAL — nudging
+    /// the old direction under a status that said otherwise, which is the defect `--goal` was added
+    /// to fix. Shape specified by `pmtui-codex`.
+    ///
+    /// THE DESTINATION IS CAPTURED ONCE, here, and the worker builds every argv from that — so a
+    /// refresh between the stages cannot aim the second one somewhere else.
+    ///
+    /// AN EMPTY GOAL WRITES NOTHING and the old goal stands: `--goal` refuses empty text on purpose,
+    /// because over ssh an empty argument is far more likely a shell that expanded to nothing than a
+    /// human meaning "leave it alone". On the autopilot path the dial still needs sending, so that
+    /// is the one case where stage two runs alone.
+    ///
+    /// AND THE GOAL IS REPORTED SAVED EVEN WHEN THE DIAL IS NOT SET. The inline version had
+    /// `if tier == Sent { report }` with no else, so a refused dial reported only its own refusal and
+    /// the human never learned the goal WAS written. Found while reading it for this change.
+    /// → `docs/decisions.md`, "a goal and the dial it arms are one operation".
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_goal_then_tier(
+        &mut self,
+        host: &agent_manager::remote::RemoteHost,
+        registry: &str,
+        id: &str,
+        label: &str,
+        host_label: &str,
+        typed: &str,
+        then_autopilot: bool,
+    ) -> Delegation {
+        let key = crate::app::schedule::WriteKey {
+            ssh: host.ssh.clone(),
+            registry: registry.to_string(),
+            kind: "session",
+            id: id.to_string(),
+        };
+        let slot = std::sync::Arc::clone(&self.sending_writes);
+        {
+            let Ok(mut map) = slot.lock() else {
+                self.status =
+                    format!("{label}: the sending list could not be read, so nothing was sent");
+                return Delegation::Refused;
+            };
+            if map.contains_key(&key) {
+                self.status = format!(
+                    "already sending a change to {label} on {host_label}. This one was not sent"
+                );
+                return Delegation::Refused;
+            }
+            self.next_send_tag = self.next_send_tag.wrapping_add(1);
+            map.insert(
+                key.clone(),
+                crate::app::schedule::WriteSlot {
+                    tag: self.next_send_tag,
+                    select_on_success: None,
+                    done: None,
+                },
+            );
+        }
+        let host = host.clone();
+        let (registry, id, label, host_label, typed) = (
+            registry.to_string(),
+            id.to_string(),
+            label.to_string(),
+            host_label.to_string(),
+            typed.to_string(),
+        );
+        self.status = format!("sending to {label} on {host_label}\u{2026}");
+        (self.spawn_write)(Box::new(move || {
+            use crate::app::schedule::WriteDone;
+            let goal_half = if typed.is_empty() { "kept" } else { "saved" };
+
+            // STAGE ONE. An empty goal writes nothing, so there is nothing that can fail.
+            if !typed.is_empty() {
+                let (run, _) = run_verb_with_start_pmd_fallback(
+                    &host,
+                    &registry,
+                    &id,
+                    &["--goal", typed.as_str()],
+                );
+                // THE DIAL IS NOT ARMED unless the goal is CONFIRMED written. Not on a refusal, and
+                // not on an unknown outcome either: "it may have been written" is not confirmation,
+                // and arming over a goal that was not written is the whole hazard.
+                if let Err(done) = goal_outcome(&run, &id, &label, &host_label) {
+                    if let Ok(mut map) = slot.lock()
+                        && let Some(entry) = map.get_mut(&key)
+                    {
+                        entry.done = Some(done);
+                    }
+                    return;
+                }
+            }
+
+            // STAGE TWO, only now.
+            let done = if !then_autopilot {
+                WriteDone::Answered {
+                    detail: if typed.is_empty() {
+                        format!("{label} goal unchanged on {host_label} — nothing sent")
+                    } else {
+                        format!("{label}: goal saved on {host_label}")
+                    },
+                    applied: !typed.is_empty(),
+                }
+            } else {
+                let (run, skewed) = run_verb_with_start_pmd_fallback(
+                    &host,
+                    &registry,
+                    &id,
+                    &["--tier", "autopilot", "--start-pmd"],
+                );
+                tier_outcome(&run, skewed, goal_half, &id, &label, &host_label)
+            };
+            if let Ok(mut map) = slot.lock()
+                && let Some(entry) = map.get_mut(&key)
+            {
+                entry.done = Some(done);
+            }
+        }));
+        Delegation::Dispatched
+    }
+
+    /// [`App::dispatch_goal_then_tier`] for a row named by `(host, id)`.
+    pub(crate) fn dispatch_goal_for_id(
+        &mut self,
+        key: &RowKey,
+        typed: &str,
+        then_autopilot: bool,
+    ) -> Delegation {
+        let (host, registry, id, label) = match self.remote_target(key) {
+            Target::Local => return Delegation::Local,
+            Target::Refused => return Delegation::Refused,
+            Target::Remote {
+                host,
+                registry,
+                id,
+                label,
+            } => (host, registry, id, label),
+        };
+        let host_label = host.display().to_string();
+        self.dispatch_goal_then_tier(
+            &host,
+            &registry,
+            &id,
+            &label,
+            &host_label,
+            typed,
+            then_autopilot,
+        )
+    }
+
     /// [`App::delegate_for_id`] for a verb whose answer ONLY REPORTS, dispatched off the render
     /// thread.
     ///
@@ -470,27 +783,8 @@ impl App {
             );
             return Delegation::Refused;
         }
-        let argv = host.session_argv(id, registry, verb);
-        let mut run = agent_manager::remote::fleet::run_delegated(&argv);
-        // AN OLDER FAR PMTUI DOES NOT KNOW `--start-pmd` and answers it as a usage error. Without
-        // the flag the verb is exactly what it did before, so it is sent once more without it:
-        // told by the contract (exit 2, `usage_error`, the flag was sent), never by the wording.
-        let mut skewed = false;
-        if verb.contains(&"--start-pmd")
-            && let Ok(out) = &run
-            && out.code == Some(2)
-            && is_usage_error(&String::from_utf8_lossy(&out.stdout))
-        {
-            let plain: Vec<&str> = verb
-                .iter()
-                .copied()
-                .filter(|w| *w != "--start-pmd")
-                .collect();
-            run = agent_manager::remote::fleet::run_delegated(
-                &host.session_argv(id, registry, &plain),
-            );
-            skewed = true;
-        }
+        let (run, skewed) = run_verb_with_start_pmd_fallback(host, registry, id, verb);
+        let run = run.map_err(|e| e.why);
         // THE EXIT CODE DECIDES, not the fact that ssh returned — the same rule `deliver_remote`
         // states below, and this was the one remote caller that did not follow it. Exit 3 is "the
         // far registry lease was contended, NOTHING was written", 1 is "will not work by
