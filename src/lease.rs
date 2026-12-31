@@ -169,8 +169,13 @@ pub fn broker_waiters_path(registry: &Path) -> std::path::PathBuf {
 ///
 /// Shared rather than exclusive so waiters do not exclude each other: the holder asks only whether
 /// ANY of them is there. `Ok(None)` means the probe on the other side held its exclusive test lock
-/// for the microseconds this attempt landed in ([`is_held`] documents that window); the caller is
-/// already retrying, so it tries again.
+/// for the microseconds this attempt landed in — see [`is_held`], which documents that window.
+///
+/// A CALLER MUST RETRY `Ok(None)` ITSELF. This said "the caller is already retrying" and that was
+/// not true of the first one: it gave up and reported a wait it had never run. `pmtui-codex`
+/// measured 5,254 of 100,000 real calls answering `None` under continuous probing from another
+/// process, so this is reachable rather than theoretical.
+/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
 pub fn join_waiters(lock_path: &Path) -> io::Result<Option<ProjectLease>> {
     if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent)?;

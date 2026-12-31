@@ -62,7 +62,9 @@ impl App {
 /// measured by `pmtui-codex` on real processes.
 ///
 /// `None` only means the holder's own exclusive probe held the file for the microseconds this
-/// attempt landed in; every caller is already in a retry loop.
+/// attempt landed in. THE CALLER MUST RETRY IT, inside whatever deadline it is already keeping —
+/// this said "every caller is already in a retry loop" and the first one was not, which turned a
+/// lost race into a refusal claiming a wait that never happened.
 /// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
 pub(crate) fn join_the_waiters(
     registry: &std::path::Path,
@@ -100,11 +102,24 @@ impl App {
     /// An exclusive non-blocking attempt fails exactly while a waiter holds its shared lock, which
     /// is what [`lease::is_held`] already does. An ERROR must not read as "somebody is waiting":
     /// keeping the lease is the conservative answer, and a probe that cannot run proves nothing.
-    pub(crate) fn asked_to_hand_over(&self) -> bool {
-        lease::is_held(&lease::broker_waiters_path(&self.registry_path))
-            .ok()
-            .flatten()
-            .unwrap_or(false)
+    pub(crate) fn asked_to_hand_over(&mut self) -> bool {
+        match lease::is_held(&lease::broker_waiters_path(&self.registry_path)) {
+            Ok(answer) => answer.unwrap_or(false),
+            // SAID ONCE, NOT SWALLOWED. Keeping the lease is still the answer — a probe that cannot
+            // run proves nothing — but a holder that silently never hands over is indistinguishable
+            // from one nobody asked, and `pmtui-codex` reached this arm with the waiters path as a
+            // directory. `note_once` keys it so a persistent fault costs one line, not one a frame.
+            Err(error) => {
+                self.note_once(
+                    "broker-waiters:probe".into(),
+                    format!(
+                        "spawn: could not check whether anybody is waiting for the broker lease \
+                         ({error}); keeping it"
+                    ),
+                );
+                false
+            }
+        }
     }
 
     /// Stop waiting, once this dashboard holds the lease or no longer wants it.
@@ -114,5 +129,14 @@ impl App {
     /// different waiter's claim.
     pub(crate) fn stop_asking_for_the_broker_lease(&mut self) {
         self.spawn.waiting = None;
+    }
+
+    /// Whether this dashboard holds no waiter lock — its OWN state, with no probe involved.
+    ///
+    /// A test asserting "it stopped waiting" wants this. The external `is_held` probe answers a
+    /// different question that a sibling test's fork can hold open, which `pmtui-codex` reproduced.
+    #[cfg(test)]
+    pub(crate) fn spawn_is_not_waiting(&self) -> bool {
+        self.spawn.waiting.is_none()
     }
 }

@@ -77,12 +77,31 @@ The guard therefore lives in `SpawnBroker::waiting` and is held across frames, r
 dashboard becomes the broker or stops wanting to. A headless broker that loses the race still joins
 nothing, or two drains would stand aside for each other for ever.
 
+**A CONTENDED JOIN IS PART OF THE WAIT.** The first version gave up when `join_waiters` answered
+`Ok(None)` — the microseconds a holder's own `is_held` test holds the file — and then reported that
+the holder "had not done so within the wait", having neither waited nor registered. `pmtui-codex`
+measured exit 3 in 2ms against a real drain on a `Ready` job, 5,254 of 100,000 real joins answering
+`None` under continuous probing, and the identical 2ms message when the waiters path was a
+DIRECTORY, which is an I/O fault wearing the same words. So the join retries inside the same
+deadline, the broker lock is re-tried each pass because it may simply have come free, and an I/O
+error reports its own cause. Two `lease.rs`/`drain.rs` doc comments claimed "every caller is already
+retrying"; that was the false premise and it is corrected.
+
 **Consequence.** Nothing is deleted any more: the FILE is permanent and only the lock on it is
 transient, so there is no read-then-unlink pair to clobber a concurrent claim. An ERROR from the
 probe must not read as "somebody is waiting" — keeping the lease is the conservative answer, and a
 probe that cannot run proves nothing. A `None` from the shared acquire means the holder's own
 exclusive test lock held the file for the microseconds that attempt landed in; every caller is
 already retrying.
+
+**UPGRADING A RUNNING FLEET NEEDS A RESTART, because there is no dual protocol.** `pmtui-codex`
+ran both mixed pairings against the exact base (`80b77ed` vs this change): an OLD drain with a NEW
+CLI, and a NEW drain with an OLD CLI, both exited 3 after 3908ms with the row retained. Neither
+corrupts anything — the old side simply never sees the new side's request — but a removal cannot
+succeed across the boundary. So an already-running drain or dashboard holding a long-running job
+must be restarted after an upgrade, which is the same advice as "a process that predates its file
+should say so" gives for a schema change, and for the same reason: a role holder keeps its code for
+its process life.
 
 **Testing note worth keeping.** The overlapping-waiter assertion passed alone and FAILED under the
 full suite: a sibling test's fork inherits a just-dropped fd until it execs, so the lock reads as

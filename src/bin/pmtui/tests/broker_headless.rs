@@ -382,7 +382,17 @@ fn a_dashboard_that_loses_the_lease_asks_for_it_and_stops_asking_once_it_has_it(
     wait_until_free(&agent_manager::lease::spawn_broker_lock_path(&fx.registry));
     app.step_spawns();
     assert!(app.is_spawn_broker(), "it is the broker now");
-    assert!(!waiting_now(), "and it stopped waiting");
+    assert!(
+        app.spawn_is_not_waiting(),
+        "and it stopped waiting: the dashboard's OWN state, which is what this test is about"
+    );
+    // THE EXTERNAL PROBE NEEDS ITS OWN WAIT, ON THE WAITERS INODE. The `wait_until_free` above
+    // covers the BROKER lock, which is a different file: `pmtui-codex` reproduced a fork retaining
+    // the dropped waiters fd, so the parent read `broker=true, waiting=None` and `is_held` still
+    // answered `Some(true)` until the child exited. Asserting the field first and the file second
+    // keeps the real claim separate from the fork window.
+    wait_until_free(&agent_manager::lease::broker_waiters_path(&fx.registry));
+    assert!(!waiting_now(), "and no process holds the waiters lock");
 }
 
 /// A HEADLESS BROKER NEVER ASKS. Two drains that each asked the other to leave would take turns
@@ -421,7 +431,7 @@ fn a_headless_broker_that_loses_the_lease_asks_for_nothing() {
 #[test]
 fn a_hand_over_is_honoured_while_any_waiter_holds_its_lock() {
     let fx = broker();
-    let app = headless(&fx.registry, &fx.pane);
+    let mut app = headless(&fx.registry, &fx.pane);
 
     assert!(!app.asked_to_hand_over(), "nobody is waiting yet");
 
@@ -455,7 +465,7 @@ fn a_hand_over_is_honoured_while_any_waiter_holds_its_lock() {
 #[test]
 fn a_waiter_that_is_gone_leaves_nothing_a_later_broker_would_honour() {
     let fx = broker();
-    let app = headless(&fx.registry, &fx.pane);
+    let mut app = headless(&fx.registry, &fx.pane);
     let waiter = a_waiter_joins(&fx.registry);
     let path = agent_manager::lease::broker_waiters_path(&fx.registry);
     assert!(app.asked_to_hand_over());

@@ -2907,3 +2907,103 @@ fn arming_a_paused_row_that_is_already_autopilot_still_resumes_it() {
     );
     assert!(Registry::load(&reg).unwrap().projects[0].enabled);
 }
+
+/// A CONTENDED JOIN IS PART OF THE WAIT, NOT THE END OF IT.
+///
+/// `is_held` holds the waiters file EXCLUSIVELY for the microseconds of its test, so a waiter
+/// landing in that window gets `Ok(None)`. The first version gave up there and reported that the
+/// holder "had not done so within the wait" — having neither waited nor registered. `pmtui-codex`
+/// measured it against a real drain on a `Ready` job: exit 3 in 2ms, no request registered, while
+/// the same-version positive control took 429ms and exit 0. 5,254 of 100,000 real joins answered
+/// `None` under continuous probing from another process.
+///
+/// Here the waiters file is held exclusively for the whole attempt, which is that race made
+/// permanent, so the refusal must name what actually happened.
+/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+#[test]
+fn a_removal_that_can_never_join_the_waiters_says_so_rather_than_claiming_a_wait() {
+    let (_d, reg, _root) = with_child(LaunchKind::Job);
+    let _broker = hold_the_broker_lock(&reg);
+    // Held EXCLUSIVELY, so every `join_waiters` in the attempt answers `None`.
+    let waiters = agent_manager::lease::broker_waiters_path(&reg);
+    let _blocked =
+        crate::tests::acquire_free_lease(&waiters).expect("the waiters file is free to hold");
+    let pane = FakePane::default();
+
+    let why = remove(&reg, "kid", &pane_name(&reg, "kid"), &pane).expect_err("refused");
+
+    assert!(why.is_retryable(), "{}", why.message());
+    assert!(
+        why.message().contains("could not register as waiting"),
+        "it names the join it never made: {}",
+        why.message()
+    );
+    assert!(
+        !why.message().contains("within the wait"),
+        "and must NOT claim a wait it never ran: {}",
+        why.message()
+    );
+    assert!(pane.terminated().is_empty(), "and nothing was killed");
+}
+
+/// AND AN I/O FAULT IS NOT CONTENTION. codex reached this with the waiters path as a DIRECTORY and
+/// got the same 2ms "had not done so within the wait", which points a reader at the holder instead
+/// of at the broken path. The cause has to travel.
+#[test]
+fn a_waiters_path_that_cannot_be_opened_is_reported_with_its_cause() {
+    let (_d, reg, _root) = with_child(LaunchKind::Job);
+    let _broker = hold_the_broker_lock(&reg);
+    std::fs::create_dir_all(agent_manager::lease::broker_waiters_path(&reg)).unwrap();
+    let pane = FakePane::default();
+
+    let why = remove(&reg, "kid", &pane_name(&reg, "kid"), &pane).expect_err("refused");
+
+    assert!(
+        why.message().contains("waiters file") && why.message().contains("could not be opened"),
+        "it blames the path, not the holder: {}",
+        why.message()
+    );
+    assert!(
+        !why.message().contains("within the wait"),
+        "and claims no wait: {}",
+        why.message()
+    );
+    assert!(pane.terminated().is_empty(), "and nothing was killed");
+}
+
+/// AND THE RETRY IS REAL: a join contended at first and free later still registers.
+///
+/// This is the half `a_removal_that_can_never_join_...` cannot see, because a permanently held
+/// waiters file ends in the same refusal whether the loop retries or breaks on the first `None` —
+/// a mutation that replaced the retry with a `break` left that test green. Here the waiters file
+/// frees mid-attempt, so only a retrying join reaches it, and the refusal must then be the one
+/// about the WAIT rather than the one about registering.
+/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+#[test]
+fn a_join_contended_at_first_still_registers_once_the_file_frees() {
+    let (_d, reg, _root) = with_child(LaunchKind::Job);
+    let _broker = hold_the_broker_lock(&reg);
+    let waiters = agent_manager::lease::broker_waiters_path(&reg);
+    let blocked =
+        crate::tests::acquire_free_lease(&waiters).expect("the waiters file is free to hold");
+    // Freed while the removal is retrying its join, which no first-attempt-only loop can survive.
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        drop(blocked);
+    });
+    let pane = FakePane::default();
+
+    let why = remove(&reg, "kid", &pane_name(&reg, "kid"), &pane).expect_err("the broker kept it");
+    releaser.join().unwrap();
+
+    assert!(
+        why.message().contains("within the wait"),
+        "it joined on a later attempt and then waited, so the refusal is about the HOLDER: {}",
+        why.message()
+    );
+    assert!(
+        !why.message().contains("could not register as waiting"),
+        "and NOT about a join it eventually made: {}",
+        why.message()
+    );
+}

@@ -1303,33 +1303,97 @@ pub(crate) fn remove(
                 // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who
                 // asked".
                 Ok(None) => {
-                    // JOIN THE WAITERS, THEN WAIT. The shared lock IS the request, and it is held
-                    // for exactly as long as this process waits — so a holder's probe sees a waiter
-                    // that is really there, two concurrent removals cannot cancel each other's
-                    // claim, and a `SIGKILL` here leaves nothing behind for a later drain to
-                    // honour. All three were measured wrong under the marker this replaced.
+                    // JOIN THE WAITERS, THEN WAIT — AND THE JOIN IS PART OF THE WAIT. The shared
+                    // lock IS the request, held for exactly as long as this process waits, so a
+                    // holder's probe sees a waiter that is really there, two concurrent removals
+                    // cannot cancel each other's claim, and a `SIGKILL` leaves nothing behind.
+                    //
+                    // THE FIRST VERSION GAVE UP IF THE JOIN LOST A RACE, and said it had waited.
+                    // `is_held` holds the file EXCLUSIVELY for the microseconds of its test, so a
+                    // join landing in that window answers `Ok(None)` — and the retry loop below
+                    // started only AFTER joining, so the whole wait was skipped. `pmtui-codex`
+                    // measured it: exit 3 in 2ms against a real drain holding a `Ready` job, with
+                    // the message claiming the holder "had not done so within the wait" when no
+                    // wait and no request had happened at all, and 5,254 of 100,000 real joins
+                    // answering `None` under continuous probing. So a contended join is RETRIED
+                    // inside the same deadline, and the broker lock is re-tried each pass because
+                    // it may simply have come free.
                     // → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by
                     // describing itself".
-                    let joined = crate::app::drain::join_the_waiters(reg_path);
-                    let held = matches!(joined, Ok(Some(_))).then(|| {
-                        agent_manager::lease::acquire_with_retry(
-                            &path,
-                            HANDOVER_TRIES,
-                            HANDOVER_GAP,
-                        )
-                    });
-                    // The shared lock drops HERE, with `joined`, whatever happened.
-                    drop(joined);
-                    match held {
-                        Some(Ok(Some(held))) => Some(held),
-                        _ => {
-                            return Err(Refusal::Retryable(format!(
-                                "{id} was not changed: it is a job, and another pmtui (a dashboard \
+                    let mut joined = None;
+                    let mut io_error = None;
+                    let mut came_free = None;
+                    for attempt in 0..HANDOVER_TRIES {
+                        match crate::app::drain::join_the_waiters(reg_path) {
+                            Ok(Some(held)) => {
+                                joined = Some(held);
+                                break;
+                            }
+                            // Contended by a holder's own probe: try again inside the deadline.
+                            Ok(None) => {}
+                            // AN I/O FAULT IS NOT CONTENTION and must not masquerade as a wait:
+                            // codex reached this with the waiters path as a DIRECTORY and got the
+                            // same 2ms "had not done so within the wait".
+                            Err(error) => {
+                                io_error = Some(error);
+                                break;
+                            }
+                        }
+                        // THE LOCK MAY SIMPLY HAVE COME FREE while the join was contended, which
+                        // is the outcome the caller actually wants. codex asked for this check
+                        // explicitly: without it a contended join could spend the whole deadline
+                        // never noticing the thing it was waiting for had already happened.
+                        if let Ok(Some(held)) = agent_manager::lease::try_acquire(&path) {
+                            came_free = Some(held);
+                            break;
+                        }
+                        if attempt + 1 < HANDOVER_TRIES {
+                            std::thread::sleep(HANDOVER_GAP);
+                        }
+                    }
+                    // The arm's value IS the broker lease, so a lock that came free is simply it.
+                    if let Some(held) = came_free {
+                        Some(held)
+                    } else if let Some(error) = io_error {
+                        return Err(Refusal::Retryable(format!(
+                            "{id} was not changed: it is a job, and the waiters file for the \
+                             spawn-broker lock could not be opened ({error}), so this removal \
+                             could not register as waiting for it. Nothing was killed and nothing \
+                             was deleted."
+                        )));
+                    } else {
+                        let held = joined.as_ref().map(|_| {
+                            agent_manager::lease::acquire_with_retry(
+                                &path,
+                                HANDOVER_TRIES,
+                                HANDOVER_GAP,
+                            )
+                        });
+                        // The shared lock drops HERE, with `joined`, whatever happened.
+                        drop(joined);
+                        match held {
+                            Some(Ok(Some(held))) => Some(held),
+                            // Joined, waited, and the holder kept it: busy rather than stuck.
+                            Some(_) => {
+                                return Err(Refusal::Retryable(format!(
+                                    "{id} was not changed: it is a job, and another pmtui (a dashboard \
                                  or `pmtui broker`) holds the spawn-broker lock. It was asked to \
                                  hand the lease over and had not done so within the wait, so it is \
                                  busy rather than stuck: run this again. Nothing was killed and \
                                  nothing was deleted."
-                            )));
+                                )));
+                            }
+                            // NEVER JOINED, and says so rather than claiming a wait that did not
+                            // run.
+                            None => {
+                                return Err(Refusal::Retryable(format!(
+                                    "{id} was not changed: it is a job, and this removal could not \
+                                     register as waiting for the spawn-broker lock, which another \
+                                     pmtui holds — every attempt met that holder's own liveness \
+                                     probe. Run this again. Nothing was killed and nothing was \
+                                     deleted."
+                                )));
+                            }
                         }
                     }
                 }
