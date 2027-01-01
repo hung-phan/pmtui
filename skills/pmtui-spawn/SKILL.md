@@ -92,11 +92,9 @@ not run the commands below.
 - `cancelled`: something stopped it on purpose. Do not retry it in silence.
 - `in_progress`: the child still works. Go to step 5.
 - `queued`: no child exists yet. The request waits to start. Go to step 5.
-- `unclaimed`: only `--status` shows this state. No child runs this request yet. A dashboard must
-  be open on this host to start it. Report the `request_id` and the state you saw. DO NOT SAY WHY.
-  A dashboard advances one request for each frame, so a busy one leaves a request unclaimed for
-  many frames. Two polls that agree prove nothing about a dashboard. Do not wait for it without
-  end.
+- `unclaimed`: only `--status` shows this state. No child runs this request yet. Report the
+  `request_id` and the state you saw. TWO UNCHANGED POLLS DO NOT EXPLAIN THE DELAY, so give no
+  cause. Do not wait for it without end.
 - `needs_attention`: tell the human that the child needs a person at its terminal. The human
   attaches to the child's row in the dashboard.
 - `failed`: act on `error.code`, as "What each error code means" below says.
