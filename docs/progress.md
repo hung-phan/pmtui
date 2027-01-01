@@ -10,6 +10,19 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-01 — v0.5.10, and a release the allocator cancelled
+
+Published with nine assets. Carries the Scheduler form's Agent and Model rows (#322), the age column
+reading the terminal rather than only the ledger (#321), the `schedule --agent/--model` flags (#319)
+and the three skill instructions a security audit corrected (#318).
+
+The first release run concluded FAILURE on `build darwin/arm64`, which ran exactly 15:00 and was
+cancelled with no step logs — the already-documented allocator class, not the tree, and not the
+cancel-by-ref hazard either: every gate on the tagged commit had passed. One rerun of the failed
+jobs allocated a runner and built in under two minutes. No re-tag was needed.
+→ `docs/review-backlog.md`, "build darwin/arm64 is not allocated a runner", where the 15:00 /
+`steps=0` signature and the owner's "leave it as it is" both already live.
+
 ## 2027-01-01 — the Scheduler form gets its Agent and Model rows
 
 Two stepped rows under Task, and the four documents that said the view had no field for either now
