@@ -10,6 +10,14 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — pmd logs a standing scheduler fault once, not twice a second
+
+Found while running a real 0.5.2 pmd on a schedules file that holds a non-daily rule. It could not
+read the list, fired nothing, and repeated the same line on every 500ms sweep. `7f9bc4b` did the same
+on a malformed file: 39 lines in 20 seconds. pmd now skips a problem that the previous sweep already
+reported, and reports it again if it clears and returns.
+→ `docs/decisions.md`, "a standing scheduler fault is logged once".
+
 ## 2027-01-01 — the LAST column's own test read the whole screen, like the one I had just fixed
 
 Found while merging main into the macOS branch. #304's

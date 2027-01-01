@@ -335,6 +335,19 @@ fn report_fired(fired: agent_manager::scheduler::fire::Fired) {
     }
 }
 
+/// Drop the problems the last sweep already reported, and remember this sweep's.
+///
+/// A standing fault, such as an unreadable schedule list, recurs on every sweep. One that clears and
+/// returns is reported again.
+fn keep_new_problems(
+    fired: &mut agent_manager::scheduler::fire::Fired,
+    reported: &mut Vec<String>,
+) {
+    let current = fired.problems.clone();
+    fired.problems.retain(|problem| !reported.contains(problem));
+    *reported = current;
+}
+
 fn loop_exit_message(action: LoopAction) -> Option<String> {
     match action {
         LoopAction::Continue => None,
@@ -541,6 +554,7 @@ where
     let exe = agent_manager::selfexec::current_exe();
     let build = agent_manager::selfexec::identity(&exe);
     let mut drains = drain::Drains::default();
+    let mut reported_problems = Vec::new();
     loop {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             anyhow::bail!("pmd run exceeded its test deadline");
@@ -553,12 +567,13 @@ where
             // THE FLEET'S SCHEDULED TASKS, which belong to no row, so they sit outside the sweep
             // that walks rows. `--once` fires them too: that is the mode a test and a cron entry
             // both use, and refusing there would make the feature untestable from outside.
-            let fired = agent_manager::scheduler::fire::keep_schedules(
+            let mut fired = agent_manager::scheduler::fire::keep_schedules(
                 &args.registry,
                 clock.now(),
                 agent_manager::clock::local_utc_offset_secs(),
             );
             let scheduled = fired.keeps_the_daemon();
+            keep_new_problems(&mut fired, &mut reported_problems);
             report_fired(fired);
             drains.reconcile(
                 &args.registry,
