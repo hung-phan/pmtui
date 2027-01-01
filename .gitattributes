@@ -1,0 +1,15 @@
+# THE TWO APPEND-ONLY JOURNALS MERGE BY UNION.
+#
+# Both are ordered NEWEST FIRST, so every pull request that adds an entry adds it at the same place
+# and conflicts with every other one that did. Measured: four such resolutions in one day, and one
+# of them emptied both files — the content is append-only, so there was never a real disagreement
+# for a human to settle, only two insertions at one offset.
+#
+# `union` keeps BOTH sides and writes no markers, which is correct precisely because the charter in
+# each file forbids rewriting a landed entry: the only thing either side can have done is insert.
+#
+# LIMIT, STATED: union drops the blank line before an incoming heading, so tidy that one seam after
+# a merge that used it. A missing blank line before a `##` is the whole cost.
+# → `docs/decisions.md`, "an append-only journal has no merge conflict to settle".
+docs/decisions.md merge=union
+docs/progress.md merge=union

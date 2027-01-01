@@ -10,6 +10,59 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-01 — the LAST column's own test read the whole screen, like the one I had just fixed
+
+Found while merging main into the macOS branch. #304's
+`the_last_column_says_what_each_task_last_did_and_nothing_for_one_that_never_ran` asserted on
+`screen.lines().find(...)` — and `screen_text` joins every cell with NO newline, so `lines()` yields
+the whole screen and the em-dash check was satisfied by an em dash belonging to any other cell. The
+same mistake I had diagnosed in the ghost test hours earlier, shipped in the very next PR.
+
+It now reads the buffer row by row and adds the assertion that actually distinguishes: the
+never-run row must not contain the other task's outcome. Stated honestly — the mutation I ran
+(blank the cell) fails the OLD version too, so the strengthening is by construction rather than
+demonstrated by a mutation only the new one catches.
+
+The union driver earned itself on the same merge: both journals merged silently and only the real
+code conflict in `schedule.rs` needed a human.
+→ `docs/decisions.md`, "a completion nobody can see is not a completion".
+
+## 2027-01-01 — the journals now merge by union, because four hand resolutions was three too many
+
+Both journals are newest-first, so every PR that adds an entry collides with every other one that
+did: four resolutions in one day, all mechanically identical, and one of them emptied both files.
+Both charters forbid rewriting a landed entry, so the only thing either side can have done is
+insert — which is what git's `union` driver is for.
+
+Proved in a scratch repository reproducing the real collision: union keeps both entries in order
+where the default driver conflicts. It does drop the blank line before an incoming heading, so one
+seam needs tidying after such a merge; that is the whole cost.
+→ `docs/decisions.md`, "an append-only journal has no merge conflict to settle".
+
+## 2027-01-01 — a macOS test row that was half a product defect
+
+The row said two Scheduler tests fail on every macOS run and called both test bugs. One was:
+`resolve_folder` canonicalizes every folder it stores, so comparing against a bare `dir.path()` is
+wrong on a platform whose temp root is a symlink. Fixed by canonicalizing the expectation.
+
+The other was the only thing reporting a real defect. Reproduced on Linux by nesting the folder
+under the macOS shape: the Folder row ends `…/al…` and the completion ghost is absent entirely,
+because `caret_view` fills whatever width it is given and the ghost was offered only what was left.
+On any deep path that is nothing.
+
+Both prescribed fixes are refuted. "Widen the frame" cannot work — the overlay is a fixed 72
+columns. And my own first fix passed locally only because a short Linux temp path leaves room.
+
+Worse, my first version of the TEST passed with the fix reverted, because `screen_text` joins every
+cell with no newline: the whole screen is one line, so the candidate list satisfied an assertion
+meant for the Folder row. It now reads the buffer row by row. That is also why the original test
+used a 60-character window — without newlines it is the only way to bound a row.
+
+I also emptied both journals during this change, with `open(p,'w')` inside a comprehension reading
+the same path: the write truncates before the read. Caught by `wc -l`, reset to the commit before
+it rather than patched on top, and redone as read-then-write. Nothing was pushed.
+→ `docs/decisions.md`, "a completion nobody can see is not a completion".
+
 ## 2027-01-01 — a LAST column, so the tab can say whether a task has ever worked
 
 Answers the limit the entry below states. That change reads a finished far job's transcript, and a
