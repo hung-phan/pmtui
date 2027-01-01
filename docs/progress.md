@@ -10,6 +10,19 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2026-12-31 — two Scheduler tests failed on macOS because of the machine, not the product
+
+Run on macOS against `7f9bc4b`. Of the three tests the backlog row names, two pass. The ghost test
+still failed: it read 60 characters of the Folder row, and a macOS temp folder needs 62. The frame
+shows `/alpha/` drawn in full. It now reads to the cell's border.
+
+`a_distant_occurrence_keeps_the_next_column_inside_its_budget` failed too. It expected UTC `00:00`
+where the frame draws the viewer's zone, and it wanted the temp folder drawn whole at 80 columns.
+It now sets the zone and uses `/far/work`. Both pass under Los Angeles, UTC and Kolkata time.
+
+Also seen working on macOS for the first time: a real pmd fired a cron rule with date fields, and the
+LAST column read `done`.
+
 ## 2027-01-01 — the LAST column's own test read the whole screen, like the one I had just fixed
 
 Found while merging main into the macOS branch. #304's
