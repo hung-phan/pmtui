@@ -11,7 +11,14 @@ use agent_manager::scheduler::ScheduleEntry;
 const FULL_FOLDER_W: usize = 70;
 /// `NEXT`, `ON` and the gaps between the columns. `NEXT` takes seven so a `+9` marker fits beside
 /// `HH:MM` without the column shifting under it.
-const FIXED_W: usize = 7 + 2 + 3 + 2 + 2;
+const FIXED_W: usize = 7 + 2 + ON_COLS + GAP.len() + 2;
+/// What the state cell takes, which is exactly what [`attention::state_label`] returns: a chip's
+/// own leading space, the glyph, a space, the longest word and the trailing space. BOTH labels are
+/// this wide, so the two chips draw as one column of equal blocks rather than a ragged edge.
+const ON_COLS: usize = 7;
+/// The unstyled gap between two chips. Its own span on a row, because a chip's field would
+/// otherwise run across it into its neighbour.
+const GAP: &str = "  ";
 /// What `NEXT` may take, which [`FIXED_W`] budgets EXACTLY. A format width is a minimum, not a cap,
 /// so a wider value displaced every column after it: a leap-day Sunday drew `00:00+1886` and clipped
 /// the folder at every pane width. Measured by `pmtui-codex` at 128 and 80 columns.
@@ -260,9 +267,12 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
         .collect();
     // THE COLUMN EXISTS ONLY WHERE THERE IS A MACHINE TO NAME. A local-only dashboard draws exactly
     // the list it always did, and `here` appears only beside an `@host` it is contrasted with.
+    // THE WIDEST CHIP, PLUS A GAP. The `+ 2` is the chip's OWN leading and trailing space and the
+    // `GAP` is the unstyled column between that chip and the task, so a machine's name never sits
+    // against the text of the task it runs.
     let host_w = match rows.iter().any(|row| row.host.is_some()) {
         false => 0,
-        true => hosts.iter().map(|h| text_cols(h)).max().unwrap_or(0).max(4) + 2,
+        true => hosts.iter().map(|h| text_cols(h)).max().unwrap_or(0).max(4) + 2 + GAP.len(),
     };
     // THE RULE IS THE FIRST THING SHED, because `NEXT` already answers "when does this run" and the
     // rule only says how that answer repeats. A narrow pane keeps the answer and drops the grammar.
@@ -296,19 +306,34 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
             pad_cols(&truncate(when, when_w.saturating_sub(2)), when_w),
         )
     };
-    let after_on = |host: &str, task: &str, folder: &str| {
+    // A CHIP CARRIES ITS OWN LEADING AND TRAILING SPACE, or its field touches the neighbouring text
+    // and the two read as one block. Empty where no row has a machine to name, so a local-only
+    // dashboard still draws exactly the list it always did.
+    let host_chip = |host: &str| match host_w {
+        0 => String::new(),
+        _ => format!(" {host} "),
+    };
+    // THE FIELD HUGS ITS LABEL AND THE COLUMN IS PADDED AROUND IT. Padding inside the styled span
+    // would stretch a short machine's field to the width of the longest one, so `here` beside
+    // `@devbox` would draw a block four columns wider than its own word.
+    let host_pad = |host: &str| " ".repeat(host_w.saturating_sub(text_cols(&host_chip(host))));
+    // One string for the HEADER, whose cells carry no field and so need no split.
+    let host_cell = |host: &str| format!("{}{}", host_chip(host), host_pad(host));
+    let after_host = |task: &str, folder: &str| {
         format!(
-            "  {}{}  {}",
-            pad_cols(host, host_w),
+            "{}  {}",
             pad_cols(task, task_w),
             truncate_left(folder, folder_w)
         )
     };
     let columns = |next: &str, when: &str, on: &str, host: &str, task: &str, folder: &str| {
         format!(
-            "{}{on:<3}{}",
+            "{}{}{}{}{}",
             before_on(next, when),
-            after_on(host, task, folder)
+            pad_cols(on, ON_COLS),
+            GAP,
+            host_cell(host),
+            after_host(task, folder)
         )
     };
     let header = format!(
@@ -317,7 +342,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
         columns("NEXT", "WHEN", "ON", "HOST", "TASK", "FOLDER")
     );
     f.render_widget(
-        Paragraph::new(Line::styled(header, attention::text_dim())),
+        Paragraph::new(Line::styled(header, attention::column_head())),
         head,
     );
     let items: Vec<ListItem> = rows
@@ -328,12 +353,15 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
             // about the one row a person had deliberately changed, and made its text the hardest to
             // read on the page. Only the schedule facts dim — they are the part that no longer
             // applies — and the state says itself, in its own cell.
+            // A QUIETER COLUMN IS THE SAME INK WITH LESS WEIGHT, never a quieter token: the rule and
+            // the next run of a disabled row were drawn in `text_dim()`, which dims the palette's
+            // quietest colour, and on a real terminal the two columns were simply gone.
             let (when_style, body_style) = if row.entry.enabled {
                 let ink = Style::default().fg(attention::text());
                 (ink, ink)
             } else {
                 (
-                    attention::text_dim(),
+                    attention::text_quiet(),
                     Style::default().fg(attention::text()),
                 )
             };
@@ -343,19 +371,23 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
                 true => row_next(row, viewer_zone, now),
                 false => "\u{2014}".to_string(),
             };
+            // FIVE SPANS, BECAUSE THREE CELLS CARRY THEIR OWN STYLE. The state and the host are
+            // CHIPS where the theme can field one, so each needs its own span — and the GAP between
+            // them must be its own unstyled span, or a chip's field bleeds across it.
+            // → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
             ListItem::new(Line::from(vec![
                 Span::styled(before_on(&next, &row.entry.cron), when_style),
+                // BY COLUMNS, NOT BY CHARACTERS: the glyph is outside ASCII, so a `{:<7}` pad would
+                // budget it by `char` count and shift every column after it.
                 Span::styled(
-                    format!("{:<3}", if row.entry.enabled { "on" } else { "off" }),
-                    match row.entry.enabled {
-                        // The resting case keeps the row's own ink; only `off` is coloured.
-                        true => body_style,
-                        false => attention::state_off(),
-                    },
+                    pad_cols(attention::state_label(row.entry.enabled), ON_COLS),
+                    attention::state_style(row.entry.enabled),
                 ),
+                Span::styled(GAP, body_style),
+                Span::styled(host_chip(host), attention::host_style()),
+                Span::styled(host_pad(host), body_style),
                 Span::styled(
-                    after_on(
-                        host,
+                    after_host(
                         // One row per entry, whatever a hand-edited file holds.
                         &row.entry.task.replace('\n', " "),
                         folder,

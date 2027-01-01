@@ -202,6 +202,32 @@ pub fn text() -> Color {
     color(opaline::names::tokens::TEXT_PRIMARY)
 }
 
+/// The least contrast a chip's FIELD may stand at, against both the page and the selection band.
+///
+/// 3.0 rather than 4.5: a chip is a solid block of colour carrying a short label, which WCAG reads
+/// as a large-text / non-text case, and the word inside it is legible by weight and shape as well.
+/// Below 3.0 the field stops being visible as a field at all, which is the failure this guards.
+const CHIP_MIN: f32 = 3.0;
+
+/// A chip's field in `hue` — or `None` where this theme cannot carry one, so the caller falls back
+/// to a label made of ink, weight and shape.
+///
+/// THE SECOND MEASURED ROLE, for [`selection_bg`]'s reason: the decision is the ROLE's, not a render
+/// site's, and it can only be made by measurement. A chip is drawn twice over — once on the page and
+/// once under the selection band — and a hue that clears the page can still vanish under the band.
+/// Both are therefore required.
+///
+/// MEASURED across the 39 shipped themes. `live` and `accent.secondary` clear this on 30, `brand`
+/// on 29, and the failures are almost entirely LIGHT themes, where a pale hue field leaves the
+/// glyphs showing through it with nothing to stand against. `muted` clears it on 12 and `dim` on 3
+/// — bottoming out at 1.00:1 on `nord` — so neither can ever be a chip, whatever a render site
+/// would like.
+/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+pub fn chip_field(hue: Color) -> Option<Style> {
+    let clears = contrast(hue, base_bg()) >= CHIP_MIN && contrast(hue, selection_bg()) >= CHIP_MIN;
+    clears.then(|| fill(hue))
+}
+
 /// A filled badge in `hue`: the colour as the FIELD, with the theme's own background showing
 /// through the glyphs. `REVERSED` rather than `.bg()` — a `.bg()` flips under the list's
 /// `highlight_style`, and reverse video cannot get the fg/bg pairing wrong.

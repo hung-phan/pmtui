@@ -209,3 +209,57 @@ fn contrast_is_the_wcag_ratio() {
     // A non-RGB colour has no luminance, so it can never win a comparison.
     assert!((contrast(Color::Reset, white) - 1.0).abs() < 0.01);
 }
+
+/// A CHIP IS MEASURED PER THEME, so the measurement is the test: `chip_field` must return a field
+/// EXACTLY when the hue clears [`CHIP_MIN`] against the page AND the selection band. Both, because
+/// a chip is drawn under each and a hue that clears the page can still vanish under the band.
+///
+/// MEASURED, and recorded here rather than asserted as a tally: `live` and `accent.secondary` field
+/// a chip on 30 of the 39 shipped themes, `brand` on 29, `muted` on 12 and `dim` on 3 — bottoming
+/// out at 1.00:1 on `nord`, which is why `off` is never a chip whatever a render site would prefer.
+/// The failures are almost entirely LIGHT themes, where a pale field leaves the glyphs showing
+/// through it nothing to stand against.
+///
+/// THE COUNTS ARE PROSE BECAUSE A TALLY HERE IS RACY. `apply` sets a global and `cargo test` runs
+/// these in parallel, so a count accumulated ACROSS iterations is not reproducible — measured: 30
+/// for `brand` under a full suite and 29 when filtered. The per-theme assertion below is immune,
+/// because both of its sides read the same global at the same moment and a race moves them
+/// together. That is also why `every_theme_selection_band_is_no_weaker_and_no_less_readable`
+/// asserts no totals.
+/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+#[test]
+fn every_theme_fields_a_chip_only_where_the_hue_measures() {
+    for theme in available() {
+        apply(&theme.id).unwrap();
+        for hue in [live(), accent_alt(), brand(), muted(), dim()] {
+            let clears =
+                contrast(hue, base_bg()) >= CHIP_MIN && contrast(hue, selection_bg()) >= CHIP_MIN;
+            assert_eq!(
+                chip_field(hue).is_some(),
+                clears,
+                "{}: the field and the measurement disagree ({:.2} page, {:.2} band)",
+                theme.id,
+                contrast(hue, base_bg()),
+                contrast(hue, selection_bg())
+            );
+        }
+    }
+    apply(DEFAULT_THEME).unwrap();
+}
+
+/// A FIELDED CHIP IS REVERSED AND BOLD, which is what carries it through the list's
+/// `highlight_style` — a `.bg()` would flip under the selection band.
+#[test]
+fn a_fielded_chip_is_reverse_video_rather_than_a_background() {
+    apply(DEFAULT_THEME).unwrap();
+    let chip = chip_field(live()).expect("the default theme carries this one");
+    assert!(
+        chip.add_modifier
+            .contains(Modifier::REVERSED | Modifier::BOLD)
+    );
+    assert_eq!(
+        chip.fg,
+        Some(live()),
+        "the hue is the FIELD, not the glyphs"
+    );
+}

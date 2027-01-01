@@ -548,6 +548,23 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   `text_dim()`, whose token can equal the raised background. No animated effects. `selection_bg` is the one measured role:
   `bg.active` when it stands further off `bg.base` AND carries `text.primary` at 4.5:1, else
   `bg.selection`; a test walks every theme. Hue alone cannot carry a selection here.
+- ONLY THE ORDINARY INK MEASURES AS TEXT. Across the 39 themes the worst case is `muted` 1.44:1,
+  `soft` 1.14, `accent` 1.77, `brand` 1.45, `live` 1.42 — against `text.primary`'s 3.64 everywhere.
+  So a cell that must be READ takes the ink, and separates itself by WEIGHT, GLYPH or word:
+  `attention::column_head()` for a list header, `text_quiet()` for a column that recedes, and
+  `state_label()` for a state that needs a shape. `text_dim()` is for text nobody has to read — it
+  dims the quietest token, and a header or a live column drawn in it is not there at all.
+  → `docs/decisions.md`, "a column a reader cannot find is not a column".
+- A CHIP IS NOT TEXT, AND IS ASKED FOR PER THEME. `theme::chip_field(hue)` is the SECOND measured
+  role: a field when the hue clears 3:1 against BOTH `bg.base` AND `selection_bg` — a chip is drawn
+  under each, and a hue that clears the page can still vanish under the band — and `None` otherwise,
+  where the caller falls back to the ink-and-weight label. `live` and `accent.secondary` field one on
+  30 themes of 39, `brand` 29, `muted` 12, `dim` 3 (1.00:1 on `nord`), so `dim` and `muted` can never
+  be chips. A chip's field HUGS its label with the column padded AROUND it, and the gap between two
+  chips is its own unstyled span: padding inside the styled span stretches a short value's field to
+  the widest one's. A count tallied across themes is not a test — `apply` sets a global and the suite
+  runs in parallel; assert per theme, and keep the totals in prose.
+  → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
 - A Settings row is one `SettingKind` variant plus ONE `Gesture`; neither the renderer nor the key
   handler grows per setting. `Pick` opens the row's list; `Act` does the one remaining thing in a
   single keypress and carries no options, draws no `▾`, and is named by the KEYBAR. An action

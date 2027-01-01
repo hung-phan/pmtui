@@ -157,13 +157,36 @@ pub fn text_dim() -> Style {
         .add_modifier(Modifier::DIM)
 }
 
-/// Secondary text ON AN OVERLAY: body ink, dimmed. NOT [`text_dim`], whose theme token is picked
-/// against the page: on the raised [`surface`] it is 1.0:1 in `tokyo-night-moon`, so it vanishes.
-/// → `docs/decisions.md`, "an overlay never draws with the page's dim ink".
-pub fn overlay_dim() -> Style {
+/// Secondary text that must stay FINDABLE: the body ink, with less weight.
+///
+/// NOT [`text_dim`], which dims the already-quietest token — the sum is a colour a reader has to
+/// hunt for, and on a list it erases the column rather than subordinating it. Every hue role
+/// measured worse as text than the ink ([`state_off`] carries the figures), so a quieter column can
+/// only be the SAME ink with less weight.
+/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+pub fn text_quiet() -> Style {
     Style::default()
         .fg(crate::theme::text())
         .add_modifier(Modifier::DIM)
+}
+
+/// Secondary text ON AN OVERLAY. NOT [`text_dim`], whose theme token is picked against the page: on
+/// the raised [`surface`] it is 1.0:1 in `tokyo-night-moon`, so it vanishes.
+/// → `docs/decisions.md`, "an overlay never draws with the page's dim ink".
+pub fn overlay_dim() -> Style {
+    text_quiet()
+}
+
+/// A list's COLUMN HEADER: the body ink, weighted.
+///
+/// Headers drawn in [`text_dim`] were unreadable on a real terminal, which costs the whole list its
+/// structure — a reader who cannot find `WHEN` cannot tell which cell is the rule. Weight separates
+/// the header from the rows beneath it; no hue can (see [`state_off`]).
+/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+pub fn column_head() -> Style {
+    Style::default()
+        .fg(crate::theme::text())
+        .add_modifier(Modifier::BOLD)
 }
 
 /// The ` pmtui ` brand chip, and any other label that wants to read as a chip without
@@ -197,6 +220,53 @@ pub fn state_off() -> Style {
     Style::default()
         .fg(crate::theme::text())
         .add_modifier(Modifier::BOLD)
+}
+
+/// A scheduled task's state as a CHIP, where the theme can carry one.
+///
+/// A user asked for "highlights for ON/OFF and host" after the weight-and-shape label still did not
+/// stand out enough on their terminal. They are right for their theme and most others, and a flat
+/// hue chip would have been wrong for the rest: measured across all 39, `live` as a chip field
+/// clears 3:1 against BOTH the page and the selection band on 30 of them, failing almost only on
+/// light themes. So the chip is asked for per theme ([`crate::theme::chip_field`]) and the label
+/// falls back to [`state_off`]'s ink and weight where it cannot be had.
+///
+/// ONLY `on` IS EVER A CHIP. No hue carries `off`: `muted` clears the bar on 12 themes of 39 and
+/// `dim` on 3, bottoming out at 1.00:1 on `nord`. `off` is the hollow ring and the weight, which is
+/// contrast enough BESIDE a filled green chip and needs no colour of its own.
+/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+pub fn state_style(enabled: bool) -> Style {
+    match enabled {
+        true => crate::theme::chip_field(crate::theme::live()).unwrap_or_else(state_off),
+        false => state_off(),
+    }
+}
+
+/// A scheduled task's HOST as a chip, where the theme can carry one.
+///
+/// `accent.secondary` is the role for "metadata that must read as distinct from a title without
+/// competing with it", which is exactly what a row's machine is, and it clears the chip bar on 30
+/// themes of 39. Falls back to the ordinary ink.
+pub fn host_style() -> Style {
+    crate::theme::chip_field(crate::theme::accent_alt())
+        .unwrap_or_else(|| Style::default().fg(crate::theme::text()))
+}
+
+/// A scheduled task's state, as a word WITH ITS OWN SHAPE.
+///
+/// The word alone was not a label on a real terminal: `on` in the row's ink sat among five other
+/// cells of the same ink, and weight alone is not a difference a reader finds by glancing. Shape is
+/// the one axis left once no hue survives the palette ([`state_off`]) — a filled ring against a
+/// hollow one reads at any contrast, and it is the vocabulary [`bucket_glyph`] already uses.
+/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+/// PADDED TO ONE WIDTH, and the padding is INSIDE the label: both strings are 7 columns, so the two
+/// chips draw as equal blocks in one column instead of a ragged edge. A caller that padded them
+/// outside would extend one field by a column and not the other.
+pub fn state_label(enabled: bool) -> &'static str {
+    match enabled {
+        true => " \u{25cf} on  ",
+        false => " \u{25cb} off ",
+    }
 }
 
 /// The dashboard's own base pair: the theme's canvas and its ordinary ink.
