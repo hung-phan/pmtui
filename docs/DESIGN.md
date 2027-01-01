@@ -562,8 +562,11 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   30 themes of 39, `brand` 29, `muted` 12, `dim` 3 (1.00:1 on `nord`), so `dim` and `muted` can never
   be chips. A chip's field HUGS its label with the column padded AROUND it, and the gap between two
   chips is its own unstyled span: padding inside the styled span stretches a short value's field to
-  the widest one's. A count tallied across themes is not a test — `apply` sets a global and the suite
-  runs in parallel; assert per theme, and keep the totals in prose.
+  the widest one's. A SWEEP OVER THEMES MUST READ NOTHING THROUGH THE GLOBAL: `apply` is
+  process-wide and the suite runs in parallel, so any sequence of reads can straddle another sweep's
+  switch — `load` each theme and take its colours off the instance, assert per theme, and keep the
+  totals in prose.
+  → `docs/decisions.md`, "a theme sweep must read nothing through the global it is sweeping".
   → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
 - A Settings row is one `SettingKind` variant plus ONE `Gesture`; neither the renderer nor the key
   handler grows per setting. `Pick` opens the row's list; `Act` does the one remaining thing in a
