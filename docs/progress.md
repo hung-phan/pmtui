@@ -27,6 +27,14 @@ the decision entry that claimed there was no upgrade window is corrected with th
 refuted it. Every new test fails with its own fix neutralised.
 → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
 ## 2026-12-31 — two Scheduler tests failed on macOS because of the machine, not the product
+## 2027-01-01 — pmd logs a standing scheduler fault once, not twice a second
+
+Found while running a real 0.5.2 pmd on a schedules file that holds a non-daily rule. It could not
+read the list, fired nothing, and repeated the same line on every 500ms sweep. `7f9bc4b` did the same
+on a malformed file: 39 lines in 20 seconds. pmd now skips a problem that the previous sweep already
+reported, and reports it again if it clears and returns.
+→ `docs/decisions.md`, "a standing scheduler fault is logged once".
+## 2027-01-01 — two Scheduler tests failed on macOS because of the machine, not the product
 
 Run on macOS against `7f9bc4b`. Of the three tests the backlog row names, two pass. The ghost test
 still failed: it read 60 characters of the Folder row, and a macOS temp folder needs 62. The frame

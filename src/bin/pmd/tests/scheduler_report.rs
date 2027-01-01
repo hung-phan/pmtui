@@ -46,3 +46,28 @@ fn a_missed_day_alone_is_not_quiet() {
     assert!(!problem.is_quiet());
     super::super::report_fired(problem);
 }
+
+/// A STANDING FAULT IS REPORTED ONCE, not on every sweep, and again after it has cleared.
+#[test]
+fn a_standing_problem_is_reported_once_until_it_clears() {
+    let mut reported = Vec::new();
+    let mut sweep = |problems: &[&str]| {
+        let mut fired = Fired {
+            problems: problems.iter().map(|p| p.to_string()).collect(),
+            ..Fired::default()
+        };
+        super::super::keep_new_problems(&mut fired, &mut reported);
+        fired.problems
+    };
+    assert_eq!(sweep(&["unreadable"]), ["unreadable"]);
+    assert!(sweep(&["unreadable"]).is_empty());
+    assert_eq!(
+        sweep(&["unreadable in a new way"]),
+        ["unreadable in a new way"]
+    );
+    assert_eq!(sweep(&["unreadable"]), ["unreadable"]);
+    assert_eq!(sweep(&["unreadable", "disk full"]), ["disk full"]);
+    assert!(sweep(&["unreadable"]).is_empty());
+    assert!(sweep(&[]).is_empty());
+    assert_eq!(sweep(&["unreadable"]), ["unreadable"]);
+}
