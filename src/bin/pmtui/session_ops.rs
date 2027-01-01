@@ -1409,10 +1409,12 @@ pub(crate) fn forget(
     // server answers nothing and still passes, which is the dead end this verb exists for, and a
     // live child on ANOTHER server is outside that sweep's reach as well as this probe's.
     // → `docs/decisions.md`, "a row is forgotten without a claim about its child".
-    if matches!(
-        driver.observe_server(session),
-        Ok(agent_manager::tmux::ServerAnswer::Answered { present: true, .. })
-    ) {
+    let answer = driver.observe_server(session);
+    if let Ok(agent_manager::tmux::ServerAnswer::Answered {
+        present: true,
+        identity,
+    }) = &answer
+    {
         let here = driver.socket().unwrap_or("this pmtui's tmux server");
         // NEITHER VERB MAY SEND A PERSON TO THE OTHER AND BACK. `--remove` refuses a row whose
         // recorded server is not this one and recommends `--forget`; this refuses because a pane of
@@ -1420,6 +1422,15 @@ pub(crate) fn forget(
         // walks it until one of the two terminals ends by itself. So the way out is named for the
         // case at hand. Found by the `pmtui` session, by reading, after it had cleared the rest.
         let recorded = row.launch.as_ref().and_then(|l| l.socket.as_deref());
+        // A SOCKET NAME IS AN ADDRESS, SO THE NAME MATCHING IS NOT THE ROW'S SERVER ANSWERING. A row
+        // recording THIS socket name, whose server process has since been replaced, took the
+        // same-server arm below and was told to use `--remove` — which refuses on the identity
+        // mismatch and recommends `--forget`. A third circle, found the same way as the first two.
+        // → `docs/decisions.md`, "a socket path is an address, not a server process".
+        let replaced = matches!(
+            (row.launch.as_ref().and_then(|l| l.server.as_deref()), identity),
+            (Some(recorded), Some(answered)) if recorded != answered
+        );
         let way_out = match recorded {
             // The pane here is NOT this row's child: its own records name another server. Removing
             // it needs a pmtui on that server; nothing here can speak for it.
@@ -1427,6 +1438,14 @@ pub(crate) fn forget(
                 "That terminal is NOT this row's child — the row records {theirs}, so something \
                  else answers to the same name here. Remove the row from a pmtui on {theirs}, or \
                  end that other terminal first and forget this row then."
+            ),
+            // Same socket NAME, different server PROCESS: the server this row ran on is gone and a
+            // replacement holds the name. Nothing here can speak for the row either, and `--remove`
+            // refuses on exactly that identity mismatch.
+            Some(_) if replaced => format!(
+                "That terminal is NOT this row's child — {here} is answered by a DIFFERENT server \
+                 process than the one the row records, so the name is all they share. End that \
+                 terminal first and forget this row then; no verb here can close it while it runs."
             ),
             // The row names no server, so a person may vouch that it ran here; `--remove` reads
             // `--launched-on` for exactly this row and no other.

@@ -3311,3 +3311,50 @@ fn forget_refuses_while_a_pane_of_that_name_is_running_whatever_the_row_records(
         );
     }
 }
+
+/// A SOCKET NAME IS AN ADDRESS, SO THE NAME MATCHING IS NOT THE ROW'S SERVER ANSWERING.
+///
+/// A row recording THIS socket name, whose server process has since been replaced, took the
+/// same-server arm and was told to use `--remove` — which refuses on exactly that identity mismatch
+/// and recommends `--forget`. The third circle between these two verbs, found by the `pmtui`
+/// session the same way as the first two.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn forget_does_not_recommend_remove_when_the_recorded_server_was_replaced() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                // The server this row ran on, which is NOT the one answering now.
+                server: Some("gone:1".into()),
+                request_id: "r1".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Job,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                // The same socket NAME this pmtui is on.
+                socket: Some("pm-here".into()),
+            });
+        }
+    })
+    .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> working").on_socket("pm-here");
+
+    let why = super::forget(&reg, "alpha", &session, &pane, None, super::Broker::Take)
+        .expect_err("a live pane of that name is here");
+
+    assert!(
+        why.message().contains("DIFFERENT server process"),
+        "it must not recommend --remove, which refuses on the same mismatch: {}",
+        why.message()
+    );
+    assert!(
+        !why.message().contains("--remove"),
+        "no verb here can close it while that terminal runs: {}",
+        why.message()
+    );
+}

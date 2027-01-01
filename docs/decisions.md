@@ -110,6 +110,14 @@ case. So the forget refusal names the way out for the case at hand: where the ro
 server the pane here is not its child, and only a pmtui on that server can remove the row; where the
 row records NO server a person may vouch that it ran here, with `--remove --launched-on`.
 
+**A THIRD CIRCLE CAME FROM COMPARING A NAME WHERE A PROCESS WAS MEANT.** A row recording THIS
+socket name, whose server process has since been replaced, matched the same-server arm and was told
+to use `--remove` — which refuses on exactly that identity mismatch and recommends `--forget`. The
+`observe_server` answer already carries the identity, so the gate compares it: where the recorded
+server and the answering one differ, the terminal here is not this row's child whatever the socket
+is called, and no verb on this machine is offered. → `docs/decisions.md`, "a socket path is an
+address, not a server process".
+
 **One residue, documented rather than fixed.** A chat row records no socket, so a forget run against
 the WRONG `--socket` cannot see its live pane, and pmd on the right one then sweeps it. The verb has
 no way to know which server to ask. The success `detail` therefore NAMES the server it asked, which
