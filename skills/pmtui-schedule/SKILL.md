@@ -87,6 +87,9 @@ nothing changes for it.
 `--edit` applies each flag only when you give it. So you can retime a task and leave its engine
 alone. An unknown engine name is a usage error.
 
+There is no flag that puts a task back to the default. The absent flag means "leave it alone". A
+person can clear it in the Scheduler view, but only for a task on their own machine.
+
 Name an engine when the task needs one. A task that reads a long transcript and a task that edits
 code do not need the same engine. Do not name a model you have not used on that host.
 

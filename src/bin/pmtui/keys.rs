@@ -862,6 +862,7 @@ fn handle_schedule_form_key(app: &mut App, code: KeyCode, mods: KeyModifiers) ->
         app.request_schedule_task_edit();
         return true;
     }
+    let agent_before = app.schedule.form.as_ref().and_then(|open| open.agent);
     let Some(open) = &mut app.schedule.form else {
         return false;
     };
@@ -902,12 +903,12 @@ fn handle_schedule_form_key(app: &mut App, code: KeyCode, mods: KeyModifiers) ->
             if open.form.is_text_field() {
                 open.form.caret_left();
             } else {
-                open.form.adjust(false);
+                adjust_schedule_field(open, false);
             }
         }
         KeyCode::Right => {
             if !open.form.is_text_field() {
-                open.form.adjust(true);
+                adjust_schedule_field(open, true);
             } else if !open.form.accept_dir_ghost() {
                 open.form.caret_right();
             }
@@ -920,13 +921,34 @@ fn handle_schedule_form_key(app: &mut App, code: KeyCode, mods: KeyModifiers) ->
             if open.form.is_text_field() {
                 open.form.type_char(c);
             } else if c == ' ' {
-                open.form.adjust(true);
+                adjust_schedule_field(open, true);
             }
         }
         _ => {}
     }
     open.form.refresh_dir_completion();
+    // THE AGENT ROW DECIDES WHICH MODELS EXIST, so the catalog is refilled whenever it moved —
+    // `models_for` needs `&mut App` (it does the one-per-engine discovery), so it happens here and
+    // not on the form. Under `(default)` the list is EMPTY on purpose: no engine is named, so there
+    // is no catalog to offer and the Model row can only read `(default)` back.
+    let agent_after = app.schedule.form.as_ref().and_then(|open| open.agent);
+    if agent_after != agent_before {
+        let choices = agent_after.map(|e| app.models_for(e).to_vec());
+        if let Some(open) = app.schedule.form.as_mut() {
+            open.form.model_choices = choices.unwrap_or_default();
+        }
+    }
     true
+}
+
+/// ←/→/space on a schedule form's toggle row. The Agent row is this form's own
+/// ([`crate::app::schedule::ScheduleForm::agent`], which carries the `(default)`); every other row is the create form's.
+fn adjust_schedule_field(open: &mut crate::app::schedule::ScheduleForm, forward: bool) {
+    if open.form.field == crate::app::schedule::ScheduleForm::AGENT {
+        open.cycle_agent(forward);
+    } else {
+        open.form.adjust(forward);
+    }
 }
 
 pub(crate) fn handle_create_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {

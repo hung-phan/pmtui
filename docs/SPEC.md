@@ -840,8 +840,11 @@ deletes a task there, and switches it on or off. A delete asks first.
   default when it names neither, which is what every task written before this could say. A task
   that names neither MUST NOT record either, so an older product reading the file sees the shape it
   already knows. The command surface MUST use the same two flags a spawned job takes, so one
-  product has one way to choose an engine. The Scheduler view offers no field for this yet, so a
-  task made there takes the default.
+  product has one way to choose an engine. The Scheduler view MUST offer both as stepped rows, with
+  `(default)` as a value of its own, and a model MUST NOT be offerable while no engine is named.
+  A DELEGATED EDIT MUST REFUSE to put either back to `(default)`, because the command surface reads
+  an absent flag as "leave it alone" and so cannot express clearing one; the refusal MUST name the
+  limit. A local edit clears them, because it writes the file itself.
 - A rule is a five-field cron expression. A time written as `HH:MM` means the daily rule at that
   time, and the product stores one rule either way.
 - The product MUST refuse a task with no folder that exists, no rule it can read, or no task text,

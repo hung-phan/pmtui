@@ -557,12 +557,13 @@ fn form_row(
 }
 
 /// The Host stepper, drawn FIRST because every row below it is answered on that machine.
-fn host_row(open: &ScheduleForm) -> Line<'static> {
-    let focused = open.form.field == CreateForm::HOST;
-    let on = open.form.host.as_deref().unwrap_or("this machine");
+/// One `< value >` stepper row — Host, Agent and Model all draw through this, so the marker, the
+/// label column and the focused hue cannot drift apart between them.
+fn toggle_row(open: &ScheduleForm, idx: usize, label: &str, on: &str) -> Line<'static> {
+    let focused = open.form.field == idx;
     Line::from(vec![
         Span::raw(if focused { "> " } else { "  " }),
-        Span::styled(format!("{:<8}", "Host"), attention::overlay_dim()),
+        Span::styled(format!("{label:<8}"), attention::overlay_dim()),
         Span::styled(
             format!("< {on} >"),
             if focused {
@@ -599,6 +600,13 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
     // over Folder or Time would offer a key that does nothing.
     } else if open.form.field == ScheduleForm::TASK {
         "^E $EDITOR \u{b7} tab field \u{b7} enter save \u{b7} esc cancel"
+    // A MODEL NEEDS AN ENGINE TO BELONG TO, so with the Agent row on `(default)` there is no
+    // catalog and ←→ here does nothing. The words say which row to set first, rather than
+    // offering a key that cannot move.
+    } else if open.form.field == ScheduleForm::MODEL && open.form.model_choices.is_empty() {
+        "name an agent first \u{b7} tab field \u{b7} enter save \u{b7} esc cancel"
+    } else if open.form.field == ScheduleForm::AGENT || open.form.field == ScheduleForm::MODEL {
+        "\u{2190}\u{2192} value \u{b7} tab field \u{b7} enter save \u{b7} esc cancel"
     } else {
         "tab field \u{b7} enter save \u{b7} esc cancel"
     };
@@ -606,7 +614,7 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
         f,
         area,
         72,
-        overlay_h(3 + DIR_ROWS + usize::from(host)),
+        overlay_h(5 + DIR_ROWS + usize::from(host)),
         &title,
         agent_manager::theme::accent(),
         hint,
@@ -616,7 +624,12 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
     let form = &open.form;
     let mut rows = Vec::new();
     if host {
-        rows.push(host_row(open));
+        rows.push(toggle_row(
+            open,
+            CreateForm::HOST,
+            "Host",
+            form.host.as_deref().unwrap_or("this machine"),
+        ));
     }
     rows.push(form_row(
         open,
@@ -652,6 +665,18 @@ fn render_form(f: &mut Frame, area: Rect, open: &ScheduleForm) {
     }
     rows.push(form_row(open, ScheduleForm::WHEN, "When", &form.name, cols));
     rows.push(form_row(open, ScheduleForm::TASK, "Task", &form.goal, cols));
+    rows.push(toggle_row(
+        open,
+        ScheduleForm::AGENT,
+        "Agent",
+        open.agent.map_or("(default)", |e| e.label()),
+    ));
+    rows.push(toggle_row(
+        open,
+        ScheduleForm::MODEL,
+        "Model",
+        form.worker_model.as_deref().unwrap_or("(default)"),
+    ));
     f.render_widget(Paragraph::new(rows), inner);
 }
 

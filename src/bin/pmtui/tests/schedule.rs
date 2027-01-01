@@ -249,6 +249,12 @@ fn form_keys_move_the_caret_and_the_field_and_a_paste_lands() {
     let (_dir, mut app) = scheduler_app();
     press(&mut app, KeyCode::Char('n'));
     let field = |app: &App| app.schedule.form.as_ref().unwrap().form.field;
+    // BACKWARDS OFF THE FIRST ROW WRAPS TO THE LAST, which is the Model row now that the two
+    // engine rows sit under Task.
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(field(&app), ScheduleForm::MODEL);
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(field(&app), ScheduleForm::AGENT);
     press(&mut app, KeyCode::BackTab);
     assert_eq!(field(&app), ScheduleForm::TASK);
     handle_paste(&mut app, "bcd");
@@ -2384,5 +2390,253 @@ fn a_deep_folder_still_gets_its_completion_drawn_on_the_folder_row() {
     assert!(
         folder_row.contains("/al"),
         "what was typed is still visible beside the suggestion: {folder_row}"
+    );
+}
+
+/// A FIXED CATALOG FOR BOTH ENGINES, so stepping the Model row neither discovers nor depends on
+/// what this machine has installed. `models_for` caches by engine, so seeding the map is all it
+/// takes to keep discovery off the key path.
+fn seed_catalogs(app: &mut App) {
+    for (engine, value) in [(Engine::Claude, "opus-x"), (Engine::Codex, "codex-x")] {
+        app.model_catalog.insert(
+            engine,
+            vec![ModelInfo {
+                label: value.into(),
+                value: value.into(),
+            }],
+        );
+    }
+}
+
+/// Fill the three text rows and leave the cursor on the Task row.
+fn fill_text(app: &mut App, folder: &str, time: &str, task: &str) {
+    press(app, KeyCode::Char('n'));
+    set_folder(app, folder);
+    press(app, KeyCode::Tab);
+    type_in(app, time);
+    press(app, KeyCode::Tab);
+    type_in(app, task);
+}
+
+#[test]
+fn a_new_task_carries_the_agent_and_the_model_the_form_names() {
+    let (dir, mut app) = scheduler_app();
+    seed_catalogs(&mut app);
+    fill_text(&mut app, &folder_of(&dir), "09:00", "sweep the logs");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right); // (default) -> claude
+    press(&mut app, KeyCode::Right); // claude -> codex
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right); // (default) -> the one catalog model
+    let text = frame(&app, 100, 28);
+    assert!(text.contains("< codex >"), "the agent is drawn: {text}");
+    assert!(text.contains("< codex-x >"), "the model is drawn: {text}");
+    press(&mut app, KeyCode::Enter);
+    let saved = &on_disk(&app)[0];
+    assert_eq!(saved.agent, Some(Engine::Codex));
+    assert_eq!(saved.model.as_deref(), Some("codex-x"));
+}
+
+/// THE DEFAULT WRITES NEITHER KEY, because an absent engine means the spawning session's — so a
+/// form nobody touched cannot pin a task to whatever this dashboard happens to run.
+#[test]
+fn a_task_the_form_named_no_agent_for_writes_neither_key() {
+    let (dir, mut app) = scheduler_app();
+    seed_catalogs(&mut app);
+    create(&mut app, &folder_of(&dir), "09:00", "sweep the logs");
+    let saved = &on_disk(&app)[0];
+    assert_eq!(saved.agent, None);
+    assert_eq!(saved.model, None);
+}
+
+/// A MODEL BELONGS TO AN ENGINE, so the Model row cannot move while the Agent row reads
+/// `(default)`: there is no catalog to step, and the hint says which row to set first.
+#[test]
+fn the_model_row_waits_for_an_agent() {
+    let (dir, mut app) = scheduler_app();
+    seed_catalogs(&mut app);
+    fill_text(&mut app, &folder_of(&dir), "09:00", "sweep the logs");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    let form = &app.schedule.form.as_ref().unwrap().form;
+    assert_eq!(form.worker_model, None, "nothing to step onto");
+    let text = frame(&app, 100, 28);
+    assert!(text.contains("name an agent first"), "{text}");
+}
+
+/// AN ENGINE FLIP DROPS THE MODEL PICKED FOR THE OTHER ONE. A codex model carried onto claude is a
+/// launch flag that engine has never heard of.
+#[test]
+fn changing_the_agent_drops_the_model_picked_for_the_old_one() {
+    let (dir, mut app) = scheduler_app();
+    seed_catalogs(&mut app);
+    fill_text(&mut app, &folder_of(&dir), "09:00", "sweep the logs");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(
+        app.schedule
+            .form
+            .as_ref()
+            .unwrap()
+            .form
+            .worker_model
+            .as_deref(),
+        Some("opus-x")
+    );
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Right);
+    let open = app.schedule.form.as_ref().unwrap();
+    assert_eq!(open.agent, Some(Engine::Codex));
+    assert_eq!(
+        open.form.worker_model, None,
+        "claude's model did not follow"
+    );
+    // AND THE NEW ENGINE'S CATALOG IS THERE TO STEP, without the render asking for it.
+    assert_eq!(
+        open.form.model_choices.first().map(|m| m.value.as_str()),
+        Some("codex-x")
+    );
+}
+
+#[test]
+fn an_edit_opens_on_the_agent_and_model_the_task_already_has() {
+    let (dir, mut app) = scheduler_app();
+    seed_catalogs(&mut app);
+    fill_text(&mut app, &folder_of(&dir), "09:00", "sweep the logs");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+
+    press(&mut app, KeyCode::Char('e'));
+    let open = app.schedule.form.as_ref().unwrap();
+    assert_eq!(open.agent, Some(Engine::Codex));
+    assert_eq!(open.form.worker_model.as_deref(), Some("codex-x"));
+    assert_eq!(
+        open.form.model_choices.first().map(|m| m.value.as_str()),
+        Some("codex-x"),
+        "the catalog for the engine it already names"
+    );
+    let text = frame(&app, 100, 28);
+    assert!(
+        text.contains("< codex >") && text.contains("< codex-x >"),
+        "{text}"
+    );
+
+    // A SAVE THAT TOUCHED NEITHER ROW LEAVES BOTH ALONE.
+    press(&mut app, KeyCode::Enter);
+    let saved = &on_disk(&app)[0];
+    assert_eq!(saved.agent, Some(Engine::Codex));
+    assert_eq!(saved.model.as_deref(), Some("codex-x"));
+}
+
+/// A LOCAL EDIT CAN GO BACK TO THE DEFAULT, which is a value of its own rather than an unset field.
+#[test]
+fn a_local_edit_can_put_the_agent_back_to_the_default() {
+    let (dir, mut app) = scheduler_app();
+    seed_catalogs(&mut app);
+    fill_text(&mut app, &folder_of(&dir), "09:00", "sweep the logs");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(on_disk(&app)[0].agent, Some(Engine::Claude));
+
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Left); // claude -> (default)
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(on_disk(&app)[0].agent, None);
+}
+
+/// A FAR EDIT CANNOT GO BACK TO THE DEFAULT, and says so rather than reporting a save it did not
+/// make. `pmtui schedule --edit` applies a flag it was given and leaves a flag it was not, so the
+/// absent value already means "leave it alone" and no spelling is left for "clear it".
+#[test]
+fn a_far_edit_refuses_to_put_the_agent_back_to_the_default() {
+    let mut entry = far_entry("sched-far", 0, "sweep", true);
+    entry.agent = Some(Engine::Codex);
+    let (_dir, mut app) = fleet_app(vec![entry]);
+    seed_catalogs(&mut app);
+    let held = hold_writes(&mut app);
+
+    press(&mut app, KeyCode::Char('e'));
+    assert_eq!(
+        app.schedule.form.as_ref().unwrap().agent,
+        Some(Engine::Codex)
+    );
+    // Folder, When, Task, Agent — the Model row is last, so one step back from the first row.
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Right); // codex -> (default)
+    press(&mut app, KeyCode::Enter);
+
+    assert_eq!(held_count(&held), 0, "nothing was sent: {}", app.status);
+    assert!(
+        app.status.contains("cannot go back to the default"),
+        "it names the limit: {}",
+        app.status
+    );
+    assert!(
+        app.schedule.form.is_some(),
+        "the form stays, as a refusal does"
+    );
+}
+
+/// AND THE SAME FOR THE MODEL ALONE, with the engine left where it was.
+#[test]
+fn a_far_edit_refuses_to_put_the_model_back_to_the_default() {
+    let mut entry = far_entry("sched-far", 0, "sweep", true);
+    entry.agent = Some(Engine::Codex);
+    entry.model = Some("codex-x".into());
+    let (_dir, mut app) = fleet_app(vec![entry]);
+    seed_catalogs(&mut app);
+    let held = hold_writes(&mut app);
+
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::BackTab); // the Model row is last
+    press(&mut app, KeyCode::Left); // codex-x -> (default)
+    let open = app.schedule.form.as_ref().unwrap();
+    assert_eq!(open.agent, Some(Engine::Codex), "the engine did not move");
+    assert_eq!(open.form.worker_model, None);
+    press(&mut app, KeyCode::Enter);
+
+    assert_eq!(held_count(&held), 0, "nothing was sent: {}", app.status);
+    assert!(
+        app.status.contains("cannot go back to the default"),
+        "it names the limit: {}",
+        app.status
+    );
+}
+
+/// AND IT SENDS THE NEW AGENT WHEN THERE IS ONE, beside whatever text changed.
+#[test]
+fn a_far_edit_sends_the_agent_it_was_changed_to() {
+    let (dir, mut app) = fleet_app(vec![far_entry("sched-far", 0, "sweep", true)]);
+    seed_catalogs(&mut app);
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Right); // (default) -> claude
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right); // (default) -> claude's one catalog model
+    press(&mut app, KeyCode::Enter);
+    let sent = sent(dir.path());
+    assert!(
+        sent.contains("--agent") && sent.contains("claude"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("--model") && sent.contains("opus-x"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("--expect"),
+        "still compared over there: {sent}"
     );
 }

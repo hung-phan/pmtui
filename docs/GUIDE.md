@@ -238,11 +238,18 @@ and day-of-week are OR'd when you restrict both, which is how cron has always re
 is the 13th **and** every Friday. A field starting with `*` does not count as restricted even with a
 step, so `0 0 */1 * mon` is every Monday.
 
-**Choosing the engine needs the command, not the view.** A scheduled job runs on the host default
-engine, and the form has no field for anything else yet. To pick one, use
-`pmtui schedule --create … --agent claude` or `--agent codex`, and `--model <name>` to pin a model.
-They are the same two flags `pmtui spawn` takes. `--edit` applies each only when you give it, so
+**Choosing the engine.** The form's last two rows are **Agent** and **Model**, stepped with `←→`
+like the Host row. Agent reads `(default)`, `claude` or `codex`; Model offers that engine's
+catalog, and it cannot move while Agent reads `(default)` — a model belongs to an engine, so there
+is nothing to list until you name one. `(default)` is a value, not a blank: it leaves the choice to
+the spawn path, which for a scheduled task is `claude`.
+
+The same two flags work from the command line: `pmtui schedule --create … --agent codex --model
+<name>`, which is what `pmtui spawn` takes. `--edit` applies each only when you give it, so
 retiming a task leaves its engine alone, and a task made before these flags keeps the default.
+That also means a task on ANOTHER machine cannot be put back to `(default)` from the form — the
+absent flag already means "leave it alone", so the save is refused and says so. Remove the task and
+make it again to clear it.
 
 **Rules are on YOUR clock.** A task records the clock you typed it on, and the machine that owns it
 fires it at that moment — so a 09:00 task you make for a devbox kept on UTC fires at 02:00 there. The
