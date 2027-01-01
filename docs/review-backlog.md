@@ -195,7 +195,7 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     a run shorter than one refresh period reaches no refresh. Two-frame steps were tried here first
     and read as the product failing to recover. → `docs/decisions.md`, "a drain does not own the
     status slot".
-- [ ] **src/bin/pmtui/tests/schedule.rs** · `two Scheduler tests fail on every macOS run`
+- [x] **src/bin/pmtui/tests/schedule.rs** · `two Scheduler tests fail on every macOS run`
   - **Claim** — `an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it` compares a
     `/var/…` temp path with its canonical `/private/var/…`;
     `the_form_draws_the_ghost_the_candidates_and_the_focused_time_hint` looks for `/alpha/` in the
@@ -240,6 +240,17 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
 
     All three passing ticks the row. Any failure: paste the PANIC, not a summary — the frame it
     prints is what says which cell was wrong.
+  - **TICKED 2027-01-01. The macOS run was done and it FAILED FIRST, which is why the row is closed
+    honestly rather than optimistically.** Two of the three passed. The ghost test failed because it
+    read 60 columns and a macOS temp folder needs 62 — the PRODUCT was right, the ghost is drawn —
+    and `a_distant_occurrence_keeps_the_next_column_inside_its_budget` failed on its own zone and
+    temp-folder assumptions. Both are fixed in #309: the cell is read to its border with
+    `split('│')` instead of by a column count, and the zone is pinned with
+    `tz_offset_secs = Some(0)`. The pin was mutation-checked — removing it makes the test fail under
+    `TZ=Asia/Kolkata`.
+  - All 68 `tests::schedule` tests now pass on macOS under Los Angeles, UTC and Kolkata, and 144 on
+    Linux. The product limitation this row found — a deep folder path hiding the completion ghost —
+    was real, was fixed in #305, and is now confirmed on the platform that reported it.
 
 - [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a
   release needs two or three manual reruns`
