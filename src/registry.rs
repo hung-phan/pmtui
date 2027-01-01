@@ -349,9 +349,16 @@ impl Registry {
         state::read_json_or(path, Registry::default())
     }
 
-    /// Persist atomically.
+    /// Persist atomically, THROUGH an alias rather than over it.
+    ///
+    /// `write_json_atomic` renames a temporary file into place, and a rename REPLACES a symlink
+    /// with a regular file. So saving through an alias used to split one fleet into two registries
+    /// that then diverged in silence — measured by the Mac session on a 0.5.7 build, and on the
+    /// build that first resolved the derived paths: the alias kept `enabled: false` and its target
+    /// still said `true`. Resolving here writes the target, and the alias stays an alias.
+    /// → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
     pub fn save(&self, path: &Path) -> Result<()> {
-        state::write_json_atomic(path, self)
+        state::write_json_atomic(&crate::lease::canonical_registry(path), self)
     }
 
     /// Read-MODIFY-write under the registry write lease, refusing to clobber a CORRUPT file.
@@ -394,7 +401,9 @@ impl Registry {
     /// a cleanup that deletes the files a row names must not have a session re-created at that id
     /// underneath it. → `docs/decisions.md`, "the files a row names are deleted under its lease".
     pub fn lease(path: &Path) -> std::result::Result<WriteLease<'_>, UpdateError> {
-        let lock = crate::lease::write_lock_path(path);
+        // The target's spelling, like the save itself: an alias and its target must serialise
+        // against each other, not take a lock each.
+        let lock = crate::lease::write_lock_path(&crate::lease::canonical_registry(path));
         let held = match crate::lease::acquire_with_retry(&lock, WRITE_LOCK_TRIES, WRITE_LOCK_DELAY)
         {
             Ok(Some(lease)) => Some(lease),
