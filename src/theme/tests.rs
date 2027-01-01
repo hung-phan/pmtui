@@ -220,31 +220,52 @@ fn contrast_is_the_wcag_ratio() {
 /// The failures are almost entirely LIGHT themes, where a pale field leaves the glyphs showing
 /// through it nothing to stand against.
 ///
-/// THE COUNTS ARE PROSE BECAUSE A TALLY HERE IS RACY. `apply` sets a global and `cargo test` runs
-/// these in parallel, so a count accumulated ACROSS iterations is not reproducible — measured: 30
-/// for `brand` under a full suite and 29 when filtered. The per-theme assertion below is immune,
-/// because both of its sides read the same global at the same moment and a race moves them
-/// together. That is also why `every_theme_selection_band_is_no_weaker_and_no_less_readable`
-/// asserts no totals.
+/// THE COUNTS ARE PROSE BECAUSE A TALLY HERE IS RACY, and so is reading the global twice. `apply`
+/// sets a global and `cargo test` runs the theme sweeps in PARALLEL, so a count accumulated across
+/// iterations is not reproducible — measured: 30 for `brand` under a full suite and 29 when
+/// filtered — and a test that measured one side itself while `chip_field` read the other desynced
+/// whenever the other sweep applied a theme between them (`gruvbox-dark` reported a field its own
+/// 2.54/2.11 refuses, in full runs only).
+///
+/// So this takes each theme's three colours ONCE and asserts against `chip_field_against`, which
+/// reads nothing. A theme switch mid-loop then just means the locals describe a different theme,
+/// and the claim still holds for whichever theme they came from.
 /// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
 #[test]
 fn every_theme_fields_a_chip_only_where_the_hue_measures() {
     for theme in available() {
         apply(&theme.id).unwrap();
+        // ONE read each, before any assertion, so both sides of every comparison below describe the
+        // same theme whatever another test does next.
+        let (page, band) = (base_bg(), selection_bg());
         for hue in [live(), accent_alt(), brand(), muted(), dim()] {
-            let clears =
-                contrast(hue, base_bg()) >= CHIP_MIN && contrast(hue, selection_bg()) >= CHIP_MIN;
+            let clears = contrast(hue, page) >= CHIP_MIN && contrast(hue, band) >= CHIP_MIN;
             assert_eq!(
-                chip_field(hue).is_some(),
+                chip_field_against(hue, page, band).is_some(),
                 clears,
                 "{}: the field and the measurement disagree ({:.2} page, {:.2} band)",
                 theme.id,
-                contrast(hue, base_bg()),
-                contrast(hue, selection_bg())
+                contrast(hue, page),
+                contrast(hue, band)
             );
         }
     }
     apply(DEFAULT_THEME).unwrap();
+}
+
+/// AND THE LIVE FUNCTION IS THE PURE ONE PLUS THE GLOBAL READ, which is the only thing
+/// `chip_field_against` cannot prove about `chip_field` itself.
+#[test]
+fn the_live_chip_field_is_the_rule_applied_to_the_active_theme() {
+    apply(DEFAULT_THEME).unwrap();
+    let (page, band) = (base_bg(), selection_bg());
+    for hue in [live(), accent_alt(), brand(), muted(), dim()] {
+        assert_eq!(
+            chip_field(hue),
+            chip_field_against(hue, page, band),
+            "the live reader and the rule must agree on the active theme"
+        );
+    }
 }
 
 /// A FIELDED CHIP IS REVERSED AND BOLD, which is what carries it through the list's

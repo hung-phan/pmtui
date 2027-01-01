@@ -224,7 +224,21 @@ const CHIP_MIN: f32 = 3.0;
 /// would like.
 /// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
 pub fn chip_field(hue: Color) -> Option<Style> {
-    let clears = contrast(hue, base_bg()) >= CHIP_MIN && contrast(hue, selection_bg()) >= CHIP_MIN;
+    chip_field_against(hue, base_bg(), selection_bg())
+}
+
+/// [`chip_field`]'s rule, with the two backgrounds PASSED IN rather than read from the active theme.
+///
+/// THE DECISION IS PURE AND THE GLOBAL READ IS NOT, and keeping them in one function made the rule
+/// untestable. A test that measured `contrast(hue, base_bg())` itself and compared the answer to
+/// `chip_field(hue)` was reading the global TWICE, once on each side — and `cargo test` runs the
+/// theme sweeps in parallel, so another test's `apply` between those two reads desynchronised them.
+/// Measured: `gruvbox-dark` reported a field where its own figures (2.54 page, 2.11 band) refuse
+/// one, in a full run only. Splitting the rule out lets the sweep take each theme's colours ONCE and
+/// compare against a function that cannot read anything else.
+/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+pub fn chip_field_against(hue: Color, page: Color, band: Color) -> Option<Style> {
+    let clears = contrast(hue, page) >= CHIP_MIN && contrast(hue, band) >= CHIP_MIN;
     clears.then(|| fill(hue))
 }
 
