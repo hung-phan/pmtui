@@ -170,8 +170,26 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
   - **Claim** — `a_drain_keeps_running_until_the_request_it_found_is_answered` sometimes finds the
     status "dashboard spawned service-2 from service" where it expects "draining: ". Seen on macOS in
     2 of 3 full runs of a branch and 1 of 2 of unmodified `main` at ac2b6ea; 5/5 alone.
-  - **Fix** — not diagnosed. The last of the 12 frames can finish the launch, whose status replaces
-    the drain's. Decide which status a person should see before changing the test.
+  - **THE PRODUCT QUESTION IS ANSWERED (2027-01-01), the test change is not yet written.** Read
+    `broker_loop.rs:132-144`: the drain writes `draining: {why}` only inside the refresh block, and
+    `step_spawns` writes `dashboard spawned …` between refreshes. So the status slot holds whichever
+    was most recent, and BOTH are true.
+    **The newest true statement wins, and that is correct.** A launch completing is newer news than
+    "still draining", and suppressing it to keep `draining:` on screen would hide what actually
+    happened. The drain's guarantee is NOT that it owns the status slot. It is that (a) it keeps
+    running while it owes, and (b) its reason is always retrievable from `broker_debt().why()` —
+    which is what the comment at `:137-138` already promises, because a drain that LINGERS rewrites
+    the reason on its next refresh.
+    So the assertion to replace `status.starts_with("draining: ")` is: after the launch has had its
+    frame, a LATER refresh puts the reason back on the status. The two assertions above it —
+    `Stopped::Asked` at 12 frames and a non-empty `why` — are the substantive ones and stay.
+  - **NOT YET CHANGED, DELIBERATELY.** The flake is macOS-only and does not reproduce on this Linux
+    devbox (5/5 alone, and green here), so the frame count at which a later refresh lands cannot be
+    verified from here — and a timing assertion written blind is how two fixes were shipped wrong on
+    2027-01-01 (see "a completion nobody can see is not a completion"). Write it where it can be
+    run, or run the full suite on macOS first.
+    DO NOT simply drop the status assertion: `Stopped::Asked` passes with the reason never reaching
+    a person at all, which is the half this row exists to protect.
 
 - [ ] **src/bin/pmtui/tests/schedule.rs** · `two Scheduler tests fail on every macOS run`
   - **Claim** — `an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it` compares a
@@ -240,6 +258,12 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     `release` itself failed with an Internal server error rather than skipping. Recovery for the
     SKIP case is already written down — re-run CI for the tagged SHA, then re-run the release
     workflow (`AGENTS.md`, "AFTER TAGGING A RELEASE").
+  - **THE OWNER ANSWERED, 2027-01-01: LEAVE IT AS IT IS.** Asked whether to cross-compile
+    `aarch64-apple-darwin` on the Intel leg and give up the only artifact check, the answer was
+    "leave it as it is for now; raise it again if a release needs more than three attempts". So the
+    native build and its smoke test STAY, and this row is not to be reopened on a single bad
+    release. THE TRIGGER IS A COUNT: more than three attempts on one release's arm64 leg. v0.5.7
+    allocated on its first attempt.
   - **The asymmetry is the lead** — `macos-15-intel` allocated and built in under five minutes on the
     same run where `macos-15` arm64 got nothing, twice. So this is arm64 capacity for that image
     generation, not the workflow's own configuration. The pairing is deliberate and documented: both
