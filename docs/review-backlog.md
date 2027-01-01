@@ -275,11 +275,22 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     its output, so the panic text scrolled past. Three immediate reruns of the lib suite and one of
     the test alone were all green, so it remains intermittent and timing-shaped. Occurrence count is
     now at least two.
+  - **HUNTED 2027-01-01, AND IT DID NOT REPRODUCE.** 55 serial runs with each run's output kept in
+    its own file — 25 of `cargo test --lib` (`/tmp/flakehunt/run_N.log`) and 30 of the full
+    `cargo test` (`/tmp/flakehunt2/full_N.log`) — ZERO failures. So the rate is under roughly 1 in
+    55 serial runs, and both sightings were under the full suite while something ELSE was loading
+    the machine (a `cargo-llvm-cov` teardown the first time). That points at contention outside the
+    test rather than anything in its own logic, and it is a rate bound rather than a cause.
+  - **A HYPOTHESIS IS DELIBERATELY NOT SHIPPED HERE.** `ETXTBSY` from a sibling's `fork` inheriting
+    the stub's write fd fits the evidence and has none of its own, and `probe_version` returns
+    `None` for BOTH a spawn failure and a timeout — so the failing assertion cannot tell them apart
+    even when it does fire. A fix written against that guess would be untestable by construction.
   - **Fix** — unknown until it is seen again. Next occurrence, capture the panic; a flake that fails
     CI costs a whole run, and `release.yml` gates on CI's `verify` for the tagged commit.
     **AND THE WAY TO CAPTURE IT IS TO STOP GREPPING THE LIVE RUN.** Write the suite's output to a
-    file and grep the FILE, so the panic survives the run that produced it. Twice now the cost of
-    this row has been my own invocation, not the flake.
+    file and grep the FILE, so the panic survives the run that produced it. Twice the cost of this
+    row was my own invocation, not the flake; the 2027-01-01 hunt did keep its files, which is how
+    it can report a bound instead of a third anecdote.
 
 - [ ] **`spawn_harvest.rs`** · `nothing attests that a server ENDED, so a lone job keeps its row`
   - **Claim** — the prune now waits for a `Liveness::Gone`, and a job that was the only session on

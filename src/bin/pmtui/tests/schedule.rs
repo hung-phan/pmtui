@@ -523,9 +523,13 @@ fn space_turns_the_selected_task_off_and_on() {
     create(&mut app, dir.path().to_str().unwrap(), "09:00", "x");
     press(&mut app, KeyCode::Char(' '));
     assert!(!on_disk(&app)[0].enabled);
-    assert!(frame(&app, 100, 28).contains("0 9 * * *  off"));
+    // THROUGH THE PRODUCT'S OWN LABEL, so the glyph cannot drift from what the cell draws.
+    let off = agent_manager::attention::state_label(false);
+    assert!(frame(&app, 100, 28).contains(&format!("0 9 * * *  {off}")));
     press(&mut app, KeyCode::Char(' '));
     assert!(on_disk(&app)[0].enabled);
+    let on = agent_manager::attention::state_label(true);
+    assert!(frame(&app, 100, 28).contains(&format!("0 9 * * *  {on}")));
 }
 
 #[test]
@@ -2015,11 +2019,21 @@ fn a_disabled_task_keeps_its_text_readable_and_labels_its_state() {
     );
 }
 
-/// AND AN ENABLED ONE IS THE RESTING CASE. Hueing it measured WORSE: `theme::live()` as text falls
-/// to 1.42:1 against the backgrounds on `gruvbox-light`, where the ordinary ink holds 3.64:1 across
-/// all 39 themes. Only the exceptional state gets a colour, so `on` shares the body's style exactly.
+/// AN ENABLED TASK IS A CHIP WHERE ITS THEME CAN FIELD ONE, AND THE ROW'S OWN LABEL WHERE IT
+/// CANNOT.
+///
+/// THIS TEST USED TO ASSERT THE OPPOSITE, and it was right at the time: hueing `on` as TEXT falls
+/// to 1.42:1 on `gruvbox-light` where the ink holds 3.64:1, so "only the exceptional state gets a
+/// colour" was the correct reading of that measurement. A user then asked for highlights, which is
+/// theirs to ask, and a CHIP is not text — its field is measured against the page and the selection
+/// band instead, and `live` clears 3:1 on both for 30 themes of 39.
+///
+/// So the rule is no longer "never" but "where it measures", and that is what this now pins: the
+/// chip on a theme that carries it, and the FALLBACK on one that does not. Asserting only the chip
+/// would pass on `catppuccin-mocha` and ship an invisible state cell to nine light themes.
+/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
 #[test]
-fn an_enabled_task_draws_its_state_in_the_rows_own_ink() {
+fn an_enabled_task_is_a_chip_where_the_theme_carries_one_and_a_label_where_it_does_not() {
     let (dir, mut app) = scheduler_app();
     create(
         &mut app,
@@ -2048,9 +2062,151 @@ fn an_enabled_task_draws_its_state_in_the_rows_own_ink() {
             .unwrap() as u16
     };
 
+    let on = buf[(col("\u{25cf} on"), y)].style();
+    let task = buf[(col("triage the failures"), y)].style();
+    assert_ne!(
+        on, task,
+        "the state is its own cell, not the body's style: {line}"
+    );
+    // ON THE DEFAULT THEME THE CHIP IS HAD, so this is the path a reader sees.
     assert_eq!(
-        buf[(col("on"), y)].style(),
-        buf[(col("triage the failures"), y)].style(),
-        "an enabled row is one ink throughout: {line}"
+        on.add_modifier & (Modifier::REVERSED | Modifier::BOLD),
+        Modifier::REVERSED | Modifier::BOLD,
+        "a chip is a reversed field, so it survives the list's highlight_style: {line}"
+    );
+    assert_eq!(
+        on.fg,
+        Some(agent_manager::theme::live()),
+        "and its field is the live hue: {line}"
+    );
+
+    // THE FALLBACK IS NOT ASSERTED HERE, DELIBERATELY. Reaching it needs `theme::apply`, which
+    // sets a GLOBAL, and this suite runs in parallel — switching the theme mid-test would corrupt
+    // whatever another test read at that moment, and a restore cannot close that window. The
+    // fallback is pinned where theme switching is already the convention:
+    // `every_theme_fields_a_chip_only_where_the_hue_measures` asserts the refusal on all nine
+    // themes that cannot carry this hue, and `state_style` takes `state_off()` when it is refused.
+}
+
+/// A COLUMN A READER CANNOT FIND IS NOT A COLUMN. The header and a disabled row's schedule facts
+/// were drawn in `text_dim()`, which puts `Modifier::DIM` on the palette's QUIETEST token — and on a
+/// real terminal both were simply not there, which costs the list its structure: a reader who cannot
+/// find `WHEN` cannot tell which cell holds the rule.
+///
+/// Two claims, neither of which a text assertion can see. The header carries weight on the ordinary
+/// ink. A disabled row's rule is that SAME ink with less weight — quieter than the row's task, and
+/// never a quieter colour.
+/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+#[test]
+fn the_header_and_a_disabled_rule_stay_on_the_one_ink_that_measures() {
+    let (dir, mut app) = scheduler_app();
+    create(
+        &mut app,
+        dir.path().to_str().unwrap(),
+        "09:00",
+        "triage the failures",
+    );
+    press(&mut app, KeyCode::Char(' '));
+    assert!(!on_disk(&app)[0].enabled, "the task is off: {}", app.status);
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+    terminal.draw(|f| render(f, &app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let ink = agent_manager::theme::text();
+    let at = |needle: &str| {
+        for y in 0..20 {
+            let cells: Vec<String> = (0..120).map(|x| buf[(x, y)].symbol().to_string()).collect();
+            if let Some(x) = (0..cells.len()).find(|&i| cells[i..].concat().starts_with(needle)) {
+                return buf[(x as u16, y)].style();
+            }
+        }
+        panic!("`{needle}` is on screen");
+    };
+
+    let head = at("WHEN");
+    assert_eq!(head.fg, Some(ink), "the header is the ordinary ink");
+    assert!(
+        head.add_modifier.contains(Modifier::BOLD),
+        "weighted, which is what separates it from the rows: {head:?}"
+    );
+    assert!(
+        !head.add_modifier.contains(Modifier::DIM),
+        "and never dimmed, which is what made it vanish: {head:?}"
+    );
+
+    let rule = at("0 9 * * *");
+    let task = at("triage the failures");
+    assert_eq!(
+        rule.fg,
+        Some(ink),
+        "a disabled rule recedes by weight, not by colour: {rule:?}"
+    );
+    assert!(
+        rule.add_modifier.contains(Modifier::DIM),
+        "it does recede — the rule no longer applies: {rule:?}"
+    );
+    assert!(
+        !task.add_modifier.contains(Modifier::DIM),
+        "but the task it would have run does not: {task:?}"
+    );
+}
+
+/// THE HOST COLUMN IS LABELLED AND ITS VALUE IS A CHIP.
+///
+/// A user reported "label the host correctly" and "I prefer highlights for ON/OFF and host". The
+/// label was always emitted — it was drawn in `text_dim()` along with the rest of the header, so it
+/// was not visible to read. The value was body ink, indistinguishable from the task beside it.
+///
+/// Three claims a text assertion cannot see: the `HOST` header is there and weighted, a far row's
+/// chip carries its own field, and the padding AROUND that chip does not, so a short machine's
+/// field is not stretched to the width of the longest one.
+/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+#[test]
+fn the_host_column_is_labelled_and_each_machine_is_a_chip_that_hugs_its_name() {
+    let (dir, mut app) = scheduler_app();
+    create(&mut app, dir.path().to_str().unwrap(), "09:00", "local one");
+    with_far(
+        &mut app,
+        dir.path(),
+        vec![far_entry("sched-far", 9 * 3600, "far one", true)],
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(130, 20)).unwrap();
+    terminal.draw(|f| render(f, &app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let find = |needle: &str| {
+        (0..20).find_map(|y| {
+            let cells: Vec<String> = (0..130).map(|x| buf[(x, y)].symbol().to_string()).collect();
+            (0..cells.len())
+                .find(|&i| cells[i..].concat().starts_with(needle))
+                .map(|x| (x as u16, y))
+        })
+    };
+
+    let (hx, hy) = find("HOST").expect("the HOST column is labelled");
+    let head = buf[(hx, hy)].style();
+    assert!(
+        head.add_modifier.contains(Modifier::BOLD) && !head.add_modifier.contains(Modifier::DIM),
+        "the label a reader needs to find the column is weighted, not dimmed: {head:?}"
+    );
+
+    // THE FAR ROW'S MACHINE, as a field of its own.
+    let (cx, cy) = find("@devbox").expect("the far row names its machine");
+    let chip = buf[(cx, cy)].style();
+    assert!(
+        chip.add_modifier.contains(Modifier::REVERSED),
+        "on this theme the machine is a chip: {chip:?}"
+    );
+    assert_eq!(
+        chip.fg,
+        Some(agent_manager::theme::accent_alt()),
+        "fielded in the metadata accent, not the title's: {chip:?}"
+    );
+    // THE PAD IS NOT THE CHIP. One column past the chip's own trailing space the field must be over,
+    // or `here` beside `@devbox` draws a block wider than its word.
+    let past = buf[(cx + u16::try_from("@devbox ".len()).unwrap(), cy)].style();
+    assert!(
+        !past.add_modifier.contains(Modifier::REVERSED),
+        "the column's padding carries no field: {past:?}"
     );
 }
