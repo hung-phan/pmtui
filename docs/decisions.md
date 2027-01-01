@@ -39,11 +39,11 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
-## 2027-01-01 — the Scheduler form names the engine and the model
+## the Scheduler form names the engine and the model
 
-The other half of the human's ask. `--agent` and `--model` shipped on the command line the same day
-and the four documents all said the view had no field for either; now it has two, under Task, stepped
-with `←→` like the Host row.
+2027-01-01. The other half of the human's ask. `--agent` and `--model` shipped on the command line
+the same day and the four documents all said the view had no field for either; now it has two, under
+Task, stepped with `←→` like the Host row.
 
 `(default)` IS A VALUE. `app/spawning.rs` resolves a request with no engine to
 `args.agent.unwrap_or(parent_engine)`, so writing an engine where the form read `(default)` would pin
@@ -64,9 +64,10 @@ edit clears both, because it writes the file itself.
 
 Verified on a real dashboard over a private socket, not only in tests: the form drew
 `Agent < claude >` and `Model < claude-opus-4-6[1m] >` from the live catalog, and the saved
-`schedules.json` carried both keys. Three unit tests die when the create arm writes `None` again.
-→ `docs/decisions.md`, "a scheduled task names its engine, through the flags a spawned job already
-had" (2027-01-01), for the field and the flags this builds on.
+`schedules.json` carried both keys. Ten unit tests cover the rows; three of them die when the create
+arm writes `None` again, and one dies when the far create drops the flag.
+→ "a scheduled task names its engine, through the flags a spawned job already had" (2027-01-01), for
+the field and the flags this builds on.
 
 ---
 

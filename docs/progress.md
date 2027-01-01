@@ -21,11 +21,10 @@ A delegated edit refuses to put either back to `(default)`, naming the limit: `-
 absent flag as "leave it alone", so there is no command that clears one, and sending nothing would
 report a save that did not happen.
 
-Eight unit tests, three of which die when the create arm writes `None` again, plus a real dashboard
+Ten unit tests, three of which die when the create arm writes `None` again, plus a real dashboard
 on a scratch socket: the rows drew from the live model catalog and the saved file carried both keys.
 → `docs/decisions.md`, "the Scheduler form names the engine and the model".
 
----
 ## 2027-01-01 — the age column had no answer for a session pmd never drove
 
 Reported from the human's own dashboard. The column was right wherever it had data — every
