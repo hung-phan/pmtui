@@ -424,6 +424,12 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
 
 - [ ] **tests/integration/job_scheduler.rs** · `flake observed under the full serial suite, WITH its
   failing assertion captured`
+  - **THE DIALOG HALF IS FIXED 2027-01-01.** `supervisor_selects_a_live_multi_choice_...` read the
+    answered dialog again on the fixture's 1s cadence. → `docs/decisions.md`, "the dialog test runs
+    at a cadence the product sets". WHAT KEEPS THIS ROW OPEN is the separate `autopilot_dial` failure
+    described below, and one sighting of `supervisor_answers_from_the_goal_over_real_tmux` failing at
+    `the supervisor's reason must reach the worker`: the typed log held only a nudge that quoted the
+    shortened `last_status`. That log is appended to, so a second nudge did not replace the first.
   - **THIS ROW DOES HAVE ITS EVIDENCE (noted 2026-12-23)**, unlike the `turn_end_hooks` row above,
     and I repeatedly described both as uncaptured. The failed `last_status` is recorded below. Two
     further corrections from `pmtui-codex`: this row BUNDLES a second, different `autopilot_dial`
