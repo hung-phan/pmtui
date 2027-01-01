@@ -41,7 +41,8 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ## a standing scheduler fault is logged once
 
-2026-12-31.
+2027-01-01 (2026-12-31 where it was measured; the journals are dated in UTC so newest-first holds
+across machines).
 
 **Chosen:** pmd keeps the problems of its last sweep and logs only the ones that are new. A problem
 that clears and returns is logged again.
@@ -137,6 +138,14 @@ is that a mechanical resolution performed by hand four times a day is a resoluti
 be performed by hand at all.
 
 ---
+
+**AND GITHUB DOES NOT APPLY THE DRIVER, which makes a local merge MANDATORY rather than tidy.**
+Measured 2027-01-01 on PR #310: GitHub refused it with "Pull Request has merge conflicts" on both
+journals, and a local `git merge origin/main` on the SAME two commits — from a branch that does have
+`.gitattributes` — resolved both with zero conflict markers. The merge button runs its own
+three-way merge and the repository's merge attributes are not in it. So a PR that touches either
+journal has to have main merged INTO IT, locally, by whoever merges it. Neither the union driver nor
+a green CI run removes that step.
 
 ## a completion nobody can see is not a completion
 

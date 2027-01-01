@@ -36,6 +36,13 @@ How to develop `pmtui`, and what will bite you. This is not a decision log.
   sections under "The undated foundation" are closed — nothing is added there. Cite another entry
   by its TITLE and date, never by "above" or "below": position is not stable in a file ordered
   newest-first. → `docs/decisions.md`, "The Charter".
+- DATE A JOURNAL ENTRY IN UTC, and MERGE MAIN INTO A JOURNAL-TOUCHING PR LOCALLY BEFORE YOU MERGE
+  IT. Two agents on two clocks put a 2026-12-31 entry above a 2027-01-01 one, which is the one
+  ordering both files guarantee. And GitHub's merge button runs its own three-way merge without the
+  repository's merge attributes: PR #310 was refused with "Pull Request has merge conflicts" on both
+  journals, and a local `git merge origin/main` on the same commits resolved both cleanly. The union
+  driver does not save you here, and neither does a green CI run.
+  → `docs/decisions.md`, "an append-only journal has no merge conflict to settle".
 - A code comment says the WHY a reader at that line needs, in a line or two, and links to
   `docs/decisions.md` for the full rationale. No measurement narratives in source.
 - Before you remove a guard, or re-add one that was removed, read its `docs/decisions.md` entry:
