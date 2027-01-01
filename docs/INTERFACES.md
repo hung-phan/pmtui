@@ -493,6 +493,23 @@ pmtui schedule --enable <entry-id> | --disable <entry-id>
   run as a spawn request and a broker claims it. pmd starts a headless broker for a waiting request,
   so a host with a pmd and no runnable `pmtui` beside it still runs nothing. A caller reads broker
   presence elsewhere.
+- `--list` ALSO carries `last_runs`: what each task's LAST run came to, keyed by entry id —
+  `{state, summary?, occurrence}`. Read from the receipt that run left, found by NAME rather than by
+  scanning (`scheduler::occurrence_id_for` derives the request id from the entry and the occurrence
+  the scheduler state records). It is dated by the OCCURRENCE, not by when the receipt was last
+  written.
+  BESIDE THE ENTRIES, NEVER A FIELD ON ONE: an entry is compared VERBATIM by `--edit --expect`, so a
+  field added to it would refuse every optimistic edit against an older host and would be written
+  into the schedules file as well. A task with no run has NO KEY rather than a null, and an older
+  host sends no map at all; both read as "nothing to report". The READER bounds it
+  (`fleet::bound_last_runs`): a run whose entry the same answer did not carry is DROPPED, so the map
+  cannot outgrow the list `bound_entries` has already capped, and each summary is clamped and
+  stripped of control, bidi and zero-width characters, because it is another machine's agent text
+  drawn in a column on this terminal.
+  LIMIT, STATED: a job that SUCCEEDS is retired and its transcript deleted, so this outcome is all
+  that survives a successful run — the transcript itself is only readable while the product keeps
+  the job (`session --job-log`).
+  → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
 - `--registry` precedence is `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default,
   the same as `session` and `message`.
 - The document ALWAYS carries `"command": "schedule"`, on every exit including 2. That is the

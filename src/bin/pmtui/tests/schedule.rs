@@ -821,6 +821,7 @@ fn far_entry(id: &str, at_sod: u32, task: &str, enabled: bool) -> ScheduleEntry 
 /// One host that answered with `entries`, read from the registry IT named.
 fn listed(entries: Vec<ScheduleEntry>) -> RemoteSchedules {
     RemoteSchedules::Listed {
+        last_runs: Default::default(),
         tz_offset_secs: None,
         registry: "/home/far/.config/pmd/registry.json".into(),
         entries,
@@ -1742,6 +1743,7 @@ fn a_far_task_is_drawn_on_the_readers_clock() {
             registry: "/home/far/.config/pmd/registry.json".into(),
             entries: vec![nine_east, bare],
             tz_offset_secs: Some(7 * 3_600),
+            last_runs: Default::default(),
         },
     );
     app.remote = RemoteFleet::idle_for_test(vec![RemoteHost {
@@ -2208,5 +2210,81 @@ fn the_host_column_is_labelled_and_each_machine_is_a_chip_that_hugs_its_name() {
     assert!(
         !past.add_modifier.contains(Modifier::REVERSED),
         "the column's padding carries no field: {past:?}"
+    );
+}
+
+/// WHAT EACH TASK LAST DID, WHICH IS ALL THAT IS LEFT ONCE THE JOB RETIRES.
+///
+/// A job that SUCCEEDS has its row and its transcript deleted, so for the commonest case — a nightly
+/// task that works — the receipt is the one thing that outlives the run. Without this column the tab
+/// could say when a task runs NEXT and never whether it had ever worked.
+///
+/// THROUGH THE REAL READ PATH, not a test seam: the receipt is written at the id
+/// `scheduler::occurrence_id_for` derives, which is the same derivation the supervisor publishes
+/// under. A seam would have proved the column draws a struct and nothing about finding one.
+/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+#[test]
+fn the_last_column_says_what_each_task_last_did_and_nothing_for_one_that_never_ran() {
+    use agent_manager::scheduler;
+    use agent_manager::spawn::{JobOutcome, JobResult, ReceiptState, SpawnReceipt};
+    let (dir, mut app) = scheduler_app();
+    let folder = dir.path().to_str().unwrap().to_string();
+    create(&mut app, &folder, "09:00", "nightly sweep");
+    create(&mut app, &folder, "10:00", "never run yet");
+
+    let now = agent_manager::clock::SystemClock.now();
+    let occurrence = now - 7_200;
+    let reg = app.registry_path.clone();
+    let swept = on_disk(&app)
+        .into_iter()
+        .find(|e| e.task == "nightly sweep")
+        .expect("the task is on disk");
+
+    let mut state = scheduler::SchedulerState::default();
+    state.fired_at.insert(swept.id.clone(), occurrence);
+    agent_manager::state::write_json_atomic(&scheduler::state_path(&reg), &state).unwrap();
+    let requests = agent_manager::spawn::requests_dir(&scheduler::request_root(&reg));
+    std::fs::create_dir_all(&requests).unwrap();
+    agent_manager::spawn::write_receipt(
+        &requests,
+        &SpawnReceipt {
+            schema_version: agent_manager::spawn::SCHEMA_VERSION,
+            request_id: scheduler::occurrence_id_for(&swept.id, occurrence),
+            state: ReceiptState::Failed,
+            claimed_by: None,
+            session: None,
+            launch_state: None,
+            error: None,
+            next_action: None,
+            args_hash: None,
+            kind: agent_manager::registry::LaunchKind::Job,
+            result: Some(JobResult {
+                outcome: JobOutcome::Failed,
+                summary: "the build would not configure".into(),
+                detail: None,
+            }),
+            work: None,
+            updated_at: occurrence,
+        },
+    )
+    .unwrap();
+
+    let screen = frame(&app, 130, 20);
+    assert!(
+        screen.contains("LAST"),
+        "the column is labelled so a reader can find it: {screen}"
+    );
+    assert!(
+        screen.contains("failed 2h"),
+        "the outcome, and how long ago in the dashboard's own age ladder: {screen}"
+    );
+    // THE OTHER TASK HAS NEVER RUN, and that is not a failure to report.
+    let line = screen
+        .lines()
+        .find(|l| l.contains("never run yet"))
+        .expect("the second row is drawn");
+    assert!(
+        line.contains('\u{2014}'),
+        "a task that never ran shows an em dash, not a blank and not a zero: {line}"
     );
 }

@@ -149,6 +149,19 @@ pub(crate) struct Output {
     /// must tell "no tasks" from "I could not ask".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) entries: Option<Vec<ScheduleEntry>>,
+    /// `--list` only: what each task's LAST run came to, keyed by entry id.
+    ///
+    /// BESIDE THE LIST, NEVER A FIELD ON [`ScheduleEntry`]. That struct is the ON-DISK shape, and
+    /// `--edit --expect <entry JSON>` compares it VERBATIM against what the far host holds — so a
+    /// field added to it would make every optimistic edit against an older host refuse, and would
+    /// be written into the schedules file besides. A parallel map costs one join by id and breaks
+    /// nothing.
+    ///
+    /// A task with no run has NO KEY here rather than a null, and an older host sends no map at
+    /// all; both read as "nothing to report", which is what a reader draws for them anyway.
+    /// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_runs: Option<std::collections::BTreeMap<String, scheduler::LastRun>>,
     /// THIS HOST'S CURRENT UTC OFFSET, seconds east, on every document.
     ///
     /// Read for ONE case: an entry whose own `tz_offset_secs` is absent means "the owning
@@ -176,6 +189,7 @@ pub(crate) fn usage(message: String) -> Output {
         detail: message,
         registry: None,
         entries: None,
+        last_runs: None,
     }
 }
 
@@ -714,6 +728,7 @@ pub(crate) fn run(args: &Args, deps: &ScheduleDeps<'_>) -> Output {
         detail: String::new(),
         registry: Some(reg.display().to_string()),
         entries: None,
+        last_runs: None,
     };
     // A FILE THIS BUILD CANNOT READ IS TERMINAL, and refused before any lease: retrying cannot
     // repair JSON. It is also what tells such a file from the lease failure below, which is the
@@ -736,6 +751,18 @@ pub(crate) fn run(args: &Args, deps: &ScheduleDeps<'_>) -> Output {
             "{} scheduled task{}",
             entries.len(),
             if entries.len() == 1 { "" } else { "s" }
+        );
+        // WHAT EACH TASK'S LAST RUN CAME TO, beside the list rather than inside it. A reader on
+        // another machine has no other way to learn whether a task has ever worked: a job that
+        // SUCCEEDS is retired, which deletes its row and its transcript, so the receipt this reads
+        // is all that outlives it.
+        out.last_runs = Some(
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    scheduler::last_run(&reg, &entry.id).map(|run| (entry.id.clone(), run))
+                })
+                .collect(),
         );
         out.entries = Some(entries);
         out.pmd_ready = pmd_holds_lease(&reg, &args.socket);

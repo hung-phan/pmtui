@@ -196,7 +196,7 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
 /// `*/10 * * * *` it is wrong 143 times in 144, because all six of an hour's requests hash alike and
 /// the broker's claim folds them into one child — so the entry would fire once a day, in silence.
 /// → `docs/decisions.md`, "a scheduled occurrence is keyed by its instant, not by its day".
-fn occurrence_id(entry_id: &str, occurrence: Epoch) -> String {
+pub(super) fn occurrence_id(entry_id: &str, occurrence: Epoch) -> String {
     let digest = Sha256::digest(format!("schedule\0{entry_id}\0{occurrence}"));
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);

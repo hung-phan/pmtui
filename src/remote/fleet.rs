@@ -1669,6 +1669,9 @@ pub enum RemoteSchedules {
         /// it were this machine's.
         /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
         tz_offset_secs: Option<i64>,
+        /// What each task's LAST run came to, keyed by entry id. Empty from a host that predates
+        /// the field, which reads as "nothing to report" — the same as a task that never fired.
+        last_runs: BTreeMap<String, crate::scheduler::LastRun>,
     },
     /// NOTHING WAS ESTABLISHED, so this is not a verdict about the far host: ssh could not get
     /// there, the answer ran past [`SCHEDULES_ANSWER_MAX`] or its deadline, or a zero exit printed
@@ -1714,6 +1717,8 @@ pub fn parse_schedules(code: Option<i32>, stdout: &str) -> RemoteSchedules {
         entries: Option<Vec<ScheduleEntry>>,
         #[serde(default)]
         tz_offset_secs: Option<i64>,
+        #[serde(default)]
+        last_runs: Option<BTreeMap<String, crate::scheduler::LastRun>>,
     }
     let Some(doc) = serde_json::from_str::<Doc>(stdout.trim())
         .ok()
@@ -1732,15 +1737,49 @@ pub fn parse_schedules(code: Option<i32>, stdout: &str) -> RemoteSchedules {
     // a UTC offset, and letting one through would move a drawn time by days.
     let zone = doc.tz_offset_secs.filter(|secs| secs.abs() <= 86_400);
     match (doc.state.as_str(), doc.registry, doc.entries) {
-        ("done", Some(registry), Some(entries)) => RemoteSchedules::Listed {
-            registry,
-            entries: bound_entries(entries),
-            tz_offset_secs: zone,
-        },
+        ("done", Some(registry), Some(entries)) => {
+            let entries = bound_entries(entries);
+            RemoteSchedules::Listed {
+                last_runs: bound_last_runs(doc.last_runs.unwrap_or_default(), &entries),
+                registry,
+                entries,
+                tz_offset_secs: zone,
+            }
+        }
         // A refusal in the far side's own words, bounded to one line for a row like any other.
         _ => RemoteSchedules::Refused(short_error(&doc.detail)),
     }
 }
+
+/// Keep only the runs that belong to an entry THIS answer also carried, and sanitise each summary.
+///
+/// TWO BOUNDS, AND BOTH MATTER. A key with no entry is dropped, so a far host cannot make this map
+/// grow past the list it is about however many keys it sends — `bound_entries` has already capped
+/// that at [`SCHEDULES_MAX`]. And a summary is AGENT-AUTHORED TEXT FROM ANOTHER MACHINE, drawn in a
+/// column on this terminal, so it is clamped and stripped of every control byte, bidi and
+/// zero-width character exactly as a far job's transcript is.
+/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+fn bound_last_runs(
+    runs: BTreeMap<String, crate::scheduler::LastRun>,
+    entries: &[ScheduleEntry],
+) -> BTreeMap<String, crate::scheduler::LastRun> {
+    runs.into_iter()
+        .filter(|(id, _)| entries.iter().any(|e| &e.id == id))
+        .map(|(id, mut run)| {
+            run.summary = run.summary.map(|text| {
+                text.chars()
+                    .filter(|c| !c.is_control() && !crate::state::is_invisible_or_directional(*c))
+                    .take(FAR_SUMMARY_MAX)
+                    .collect()
+            });
+            (id, run)
+        })
+        .collect()
+}
+
+/// The most characters of a far summary this draws. One line of a column, generously — the receipt's
+/// own `SUMMARY_MAX` is 4 KiB, which is prose for a panel and not for a cell.
+const FAR_SUMMARY_MAX: usize = 400;
 
 /// Drop what cannot be one of this host's tasks, and keep at most [`SCHEDULES_MAX`].
 ///
