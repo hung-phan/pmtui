@@ -33,6 +33,18 @@ pub(crate) enum PreviewLog {
     /// The wrapper tees the job's stream-json to the file, so it is the same content the pane shows —
     /// and ranked ABOVE the live pane, because the pane is the raw-event copy of it.
     Job,
+    /// A FAR job's transcript, rendered by the host that owns it.
+    ///
+    /// ITS OWN VARIANT RATHER THAN [`PreviewLog::Pane`]. The far side already ran
+    /// `render_transcript_tail`, so this holds the same PLAIN text the [`PreviewLog::Job`] arm
+    /// produces and must be drawn the same way; the `Pane` arm wraps and styles an ANSI capture,
+    /// which this is not.
+    ///
+    /// Why it exists at all: a far job's `job.log` is on the far disk, and the pane capture that
+    /// stands in for it is gone the moment the job ends — so a finished far job had nothing to show
+    /// and said so by pointing at a receipt nobody fetches.
+    /// → `docs/decisions.md`, "a far job's transcript is fetched when a human looks at it".
+    RemoteJob(String),
     /// Nothing to show, plus the HONEST reason. Never says "no wakes yet" when the
     /// real situation is "the agent session isn't up".
     Empty(&'static str),
@@ -315,21 +327,30 @@ pub(crate) fn preview_log_lines<'a>(
                 }
             }
         }
-        // ONE arm for both event streams: only the FILE differs, and a missing log is a dim dash either way.
-        PreviewLog::Step(_) | PreviewLog::Job => {
-            let raw = loop_entry
-                .map(|(p, ..)| {
-                    let file = match log_src {
-                        PreviewLog::Step(seq) => p.step_log(*seq),
-                        _ => p.job_log(),
-                    };
-                    std::fs::read_to_string(file).unwrap_or_default()
-                })
-                .unwrap_or_default();
-            // `tail_h.max(1)`: nothing above the window is drawn (this arm ignores `back` and
-            // leaves `max` at 0), but a zero-row window must still tell an EMPTY log from a
-            // transcript it has no room for — only the first draws the dash.
-            let rendered = agent_manager::stream_json::render_transcript_tail(&raw, tail_h.max(1));
+        // ONE arm for every event stream: only WHERE THE LINES COME FROM differs, and a missing log
+        // is a dim dash however it was missing.
+        PreviewLog::Step(_) | PreviewLog::Job | PreviewLog::RemoteJob(_) => {
+            let rendered = match log_src {
+                // ALREADY RENDERED, BY THE HOST THAT OWNS IT. The far `--job-log` ran this same
+                // `render_transcript_tail`, so running it again here would parse rendered prose as
+                // stream-json and draw nothing.
+                PreviewLog::RemoteJob(text) => text.lines().map(str::to_string).collect(),
+                _ => {
+                    let raw = loop_entry
+                        .map(|(p, ..)| {
+                            let file = match log_src {
+                                PreviewLog::Step(seq) => p.step_log(*seq),
+                                _ => p.job_log(),
+                            };
+                            std::fs::read_to_string(file).unwrap_or_default()
+                        })
+                        .unwrap_or_default();
+                    // `tail_h.max(1)`: nothing above the window is drawn (this arm ignores `back`
+                    // and leaves `max` at 0), but a zero-row window must still tell an EMPTY log
+                    // from a transcript it has no room for — only the first draws the dash.
+                    agent_manager::stream_json::render_transcript_tail(&raw, tail_h.max(1))
+                }
+            };
             if rendered.is_empty() {
                 log.push(Line::styled("  —", dim));
             } else {
