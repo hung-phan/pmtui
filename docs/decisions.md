@@ -39,6 +39,22 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## a standing scheduler fault is logged once
+
+2027-01-01 (2026-12-31 where it was measured; the journals are dated in UTC so newest-first holds
+across machines).
+
+**Chosen:** pmd keeps the problems of its last sweep and logs only the ones that are new. A problem
+that clears and returns is logged again.
+
+**Evidence:** with an unreadable schedules file, pmd wrote one identical line per 500ms sweep: 39 in
+20 seconds, about 170,000 a day. That buries the line a person needs and fills the disk.
+
+**Rejected: a timer that repeats the line at an interval.** It adds a clock and a period to choose,
+and the last line in the log already states the fault.
+
+**Rejected: comparing inside `keep_schedules`.** It is a pure sweep over the files it is given, and
+the memory belongs to the loop that prints.
 ## an old build refuses the whole list, and that is the safe failure
 
 2027-01-01, measured by the Mac session against a REAL 0.5.2 dashboard reading this 0.5.7 host —
@@ -122,6 +138,14 @@ is that a mechanical resolution performed by hand four times a day is a resoluti
 be performed by hand at all.
 
 ---
+
+**AND GITHUB DOES NOT APPLY THE DRIVER, which makes a local merge MANDATORY rather than tidy.**
+Measured 2027-01-01 on PR #310: GitHub refused it with "Pull Request has merge conflicts" on both
+journals, and a local `git merge origin/main` on the SAME two commits — from a branch that does have
+`.gitattributes` — resolved both with zero conflict markers. The merge button runs its own
+three-way merge and the repository's merge attributes are not in it. So a PR that touches either
+journal has to have main merged INTO IT, locally, by whoever merges it. Neither the union driver nor
+a green CI run removes that step.
 
 ## a completion nobody can see is not a completion
 
