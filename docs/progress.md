@@ -27,6 +27,19 @@ The union driver earned itself on the same merge: both journals merged silently 
 code conflict in `schedule.rs` needed a human.
 → `docs/decisions.md`, "a completion nobody can see is not a completion".
 
+## 2027-01-01 — the dial test trusted a sort order it does not set
+
+`row_order`'s tiebreak below host, needs-you and enabled is `Reverse(last_activity)` — newest active
+first — and the label only breaks a tie below that. So the dial test's comment, which claimed
+`a-loop` "sorts FIRST at every posture rank", was false, and the one CI failure where `m` landed on
+`z-ctl` (2s) instead of `a-loop` (19s) was the product behaving correctly.
+
+`pmtui_fixture::select_row` now puts the selection on a named row by walking from the top and
+reading the PREVIEW TITLE — the only on-screen statement of the selection that does not depend on
+where the `▸` is drawn. Verified both ways on real tmux: passes at 73.9s with `"a-loop"`, and fails
+with "`m` should turn autopilot ON for a-loop" when the same call is pointed at `"z-ctl"`. A passing
+run alone would not have shown the helper was load-bearing.
+
 ## 2027-01-01 — the journals now merge by union, because four hand resolutions was three too many
 
 Both journals are newest-first, so every PR that adds an entry collides with every other one that

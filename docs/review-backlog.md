@@ -147,7 +147,18 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
   blast radius: every lock path in the product is derived this way, not only this one.
 ## observed, not yet diagnosed (7)
 
-- [ ] **tests/integration/autopilot_dial.rs:529** · `the dial test trusts a sort order it does not set`
+- [x] **tests/integration/autopilot_dial.rs:529** · `the dial test trusts a sort order it does not set`
+  - **FIXED 2027-01-01, AND THE COMMENT WAS THE WRONG PART.** `row_order`'s tiebreak below host,
+    needs-you and enabled is `Reverse(last_activity)` — newest active first — and the label only
+    breaks a tie BELOW that (`render/rows.rs:286-302`). So the premise "`a-loop` sorts FIRST at every
+    posture rank" was false, and the failing capture's `z-ctl` (2s) above `a-loop` (19s) was the
+    product behaving correctly. The suspicion in this row was right.
+  - `pmtui_fixture::select_row` now puts the selection on the named row by walking the list from the
+    top and reading the PREVIEW TITLE, which is the only on-screen statement of the selection that
+    does not depend on where the `▸` is drawn. The dial test calls it before every `m`.
+  - **VERIFIED BOTH WAYS**: the test passes with `select_row(…, "a-loop")` (73.9s, real tmux), and
+    pointing the same call at `"z-ctl"` fails with "`m` should turn autopilot ON for a-loop". So the
+    helper is load-bearing rather than decorative, which a passing run alone would not show.
   - **Claim** — `autopilot_off_stops_the_nudges_without_killing_the_session` failed once in CI on
     PR #291 with `m` having landed on `z-ctl` instead of `a-loop`: the capture showed `z-ctl`
     `monitoring [A] · every 5s` and `a-loop` `offline [S]`, with the `▸` on `z-ctl`. The run's own
