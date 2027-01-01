@@ -21,6 +21,18 @@ file and the scheduled-job socket all agree. Two doc comments that claimed this 
 corrected. The tests hold the lease under one spelling and probe the other, and all three fail with
 the resolution neutralised.
 → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+## 2026-12-31 — two Scheduler tests failed on macOS because of the machine, not the product
+
+Run on macOS against `7f9bc4b`. Of the three tests the backlog row names, two pass. The ghost test
+still failed: it read 60 characters of the Folder row, and a macOS temp folder needs 62. The frame
+shows `/alpha/` drawn in full. It now reads to the cell's border.
+
+`a_distant_occurrence_keeps_the_next_column_inside_its_budget` failed too. It expected UTC `00:00`
+where the frame draws the viewer's zone, and it wanted the temp folder drawn whole at 80 columns.
+It now sets the zone and uses `/far/work`. Both pass under Los Angeles, UTC and Kolkata time.
+
+Also seen working on macOS for the first time: a real pmd fired a cron rule with date fields, and the
+LAST column read `done`.
 
 ## 2027-01-01 — the LAST column's own test read the whole screen, like the one I had just fixed
 
