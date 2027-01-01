@@ -48,9 +48,22 @@ fn socket_lock_path(root: &Path, kind: &str, socket: &str) -> std::path::PathBuf
 fn registry_socket_lock_path(registry: &Path, kind: &str, socket: &str) -> std::path::PathBuf {
     use std::os::unix::ffi::OsStrExt;
 
-    // The registry's real spelling, like every other registry-derived path: an alias would
-    // otherwise hash to a different scope and give one registry two singletons.
-    let registry = &canonical_registry(registry);
+    // THE LITERAL SPELLING, UNLIKE EVERY SIBLING PATH, AND THE DIFFERENCE IS THE UPGRADE.
+    //
+    // A sibling path lands in the registry's own directory, so resolving it is free: under a
+    // symlinked DIRECTORY both spellings already name one inode, and a running old build and a new
+    // one still exclude each other. A hash of the path string has no such property — resolving it
+    // RENAMES the lock, so a new build cannot see the singleton an old one holds.
+    //
+    // Measured by the Mac session against a pre-resolution pmd: the old client said `pmd_ready
+    // true` and the resolved client said "no pmd runs here", then "socket belongs to another
+    // registry" with `--start-pmd`. It heals when the binary is replaced in place, because pmd
+    // restarts itself on the new build, and NOT when the running one came from another path.
+    //
+    // What that leaves open: a registry reached through a FILE alias still gets a singleton per
+    // spelling. Narrow, now that a save writes through an alias instead of over it, and a visible
+    // failure (two dashboards) rather than a silent one.
+    // → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
     let mut scope = registry.as_os_str().as_bytes().to_vec();
     scope.push(0);
     scope.extend_from_slice(socket.as_bytes());
@@ -148,9 +161,17 @@ pub fn canonical_registry(registry: &Path) -> std::path::PathBuf {
         return real;
     }
     match (registry.parent(), registry.file_name()) {
-        (Some(dir), Some(name)) => std::fs::canonicalize(dir)
-            .map(|dir| dir.join(name))
-            .unwrap_or_else(|_| registry.to_path_buf()),
+        // A BARE NAME'S PARENT IS THE EMPTY PATH, AND THAT IS THE CURRENT DIRECTORY. Left as
+        // "unresolvable", `--registry registry.json` kept its spelling while the file was absent
+        // and became absolute on the first write, so the hashed names differed before and after
+        // it. `canonicalize("")` is an error, so the empty parent is spelled `.` here.
+        (Some(dir), Some(name)) => std::fs::canonicalize(if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        })
+        .map(|dir| dir.join(name))
+        .unwrap_or_else(|_| registry.to_path_buf()),
         _ => registry.to_path_buf(),
     }
 }

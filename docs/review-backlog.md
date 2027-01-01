@@ -151,8 +151,15 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
   - **VERIFIED BY NEUTRALISING IT**: all three new tests fail with the resolution stubbed out, and
     the lease test HOLDS the lease under one spelling and probes the other, because a lock is per
     inode and two equal strings would not prove the kernel agrees.
+  - **THE MAC SESSION'S REVIEW FOUND TWO THINGS THIS ROW DID NOT.** A SAVE through an alias replaced
+    the link with a regular file, so one fleet became two registries that diverged in silence — on
+    every build before this one, and it made the lock fix moot after the first write. And a HASHED
+    name cannot be resolved without renaming it, so the singletons and the job socket keep the
+    literal spelling: a new build would otherwise not see the singleton a running old pmd holds,
+    measured on macOS and true on this devbox, where `/home` links to `/local/home`.
   - Two doc comments claimed this already held — `spawn_broker_lock_path` and the lock comment in
-    `fire.rs`. Both corrected. → `docs/decisions.md`, "a derived path is only as unique as the
+    `fire.rs` — and one paragraph of the decision entry claimed there was no upgrade window. All
+    three corrected. → `docs/decisions.md`, "a derived path is only as unique as the
     spelling it came from".
 ## observed, not yet diagnosed (7)
 

@@ -155,9 +155,12 @@ fn the_spawn_broker_lock_is_keyed_by_the_registry_alone() {
         spawn_broker_lock_path(Path::new("/home/u/.config/pmd/registry.json")),
         Path::new("/home/u/.config/pmd/registry.json.spawn-broker.lock")
     );
+    // A BARE NAME IS RESOLVED AGAINST THE CURRENT DIRECTORY, so the lock is named from one
+    // spelling whether or not the file exists yet.
+    let here = std::fs::canonicalize(".").unwrap();
     assert_eq!(
         spawn_broker_lock_path(Path::new("registry.json")),
-        Path::new("registry.json.spawn-broker.lock")
+        here.join("registry.json.spawn-broker.lock")
     );
 }
 
@@ -187,10 +190,16 @@ fn a_symlinked_registry_shares_the_broker_lease_with_its_target() {
     );
 }
 
-/// The dashboard singleton too: its scope is a hash of the registry path, so an alias would hash
-/// to a different scope and let two dashboards run on one registry and socket.
+/// A HASHED NAME KEEPS THE LITERAL SPELLING, which is the deliberate asymmetry with every sibling
+/// path, and this test exists so nobody "finishes the job" without reading why.
+///
+/// Resolving a hash RENAMES the lock, so a new build cannot see the singleton a running old one
+/// holds. A sibling path has no such cost: it lands in the registry's own directory, so under a
+/// symlinked directory both spellings already name one inode. The price is that a FILE alias still
+/// gets a singleton per spelling — two dashboards, which a person can see, rather than a silent
+/// split. → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
 #[test]
-fn a_symlinked_registry_shares_the_dashboard_singleton_with_its_target() {
+fn a_hashed_lock_name_is_not_resolved_so_an_upgrade_keeps_seeing_it() {
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real/registry.json");
     std::fs::create_dir_all(real.parent().unwrap()).unwrap();
@@ -198,15 +207,20 @@ fn a_symlinked_registry_shares_the_dashboard_singleton_with_its_target() {
     let alias = dir.path().join("alias.json");
     std::os::unix::fs::symlink(&real, &alias).unwrap();
 
-    assert_eq!(pmtui_lock_path(&alias, "am"), pmtui_lock_path(&real, "am"));
-    assert_eq!(
-        daemon_lock_path(&alias, "am"),
-        daemon_lock_path(&real, "am")
+    assert_ne!(
+        pmtui_lock_path(&alias, "am"),
+        pmtui_lock_path(&real, "am"),
+        "a hashed name follows the spelling it was given, on purpose"
     );
     assert_ne!(
         pmtui_lock_path(&real, "am"),
         pmtui_lock_path(&real, "other"),
-        "the socket still separates two dashboards on one registry"
+        "and the socket still separates two dashboards on one registry"
+    );
+    // The sibling paths are the ones that agree, and that is the whole split.
+    assert_eq!(
+        spawn_broker_lock_path(&alias),
+        spawn_broker_lock_path(&real)
     );
 }
 
@@ -234,9 +248,24 @@ fn an_unresolvable_registry_keeps_its_spelling() {
         canonical_registry(Path::new("/no/such/dir/registry.json")),
         Path::new("/no/such/dir/registry.json")
     );
-    assert_eq!(
-        canonical_registry(Path::new("registry.json")),
-        Path::new("registry.json")
-    );
     assert_eq!(canonical_registry(Path::new("/")), Path::new("/"));
+}
+
+/// A BARE NAME RESOLVES THE SAME BEFORE AND AFTER THE FILE EXISTS. Its parent is the empty path,
+/// which `canonicalize` refuses, so an earlier form kept the spelling while the file was absent and
+/// went absolute on the first write — two sets of hashed names for one run.
+#[test]
+fn a_bare_registry_name_resolves_against_the_current_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(dir.path()).unwrap();
+    let absent = canonical_registry(&cwd.join("registry.json"));
+
+    assert!(absent.is_absolute());
+    assert_eq!(absent, cwd.join("registry.json"));
+    std::fs::write(cwd.join("registry.json"), "{}").unwrap();
+    assert_eq!(
+        canonical_registry(&cwd.join("registry.json")),
+        absent,
+        "the first write must not change the spelling every lock is named from"
+    );
 }

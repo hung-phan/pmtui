@@ -368,11 +368,10 @@ pub fn job_socket(registry: &Path) -> String {
 
     format!(
         "pm-sched-{:016x}",
-        crate::lease::fnv64(
-            crate::lease::canonical_registry(registry)
-                .as_os_str()
-                .as_bytes()
-        )
+        // The literal spelling, for the reason `registry_socket_lock_path` gives: resolving a
+        // HASHED name renames it, and a scheduled job already running would be left on a server
+        // the new name does not point to.
+        crate::lease::fnv64(registry.as_os_str().as_bytes())
     )
 }
 

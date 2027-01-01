@@ -448,3 +448,32 @@ fn stamping_refuses_a_lease_that_does_not_actually_hold_its_lock() {
         "and it stamped nothing"
     );
 }
+
+/// A SAVE WRITES THROUGH AN ALIAS, NOT OVER IT. `write_json_atomic` renames a temporary file into
+/// place and a rename REPLACES a symlink with a regular file, so saving through an alias used to
+/// split one fleet into two registries that then diverged in silence.
+/// → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+#[test]
+fn saving_through_an_alias_writes_the_target_and_keeps_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real/registry.json");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    Registry::default().save(&real).unwrap();
+    let alias = dir.path().join("alias.json");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+
+    Registry::update(&alias, |reg| {
+        reg.projects.push(entry("demo", true));
+    })
+    .unwrap();
+
+    assert!(
+        std::fs::symlink_metadata(&alias).unwrap().is_symlink(),
+        "the alias must still be a link, or the fleet has split in two"
+    );
+    assert_eq!(
+        Registry::load(&real).unwrap().projects.len(),
+        1,
+        "and the row must be in the target, not in a new file beside it"
+    );
+}
