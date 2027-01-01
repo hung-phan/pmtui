@@ -186,6 +186,9 @@ mod wake;
 
 #[derive(Default)]
 pub(crate) struct PaneInner {
+    /// `#{session_activity}` per session, as the real driver reads it off tmux. EMPTY by default,
+    /// so a test that says nothing about activity gets the ledger's answer and nothing else.
+    activity: std::collections::HashMap<String, agent_manager::clock::Epoch>,
     /// Run when `observe_server` is asked, so ONE test can stage a writer that moves between a
     /// caller's read and its write. `forget` probes the server between its instance guard and the
     /// registry write, and that gap is the only place a racing writer can reach — inside one
@@ -538,6 +541,14 @@ impl FakePane {
     /// Adjust one field of an otherwise-sendable pane.
     /// This fake, reporting `socket` as the server it is on. A removal or a probe that compares a
     /// row's endpoint against the caller's own needs the caller to have one.
+    /// What `session_activity` reports for one session, which is a row's age when no ledger has
+    /// one. See [`PaneInner::activity`].
+    pub(crate) fn active_at(self, session: &str, at: agent_manager::clock::Epoch) -> Self {
+        self.with(|inner| {
+            inner.activity.insert(session.to_string(), at);
+        })
+    }
+
     /// Arm a side effect for the moment `observe_server` is asked. See [`PaneInner::on_observe`].
     pub(crate) fn while_probing(self, run: impl Fn() + Send + Sync + 'static) -> Self {
         self.with(|inner| inner.on_observe = Some(Box::new(run)))
@@ -614,6 +625,10 @@ impl Driver for FakePane {
             anyhow::bail!("tmux could not be asked to keep the server up");
         }
         Ok(())
+    }
+
+    fn session_activity(&self) -> std::collections::HashMap<String, agent_manager::clock::Epoch> {
+        self.0.activity.clone()
     }
 
     fn observe_server(&self, session: &str) -> Result<agent_manager::tmux::ServerAnswer> {

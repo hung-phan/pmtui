@@ -511,7 +511,10 @@ pub(crate) fn project_row_detail(
         }
     }
     // RIGHT-ALIGNED TO THE PANE EDGE so the ages form a column that reads down and compares. Source
-    // is `ProjectView::last_activity`: the driver's `observed_at`, else the ledger's `updated_at`.
+    // is `ProjectView::last_activity`: the NEWER of the terminal's own `#{session_activity}` and
+    // the ledger's `updated_at`. This comment used to name a driver `observed_at` fallback that did
+    // not exist, and the ledger alone left a session pmd never drove with no age at all.
+    // → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the fallback".
     if left >= ROW_AGE_COL_W {
         spans.push(Span::raw(" ".repeat(usize::from(left - ROW_AGE_COL_W))));
         spans.push(Span::styled(

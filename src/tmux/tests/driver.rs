@@ -310,3 +310,20 @@ fn an_exit_written_during_a_replacement_observation_still_completes() {
         "the wrapper's own exit outranks a stranger's silence"
     );
 }
+
+/// A DRIVER THAT CLAIMS NOTHING REPORTS NO ACTIVITY, which is the default's whole contract.
+///
+/// `session_activity` is additive, like `observe_server`: a driver that cannot read a server's
+/// clock must answer with an EMPTY map, and a caller must read that as "no answer" rather than as
+/// "no activity". The distinction is what keeps a row whose server is gone from losing the age its
+/// ledger still holds.
+/// → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the fallback".
+#[test]
+fn a_driver_that_names_no_activity_answers_with_an_empty_map() {
+    let d = FakeDriver::new();
+
+    assert!(
+        Driver::session_activity(&d).is_empty(),
+        "the default must claim nothing, so absence stays distinguishable from zero"
+    );
+}
