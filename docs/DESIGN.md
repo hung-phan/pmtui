@@ -206,6 +206,12 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   wrong guess has nothing to destroy. It takes the spawn-broker lease for a job row like every other
   drop, accepts an UNLOCKED registry lease where `remove` refuses one (its whole scope is the row,
   so there are no files a racing writer could strand), and NAMES what it kept.
+- AND IT REFUSES WHILE THE TERMINAL IS RUNNING AND REACHABLE, because `reap::sweep_orphan_loops`
+  ends every `pm-*` session with no row — so forgetting a live one is a DELAYED KILL at the next pmd
+  start, which an install triggers. `Reach::EndIt` with a bound identity IS that positive answer;
+  with none to bind, `observe_server` is asked. A dead or silent server still passes, which is the
+  dead end the verb exists for. The guard compares the row's `instance_id`, through
+  `a_row_that_is_not_the_one_confirmed`, like every other guarded verb.
   → `docs/decisions.md`, "a row is forgotten without a claim about its child".
 - A DESTRUCTIVE STEP KILLS ON THE SERVER ITS PROBE CLEARED, not at that server's ADDRESS.
   `observe_server` and a following `terminate` are two connections, and a socket path can be

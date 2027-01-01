@@ -21,6 +21,13 @@ since a capability nobody is told about closes nothing.
 Deliberately NOT a relaxed `--remove`: widening `--launched-on` to a silent socket would make the
 destructive path reachable on the strength of silence, which is what two reverted fixes already did
 wrong. Its own test caught a parse arm that did not advance the argument index.
+
+The Mac session's review then found that it was a DELAYED KILL: `sweep_orphan_loops` ends every
+`pm-*` session with no row, so a forgotten live pane died at the next pmd start — measured with real
+panes, against a control. It now refuses while the terminal positively answers that it is running,
+naming `--remove`; a dead or silent server still passes. The same review found the instance guard
+comparing the launch's request id instead of the row's `instance_id`, and three messages that had
+lost their line continuations.
 → `docs/decisions.md`, "a row is forgotten without a claim about its child".
 ## 2027-01-01 — a drain test asked for something the product never promised
 

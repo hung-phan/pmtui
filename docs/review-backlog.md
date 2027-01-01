@@ -143,8 +143,12 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     worktree, purges no state, and NAMES what it kept. It takes the spawn-broker lease for a job row
     and accepts an unlocked registry lease, because its whole scope is the row. `--expect-instance`
     qualifies it. All three dead-end refusals now name it — a capability nobody is told about would
-    not have closed this row. → `docs/decisions.md`, "a row is forgotten without a claim about its
-    child".
+    not have closed this row.
+  - **IT REFUSES WHILE THE TERMINAL IS RUNNING**, which the Mac session's review is the only reason
+    it does. `sweep_orphan_loops` ends every `pm-*` session with no row, so the first shape of this
+    verb was a DELAYED KILL: real panes on macOS kept running through the forget and died at the
+    next pmd start, against a control that survived it. A dead or silent server still passes.
+    → `docs/decisions.md`, "a row is forgotten without a claim about its child".
 
 - [ ] **A symlink alias to the registry is a second lock.** The broker lock path is derived from the
   registry's SPELLING (`src/lease.rs:133`), `session_cli.rs:571` returns that spelling verbatim, and

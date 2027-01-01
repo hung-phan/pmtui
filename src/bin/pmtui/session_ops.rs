@@ -1330,6 +1330,8 @@ pub(crate) struct Forgotten {
 pub(crate) fn forget(
     reg_path: &Path,
     id: &str,
+    session: &str,
+    driver: &dyn agent_manager::tmux::Driver,
     // `--expect-instance`: the row-instance token the confirmation was opened against, as
     // [`remove`] takes it. Forgetting the wrong instance is the harm this guards.
     expect_instance: Option<&str>,
@@ -1347,12 +1349,14 @@ pub(crate) fn forget(
                 Ok(Some(held)) => Some(held),
                 Ok(None) => {
                     return Err(Refusal::Retryable(format!(
-                        "{id} was not changed: another process holds the spawn-broker lease, and a                          job row is dropped under it. Nothing was touched; forget it again."
+                        "{id} was not changed: another process holds the spawn-broker lease, and a job \
+                         row is dropped under it. Nothing was touched; forget it again."
                     )));
                 }
                 Err(error) => {
                     return Err(Refusal::Retryable(format!(
-                        "{id} was not changed: the spawn-broker lock could not be opened                          ({error}). Nothing was touched; forget it again."
+                        "{id} was not changed: the spawn-broker lock could not be opened ({error}). \
+                         Nothing was touched; forget it again."
                     )));
                 }
             }
@@ -1368,25 +1372,59 @@ pub(crate) fn forget(
     {
         return Err(refusal);
     }
+    // THE SAME COMPARISON EVERY GUARDED VERB MAKES, which is the row's `instance_id` and NOT the
+    // launch's request id. This compared the request id first: with a row's real instance token it
+    // REFUSED, with the request id it dropped the row, and a chat row with no launch could never
+    // match at all. Measured on macOS by the `pmtui` session.
+    // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
     let expected = expect_instance.map(str::to_string);
-    if let Some(want) = expected.as_ref()
-        && row.launch.as_ref().map(|l| l.request_id.clone()).as_ref() != Some(want)
+    if let Some(want) = expected.as_deref()
+        && let Some(refusal) = a_row_that_is_not_the_one_confirmed(want, Some(&row), id)
     {
-        return Err(Refusal::Stale(format!(
-            "{id} is not the session the confirmation was opened against, so nothing was touched"
-        )));
+        return Err(refusal);
     }
+
+    // A FORGET MUST NOT BECOME A DELAYED KILL, which is what it was until this gate.
+    //
+    // `daemon::reap::sweep_orphan_loops` ends every `pm-*` session with no row, so dropping the row
+    // of a LIVE terminal hands it to the next pmd start — and an install restarts pmd. Measured on
+    // macOS with real panes: a forgotten job row and a forgotten chat row both kept running, then
+    // `pmd` logged "startup swept 2 orphan project terminal(s)" and both were gone. The control,
+    // the same rows without a forget, survived the same start.
+    //
+    // SO A POSITIVE ANSWER THAT IT IS RUNNING IS A REFUSAL, and nothing else is. `Reach::EndIt`
+    // with a bound identity IS that answer: the launch's own server attested `StillRunning`. With
+    // no identity to bind — a chat child, or a row with no launch, which lives on the server its
+    // dashboard runs on — nothing has been attested yet, so this asks. A server that is DEAD or
+    // SILENT still passes, which is the whole dead end this verb exists for.
+    // → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+    if let Reach::EndIt { bound } = reach_for_removal(reg_path, &row, &reg, driver, None) {
+        let running = match bound {
+            Some(_) => true,
+            None => matches!(
+                driver.observe_server(session),
+                Ok(agent_manager::tmux::ServerAnswer::Answered { present: true, .. })
+            ),
+        };
+        if running {
+            return Err(Refusal::Terminal(format!(
+                "{id} was not changed: its terminal is running and this pmtui can reach it, so \
+                 forgetting the row would leave a terminal no row owns and the next pmd start \
+                 would end it. Close it properly instead: pmtui session --id {id} --remove --yes."
+            )));
+        }
+    }
+
     let out = Forgotten {
         state_dir: ProjectPaths::for_session(&row.root, id).state_dir(),
         branch: crate::app::job_worktree(&row).map(|w| w.branch),
     };
+    // The belt the unlocked lease needs: `retain` decides against the registry as it is NOW, and it
+    // compares the instance the guard above cleared rather than the id alone.
     lease
         .update(|reg| {
-            reg.projects.retain(|p| {
-                p.id != id
-                    || (expected.is_some()
-                        && p.launch.as_ref().map(|launch| launch.request_id.clone()) != expected)
-            })
+            reg.projects
+                .retain(|p| p.id != id || (expected.is_some() && p.instance_id != expected))
         })
         .map_err(refuse)?;
     Ok(out)

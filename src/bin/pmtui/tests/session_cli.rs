@@ -2206,15 +2206,13 @@ fn the_job_logs_depth_defaults_and_clamps() {
 
 /// `--forget` DROPS THE ROW AND KILLS NOTHING, and says what it left behind.
 ///
-/// The row's terminal is live here on purpose: forget makes no claim about the child, so a pane
-/// that answers is neither a reason to refuse nor a thing to end.
+/// The pane is ABSENT here, which is the case the verb is for. A live one is refused by
+/// `forget_refuses_while_the_terminal_is_running_because_the_next_pmd_would_end_it`.
 /// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
 #[test]
 fn forget_drops_the_row_and_names_what_it_kept() {
     let (_d, reg) = fixture();
-    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
-    let session = agent_manager::tmux::session_name("alpha", &root);
-    let pane = crate::tests::FakePane::live(&session, "> idle");
+    let pane = crate::tests::FakePane::default();
 
     let out = run_verb_on(&reg, &["--id", "alpha", "--forget", "--yes"], pane.clone());
 
@@ -2230,6 +2228,41 @@ fn forget_drops_the_row_and_names_what_it_kept() {
         out.detail.contains("nothing was killed") && out.detail.contains("is kept"),
         "a caller told only \"forgotten\" would think the files were gone: {}",
         out.detail
+    );
+}
+
+/// A FORGET IS NOT A DELAYED KILL, which is what it was until this gate.
+///
+/// `daemon::reap::sweep_orphan_loops` ends every `pm-*` session with no row, so dropping the row of
+/// a LIVE terminal hands it to the next pmd start — and an install restarts pmd. Measured on macOS
+/// with real panes by the `pmtui` session: a forgotten job row and a forgotten chat row both kept
+/// running, then pmd logged "startup swept 2 orphan project terminal(s)" and both were gone, while
+/// the control rows without a forget survived the same start.
+/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+#[test]
+fn forget_refuses_while_the_terminal_is_running_because_the_next_pmd_would_end_it() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--forget", "--yes"], pane.clone());
+
+    assert_eq!(exit_code(&out), 1, "{}", out.detail);
+    assert!(
+        out.detail.contains("--remove"),
+        "it must name the verb that DOES close a reachable session: {}",
+        out.detail
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "and it ended nothing on the way out: {:?}",
+        pane.terminated()
+    );
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "the row is still there"
     );
 }
 

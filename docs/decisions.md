@@ -77,6 +77,30 @@ already covers.
 **`--expect-instance` qualifies it**, because forgetting the wrong instance is exactly the harm that
 guard exists for.
 
+**AND A FORGET WAS A DELAYED KILL UNTIL THE MAC SESSION MEASURED IT.** `daemon::reap::
+sweep_orphan_loops` ends every `pm-*` session with no row, and a forget makes exactly that. With
+real panes on macOS: a forgotten job row and a forgotten chat row both kept running, then `pmd`
+logged "startup swept 2 orphan project terminal(s)" and both were gone. The control — the same rows
+without a forget — survived the same start. An install restarts pmd, so this was not a corner.
+
+That defeats the verb's whole promise, so it now REFUSES while the terminal answers positively that
+it is running and this process can reach it, naming `--remove` instead. `Reach::EndIt` with a bound
+identity IS that answer, since the launch's own server attested `StillRunning`; with no identity to
+bind — a chat child, or a row with no launch — nothing has been attested, so `observe_server` is
+asked. A DEAD OR SILENT SERVER STILL PASSES, which is the dead end this verb is for, and a job on
+another server is outside the sweep's reach anyway. The test that asserted the old behaviour — a
+live pane forgotten and left running — now asserts the refusal, because its premise was the bug.
+
+**The same review found the guard comparing the wrong field.** It compared `launch.request_id`,
+which is the launch re-check `remove` uses as a BELT, not the identity every guarded verb compares.
+Measured: the row's real instance token refused, the request id dropped the row, and a chat row with
+no launch could never match at all. It goes through `a_row_that_is_not_the_one_confirmed` now, and
+the `retain` belt compares `instance_id` too.
+
+**And three messages had lost their line continuations**, printing a long run of spaces mid-sentence
+— a python-side edit ate the trailing backslash of a Rust string literal. Worth naming because the
+compiler cannot see it and `fmt` does not either: only reading the rendered message does.
+
 **Found by the test, not by review: the parse arm did not advance the argument index.** `--forget`
 set the verb and then read itself again, so the second `set` reported "give exactly one of" — a
 wrong-looking usage error from a correct command line. A CLI verb is four edits (the flag list, the

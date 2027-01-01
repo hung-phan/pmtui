@@ -597,7 +597,8 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     }
     if verb == Verb::Forget && !yes {
         return bad(format!(
-            "--forget drops {id} from the list for good and tells its parent nothing \u{2014} pass              --yes to confirm"
+            "--forget drops {id} from the list for good and tells its parent nothing \u{2014} \
+             pass --yes to confirm"
         ));
     }
     if verb == Verb::Remove && !yes {
@@ -951,9 +952,12 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 Done::AlreadyThere
             })
         }
-        (Verb::Forget, Some(_)) => session_ops::forget(
+        (Verb::Forget, Some(root)) => session_ops::forget(
             &reg_path,
             &args.id,
+            // Derived the way the dashboard derives it, so the CLI cannot probe another terminal.
+            &agent_manager::tmux::session_name(&args.id, std::path::Path::new(root)),
+            (deps.driver)(&args.socket).as_ref(),
             args.expect_instance.as_deref(),
             // The CLI brokers nothing, so a job row's drop takes the lease here or refuses.
             session_ops::Broker::Take,
@@ -1196,6 +1200,13 @@ Verbs (exactly one):
                           typed and one of that decision's own options.
   --remove --yes          close it for good: end its terminal, answer its parent, delete its
                           own state and drop its row. --yes is required.
+
+  --forget --yes          drop its row and CLAIM NOTHING about the child: no terminal is ended,
+                          no receipt is written, no worktree is pruned and no state is deleted.
+                          For the row whose recorded tmux server has died, which --remove refuses
+                          for ever. REFUSED while its terminal is running and reachable, because
+                          a terminal with no row is ended by the next pmd start. Names what it
+                          kept. --yes is required.
 
   --launched-on <socket>  with --remove only: the tmux server you say this row ran on. It is
                           read ONLY for a launched row whose own records name none, which is

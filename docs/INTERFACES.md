@@ -264,6 +264,9 @@ pmtui session --job-log --id <job-id> [--lines N] [--json] [--registry <path>]
   publish `cancelled` for it. A forget needs no proof about the server because a wrong guess has
   nothing to destroy. A job row is still dropped under the spawn-broker lease (exit 3 if another
   process holds it), and `--yes` is required, as for `--remove`.
+  IT REFUSES WITH **exit 1** WHILE THE TERMINAL IS RUNNING and this process can reach it, naming
+  `--remove` instead: a terminal with no row is ended by the next pmd start, so forgetting a live
+  one would kill it later rather than never. A dead or silent server still passes.
   → `docs/decisions.md`, "a row is forgotten without a claim about its child".
 - `--expect-instance <token>` is a MODIFIER, accepted only with `--remove`, `--forget` and
   `--message` (any

@@ -3135,7 +3135,8 @@ fn forget_drops_the_row_that_another_server_refuses_and_kills_nothing() {
     .expect_err("still refused, because forget is a separate capability and not a relaxed one");
     assert!(why.message().contains("--forget"), "{}", why.message());
 
-    let kept = super::forget(&reg, "alpha", None, super::Broker::Take).expect("forgotten");
+    let kept = super::forget(&reg, "alpha", &session, &pane, None, super::Broker::Take)
+        .expect("forgotten");
 
     let left: Vec<String> = Registry::load(&reg)
         .unwrap()
@@ -3156,9 +3157,14 @@ fn forget_drops_the_row_that_another_server_refuses_and_kills_nothing() {
     assert_eq!(kept.state_dir, paths.state_dir(), "and it is named back");
 }
 
-/// A STALE CONFIRMATION FORGETS NOTHING. The guard `--remove` carries applies here for the same
-/// reason: the answer to a stale confirmation is a new one, not a drop of whatever is at that id
-/// now. → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+/// A STALE CONFIRMATION FORGETS NOTHING, AND THE FIELD IT COMPARES IS THE ROW INSTANCE.
+///
+/// This compared `launch.request_id` first — the launch re-check `remove` uses as a belt, not the
+/// identity every guarded verb compares. The `pmtui` session measured the consequence on macOS: the
+/// row's REAL instance token refused, the request id dropped the row, and a chat row with no launch
+/// could never match at all. So the row below carries both, set to different values, and the guard
+/// must accept the instance and refuse the request id.
+/// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
 #[test]
 fn forget_refuses_a_row_that_is_not_the_instance_the_confirmation_named() {
     let (_d, reg, root) = fixture();
@@ -3179,17 +3185,44 @@ fn forget_refuses_a_row_that_is_not_the_instance_the_confirmation_named() {
         }
     })
     .unwrap();
-    let _ = root;
 
-    let why = super::forget(&reg, "alpha", Some("then"), super::Broker::Take)
-        .expect_err("a different instance");
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.instance_id = Some("the-instance".into());
+        }
+    })
+    .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::default();
 
+    // THE REQUEST ID IS NOT THE INSTANCE, and passing it must refuse rather than drop the row.
+    let why = super::forget(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("now"),
+        super::Broker::Take,
+    )
+    .expect_err("the request id is not this row's instance");
     assert!(matches!(why, super::Refusal::Stale(_)), "{why:?}");
     assert_eq!(
         Registry::load(&reg).unwrap().projects.len(),
         1,
         "the row is still there"
     );
+
+    // And the real instance token is accepted.
+    super::forget(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("the-instance"),
+        super::Broker::Take,
+    )
+    .expect("the row instance matches");
+    assert!(Registry::load(&reg).unwrap().projects.is_empty());
 }
 
 /// A row nobody has is a terminal refusal, not a silent success: a caller that asked to forget
@@ -3198,7 +3231,9 @@ fn forget_refuses_a_row_that_is_not_the_instance_the_confirmation_named() {
 fn forget_refuses_an_id_no_row_has() {
     let (_d, reg, _root) = fixture();
 
-    let why = super::forget(&reg, "nope", None, super::Broker::Take).expect_err("no such row");
+    let pane = FakePane::default();
+    let why = super::forget(&reg, "nope", "pm-nope", &pane, None, super::Broker::Take)
+        .expect_err("no such row");
 
     assert!(!why.is_retryable(), "{}", why.message());
     assert!(why.message().contains("nope"), "{}", why.message());
