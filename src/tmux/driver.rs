@@ -177,6 +177,22 @@ pub trait Driver: Send + Sync {
         Ok(ServerAnswer::Unasked)
     }
 
+    /// WHEN EACH SESSION ON THIS SERVER LAST DID ANYTHING, as `#{session_activity}` reports it.
+    ///
+    /// THE ONLY SOURCE OF A SESSION'S ACTIVITY THAT EXISTS WITHOUT pmd. A row's age used to come
+    /// from the ledger's `updated_at` alone, which pmd writes — so a session pmd has never driven
+    /// had no age at all and the column read `—` beside a terminal that moved seconds ago. Six rows
+    /// on a real fleet. tmux has known this all along.
+    ///
+    /// ONE CALL PER SERVER, never one per row: `list-sessions` answers for every session at once,
+    /// and a per-row probe twice a second is what this avoids. The default is EMPTY, so a fake
+    /// driver needs no change and a caller must treat absence as "no answer" rather than "no
+    /// activity". → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the
+    /// fallback".
+    fn session_activity(&self) -> std::collections::HashMap<String, crate::clock::Epoch> {
+        std::collections::HashMap::new()
+    }
+
     /// START THIS SERVER AND KEEP IT ANSWERING AFTER ITS LAST SESSION ENDS (`exit-empty off`).
     ///
     /// For a launch whose pane is the ONLY thing on its server: by default tmux exits with its last

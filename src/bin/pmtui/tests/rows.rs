@@ -2012,3 +2012,78 @@ fn a_paused_parent_drags_its_needy_child_to_the_bottom() {
         "a paused row IS drawn above a running one when lineage puts it there"
     );
 }
+
+// ---- the age column's source: the pane first, the ledger second ------------------------
+
+/// A SESSION pmd HAS NEVER DRIVEN STILL HAS AN AGE.
+///
+/// `read_agent_loop` takes `last_activity` from the ledger's `updated_at`, which only pmd writes,
+/// so a row with no `state.json` had none at all and the column read `—` beside a terminal that
+/// moved seconds ago. Measured on a real fleet: six rows, two of them enabled with live tmux
+/// sessions. tmux has known this all along as `#{session_activity}`.
+/// → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the fallback".
+#[test]
+fn a_row_with_no_ledger_takes_its_age_from_the_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
+    let session = agent_manager::tmux::session_name("bot", &root);
+    let mut app = app_with(vec![], UiMode::Normal);
+    app.registry_path = reg_path.clone();
+    app.agent_tmux = Box::new(crate::tests::FakePane::default().active_at(&session, 4_242));
+
+    app.refresh();
+
+    assert_eq!(
+        app.projects[0].last_activity,
+        Some(4_242),
+        "no ledger exists, so the terminal's own activity is the only answer"
+    );
+}
+
+/// THE NEWER OF THE TWO WINS. The ledger is pmd's heartbeat and the pane is the terminal's own
+/// activity; neither is always the later one, and a row's age must be the last time ANYTHING
+/// happened rather than whichever source the code looked at first.
+#[test]
+fn a_rows_age_is_the_newer_of_the_ledger_and_the_terminal() {
+    for (ledger_at, pane_at, want) in [(1_000, 9_000, 9_000), (9_000, 1_000, 9_000)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
+        let paths = ProjectPaths::for_session(&root, "bot");
+        let ledger = job::AgentLoopState::fresh(Engine::Claude, Some(300), ledger_at);
+        job::save(&paths, &ledger).unwrap();
+        let session = agent_manager::tmux::session_name("bot", &root);
+        let mut app = app_with(vec![], UiMode::Normal);
+        app.registry_path = reg_path.clone();
+        app.agent_tmux = Box::new(crate::tests::FakePane::default().active_at(&session, pane_at));
+
+        app.refresh();
+
+        assert_eq!(
+            app.projects[0].last_activity,
+            Some(want),
+            "ledger {ledger_at} and pane {pane_at} must report {want}"
+        );
+    }
+}
+
+/// A SERVER THAT ANSWERS NOTHING LEAVES THE LEDGER ALONE. An unreachable tmux returns an empty
+/// map, and an empty map must read as "no answer" rather than as "no activity" — otherwise a row
+/// whose server is gone would lose the history its ledger still holds.
+#[test]
+fn a_silent_server_does_not_erase_the_ledgers_age() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg_path, root) = reg_with_agent_loop(dir.path(), "bot");
+    let paths = ProjectPaths::for_session(&root, "bot");
+    job::save(
+        &paths,
+        &job::AgentLoopState::fresh(Engine::Claude, Some(300), 7_777),
+    )
+    .unwrap();
+    let mut app = app_with(vec![], UiMode::Normal);
+    app.registry_path = reg_path.clone();
+    app.agent_tmux = Box::new(crate::tests::FakePane::default());
+
+    app.refresh();
+
+    assert_eq!(app.projects[0].last_activity, Some(7_777));
+}

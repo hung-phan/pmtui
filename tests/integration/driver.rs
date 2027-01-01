@@ -1108,3 +1108,52 @@ fn a_live_but_empty_server_is_not_a_failed_kill() {
         "an empty server is not a failed kill on the bound path either"
     );
 }
+
+/// ACCEPTANCE: REAL TMUX REPORTS A SESSION'S ACTIVITY, and the driver parses it.
+///
+/// A row's age is the newer of this and the ledger. The ledger alone left a session pmd had never
+/// driven with no age at all, beside a terminal that had moved seconds ago. A fake can prove the
+/// wiring; only a real server proves the format string and the parse.
+/// → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the fallback".
+#[test]
+#[ignore]
+fn real_tmux_reports_when_each_session_last_moved() {
+    if !tmux_available() {
+        eprintln!("skipping session activity test: tmux not available");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let socket = TmuxSocket::new("pm-activity");
+    let driver = TmuxDriver::with_socket(socket.name());
+    let session = session_name("activity-probe", dir.path());
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    driver
+        .launch_interactive(
+            &session,
+            dir.path(),
+            &["sh".to_string(), "-c".to_string(), "sleep 30".to_string()],
+            &agent_manager::tmux::ManagedEnv::default(),
+        )
+        .expect("a session starts");
+
+    let seen = driver.session_activity();
+    let at = seen
+        .get(&session)
+        .copied()
+        .unwrap_or_else(|| panic!("no activity for {session}; map held {:?}", seen.keys()));
+    // A PLAUSIBLE INSTANT, not an exact one: the assertion is that tmux answered with a real
+    // timestamp this driver parsed, which a 0 or a garbled line would both fail.
+    assert!(
+        at >= before - 5 && at <= before + 120,
+        "activity {at} is not near {before}"
+    );
+    // AND THE MAP IS KEYED BY SESSION, so an absent one reads as no answer rather than as zero.
+    assert!(
+        !seen.contains_key("pm-not-a-session"),
+        "an absent session must not appear"
+    );
+}
