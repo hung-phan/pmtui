@@ -131,6 +131,11 @@ The harness makes the risk of each of them hard. Each one goes to the human at e
 **These three kinds report your own uncertainty:** `ambiguity`, `expert_needed` and `worker_stuck`.
 On Autopilot, a decider can review them in place of the human. On Standard, they go to the human.
 
+THE PERSON CHOOSES AUTOPILOT. They set that tier for this session to delegate the routine decisions
+inside the goal they gave you. They can set it back at any time. The decider reads only. It cannot
+write your files, and it cannot move a stop out of the first group. So your kind and your effect
+axes decide who reads your question. Choose them by what the answer would authorize.
+
 `risk_class` does not move your stop from the second group into the first. On Autopilot the decider
 reviews an `ambiguity` also when you write `risk_class: "hard"`.
 

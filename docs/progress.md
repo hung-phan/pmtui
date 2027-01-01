@@ -10,6 +10,19 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-01 — a skills audit found three wrong instructions
+
+`pmtui-coordinator` and `pmtui-worker` read CRITICAL on skills.sh, from one rule the audit itself
+scores at medium. We dispute it on both, and the coordinator half is backwards: the instruction it
+calls concealment exists because a reason would be invented, measured in December. The worker now
+says whose choice Autopilot is, which is what its text was actually missing.
+
+Reviewing the skills against the code found three instructions wrong on their own terms: the
+coordinator classified a stop by who asked rather than by what the answer would authorize, it said a
+queued request is absent from `--status` when the product emits `unclaimed`, and `pmtui-spawn` told a
+worker to conclude from two polls that no dashboard is running.
+→ `docs/decisions.md`, "a security audit found three wrong instructions, and one finding we dispute".
+
 ## 2027-01-01 — forget reported a drop it had not made
 
 Found by `pmtui-codex` reading the MERGED code, a review round that usually does not happen. The
