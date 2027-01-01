@@ -147,7 +147,18 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
   blast radius: every lock path in the product is derived this way, not only this one.
 ## observed, not yet diagnosed (7)
 
-- [ ] **tests/integration/autopilot_dial.rs:529** · `the dial test trusts a sort order it does not set`
+- [x] **tests/integration/autopilot_dial.rs:529** · `the dial test trusts a sort order it does not set`
+  - **FIXED 2027-01-01, AND THE COMMENT WAS THE WRONG PART.** `row_order`'s tiebreak below host,
+    needs-you and enabled is `Reverse(last_activity)` — newest active first — and the label only
+    breaks a tie BELOW that (`render/rows.rs:286-302`). So the premise "`a-loop` sorts FIRST at every
+    posture rank" was false, and the failing capture's `z-ctl` (2s) above `a-loop` (19s) was the
+    product behaving correctly. The suspicion in this row was right.
+  - `pmtui_fixture::select_row` now puts the selection on the named row by walking the list from the
+    top and reading the PREVIEW TITLE, which is the only on-screen statement of the selection that
+    does not depend on where the `▸` is drawn. The dial test calls it before every `m`.
+  - **VERIFIED BOTH WAYS**: the test passes with `select_row(…, "a-loop")` (73.9s, real tmux), and
+    pointing the same call at `"z-ctl"` fails with "`m` should turn autopilot ON for a-loop". So the
+    helper is load-bearing rather than decorative, which a passing run alone would not show.
   - **Claim** — `autopilot_off_stops_the_nudges_without_killing_the_session` failed once in CI on
     PR #291 with `m` having landed on `z-ctl` instead of `a-loop`: the capture showed `z-ctl`
     `monitoring [A] · every 5s` and `a-loop` `offline [S]`, with the `▸` on `z-ctl`. The run's own
@@ -190,6 +201,21 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     run, or run the full suite on macOS first.
     DO NOT simply drop the status assertion: `Stopped::Asked` passes with the reason never reaching
     a person at all, which is the half this row exists to protect.
+  - **WHAT A macOS RUN IS NEEDED FOR.** Two questions this devbox cannot answer. First, does it still
+    flake at all on current `main`? Second, how many frames past the twelfth does a refresh take to
+    put the reason back, which is the number the replacement assertion needs.
+
+    ```bash
+    mkdir -p /tmp/drainhunt
+    for i in $(seq 1 10); do
+      PATH=/usr/bin:/bin:/opt/homebrew/bin:$HOME/.cargo/bin cargo test > /tmp/drainhunt/run_$i.log 2>&1
+    done
+    grep -l FAILED /tmp/drainhunt/*.log | wc -l
+    grep -h -A 4 "panicked at" /tmp/drainhunt/*.log | head -20
+    ```
+
+    KEEP EVERY LOG AND GREP THE FILES, never the live run: twice on 2027-01-01 a flake's panic was
+    lost to a filtered invocation, and once the logs were deleted before being read.
 
 - [ ] **src/bin/pmtui/tests/schedule.rs** · `two Scheduler tests fail on every macOS run`
   - **Claim** — `an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it` compares a
@@ -222,6 +248,20 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     whatever the value's length. Do NOT weaken the assertion to "`/alpha/` appears somewhere in the
     frame": the candidate list already satisfies that with the ghost entirely absent, so it would
     tick this row while the feature stayed broken.
+  - **BOTH HALVES ARE FIXED ON `main` AS OF #305, AND NEITHER IS CONFIRMED ON macOS.** The
+    expectation now canonicalizes (`folder_of`) and the ghost's room is reserved before the value is
+    windowed. Both were verified on Linux, the second against a folder nested to the macOS shape.
+    TO TICK THIS ROW, run on macOS and paste the result:
+
+    ```bash
+    PATH=/usr/bin:/bin:/opt/homebrew/bin:$HOME/.cargo/bin cargo test --bins -- \
+      an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it \
+      the_form_draws_the_ghost_the_candidates_and_the_focused_time_hint \
+      a_deep_folder_still_gets_its_completion_drawn_on_the_folder_row
+    ```
+
+    All three passing ticks the row. Any failure: paste the PANIC, not a summary — the frame it
+    prints is what says which cell was wrong.
 
 - [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a
   release needs two or three manual reruns`
@@ -473,6 +513,24 @@ Follow-ups line in `docs/progress.md`, which is the WRONG place — an independe
 caught that same misfiling once (`docs/decisions.md`, 2026-12-17). This file owns a confirmed finding
 nobody has fixed.
 
+  - **WHAT A macOS RUN IS NEEDED FOR (added 2027-01-01).** This is an IGNORED integration profile, so
+    the ordinary suite never touches it. Run it serially, in its own worktree with its own target
+    directory — rebuilding in a checkout while this suite is executing the binary it built breaks a
+    gallery test, measured on 2027-01-01:
+
+    ```bash
+    git worktree add --detach /tmp/pmtui-macos "$(git rev-parse origin/main)"
+    cd /tmp/pmtui-macos
+    for i in $(seq 1 5); do
+      CARGO_TARGET_DIR=/tmp/pmtui-macos-target PATH=/usr/bin:/bin:/opt/homebrew/bin:$HOME/.cargo/bin \
+        cargo test --test integration -- --ignored --test-threads=1 > /tmp/js_$i.log 2>&1
+    done
+    grep -l FAILED /tmp/js_*.log; grep -h -A 6 "panicked at" /tmp/js_*.log | head -30
+    ```
+
+    Paste the panic verbatim. The row already holds one captured `last_status`; a SECOND capture is
+    what would separate the bundled `autopilot_dial` failure from this one, which the row says
+    deserves separating.
 - [ ] **A far host's child job is visible but NOT integrable.** The seeing half is FIXED by #147
   (`5e7a512`): `pmtui session --jobs` is a new read verb — the one verb on that surface that LISTS a
   job row where every other refuses one — and the fleet poll calls it after a successful listing,

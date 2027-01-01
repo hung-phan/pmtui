@@ -17,6 +17,18 @@ read the list, fired nothing, and repeated the same line on every 500ms sweep. `
 on a malformed file: 39 lines in 20 seconds. pmd now skips a problem that the previous sweep already
 reported, and reports it again if it clears and returns.
 → `docs/decisions.md`, "a standing scheduler fault is logged once".
+## 2026-12-31 — two Scheduler tests failed on macOS because of the machine, not the product
+
+Run on macOS against `7f9bc4b`. Of the three tests the backlog row names, two pass. The ghost test
+still failed: it read 60 characters of the Folder row, and a macOS temp folder needs 62. The frame
+shows `/alpha/` drawn in full. It now reads to the cell's border.
+
+`a_distant_occurrence_keeps_the_next_column_inside_its_budget` failed too. It expected UTC `00:00`
+where the frame draws the viewer's zone, and it wanted the temp folder drawn whole at 80 columns.
+It now sets the zone and uses `/far/work`. Both pass under Los Angeles, UTC and Kolkata time.
+
+Also seen working on macOS for the first time: a real pmd fired a cron rule with date fields, and the
+LAST column read `done`.
 
 ## 2027-01-01 — the LAST column's own test read the whole screen, like the one I had just fixed
 
@@ -34,6 +46,19 @@ demonstrated by a mutation only the new one catches.
 The union driver earned itself on the same merge: both journals merged silently and only the real
 code conflict in `schedule.rs` needed a human.
 → `docs/decisions.md`, "a completion nobody can see is not a completion".
+
+## 2027-01-01 — the dial test trusted a sort order it does not set
+
+`row_order`'s tiebreak below host, needs-you and enabled is `Reverse(last_activity)` — newest active
+first — and the label only breaks a tie below that. So the dial test's comment, which claimed
+`a-loop` "sorts FIRST at every posture rank", was false, and the one CI failure where `m` landed on
+`z-ctl` (2s) instead of `a-loop` (19s) was the product behaving correctly.
+
+`pmtui_fixture::select_row` now puts the selection on a named row by walking from the top and
+reading the PREVIEW TITLE — the only on-screen statement of the selection that does not depend on
+where the `▸` is drawn. Verified both ways on real tmux: passes at 73.9s with `"a-loop"`, and fails
+with "`m` should turn autopilot ON for a-loop" when the same call is pointed at `"z-ctl"`. A passing
+run alone would not have shown the helper was load-bearing.
 
 ## 2027-01-01 — the journals now merge by union, because four hand resolutions was three too many
 
