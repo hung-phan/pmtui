@@ -1366,6 +1366,20 @@ pub(crate) fn forget(
         _ => None,
     };
     let lease = Registry::lease(reg_path).map_err(refuse)?;
+    // A GUARD IS ONLY A GUARD UNDER A HELD LOCK. `Registry::lease` hands back an UNLOCKED lease
+    // when the lock file cannot be created, and an unguarded forget accepts that deliberately —
+    // its whole scope is the row and it deletes no file, so one unserialised write is better than
+    // refusing a person their only way out. `--expect-instance` is a different promise: it says the
+    // row did not change under the confirmation, and nothing can say that while another writer is
+    // unrestrained. So the guarded form alone refuses, and RETRYABLY, because the next attempt
+    // opens the lock again. → `docs/decisions.md`, "a guarded verb compares a row instance, not a
+    // row address".
+    if expect_instance.is_some() && !lease.is_locked() {
+        return Err(Refusal::Retryable(format!(
+            "{id} was not changed: its registry write lock could not be created, so the instance \
+             this was deciding about cannot be held still. Nothing was dropped."
+        )));
+    }
     let reg = read(reg_path)?;
     let Some(row) = reg.projects.iter().find(|p| p.id == id).cloned() else {
         return Err(Refusal::Terminal(format!("no session called {id}")));
@@ -1470,14 +1484,30 @@ pub(crate) fn forget(
         // has no way to know; saying which server it checked is what lets a person notice.
         checked: driver.socket().map(str::to_string),
     };
-    // The belt the unlocked lease needs: `retain` decides against the registry as it is NOW, and it
-    // compares the instance the guard above cleared rather than the id alone.
+    // A BELT WHOSE RESULT IS DISCARDED IS NOT A BELT. This ran the `retain` and returned `Ok`
+    // whatever it did, so a guarded forget whose row changed identity between the check above and
+    // this write reported "forgotten" about a row still listed. `pmtui-codex` found it by reading
+    // the merged code; the `retain` returns `()`, which is why nothing complained.
+    //
+    // The count is taken INSIDE the closure, against the registry this write actually saw, and
+    // `Cell` rather than a plain `let` because the closure is `FnOnce` behind a `&mut`.
+    let dropped = std::cell::Cell::new(false);
     lease
         .update(|reg| {
+            let before = reg.projects.len();
             reg.projects
-                .retain(|p| p.id != id || (expected.is_some() && p.instance_id != expected))
+                .retain(|p| p.id != id || (expected.is_some() && p.instance_id != expected));
+            dropped.set(reg.projects.len() < before);
         })
         .map_err(refuse)?;
+    if !dropped.get() {
+        // STALE, not terminal: the answer to a confirmation that went stale is a new one, and the
+        // row at that id now may be a different session a person has not looked at.
+        return Err(Refusal::Stale(format!(
+            "{id} was not changed: the row at that id is no longer the one this was deciding \
+             about, so nothing was dropped. Look at the session now at that name first."
+        )));
+    }
     Ok(out)
 }
 

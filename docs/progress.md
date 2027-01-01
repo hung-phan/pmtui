@@ -10,6 +10,16 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-01 — forget reported a drop it had not made
+
+Found by `pmtui-codex` reading the MERGED code, a review round that usually does not happen. The
+`retain` that drops the row returns `()`, so `forget` answered `Ok` whatever it did, and a guarded
+forget whose row changed identity between the guard and the write reported "forgotten" about a row
+still listed. It now counts inside the closure and refuses as `Stale`. `--expect-instance` also
+needs a HELD lock now: an unguarded forget accepts an unlocked lease on purpose, but a guard cannot
+promise a row held still while another writer is unrestrained.
+→ `docs/decisions.md`, "a row is forgotten without a claim about its child".
+
 ## 2027-01-01 — the multi-choice dialog flake was the fixture's one-second cadence
 
 The oldest real-tmux flake now has a mechanism. Several copies of the test at once reproduce it, and

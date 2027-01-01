@@ -147,6 +147,25 @@ server and the answering one differ, the terminal here is not this row's child w
 is called, and no verb on this machine is offered. → `docs/decisions.md`, "a socket path is an
 address, not a server process".
 
+**AND THE FIRST VERSION REPORTED A DROP IT HAD NOT MADE.** `pmtui-codex` found it by reading the
+MERGED code, which is the review round that usually does not happen. The `retain` that performs the
+drop returns `()`, so `forget` ran it and answered `Ok` whatever it did: a guarded forget whose row
+changed identity between the guard and the write said "forgotten" about a row still listed. The
+count is now taken inside the closure, against the registry that write actually saw, and a drop that
+did not happen is `Stale` — the answer to a confirmation that went stale is a new one.
+
+NOT COVERED BY A TEST, AND THAT IS STATED RATHER THAN HIDDEN. Reaching it needs the row to change
+between the guard and the write, which needs a second writer: inside one process the two comparisons
+read the same value and always agree. Verified by neutralising the check and finding the suite still
+green. Threads would pin a timing window rather than the decision, which is the reason
+`a_job_the_hint_missed` gives for the same choice.
+
+**AND `--expect-instance` NOW NEEDS A HELD LOCK.** An unguarded forget accepts an unlocked lease
+deliberately — its whole scope is the row, it deletes no file, and refusing would take away a
+person's only way out on a read-only mount. The guard is a different promise: that the row did not
+change under the confirmation, which nothing can make while another writer is unrestrained. So the
+guarded form alone refuses, retryably. The asymmetry is the point, and its test asserts both halves.
+
 **One residue, documented rather than fixed.** A chat row records no socket, so a forget run against
 the WRONG `--socket` cannot see its live pane, and pmd on the right one then sweeps it. The verb has
 no way to know which server to ask. The success `detail` therefore NAMES the server it asked, which

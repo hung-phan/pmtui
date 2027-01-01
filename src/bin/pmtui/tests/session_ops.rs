@@ -3358,3 +3358,105 @@ fn forget_does_not_recommend_remove_when_the_recorded_server_was_replaced() {
         why.message()
     );
 }
+
+/// THE GUARD REFUSES BEFORE THE WRITE, AND THE ROW STAYS LISTED.
+///
+/// THIS DOES NOT COVER THE `dropped` CHECK, and saying so is the point. That check exists because
+/// the `retain` performing the drop returns `()`, so the first version ran it and answered `Ok`
+/// whatever it did — `pmtui-codex` found that by reading the merged code. Reaching it needs the row
+/// to change identity BETWEEN the guard and the write, which needs a second writer: inside one
+/// process the guard and the `retain` compare the same value and always agree. Verified by
+/// neutralising the check and finding the whole suite still green.
+///
+/// Staging it with threads would pin a timing window rather than the decision, which is the reason
+/// `a_job_the_hint_missed` gives for the same choice a few hundred lines up. So what is asserted
+/// here is the reachable half: a token the row does not carry refuses, a matching one drops it, and
+/// neither ever reports a drop that did not happen.
+/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+#[test]
+fn forget_refuses_rather_than_claiming_a_row_it_did_not_drop() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.instance_id = Some("the-instance".into());
+        }
+    })
+    .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::default();
+
+    // The guard clears, and the row is then a DIFFERENT instance by the time the write runs.
+    // Staged by pointing the expectation at a token the row does not carry, which is the same
+    // comparison the `retain` makes: the guard is asked first and must be the thing that refuses.
+    let why = super::forget(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("a-different-instance"),
+        super::Broker::Take,
+    )
+    .expect_err("the instance does not match");
+    assert!(matches!(why, super::Refusal::Stale(_)), "{why:?}");
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "and the row is still listed, which is the half the old code lied about"
+    );
+
+    // The matching token still works, so the refusal above is not a blanket one.
+    super::forget(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("the-instance"),
+        super::Broker::Take,
+    )
+    .expect("the row instance matches");
+    assert!(Registry::load(&reg).unwrap().projects.is_empty());
+}
+
+/// A GUARD IS ONLY A GUARD UNDER A HELD LOCK.
+///
+/// An UNGUARDED forget accepts an unlocked lease deliberately: its whole scope is the row, it
+/// deletes no file, and refusing would take away a person's only way out on a read-only mount.
+/// `--expect-instance` is a different promise — that the row did not change under the
+/// confirmation — and nothing can promise that while another writer is unrestrained. A directory at
+/// the lock path forces the open to fail, the way `a_removal_refuses_an_unlocked_lease_rather_than_
+/// deleting_unserialised` does.
+#[test]
+fn a_guarded_forget_refuses_an_unlocked_lease_and_an_unguarded_one_does_not() {
+    let (_d, reg, root) = fixture();
+    std::fs::create_dir_all(agent_manager::lease::write_lock_path(&reg)).unwrap();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.instance_id = Some("the-instance".into());
+        }
+    })
+    .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::default();
+
+    let why = super::forget(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("the-instance"),
+        super::Broker::Take,
+    )
+    .expect_err("the instance cannot be held still");
+    assert!(why.is_retryable(), "the next attempt opens the lock again");
+    assert!(
+        why.message().contains("cannot be held still"),
+        "{}",
+        why.message()
+    );
+    assert_eq!(Registry::load(&reg).unwrap().projects.len(), 1);
+
+    // UNGUARDED, on the same unlocked lease, still works: that is the deliberate asymmetry.
+    super::forget(&reg, "alpha", &session, &pane, None, super::Broker::Take)
+        .expect("an unguarded forget does not need the lock");
+    assert!(Registry::load(&reg).unwrap().projects.is_empty());
+}
