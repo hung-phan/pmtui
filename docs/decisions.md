@@ -125,6 +125,14 @@ three were found by `pmtui-codex` reviewing the skills against the code, not by 
    instruction, and it needs no model of the broker to be correct. An instruction that explains WHY
    is only better than a bare rule when the explanation is true.
 
+**THE PROSE WAS CHECKED WITH THE FULL STE LINTER, not only the repo's gate.**
+`src/skills/tests/plain_language.rs` enforces sentence length and the em-dash aside, which is what
+`cargo test` fails on. The `asd-ste100` skill's `ste-lint.py` checks more: phrasal verbs,
+nominalization, semicolons, marketing adjectives, passive voice and compound tenses. Every shipped
+skill passes it with ZERO HARD violations. Two advisory findings were in sentences added here — both
+compound tenses — and both are reworded. The rest are pre-existing passive-voice advisories, which
+the linter never fails a run on.
+
 **W011 and W013 are accepted and kept disclosed.** W011 — third-party text reaching an agent through
 peer replies and child receipts — is a real ingress surface, and the screens are already there:
 `pmtui-message` denies a peer authority, and the coordinator screens a peer before its queue. W013 is
