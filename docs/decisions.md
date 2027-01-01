@@ -39,6 +39,35 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## the dialog test runs at a cadence the product sets
+
+2027-01-01.
+
+**Chosen:** `supervisor_selects_a_live_multi_choice_end_to_end_over_real_tmux` seeds a 60-second
+cadence, `CADENCE_MIN_S`, instead of 1 second. The product does not change.
+
+**Evidence, from a trace of a failing run.** pmd sent the keys for options 2 and 3 and saved its
+audit. One second later the cadence was due and it read the pane again. The dialog was half redrawn:
+both boxes checked, no cursor. That frame classifies as human-only, so `park_dialog` wrote "waiting
+on an interactive prompt in its own session" over the audit. With three copies of the test at once
+on macOS, 4 of 9 runs passed at 1 second and 9 of 9 at 60 seconds.
+
+**Why no product change.** After an answer pmd does not read the pane until the cadence is due. Every
+product write of a cadence is clamped to 60 seconds or more, which is long after a dialog closes.
+
+**The limit of that argument.** The clamp is on WRITE. The engine honours a shorter cadence that is
+already on disk, such as a hand-edited file, and such a session can meet this race. `pmd doctor`
+reports a human cadence outside the bounds. A clamp on read was not added: it would silently change
+a value a person may have set on purpose.
+
+**Rejected: hold dialog reads for 5 seconds after an answer.** It fixed the test too, and it guards a
+state that no product write creates.
+
+**Rejected: change the shared seed.** `the_next_nudge_echoes_the_agents_reported_next_step` waits for
+a second nudge inside 60 seconds, and failed when it was tried.
+
+---
+
 ## a row is forgotten without a claim about its child
 
 2027-01-01. A confirmed review-backlog row, open since 2026-12-31, when a user hit the dead end on
@@ -137,6 +166,9 @@ compiler cannot see it and `fmt` does not either: only reading the rendered mess
 set the verb and then read itself again, so the second `set` reported "give exactly one of" — a
 wrong-looking usage error from a correct command line. A CLI verb is four edits (the flag list, the
 parse arm, the name, the dispatch) and the index is the one with no compiler to catch it.
+
+---
+
 ## a consult starts on a machine with no `timeout`
 
 2027-01-01.
@@ -228,6 +260,9 @@ target and the alias stays a link. Reproduced and re-run against the fix.
 **The file is usually absent**, since a first run creates it, so the parent is resolved instead and
 the name re-joined. A path nothing can resolve is returned unchanged: the caller opening it reports
 the real error, where a path invented here would move the failure somewhere harder to read.
+
+---
+
 ## a drain does not own the status slot
 
 2027-01-01. The product question was answered first and the test change waited for a number; the
@@ -288,6 +323,9 @@ and the last line in the log already states the fault.
 
 **Rejected: comparing inside `keep_schedules`.** It is a pure sweep over the files it is given, and
 the memory belongs to the loop that prints.
+
+---
+
 ## an old build refuses the whole list, and that is the safe failure
 
 2027-01-01, measured by the Mac session against a REAL 0.5.2 dashboard reading this 0.5.7 host —
@@ -372,6 +410,14 @@ be performed by hand at all.
 
 ---
 
+**AND IT DROPS A SEPARATOR SILENTLY, WHICH IS WORSE THAN A CONFLICT.** Measured 2027-01-01 on
+`docs/decisions.md`: where two branches each insert a new entry at the TOP anchor, the union result
+ran one entry straight into the next with neither the blank line nor the `---` between them. Seven
+headings on `main` had lost theirs this way before anybody noticed, because a union merge does not
+stop and leaves no marker. A conflict at least makes you look. The Mac session caught one instance
+by eye; a scan of the whole newest-first section found the other six. Check the separators after any
+journal merge — `grep -c '^---' docs/decisions.md` against the heading count is enough.
+
 **AND GITHUB DOES NOT APPLY THE DRIVER, which makes a local merge MANDATORY rather than tidy.**
 Measured 2027-01-01 on PR #310: GitHub refused it with "Pull Request has merge conflicts" on both
 journals, and a local `git merge origin/main` on the SAME two commits — from a branch that does have
@@ -379,6 +425,8 @@ journals, and a local `git merge origin/main` on the SAME two commits — from a
 three-way merge and the repository's merge attributes are not in it. So a PR that touches either
 journal has to have main merged INTO IT, locally, by whoever merges it. Neither the union driver nor
 a green CI run removes that step.
+
+---
 
 ## a completion nobody can see is not a completion
 
@@ -475,6 +523,9 @@ capped that list at `SCHEDULES_MAX`.
 **Consequence.** The tests go through the REAL read path: the receipt is written at the id
 `occurrence_id_for` derives, so they prove the receipt is FOUND rather than that a column can draw a
 struct handed to it. A test seam would have proved the second and nothing about the first.
+
+---
+
 ## a theme sweep must read nothing through the global it is sweeping
 
 2027-01-01, correcting a claim I made in "a chip is measured per theme, or it is not a chip" (same
@@ -585,6 +636,9 @@ capability.
 negative about a path the old code did not have, so it CANNOT pin the fix, and its comment says so
 rather than implying otherwise — it pins the cost guarantee forward, against a later change that
 fetches eagerly.
+
+---
+
 ## a chip is measured per theme, or it is not a chip
 
 2027-01-01, on the same user's follow-up: "Also label the host correctly. I prefer highlights for

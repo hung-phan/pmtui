@@ -989,6 +989,18 @@ done
         id,
         "Run integration and real-tmux coverage; unit coverage already passed.\n",
     );
+    // The seed's 1s cadence would read the pane again while the answered dialog is still redrawing,
+    // and park it on a person over the audit asserted below.
+    // → `docs/decisions.md`, "the dialog test runs at a cadence the product sets".
+    agent_manager::job::save(
+        &paths,
+        &agent_manager::job::AgentLoopState::fresh(
+            Engine::Claude,
+            Some(agent_manager::job_engine::CADENCE_MIN_S),
+            SystemClock.now(),
+        ),
+    )
+    .unwrap();
     let session = session_name(id, &root);
     let launched = driver.launch_interactive(
         &session,

@@ -10,6 +10,17 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-01 — the multi-choice dialog flake was the fixture's one-second cadence
+
+The oldest real-tmux flake now has a mechanism. Several copies of the test at once reproduce it, and
+a trace showed pmd reading the answered dialog again one second later, half redrawn. Load and macOS
+were both suspects because both make the redraw slower. The fix is the test's cadence.
+
+A first version changed the product, and its own unit test showed that the product does not read the
+pane that soon. One other failure is NOT explained: once, under load,
+`supervisor_answers_from_the_goal_over_real_tmux` found only the shortened form of the decider's
+reason in what the worker received. It then passed 24 of 24.
+→ `docs/decisions.md`, "the dialog test runs at a cadence the product sets".
 ## 2027-01-01 — a row whose server died can now be dropped, and it claims nothing
 
 A user hit this on their own fleet on 2026-12-31: a row recorded a tmux server that had died, its
