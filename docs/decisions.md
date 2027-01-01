@@ -39,6 +39,55 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## a completion nobody can see is not a completion
+
+2027-01-01, from a backlog row that said two Scheduler tests fail on every macOS run and called
+both of them test bugs. One was. The other was the only thing reporting a product defect, and the
+row's prescribed fix for it — and my own first fix — are both refuted here.
+
+**What the row said, and what is actually true.** `an_edited_task_returns_to_the_form_flattened…`
+compared a stored folder against a bare `dir.path()`, and `resolve_folder` canonicalizes every
+folder it stores, so on macOS — where a `tempfile` directory is under `/var/…` whose real path is
+`/private/var/…` — the EXPECTATION was wrong and the product was right. `folder_of` canonicalizes
+it. That half is a test bug and is fixed.
+
+The second is not. REPRODUCED ON LINUX by nesting the test's folder under that platform's own shape,
+`private/var/folders/zz/abcdefghij0123456789`:
+
+```
+│  > Folder  piQjXWJ/private/var/folders/zz/abcdefghij0123456789/al…   │
+│            …XWJ/private/var/folders/zz/abcdefghij0123456789/alpha/   │
+```
+
+`/alpha/` is on the CANDIDATE line. The Folder row ends `…/al…` and carries no ghost at all.
+`form_row` asked `caret_view(cols)` for the WHOLE field and then offered the ghost
+`room = cols - text_cols(view.left)` — and `caret_view` fills whatever width it is given, so once
+the value is longer than the field there is nothing left. The inline completion therefore vanishes
+on ANY deep folder path, on every platform; macOS only makes it certain, because its temp and home
+roots are long.
+
+**Two fixes refuted, one of them mine.** "Widen the frame" cannot reach it: the overlay is a FIXED
+72 columns (`draw_overlay_frame(f, area, 72, …)`), so a wider pane does not widen the field. And my
+own first attempt — slice the whole line instead of 60 characters — passed locally ONLY because a
+short Linux temp path leaves room for the ghost, and the capture above refutes it.
+
+**Chosen.** Reserve the ghost's room BEFORE windowing the value: `caret_view(cols - reserved)`,
+where `reserved` is the ghost's width capped at half the field so a long suggestion cannot squeeze
+out the text a human is typing.
+
+**AND THE TEST MUST READ THE BUFFER BY ROW.** `screen_text` concatenates every cell with NO newline,
+so the whole screen is one string and `lines()` yields one element. My first version of this test
+asserted against that and PASSED WITH THE FIX REVERTED — the candidate list satisfied it while the
+ghost was absent. That is also why the original test used an arbitrary 60-character window: it is
+the only way to bound to a row without newlines. The replacement reads `buf[(x, y)]` row by row, and
+fails on `…/al…` with the reservation removed.
+
+**Consequence.** The backlog row records both refutations, and says explicitly not to weaken the
+assertion to "`/alpha/` appears somewhere in the frame" — the candidate list already satisfies that
+with the feature broken, so it would tick the row and ship the defect.
+
+---
+
 ## a scheduled task's last run is read from the receipt it left
 
 2027-01-01, answering the limit stated in "a far job's transcript is fetched when a human looks at
@@ -85,6 +134,41 @@ capped that list at `SCHEDULES_MAX`.
 **Consequence.** The tests go through the REAL read path: the receipt is written at the id
 `occurrence_id_for` derives, so they prove the receipt is FOUND rather than that a column can draw a
 struct handed to it. A test seam would have proved the second and nothing about the first.
+## a theme sweep must read nothing through the global it is sweeping
+
+2027-01-01, correcting a claim I made in "a chip is measured per theme, or it is not a chip" (same
+day) TWICE, hours apart. That entry's figures and its design stand; its statement that the per-theme
+assertion is race-proof does not.
+
+**What was wrong.** `theme::apply` sets a PROCESS-WIDE theme and `cargo test` runs the two
+all-themes sweeps in parallel, so any SEQUENCE of global reads can straddle the other sweep's
+switch.
+
+- First version tallied counts across iterations. Not reproducible: 30 for `brand` under a full
+  suite, 29 when filtered.
+- Second version split the pure rule out (`chip_field_against`), read the two backgrounds into
+  locals, and asserted against those. I wrote "both of its sides read the same global at the same
+  moment" in the doc comment. They are TWO READS, not one — and worse, the HUES are global reads as
+  well, taken a moment after the backgrounds. So the comparison mixed one theme's hue with another
+  theme's background: measured `catppuccin-frappe` computing "clears" from 1.59:1 and 1.15:1, three
+  failures in twenty-five runs.
+
+**Chosen.** The sweep reads NOTHING through the global. Each theme is `load`ed and its colours taken
+off the instance, `selection_bg`'s own rule applied to those colours rather than to the active
+theme's. There is no atomic multi-read through that API, so the fix is not to read it.
+
+This also stops the sweep perturbing every other test that reads a colour, which it had been doing
+all along — `every_theme_selection_band_is_no_weaker_and_no_less_readable` has the same shape and
+the same latent flake, and is the other half of the pair that was racing.
+
+**Evidence, by the same protocol both times and with every run's log kept.** Before: 3 failures in
+25 lib runs. After: 0 in 25. The first attempt's numbers are not comparable, because I deleted its
+logs and so cannot say which test failed in the one run that did — the exact mistake
+`docs/review-backlog.md`'s version-probe row warns about, made again while fixing something else.
+
+**Consequence.** A test that sweeps themes asserts per theme, keeps its totals in prose, AND reads
+its colours off a loaded `Theme` rather than through `apply`. A second test pins the only thing the
+pure rule cannot: that the live reader agrees with it on the active theme.
 
 ---
 

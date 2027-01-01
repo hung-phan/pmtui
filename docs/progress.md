@@ -10,6 +10,30 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-01 — a macOS test row that was half a product defect
+
+The row said two Scheduler tests fail on every macOS run and called both test bugs. One was:
+`resolve_folder` canonicalizes every folder it stores, so comparing against a bare `dir.path()` is
+wrong on a platform whose temp root is a symlink. Fixed by canonicalizing the expectation.
+
+The other was the only thing reporting a real defect. Reproduced on Linux by nesting the folder
+under the macOS shape: the Folder row ends `…/al…` and the completion ghost is absent entirely,
+because `caret_view` fills whatever width it is given and the ghost was offered only what was left.
+On any deep path that is nothing.
+
+Both prescribed fixes are refuted. "Widen the frame" cannot work — the overlay is a fixed 72
+columns. And my own first fix passed locally only because a short Linux temp path leaves room.
+
+Worse, my first version of the TEST passed with the fix reverted, because `screen_text` joins every
+cell with no newline: the whole screen is one line, so the candidate list satisfied an assertion
+meant for the Folder row. It now reads the buffer row by row. That is also why the original test
+used a 60-character window — without newlines it is the only way to bound a row.
+
+I also emptied both journals during this change, with `open(p,'w')` inside a comprehension reading
+the same path: the write truncates before the read. Caught by `wc -l`, reset to the commit before
+it rather than patched on top, and redone as read-then-write. Nothing was pushed.
+→ `docs/decisions.md`, "a completion nobody can see is not a completion".
+
 ## 2027-01-01 — a LAST column, so the tab can say whether a task has ever worked
 
 Answers the limit the entry below states. That change reads a finished far job's transcript, and a
@@ -36,6 +60,24 @@ map cannot outgrow the list.
 The tests go through the real read path rather than a seam, so they prove the receipt is FOUND and
 not merely that a column can draw a struct handed to it.
 → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+## 2027-01-01 — the chip sweep was flaky, and my first fix for it was not a fix
+
+I shipped the all-themes chip test in #301 with "race-proof" in its own doc comment. It is not.
+`apply` is process-wide and the two all-themes sweeps run in parallel, so any SEQUENCE of global
+reads can straddle the other's switch.
+
+First fix split the pure rule out and read the backgrounds into locals. Still wrong: the HUES are
+global reads too, a moment later, so the comparison mixed one theme's hue with another's background.
+Caught with logs kept this time — `catppuccin-frappe` computing "clears" from 1.59:1 and 1.15:1,
+3 failures in 25 runs.
+
+Real fix: the sweep reads nothing through the global. Each theme is loaded and its colours taken off
+the instance. 0 failures in 25 runs by the same protocol. It also stops the sweep perturbing every
+other test that reads a colour, which it had been doing all along.
+
+I deleted the first batch of logs mid-hunt and lost the one failure they held — the exact mistake
+the version-probe backlog row exists to warn about, made while fixing something else.
+→ `docs/decisions.md`, "a theme sweep must read nothing through the global it is sweeping".
 
 ## 2027-01-01 — a finished far job's transcript, fetched on focus
 

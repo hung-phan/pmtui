@@ -527,10 +527,7 @@ fn form_row(
     //
     // CAPPED AT HALF THE FIELD, so a long suggestion cannot squeeze out the text a human is typing.
     // → `docs/decisions.md`, "a completion nobody can see is not a completion".
-    let reserved = ghost
-        .as_deref()
-        .map(|g| text_cols(g).min(cols / 2))
-        .unwrap_or(0);
+    let reserved = ghost.map_or(0, |g| text_cols(g).min(cols / 2));
     let view = field.caret_view(cols.saturating_sub(reserved));
     let room = cols.saturating_sub(text_cols(&view.left));
     spans.push(Span::styled(view.left, style));
