@@ -31,6 +31,14 @@ refusal recommends this verb. A dead or silent server still passes. The same rev
 instance guard comparing the launch's request id instead of the row's `instance_id`, and three
 messages that had lost their line continuations.
 → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+## 2027-01-01 — the decider never started on a Mac without coreutils
+
+Found while collecting the macOS runs that a backlog row asked for. Two real-tmux supervisor tests
+failed every time, because that PATH had no `timeout`, and the consult named it as its program. A
+stock Mac has none either. The consult now uses `timeout` where it exists and starts the engine
+directly where it does not.
+→ `docs/decisions.md`, "a consult starts on a machine with no `timeout`".
+
 ## 2027-01-01 — an alias to the registry was a second broker, and a second request directory
 
 A confirmed review-backlog row, and the Mac session's review of the fix found two more things than

@@ -52,7 +52,7 @@ fn a_consultable_auto_flow_stop_spawns_a_detached_pinned_read_only_consult() {
     // Bounded at the SHELL level as well as by the harness deadline.
     assert!(
         joined.contains(&format!(
-            "timeout -k {SUPERVISOR_KILL_GRACE_S} {SUPERVISOR_SHELL_TIMEOUT_S} claude"
+            " -k {SUPERVISOR_KILL_GRACE_S} {SUPERVISOR_SHELL_TIMEOUT_S} claude"
         )),
         "{joined}"
     );
