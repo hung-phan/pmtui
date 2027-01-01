@@ -39,6 +39,51 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## a row is forgotten without a claim about its child
+
+2027-01-01. A confirmed review-backlog row, open since 2026-12-31, when a user hit the dead end on
+their own fleet.
+
+**The dead end.** A row recorded `3962112:1798736400`; its socket was answered by
+`941706:1798746001`; `/proc/3962112` was absent. Every route refused. `--launched-on` is read ONLY
+for a row whose records name no socket, and a scheduled entry's socket is reoccupied by its next
+firing (`scheduler::job_socket` reuses one name per entry with `exit-empty off`), so the refusal is
+PERMANENT rather than transient. The person had no way to say "that server is gone".
+
+**Chosen: a new verb that claims nothing, `session --forget --yes`.** It drops the row and the
+registry entry. It kills no terminal, writes no receipt, prunes no worktree and purges no state —
+so it needs no proof about the server, because a wrong guess has nothing to destroy. It NAMES what
+it kept, since those files become the person's to deal with and a caller told only "forgotten" would
+reasonably think they were gone. All three dead-end refusals now name it, which is the half that
+makes it findable: a capability nobody is told about does not close this row.
+
+**Rejected: widen `--launched-on` to a row whose socket nothing answers.** A smaller diff, and the
+wrong shape. It would make the EXISTING destructive path — kill, `cancelled` receipt, worktree
+prune, state purge — reachable on the strength of silence, which `docs/DESIGN.md` forbids in as many
+words. Two fixes that read an empty address or an absent pid as proof of death were already tried
+and reverted for exactly that, each having let a removal destroy a live job's checkout. With
+`--launched-on` the person attests an identity and the product then destroys; with `forget` the
+person attests nothing and the product destroys nothing. → `docs/decisions.md`, "an address proves
+nothing about a server, and /proc proves nothing about another namespace".
+
+**It takes the spawn-broker lease for a job row**, like every other drop of one, because
+`docs/SPEC.md` says the holder of that role is the one that removes a job, and that is not relaxed
+by the removal being gentler. **It ACCEPTS an unlocked registry lease**, where `remove` refuses one:
+`refuse_an_unlocked_deletion` exists because a removal deletes a resume marker, a worktree and a
+state subtree while nothing holds back a writer re-creating the session underneath it. A forget
+deletes no file, so its whole scope is the row, which the launch re-check inside the final write
+already covers.
+
+**`--expect-instance` qualifies it**, because forgetting the wrong instance is exactly the harm that
+guard exists for.
+
+**Found by the test, not by review: the parse arm did not advance the argument index.** `--forget`
+set the verb and then read itself again, so the second `set` reported "give exactly one of" — a
+wrong-looking usage error from a correct command line. A CLI verb is four edits (the flag list, the
+parse arm, the name, the dispatch) and the index is the one with no compiler to catch it.
+
+---
+
 ## a standing scheduler fault is logged once
 
 2027-01-01 (2026-12-31 where it was measured; the journals are dated in UTC so newest-first holds

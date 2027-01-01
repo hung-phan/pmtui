@@ -1088,9 +1088,11 @@ fn reach_for_removal(
         Endpoint::At(ref named) if ours.is_some_and(|ours| named != ours) => {
             Reach::Refuse(Refusal::Terminal(format!(
                 "{} runs on tmux server {named}, not {}, so it must be removed from a pmtui on \
-                 that server. Nothing here was changed.",
+                 that server. Nothing here was changed. If {named} is gone for good, drop the row \
+                 and claim nothing about the child: pmtui session --id {} --forget --yes.",
                 row.id,
                 ours.unwrap_or_default(),
+                row.id,
             )))
         }
         // THE NAME MATCHES; THE SERVER BEHIND IT MIGHT NOT. A socket name is an ADDRESS, and the
@@ -1143,7 +1145,9 @@ fn reach_for_removal(
                     verdict => Reach::Refuse(Refusal::Terminal(format!(
                         "{} was not changed: {}, so nothing here can prove the terminal it would \
                          kill is its own. Kept: its row, its log and state under {}{}, and its \
-                         parent was not told it was cancelled.",
+                         parent was not told it was cancelled. If that server is gone for good, \
+                         drop the row without any claim about the child: pmtui session --id {} \
+                         --forget --yes.",
                         row.id,
                         match &verdict {
                             Attested::AnotherServer { answered } => format!(
@@ -1159,6 +1163,7 @@ fn reach_for_removal(
                             .and_then(|l| l.branch.as_deref())
                             .map(|b| format!(", and its branch {b}"))
                             .unwrap_or_default(),
+                        row.id,
                     ))),
                 }
             }
@@ -1189,7 +1194,9 @@ fn reach_for_removal(
             "{id} was not changed: nothing records which tmux server it ran on, so removing it \
              here could end an unrelated terminal, delete its log, state and any clean checkout, \
              and answer its parent as cancelled here. Once you have found that server, name it: \
-             pmtui session --id {id} --remove --yes --socket NAME --launched-on NAME.",
+             pmtui session --id {id} --remove --yes --socket NAME --launched-on NAME. If it is \
+             gone for good, drop the row and claim nothing: pmtui session --id {id} --forget \
+             --yes.",
             id = row.id
         ))),
         Endpoint::Unknown => Reach::EndIt { bound: None },
@@ -1289,6 +1296,100 @@ pub(crate) enum Broker {
     Held,
     /// The caller does not hold it. [`remove`] takes it for the removal, or refuses.
     Take,
+}
+
+/// What a [`forget`] left behind, so the caller can name it.
+#[derive(Debug, Default)]
+pub(crate) struct Forgotten {
+    /// The session's state subtree, kept. Always set — `forget` never purges.
+    pub(crate) state_dir: std::path::PathBuf,
+    /// The job worktree's branch, when the row had one. Kept, with its commits.
+    pub(crate) branch: Option<String>,
+}
+
+/// DROP THE ROW AND SAY NOTHING ABOUT THE CHILD.
+///
+/// For the row whose recorded server has died: `--launched-on` is read only for a row whose records
+/// name NO socket, and a scheduled entry's socket is reoccupied by its next firing, so
+/// [`remove`]'s `AnotherServer` refusal is permanent rather than transient and a person has no way
+/// to say the server is gone. Measured on a user's own fleet, 2026-12-31: the row recorded
+/// `3962112:1798736400`, its socket was answered by `941706:1798746001`, `/proc/3962112` was
+/// absent, and every route refused.
+///
+/// NOT A RELAXED `remove`, AND THAT IS THE WHOLE POINT. Two fixes that read an empty address or an
+/// absent pid as proof of death were tried and reverted, because each let a removal destroy a LIVE
+/// job's checkout and publish `cancelled` for it. This kills nothing, writes no receipt, prunes no
+/// worktree and purges no state, so it needs no proof about the server at all — there is nothing
+/// for a wrong guess to destroy. What it costs is that the files stay, which the caller reports.
+/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+///
+/// AN UNLOCKED WRITE LEASE IS ACCEPTED HERE, unlike in [`remove`]. `refuse_an_unlocked_deletion`
+/// exists because a removal deletes a resume marker, a worktree and a state subtree while nothing
+/// holds back a writer re-creating the session underneath it. A forget deletes no file, so its
+/// whole scope is the row, and the launch re-check inside the final write covers that.
+pub(crate) fn forget(
+    reg_path: &Path,
+    id: &str,
+    // `--expect-instance`: the row-instance token the confirmation was opened against, as
+    // [`remove`] takes it. Forgetting the wrong instance is the harm this guards.
+    expect_instance: Option<&str>,
+    broker: Broker,
+) -> Result<Forgotten, Refusal> {
+    // The broker lease first and the registry lease second, never the other way round: a broker
+    // mid-harvest holds the broker lease and reaches for the registry.
+    // → `docs/decisions.md`, "a job is removed under the broker lease, whoever asked".
+    let hint = read(reg_path)?;
+    let hinted = hint.projects.iter().find(|p| p.id == id).cloned();
+    let _broker_lease = match hinted.as_ref() {
+        Some(row) if row.is_job() && broker == Broker::Take => {
+            let path = agent_manager::lease::spawn_broker_lock_path(reg_path);
+            match agent_manager::lease::try_acquire(&path) {
+                Ok(Some(held)) => Some(held),
+                Ok(None) => {
+                    return Err(Refusal::Retryable(format!(
+                        "{id} was not changed: another process holds the spawn-broker lease, and a                          job row is dropped under it. Nothing was touched; forget it again."
+                    )));
+                }
+                Err(error) => {
+                    return Err(Refusal::Retryable(format!(
+                        "{id} was not changed: the spawn-broker lock could not be opened                          ({error}). Nothing was touched; forget it again."
+                    )));
+                }
+            }
+        }
+        _ => None,
+    };
+    let lease = Registry::lease(reg_path).map_err(refuse)?;
+    let reg = read(reg_path)?;
+    let Some(row) = reg.projects.iter().find(|p| p.id == id).cloned() else {
+        return Err(Refusal::Terminal(format!("no session called {id}")));
+    };
+    if let Some(refusal) = a_job_the_hint_missed(broker, _broker_lease.is_some(), row.is_job(), id)
+    {
+        return Err(refusal);
+    }
+    let expected = expect_instance.map(str::to_string);
+    if let Some(want) = expected.as_ref()
+        && row.launch.as_ref().map(|l| l.request_id.clone()).as_ref() != Some(want)
+    {
+        return Err(Refusal::Stale(format!(
+            "{id} is not the session the confirmation was opened against, so nothing was touched"
+        )));
+    }
+    let out = Forgotten {
+        state_dir: ProjectPaths::for_session(&row.root, id).state_dir(),
+        branch: crate::app::job_worktree(&row).map(|w| w.branch),
+    };
+    lease
+        .update(|reg| {
+            reg.projects.retain(|p| {
+                p.id != id
+                    || (expected.is_some()
+                        && p.launch.as_ref().map(|launch| launch.request_id.clone()) != expected)
+            })
+        })
+        .map_err(refuse)?;
+    Ok(out)
 }
 
 pub(crate) fn remove(

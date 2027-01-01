@@ -200,6 +200,13 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   absent so nothing resurrects it (the `Running` handle may still create it). Empty `sessions/` and
   `.project-state/` go by `remove_dir`, never `remove_dir_all`. `d` confirms first and NAMES what it
   deletes; a failed purge never blocks the removal, and a dirty worktree cancels it.
+- `session --forget --yes` DROPS A ROW AND CLAIMS NOTHING ABOUT ITS CHILD: no kill, no receipt, no
+  prune, no purge. It is the only way out for a row whose recorded server has died, which `remove`
+  refuses for ever, and it is NOT a relaxed `remove` — it needs no proof about the server because a
+  wrong guess has nothing to destroy. It takes the spawn-broker lease for a job row like every other
+  drop, accepts an UNLOCKED registry lease where `remove` refuses one (its whole scope is the row,
+  so there are no files a racing writer could strand), and NAMES what it kept.
+  → `docs/decisions.md`, "a row is forgotten without a claim about its child".
 - A DESTRUCTIVE STEP KILLS ON THE SERVER ITS PROBE CLEARED, not at that server's ADDRESS.
   `observe_server` and a following `terminate` are two connections, and a socket path can be
   answered by a different process in between, which no `Killed` variant can see. So `remove` and the

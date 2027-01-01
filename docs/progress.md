@@ -10,6 +10,19 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-01 — a row whose server died can now be dropped, and it claims nothing
+
+A user hit this on their own fleet on 2026-12-31: a row recorded a tmux server that had died, its
+socket was answered by a later process, and every removal route refused for ever. `session --forget
+--yes` drops the row and the registry entry while making no claim about the child — no kill, no
+receipt, no prune, no purge — and names what it kept. All three dead-end refusals now point at it,
+since a capability nobody is told about closes nothing.
+
+Deliberately NOT a relaxed `--remove`: widening `--launched-on` to a silent socket would make the
+destructive path reachable on the strength of silence, which is what two reverted fixes already did
+wrong. Its own test caught a parse arm that did not advance the argument index.
+→ `docs/decisions.md`, "a row is forgotten without a claim about its child".
+
 ## 2027-01-01 — pmd logs a standing scheduler fault once, not twice a second
 
 Found while running a real 0.5.2 pmd on a schedules file that holds a non-daily rule. It could not

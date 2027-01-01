@@ -3084,3 +3084,122 @@ fn a_broker_lock_that_cannot_be_opened_mid_wait_names_the_lock() {
     );
     assert!(pane.terminated().is_empty(), "and nothing was killed");
 }
+
+// ---- forget: the row goes and nothing is claimed about the child ------------------------
+
+/// THE ROW `remove` REFUSES FOR EVER IS THE ONE `forget` EXISTS FOR.
+///
+/// Same setup as `remove_refuses_a_row_whose_launch_names_another_server`, which is the dead end a
+/// user hit on their own fleet: the recorded server had died, its socket was answered by a later
+/// process, and every route refused. Forget drops the row and leaves the namesake, the state and
+/// the parent's answer alone.
+/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+#[test]
+fn forget_drops_the_row_that_another_server_refuses_and_kills_nothing() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| r.projects.push(row("keepme", &root))).unwrap();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                server: None,
+                request_id: "r1".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Chat,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                socket: Some("am-elsewhere".into()),
+            });
+        }
+    })
+    .unwrap();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    let marker = paths.state_dir().join("checkpoint.json");
+    std::fs::write(&marker, "{}").unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> something else entirely").on_socket("pm-here");
+
+    // The refusal this row is stuck behind, and it now names the way out.
+    let why = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        None,
+        None,
+        super::Broker::Take,
+    )
+    .expect_err("still refused, because forget is a separate capability and not a relaxed one");
+    assert!(why.message().contains("--forget"), "{}", why.message());
+
+    let kept = super::forget(&reg, "alpha", None, super::Broker::Take).expect("forgotten");
+
+    let left: Vec<String> = Registry::load(&reg)
+        .unwrap()
+        .projects
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(left, vec!["keepme".to_string()], "only its own row went");
+    assert!(
+        pane.terminated().is_empty(),
+        "no terminal was ended: {:?}",
+        pane.terminated()
+    );
+    assert!(
+        marker.exists(),
+        "its state is kept for the person to deal with"
+    );
+    assert_eq!(kept.state_dir, paths.state_dir(), "and it is named back");
+}
+
+/// A STALE CONFIRMATION FORGETS NOTHING. The guard `--remove` carries applies here for the same
+/// reason: the answer to a stale confirmation is a new one, not a drop of whatever is at that id
+/// now. → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+#[test]
+fn forget_refuses_a_row_that_is_not_the_instance_the_confirmation_named() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                server: None,
+                request_id: "now".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Chat,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                socket: None,
+            });
+        }
+    })
+    .unwrap();
+    let _ = root;
+
+    let why = super::forget(&reg, "alpha", Some("then"), super::Broker::Take)
+        .expect_err("a different instance");
+
+    assert!(matches!(why, super::Refusal::Stale(_)), "{why:?}");
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "the row is still there"
+    );
+}
+
+/// A row nobody has is a terminal refusal, not a silent success: a caller that asked to forget
+/// something that was never there has a different problem from one whose forget worked.
+#[test]
+fn forget_refuses_an_id_no_row_has() {
+    let (_d, reg, _root) = fixture();
+
+    let why = super::forget(&reg, "nope", None, super::Broker::Take).expect_err("no such row");
+
+    assert!(!why.is_retryable(), "{}", why.message());
+    assert!(why.message().contains("nope"), "{}", why.message());
+}
