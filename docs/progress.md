@@ -21,6 +21,13 @@ pane that soon. One other failure is NOT explained: once, under load,
 `supervisor_answers_from_the_goal_over_real_tmux` found only the shortened form of the decider's
 reason in what the worker received. It then passed 24 of 24.
 → `docs/decisions.md`, "the dialog test runs at a cadence the product sets".
+## 2027-01-01 — the decider never started on a Mac without coreutils
+
+Found while collecting the macOS runs that a backlog row asked for. Two real-tmux supervisor tests
+failed every time, because that PATH had no `timeout`, and the consult named it as its program. A
+stock Mac has none either. The consult now uses `timeout` where it exists and starts the engine
+directly where it does not.
+→ `docs/decisions.md`, "a consult starts on a machine with no `timeout`".
 
 ## 2027-01-01 — an alias to the registry was a second broker, and a second request directory
 
