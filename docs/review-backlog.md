@@ -119,7 +119,7 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
   fixed by backing off only on failure. The cheap in-process halves landed too.
   → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
 
-- [ ] **`src/bin/pmtui/session_ops.rs`** · `a row whose tmux server is genuinely gone still needs a
+- [x] **`src/bin/pmtui/session_ops.rs`** · `a row whose tmux server is genuinely gone still needs a
   person, and there is no way for them to say so`
   - **Claim** — where a launch records a server that has since died, `remove` refuses for ever.
     `--launched-on` is read ONLY for a row whose records name no socket, and a scheduled entry's
@@ -133,11 +133,25 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     LIVE job's checkout and publish `cancelled` for it. `pmtui-codex` reproduced each against real
     tmux. → `docs/decisions.md`, "an address proves nothing about a server, and /proc proves nothing
     about another namespace".
-  - **Fix** — a person takes responsibility, or the row is dropped WITHOUT a claim about the child:
-    either widen the `--launched-on` shape to a row that names a socket nothing answers, or add a
-    `forget` that removes the row and its registry entry while publishing NO outcome, pruning NO
-    worktree and purging NO state. Both are a new capability with its own confirmation naming what
-    is kept, NOT a relaxed guard on the existing one.
+  - **FIXED 2027-01-01 as `session --forget --yes`**, the second of the two shapes this row
+    offered. The first — widening `--launched-on` to a socket nothing answers — is REFUSED: it makes
+    the existing destructive path reachable on the strength of silence, which is precisely what the
+    two reverted fixes above did wrong. With `--launched-on` the person attests an identity and the
+    product then destroys; with `forget` the person attests nothing and the product destroys
+    nothing.
+  - It drops the row and the registry entry, kills no terminal, writes no receipt, prunes no
+    worktree, purges no state, and NAMES what it kept. It takes the spawn-broker lease for a job row
+    and accepts an unlocked registry lease, because its whole scope is the row. `--expect-instance`
+    qualifies it. All three dead-end refusals now name it — a capability nobody is told about would
+    not have closed this row.
+  - **IT REFUSES WHILE A PANE OF THAT NAME IS RUNNING ON THE SOCKET IT WAS GIVEN**, which the Mac
+    session's review is the only reason it does — over two rounds. `sweep_orphan_loops` ends every
+    `pm-*` session with no row, so the first shape of this verb was a DELAYED KILL: real panes on
+    macOS kept running through the forget and died at the next pmd start, against a control that
+    survived it. The SECOND shape gated on `reach_for_removal`, which answers a different question —
+    whether a kill could be bound to the right server — and so let every unplaceable endpoint
+    through, including the very row this verb exists for. A dead or silent server still passes.
+    → `docs/decisions.md`, "a row is forgotten without a claim about its child".
 
 - [x] **A symlink alias to the registry is a second lock.**
   - **FIXED 2027-01-01, AND IT WAS WORSE THAN THE LOCK.** The same spelling derives

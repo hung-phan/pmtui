@@ -211,6 +211,23 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   absent so nothing resurrects it (the `Running` handle may still create it). Empty `sessions/` and
   `.project-state/` go by `remove_dir`, never `remove_dir_all`. `d` confirms first and NAMES what it
   deletes; a failed purge never blocks the removal, and a dirty worktree cancels it.
+- `session --forget --yes` DROPS A ROW AND CLAIMS NOTHING ABOUT ITS CHILD: no kill, no receipt, no
+  prune, no purge. It is the only way out for a row whose recorded server has died, which `remove`
+  refuses for ever, and it is NOT a relaxed `remove` — it needs no proof about the server because a
+  wrong guess has nothing to destroy. It takes the spawn-broker lease for a job row like every other
+  drop, accepts an UNLOCKED registry lease where `remove` refuses one (its whole scope is the row,
+  so there are no files a racing writer could strand), and NAMES what it kept.
+- AND IT REFUSES WHILE A SESSION OF THAT NAME IS PRESENT ON THIS DRIVER'S SOCKET, because
+  `reap::sweep_orphan_loops` ends every `pm-*` session with no row — so forgetting a live one is a
+  DELAYED KILL at the next pmd start, which an install triggers. THE CONDITION IS THE SWEEP'S OWN,
+  not an attestation: the sweep kills BY NAME on the socket it runs against, so `observe_server` is
+  asked and nothing about identity bears on it. Gating on `Reach::EndIt` instead left every
+  unplaceable endpoint through — including the very row whose `--remove` refusal recommends this
+  verb. A dead or silent server answers nothing and still passes. The instance guard compares the
+  row's `instance_id`, through `a_row_that_is_not_the_one_confirmed`, like every other guarded verb.
+  A chat row records no socket, so a forget run against the WRONG `--socket` cannot see its pane;
+  the detail line names the server it asked, which is all the verb can honestly offer.
+  → `docs/decisions.md`, "a row is forgotten without a claim about its child".
 - A DESTRUCTIVE STEP KILLS ON THE SERVER ITS PROBE CLEARED, not at that server's ADDRESS.
   `observe_server` and a following `terminate` are two connections, and a socket path can be
   answered by a different process in between, which no `Killed` variant can see. So `remove` and the

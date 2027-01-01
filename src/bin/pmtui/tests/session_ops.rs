@@ -3084,3 +3084,277 @@ fn a_broker_lock_that_cannot_be_opened_mid_wait_names_the_lock() {
     );
     assert!(pane.terminated().is_empty(), "and nothing was killed");
 }
+
+// ---- forget: the row goes and nothing is claimed about the child ------------------------
+
+/// THE ROW `remove` REFUSES FOR EVER IS THE ONE `forget` EXISTS FOR.
+///
+/// Same setup as `remove_refuses_a_row_whose_launch_names_another_server`, which is the dead end a
+/// user hit on their own fleet: the recorded server had died, its socket was answered by a later
+/// process, and every route refused. Forget drops the row and leaves the namesake, the state and
+/// the parent's answer alone.
+/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+#[test]
+fn forget_drops_the_row_that_another_server_refuses_and_kills_nothing() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| r.projects.push(row("keepme", &root))).unwrap();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                server: None,
+                request_id: "r1".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Chat,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                socket: Some("am-elsewhere".into()),
+            });
+        }
+    })
+    .unwrap();
+    let paths = ProjectPaths::for_session(&root, "alpha");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    let marker = paths.state_dir().join("checkpoint.json");
+    std::fs::write(&marker, "{}").unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    // NO PANE OF THAT NAME ON THIS SERVER, which is the user's own case: the recorded server was
+    // replaced and nothing here answers to the name. A LIVE namesake here is refused instead, by
+    // `forget_refuses_while_a_pane_of_that_name_is_running_whatever_the_row_records`.
+    let pane = FakePane::default().on_socket("pm-here");
+
+    // The refusal this row is stuck behind, and it now names the way out.
+    let why = super::remove(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        None,
+        None,
+        super::Broker::Take,
+    )
+    .expect_err("still refused, because forget is a separate capability and not a relaxed one");
+    assert!(why.message().contains("--forget"), "{}", why.message());
+
+    let kept = super::forget(&reg, "alpha", &session, &pane, None, super::Broker::Take)
+        .expect("forgotten");
+
+    let left: Vec<String> = Registry::load(&reg)
+        .unwrap()
+        .projects
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(left, vec!["keepme".to_string()], "only its own row went");
+    assert!(
+        pane.terminated().is_empty(),
+        "no terminal was ended: {:?}",
+        pane.terminated()
+    );
+    assert!(
+        marker.exists(),
+        "its state is kept for the person to deal with"
+    );
+    assert_eq!(kept.state_dir, paths.state_dir(), "and it is named back");
+}
+
+/// A STALE CONFIRMATION FORGETS NOTHING, AND THE FIELD IT COMPARES IS THE ROW INSTANCE.
+///
+/// This compared `launch.request_id` first — the launch re-check `remove` uses as a belt, not the
+/// identity every guarded verb compares. The `pmtui` session measured the consequence on macOS: the
+/// row's REAL instance token refused, the request id dropped the row, and a chat row with no launch
+/// could never match at all. So the row below carries both, set to different values, and the guard
+/// must accept the instance and refuse the request id.
+/// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+#[test]
+fn forget_refuses_a_row_that_is_not_the_instance_the_confirmation_named() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                server: None,
+                request_id: "now".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Chat,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                socket: None,
+            });
+        }
+    })
+    .unwrap();
+
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.instance_id = Some("the-instance".into());
+        }
+    })
+    .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::default();
+
+    // THE REQUEST ID IS NOT THE INSTANCE, and passing it must refuse rather than drop the row.
+    let why = super::forget(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("now"),
+        super::Broker::Take,
+    )
+    .expect_err("the request id is not this row's instance");
+    assert!(matches!(why, super::Refusal::Stale(_)), "{why:?}");
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "the row is still there"
+    );
+
+    // And the real instance token is accepted.
+    super::forget(
+        &reg,
+        "alpha",
+        &session,
+        &pane,
+        Some("the-instance"),
+        super::Broker::Take,
+    )
+    .expect("the row instance matches");
+    assert!(Registry::load(&reg).unwrap().projects.is_empty());
+}
+
+/// A row nobody has is a terminal refusal, not a silent success: a caller that asked to forget
+/// something that was never there has a different problem from one whose forget worked.
+#[test]
+fn forget_refuses_an_id_no_row_has() {
+    let (_d, reg, _root) = fixture();
+
+    let pane = FakePane::default();
+    let why = super::forget(&reg, "nope", "pm-nope", &pane, None, super::Broker::Take)
+        .expect_err("no such row");
+
+    assert!(!why.is_retryable(), "{}", why.message());
+    assert!(why.message().contains("nope"), "{}", why.message());
+}
+
+/// THE HOLE THE ATTESTATION GATE LEFT, which is every row whose endpoint cannot be placed.
+///
+/// The first gate asked `reach_for_removal` whether a kill could be BOUND to the right server, and
+/// a live pane whose row records no socket answers `Refuse` — so it fell past the gate and the next
+/// pmd start swept it. That is the very row whose `--remove` refusal recommends `--forget`. The
+/// `AnotherServer` verdict had the same hole wherever the replacement server held a pane of that
+/// name. Found on macOS with real panes by the `pmtui` session.
+///
+/// `sweep_orphan_loops` kills BY NAME on its own socket, so the gate asks exactly that and nothing
+/// about identity bears on it.
+/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+#[test]
+fn forget_refuses_while_a_pane_of_that_name_is_running_whatever_the_row_records() {
+    let session_of = |reg: &std::path::Path, root: &std::path::Path| {
+        let _ = reg;
+        agent_manager::tmux::session_name("alpha", root)
+    };
+    // A launch that records NO socket and NO server: `reach_for_removal` cannot place it.
+    for socket in [None, Some("am-elsewhere")] {
+        let (_d, reg, root) = fixture();
+        Registry::update(&reg, |r| {
+            for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+                entry.launch = Some(LaunchRecord {
+                    server: None,
+                    request_id: "r1".into(),
+                    args_hash: "h".into(),
+                    state: LaunchState::Started,
+                    outcome: None,
+                    kind: LaunchKind::Job,
+                    branch: None,
+                    base_commit: None,
+                    land_target: None,
+                    socket: socket.map(str::to_string),
+                });
+            }
+        })
+        .unwrap();
+        let session = session_of(&reg, &root);
+        let pane = FakePane::live(&session, "> working").on_socket("pm-here");
+
+        let why = super::forget(&reg, "alpha", &session, &pane, None, super::Broker::Take)
+            .expect_err("a live pane of that name is on the socket the sweep would run against");
+
+        assert!(!why.is_retryable(), "{}", why.message());
+        assert!(why.message().contains("pm-here"), "{}", why.message());
+        // NEITHER VERB MAY SEND A PERSON TO THE OTHER AND BACK, so the way out is named for the
+        // case at hand rather than as a bare `--remove` both refusals would bounce between.
+        match socket {
+            // The row records another server, so the pane here belongs to something else and only
+            // a pmtui on that server can remove the row.
+            Some(theirs) => assert!(
+                why.message().contains("is NOT this row's child") && why.message().contains(theirs),
+                "{}",
+                why.message()
+            ),
+            // No server recorded, so a person may vouch that it ran here.
+            None => assert!(
+                why.message().contains("--launched-on pm-here"),
+                "{}",
+                why.message()
+            ),
+        }
+        assert_eq!(
+            Registry::load(&reg).unwrap().projects.len(),
+            1,
+            "the row is still there for socket {socket:?}"
+        );
+    }
+}
+
+/// A SOCKET NAME IS AN ADDRESS, SO THE NAME MATCHING IS NOT THE ROW'S SERVER ANSWERING.
+///
+/// A row recording THIS socket name, whose server process has since been replaced, took the
+/// same-server arm and was told to use `--remove` — which refuses on exactly that identity mismatch
+/// and recommends `--forget`. The third circle between these two verbs, found by the `pmtui`
+/// session the same way as the first two.
+/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+#[test]
+fn forget_does_not_recommend_remove_when_the_recorded_server_was_replaced() {
+    let (_d, reg, root) = fixture();
+    Registry::update(&reg, |r| {
+        for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+            entry.launch = Some(LaunchRecord {
+                // The server this row ran on, which is NOT the one answering now.
+                server: Some("gone:1".into()),
+                request_id: "r1".into(),
+                args_hash: "h".into(),
+                state: LaunchState::Started,
+                outcome: None,
+                kind: LaunchKind::Job,
+                branch: None,
+                base_commit: None,
+                land_target: None,
+                // The same socket NAME this pmtui is on.
+                socket: Some("pm-here".into()),
+            });
+        }
+    })
+    .unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = FakePane::live(&session, "> working").on_socket("pm-here");
+
+    let why = super::forget(&reg, "alpha", &session, &pane, None, super::Broker::Take)
+        .expect_err("a live pane of that name is here");
+
+    assert!(
+        why.message().contains("DIFFERENT server process"),
+        "it must not recommend --remove, which refuses on the same mismatch: {}",
+        why.message()
+    );
+    assert!(
+        !why.message().contains("--remove"),
+        "no verb here can close it while that terminal runs: {}",
+        why.message()
+    );
+}

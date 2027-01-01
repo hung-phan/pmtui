@@ -32,6 +32,10 @@ pub(crate) enum Verb {
     SetCadence(u64),
     /// Close the session for good. DESTRUCTIVE, so it needs `--yes`.
     Remove,
+    /// DROP THE ROW AND CLAIM NOTHING ABOUT THE CHILD: no kill, no receipt, no worktree prune, no
+    /// state purge. For the row whose recorded server has died, which `--remove` refuses for ever.
+    /// Needs `--yes`, and names what it kept.
+    Forget,
     /// Type one message into the session's pane, as the human's `s` does.
     Message(String),
     /// Restart the agent in place, keeping the tier, the conversation and the goal. On a driven
@@ -89,6 +93,7 @@ impl Verb {
             Self::SetTier(_) => "tier",
             Self::SetCadence(_) => "cadence",
             Self::Remove => "remove",
+            Self::Forget => "forget",
             Self::Restart => "restart",
             Self::Fork => "fork",
             Self::Audit => "audit",
@@ -117,6 +122,7 @@ impl Verb {
             Self::SetTier(t) => format!("on {}", tier_word(*t)),
             Self::SetCadence(s) => format!("on a {s}s cadence"),
             Self::Remove => "removed".into(),
+            Self::Forget => "forgotten".into(),
             Self::Restart => "restarted".into(),
             Self::Fork => "forked".into(),
             Self::Audit => "read".into(),
@@ -287,6 +293,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--answer",
     "--stop",
     "--remove",
+    "--forget",
     "--restart",
     "--fork",
     "--audit",
@@ -355,7 +362,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                     "session",
                     "give exactly one of --pause/--resume/--restart/--fork/--rename/--tier/\
                      --cadence/--goal/--directive/--rescind-directive/--message/--answer/--remove/\
-                     --audit/--steering/--create/--complete-dir/--jobs/--job-log"
+                     --forget/--audit/--steering/--create/--complete-dir/--jobs/--job-log"
                         .into(),
                 ));
             }
@@ -460,6 +467,10 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                     &mut verb,
                 )?;
                 i += 2;
+            }
+            "--forget" => {
+                set(Verb::Forget, &mut verb)?;
+                i += 1;
             }
             "--remove" => {
                 set(Verb::Remove, &mut verb)?;
@@ -584,6 +595,12 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     {
         return bad("--start-pmd only qualifies --create, --tier autopilot and --restart".into());
     }
+    if verb == Verb::Forget && !yes {
+        return bad(format!(
+            "--forget drops {id} from the list for good and tells its parent nothing \u{2014} \
+             pass --yes to confirm"
+        ));
+    }
     if verb == Verb::Remove && !yes {
         return bad(format!(
             "--remove closes {id} for good and deletes its state \u{2014} pass --yes to confirm"
@@ -595,8 +612,9 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     // THE TWO VERBS THAT ACT ON A ROW A HUMAN CONFIRMED. Accepting it elsewhere would read as a
     // guard that is not there: nothing else compares it, so a caller passing it to `--pause` would
     // be told its stale confirmation was honoured when it was ignored.
-    if expect_instance.is_some() && !matches!(verb, Verb::Remove | Verb::Message(_)) {
-        return bad("--expect-instance only qualifies --remove and --message".into());
+    if expect_instance.is_some() && !matches!(verb, Verb::Remove | Verb::Forget | Verb::Message(_))
+    {
+        return bad("--expect-instance only qualifies --remove, --forget and --message".into());
     }
     // Accepted nowhere else for `--expect-instance`'s reason: a depth that is silently ignored
     // reads as a depth that was honoured.
@@ -705,6 +723,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     // WHAT A REMOVAL LEFT BEHIND. `Removed.warnings` was dropped here, so a removal that kept a
     // dirty worktree reported a clean "removed" and the person had to find out some other way.
     let mut removal_warnings: Vec<String> = Vec::new();
+    let mut forgotten_detail: Option<session_ops::Forgotten> = None;
     // Set by the audit arm: the document that verb exists to print.
     let mut read_audit: Option<Box<agent_manager::view::SessionAudit>> = None;
     // Set by the create arm: the new row, whose id the document carries instead of `--id`'s.
@@ -933,6 +952,20 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 Done::AlreadyThere
             })
         }
+        (Verb::Forget, Some(root)) => session_ops::forget(
+            &reg_path,
+            &args.id,
+            // Derived the way the dashboard derives it, so the CLI cannot probe another terminal.
+            &agent_manager::tmux::session_name(&args.id, std::path::Path::new(root)),
+            (deps.driver)(&args.socket).as_ref(),
+            args.expect_instance.as_deref(),
+            // The CLI brokers nothing, so a job row's drop takes the lease here or refuses.
+            session_ops::Broker::Take,
+        )
+        .map(|kept| {
+            forgotten_detail = Some(kept);
+            Done::Changed
+        }),
         (Verb::Remove, Some(root)) => {
             // Derived the way the dashboard derives it, so the CLI cannot end another terminal.
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
@@ -976,6 +1009,25 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             }
             for warning in &removal_warnings {
                 detail.push_str(&format!(" \u{2014} {warning}"));
+            }
+            // WHAT IS STILL THERE, NAMED. A forget claims nothing about the child, so the files it
+            // would have deleted are now the person's to deal with — and a caller told only
+            // "forgotten" would reasonably think they were gone.
+            if let Some(kept) = &forgotten_detail {
+                detail.push_str(&format!(
+                    " \u{2014} nothing was killed and its parent was not told; {} is kept",
+                    kept.state_dir.display()
+                ));
+                if let Some(branch) = &kept.branch {
+                    detail.push_str(&format!(", and its worktree on {branch}"));
+                }
+                // WHICH SERVER WAS ASKED. A chat row records no socket, so a forget run with the
+                // wrong `--socket` cannot see a live pane, and pmd on the right one then sweeps it.
+                if let Some(socket) = &kept.checked {
+                    detail.push_str(&format!(
+                        " (no terminal of that name was running on {socket})"
+                    ));
+                }
             }
             if let Some(a) = &read_audit {
                 detail = format!(
@@ -1155,6 +1207,13 @@ Verbs (exactly one):
                           typed and one of that decision's own options.
   --remove --yes          close it for good: end its terminal, answer its parent, delete its
                           own state and drop its row. --yes is required.
+
+  --forget --yes          drop its row and CLAIM NOTHING about the child: no terminal is ended,
+                          no receipt is written, no worktree is pruned and no state is deleted.
+                          For the row whose recorded tmux server has died, which --remove refuses
+                          for ever. REFUSED while its terminal is running and reachable, because
+                          a terminal with no row is ended by the next pmd start. Names what it
+                          kept. --yes is required.
 
   --launched-on <socket>  with --remove only: the tmux server you say this row ran on. It is
                           read ONLY for a launched row whose own records name none, which is

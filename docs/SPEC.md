@@ -239,6 +239,20 @@ always continues, because a commit can have no other home.
 | `ended_without_result` | the process is gone and left no usable result | kept, and does nothing |
 | `cancelled` | a person or an agent stopped it | retired, except if it left work that nobody committed |
 
+**A person MUST be able to drop a row that the product cannot reach.** Where a removal refuses because
+nothing can prove which terminal it would kill, `pmtui session --forget --yes` MUST remove the row and the
+registry entry while making NO claim about the child: it MUST NOT kill a terminal, write a receipt, prune a
+worktree or delete any state. It MUST name what it kept, because those files are then the person's to deal
+with. It MUST NOT be reachable without `--yes`.
+
+**A forget MUST NOT become a delayed kill.** A terminal with no row is ended by the next daemon start, so
+forgetting a row whose terminal is RUNNING would kill it later rather than never. The product MUST refuse
+while a terminal of that name is present on the server it would be swept from, and MUST name the removal
+instead. A server that is dead or silent MUST still pass, because that is the case the verb exists for.
+The refusal MUST NOT depend on proving whose terminal it is: the sweep ends a terminal by NAME, so the
+name being there is the whole condition. The product MUST name the server it asked, because a row that
+records no server cannot be checked on any other.
+
 To retire a job is to stop its terminal, remove its row, and delete the state of that session. It deletes
 nothing else. The receipt of the parent holds what the run achieved.
 
@@ -1657,8 +1671,8 @@ child. A process that does not hold that role advances nothing, and says so one 
 
 - `pmtui broker` MUST NOT claim the dashboard, start the supervisor, or replace itself with an update.
 - Only the process that holds the role removes a job. The lease of that role enforces this, not the kind
-  of process. `pmtui session --remove` MUST take the lease too. A process that cannot take it MUST refuse
-  and say why.
+  of process. `pmtui session --remove` MUST take the lease too, and so MUST `--forget`, which drops the
+  same row. A process that cannot take it MUST refuse and say why.
 
 - The dashboard advances each request by at most one step for each frame, so a request MUST NOT block the
   dashboard.
