@@ -65,11 +65,17 @@ reported as UNKNOWN is the safe failure and the one already specified.
 There is no third option. A pre-cron reader cannot be told "there are two and you may read one",
 because every field that could say so is a field it does not know.
 
-**THE SERIOUS HALF IS THE DOWNGRADE, AND IT IS UNTESTED.** A 0.5.2 *pmd* reading a schedules file
-that holds one non-daily entry would, by the same all-or-nothing deserialization, read NO entries —
-so it would fire nothing at all, including the daily tasks it can understand. That is silent and it
-stops work, where the dashboard case merely hides it behind an honest "unknown". Nobody has run it.
-Whoever does: a downgrade below the cron release, with a non-daily rule on disk, is the case.
+**THE SERIOUS HALF IS THE DOWNGRADE, AND IT IS NOW MEASURED** — same day, by the Mac session,
+against a real 0.5.2 pmd and WITH A CONTROL. Two isolated copies, each with the same daily task due
+one minute later, both files written by 0.5.7. The control, holding the daily task alone, logged
+"scheduled task sched-daily-control is due; its job is requested" and its receipt read `done`. The
+mixed copy, with `0 9-17/2 * * 1-5` added beside it, was 49 seconds past the due time with no "is
+due" line and no spawn request: THE DAILY TASK DID NOT FIRE. One entry a pre-cron build cannot read
+stops every entry in that file, in pmd as well as in the dashboard.
+
+It is not fully silent, which is the one mercy: `pmd.log` carries "the schedule list could not be
+read: parse …schedules.json: missing field at_sod", and 0.5.2's own `schedule --list` prints the
+same. But nothing on the dashboard says so, which is where a person looks.
 
 **Consequence.** Cron arrived in the 0.5 line, so any non-daily rule postdates it by construction;
 downgrading below that release is going back past the feature. That is an acceptable limit ONLY
