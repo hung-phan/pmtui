@@ -246,6 +246,15 @@ fn a_drain_stops_when_nothing_is_outstanding() {
 
 /// A published request is debt until its child is answered, so a drain keeps going through the
 /// claim and the launch. An exit in that window loses the run: the claim is already written.
+///
+/// THE REASON IS ASSERTED WITHIN A REFRESH PERIOD, NOT AT A FIXED FRAME, because the drain does not
+/// own the status slot and is not supposed to. `step_spawns` writes `dashboard spawned …` between
+/// refreshes and the newest true statement wins — a launch completing is newer news than "still
+/// draining", and hiding it would be the worse bug. Whether the launch lands inside the first
+/// twelve frames is real process timing: it did on macOS in 2 of 3 runs and never on this devbox,
+/// which is the whole flake. What the drain DOES promise is that a later refresh puts the reason
+/// back, so that is what this waits for.
+/// → `docs/decisions.md`, "a drain does not own the status slot".
 #[test]
 fn a_drain_keeps_running_until_the_request_it_found_is_answered() {
     let fx = broker();
@@ -259,7 +268,29 @@ fn a_drain_keeps_running_until_the_request_it_found_is_answered() {
     );
     let why = app.broker_debt().why().unwrap_or_default().to_string();
     assert!(!why.is_empty(), "the reason is on the status for a person");
-    assert!(app.status.starts_with("draining: "), "{}", app.status);
+
+    // THE macOS STATE, WRITTEN DIRECTLY, so the recovery is tested on every platform instead of
+    // only where the launch happens to win the slot. This is the exact line the failing macOS runs
+    // showed in place of `draining: `.
+    app.status = "dashboard spawned service-2 from service".into();
+
+    // ONE REFRESH PERIOD, COUNTED FROM THE CONSTANTS. A refresh lands when the clock has advanced
+    // `REFRESH_MS`, and a frame advances it by `READINESS_GAP_MS`, so this run ends ON a refresh —
+    // which makes the refresh the last thing to write the status. EACH CALL STARTS A FRESH RUN with
+    // its own clock at zero, so a run SHORTER than this reaches no refresh at all: two-frame steps
+    // were tried here first and never rewrote the status, which looked like the product failing.
+    let frames_to_a_refresh =
+        (crate::event_dispatch::REFRESH_MS / crate::app::spawning::READINESS_GAP_MS) as u32 + 1;
+    assert_eq!(
+        run_frames_draining(&mut app, frames_to_a_refresh, true),
+        Stopped::Asked,
+        "it still owes the claimed request"
+    );
+    assert!(
+        app.status.starts_with("draining: "),
+        "a later refresh must put the reason back where a person will find it: {}",
+        app.status
+    );
 }
 
 /// CONTENTION IS NOT DRAINAGE, and it is not a failure either. Whoever holds the lease is doing
