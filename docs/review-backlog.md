@@ -179,6 +179,31 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     `the_form_draws_the_ghost_the_candidates_and_the_focused_time_hint` looks for `/alpha/` in the
     first 60 columns of a row that a long temp path fills. Tests only, and unmodified `main` too.
   - **Fix** — canonicalize the temp directory in the first, and widen the frame in the second.
+  - **HALF FIXED (2027-01-01), AND THE OTHER HALF IS NOT A TEST BUG.** The first is done:
+    `folder_of` canonicalizes the expectation, because `resolve_folder` canonicalizes every folder
+    it stores, so the product was right and the expectation was wrong.
+  - **THE SECOND HALF'S PRESCRIBED FIX IS REFUTED, and so was my own.** Reproduced on Linux by
+    nesting the test's folder under `private/var/folders/zz/abcdefghij0123456789`, which is the
+    macOS shape. The captured frame shows what actually happens:
+
+    ```
+    │  > Folder  piQjXWJ/private/var/folders/zz/abcdefghij0123456789/al…   │
+    │            …XWJ/private/var/folders/zz/abcdefghij0123456789/alpha/   │
+    ```
+
+    `/alpha/` is on the CANDIDATE line, not the Folder row. With a long value `caret_view(cols)`
+    fills the field, so `form_row`'s `room = cols - text_cols(view.left)` falls to about zero and
+    the inline ghost is truncated away entirely. **Widening the frame cannot help**: the overlay is
+    a FIXED 72 columns (`draw_overlay_frame(f, area, 72, …)`), so a wider pane does not widen it.
+    My own first fix — slice the whole line instead of 60 characters — is refuted by the same
+    capture, and passed locally only because a short Linux temp path leaves room for the ghost.
+  - **SO THIS IS A PRODUCT LIMITATION, not a test defect.** On ANY deep folder path the folder
+    completion ghost is invisible, on every platform; macOS only makes it certain because its temp
+    root is long. The test was accidentally the only thing reporting it.
+  - **Fix** — reserve room for the ghost before windowing the caret view, so a completion is offered
+    whatever the value's length. Do NOT weaken the assertion to "`/alpha/` appears somewhere in the
+    frame": the candidate list already satisfies that with the ghost entirely absent, so it would
+    tick this row while the feature stayed broken.
 
 - [ ] **`.github/workflows/release.yml`** · `build darwin/arm64 is not allocated a runner, and a
   release needs two or three manual reruns`

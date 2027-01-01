@@ -12,6 +12,21 @@ fn scheduler_app() -> (tempfile::TempDir, App) {
     (dir, app)
 }
 
+/// A temp folder AS THE PRODUCT WILL STORE IT.
+///
+/// `resolve_folder` canonicalizes every folder it saves (`schedule_cli.rs`), and on macOS a
+/// `tempfile` directory lives under `/var/…` whose real path is `/private/var/…`. So a test that
+/// compared a stored folder against a bare `dir.path()` failed on EVERY macOS run and passed
+/// everywhere else — the expectation was wrong, not the product. A no-op wherever the temp root is
+/// already canonical.
+/// → `docs/review-backlog.md`, "two Scheduler tests fail on every macOS run".
+fn folder_of(dir: &tempfile::TempDir) -> String {
+    std::fs::canonicalize(dir.path())
+        .expect("a temp directory resolves")
+        .display()
+        .to_string()
+}
+
 /// ONE FRAME, as the real loop runs it: the key is handled, then everything the frame collects
 /// afterwards. A delegated write is DISPATCHED by the key and answers separately, so a helper that
 /// only pressed the key would leave every assertion looking at "sending to devbox…".
@@ -333,7 +348,7 @@ fn ctrl_e_queues_a_task_edit_on_the_task_row_only() {
 #[test]
 fn an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it() {
     let (dir, mut app) = scheduler_app();
-    let folder = dir.path().to_str().unwrap().to_string();
+    let folder = folder_of(&dir);
     create(&mut app, &folder, "09:00", "triage");
     press(&mut app, KeyCode::Char('e'));
     let opened_with = app.schedule.form.as_ref().unwrap().opened_with.clone();
