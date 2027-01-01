@@ -12,6 +12,21 @@ fn scheduler_app() -> (tempfile::TempDir, App) {
     (dir, app)
 }
 
+/// A temp folder AS THE PRODUCT WILL STORE IT.
+///
+/// `resolve_folder` canonicalizes every folder it saves (`schedule_cli.rs`), and on macOS a
+/// `tempfile` directory lives under `/var/…` whose real path is `/private/var/…`. So a test that
+/// compared a stored folder against a bare `dir.path()` failed on EVERY macOS run and passed
+/// everywhere else — the expectation was wrong, not the product. A no-op wherever the temp root is
+/// already canonical.
+/// → `docs/review-backlog.md`, "two Scheduler tests fail on every macOS run".
+fn folder_of(dir: &tempfile::TempDir) -> String {
+    std::fs::canonicalize(dir.path())
+        .expect("a temp directory resolves")
+        .display()
+        .to_string()
+}
+
 /// ONE FRAME, as the real loop runs it: the key is handled, then everything the frame collects
 /// afterwards. A delegated write is DISPATCHED by the key and answers separately, so a helper that
 /// only pressed the key would leave every assertion looking at "sending to devbox…".
@@ -333,7 +348,7 @@ fn ctrl_e_queues_a_task_edit_on_the_task_row_only() {
 #[test]
 fn an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it() {
     let (dir, mut app) = scheduler_app();
-    let folder = dir.path().to_str().unwrap().to_string();
+    let folder = folder_of(&dir);
     create(&mut app, &folder, "09:00", "triage");
     press(&mut app, KeyCode::Char('e'));
     let opened_with = app.schedule.form.as_ref().unwrap().opened_with.clone();
@@ -2269,22 +2284,96 @@ fn the_last_column_says_what_each_task_last_did_and_nothing_for_one_that_never_r
     )
     .unwrap();
 
-    let screen = frame(&app, 130, 20);
+    // BY ROW, NOT BY `lines()`. `screen_text` joins every cell with NO newline, so `lines()` yields
+    // the WHOLE SCREEN as one string and a per-row assertion written against it is satisfied by any
+    // other row. The first version of this test did exactly that: its em-dash check passed on the
+    // em dash belonging to a DIFFERENT cell.
+    // → `docs/decisions.md`, "a completion nobody can see is not a completion".
+    let (w, h) = (130u16, 20u16);
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| render(f, &app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let rows: Vec<String> = (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+        .collect();
+    let row = |needle: &str| {
+        rows.iter()
+            .find(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} is on screen: {rows:#?}"))
+            .clone()
+    };
+
     assert!(
-        screen.contains("LAST"),
-        "the column is labelled so a reader can find it: {screen}"
+        row("LAST").contains("LAST"),
+        "the column is labelled so a reader can find it"
     );
+    let swept_row = row("nightly sweep");
     assert!(
-        screen.contains("failed 2h"),
-        "the outcome, and how long ago in the dashboard's own age ladder: {screen}"
+        swept_row.contains("failed 2h"),
+        "the outcome, and how long ago in the dashboard's own age ladder: {swept_row}"
     );
     // THE OTHER TASK HAS NEVER RUN, and that is not a failure to report.
-    let line = screen
-        .lines()
-        .find(|l| l.contains("never run yet"))
-        .expect("the second row is drawn");
+    let never = row("never run yet");
     assert!(
-        line.contains('\u{2014}'),
-        "a task that never ran shows an em dash, not a blank and not a zero: {line}"
+        never.contains('\u{2014}'),
+        "a task that never ran shows an em dash, not a blank and not a zero: {never}"
+    );
+    assert!(
+        !never.contains("failed"),
+        "and it does not borrow the other task's outcome: {never}"
+    );
+}
+
+/// A COMPLETION NOBODY CAN SEE IS NOT A COMPLETION.
+///
+/// `caret_view` fills whatever width it is given, so the form asked for the WHOLE field and then
+/// offered the ghost whatever was left — which is nothing once the value is longer than the field.
+/// The inline suggestion then vanished on any deep folder path, and on macOS every path is deep:
+/// its temp and home roots are long.
+///
+/// THIS REPRODUCES macOS ON LINUX by nesting the folder under that platform's own shape. Before the
+/// fix the Folder row ended `…/al…` and `/alpha/` appeared ONLY in the candidate list below it — so
+/// the failing macOS assertion was the only thing reporting a real product limitation, and the
+/// backlog's prescribed "widen the frame" cannot reach it: the overlay is a FIXED 72 columns
+/// whatever the pane measures.
+///
+/// IT READS THE BUFFER ROW BY ROW, because `screen_text` concatenates every cell with NO newline —
+/// so `lines()` yields the whole screen as one string, and an assertion written against it is
+/// satisfied by the candidate list while the ghost is absent. My first version of this test did
+/// exactly that and passed with the fix reverted.
+/// → `docs/decisions.md`, "a completion nobody can see is not a completion".
+#[test]
+fn a_deep_folder_still_gets_its_completion_drawn_on_the_folder_row() {
+    let (dir, mut app) = scheduler_app();
+    // The macOS shape, which is what makes this certain over there rather than occasional.
+    let deep = dir
+        .path()
+        .join("private/var/folders/zz/abcdefghij0123456789");
+    std::fs::create_dir_all(deep.join("alpha")).unwrap();
+
+    press(&mut app, KeyCode::Char('n'));
+    set_folder(&mut app, &format!("{}/al", deep.display()));
+
+    let (w, h) = (100u16, 28u16);
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| render(f, &app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let rows: Vec<String> = (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+        .collect();
+    let folder_row = rows
+        .iter()
+        .find(|r| r.contains("Folder"))
+        .unwrap_or_else(|| panic!("the Folder row is drawn: {rows:#?}"));
+
+    assert!(
+        folder_row.contains("alpha"),
+        "the completion is offered ON THE FOLDER ROW, not only in the candidate list: {folder_row}"
+    );
+    // AND THE TYPED TEXT SURVIVES IT. Reserving the ghost's room must not squeeze out what a human
+    // is typing, which is why the reservation is capped at half the field.
+    assert!(
+        folder_row.contains("/al"),
+        "what was typed is still visible beside the suggestion: {folder_row}"
     );
 }
