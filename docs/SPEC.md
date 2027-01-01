@@ -1737,6 +1737,13 @@ child. A process that does not hold that role advances nothing, and says so one 
 - **The Scheduler view MUST name the machines it covers.** It lists this machine and every
   configured host, each row naming its owner. A task is addressed by its machine, its session list
   and its id together, never by its id alone, because two machines name tasks independently.
+- **The Scheduler view MUST say what each task's last run came to, for a task on any machine it
+  covers.** A run leaves a receipt, and that receipt outlives the job's own row: a job that succeeds
+  is retired, which deletes the row and the transcript with it. So the view reads the receipt, and
+  names the outcome and how long ago the run was. A task that has never run says so, and is not
+  drawn as a failure or as a blank. A machine that cannot answer keeps what it last reported, the
+  same as its tasks do.
+  → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
 - **Every cell of the list MUST be readable, and the on or off state MUST carry its own shape.** The
   column header and the cells of a task that is off are text a person has to read, so they take the
   body ink: a column recedes by weight, never by a quieter colour. The state is a word with a glyph

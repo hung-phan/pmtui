@@ -393,6 +393,61 @@ pub fn allowed_folders(registry: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// What a scheduled task's LAST run came to.
+///
+/// THE ONLY SURFACE LEFT ONCE THE JOB RETIRES. A job that succeeds has its row and its `job.log`
+/// deleted (`docs/SPEC.md`'s outcome table), so for the commonest case — a nightly task that works
+/// — the receipt is the one thing that outlives the run. Without this the Scheduler tab could say
+/// when a task runs NEXT and never whether it has ever worked.
+/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastRun {
+    /// The receipt's own state. A TERMINAL one (`done`, `needs_human`, `failed`,
+    /// `ended_without_result`, `cancelled`) is an outcome; the rest mean the run is still in
+    /// flight, which the column words differently.
+    pub state: crate::spawn::ReceiptState,
+    /// What the job reported, where it reported. Bounded at write time by `spawn::SUMMARY_MAX`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// THE OCCURRENCE THIS RUN WAS FOR, not when its receipt was last touched. The column says
+    /// which firing it is reporting on, and a retried receipt write would otherwise move the time
+    /// a human reads as "when it ran".
+    pub occurrence: Epoch,
+}
+
+/// The LAST RUN of one entry, read from the receipt that run left behind.
+///
+/// BY COMPUTING THE REQUEST ID, NOT BY SCANNING. `fire::occurrence_id` is derived from
+/// `(entry_id, occurrence)` and the scheduler state records the occurrence each entry last spent,
+/// so the receipt is found by NAME: one file read per entry, and no attribution guesswork. Scanning
+/// the directory and matching `session.spawned_by` was the alternative, and it cannot attribute a
+/// receipt that never got as far as a session — the exact receipts a human most wants to see.
+///
+/// `None` whenever anything is missing or unreadable: an entry that has never fired, a state file
+/// that is absent, a receipt cleaned up behind a retired job. Every one of those means "nothing to
+/// report", and none of them is an error worth a row of its own.
+/// The request id one `(entry, occurrence)` pair names — the same derivation the supervisor
+/// publishes under, so a reader can find that run's receipt by NAME.
+///
+/// Published so a caller does not reach into `fire` for it. It is the whole reason [`last_run`]
+/// needs no directory scan.
+pub fn occurrence_id_for(entry_id: &str, occurrence: Epoch) -> String {
+    fire::occurrence_id(entry_id, occurrence)
+}
+
+pub fn last_run(registry: &Path, entry_id: &str) -> Option<LastRun> {
+    let state: SchedulerState = crate::state::read_json(&state_path(registry)).ok()?;
+    let occurrence = *state.fired_at.get(entry_id)?;
+    let dir = crate::spawn::requests_dir(&request_root(registry));
+    let id = occurrence_id_for(entry_id, occurrence);
+    let receipt = crate::spawn::read_receipt(&dir, &id).ok().flatten()?;
+    Some(LastRun {
+        state: receipt.state,
+        summary: receipt.result.map(|r| r.summary),
+        occurrence,
+    })
+}
+
 pub mod fire;
 
 #[cfg(test)]

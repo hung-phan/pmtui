@@ -29,6 +29,12 @@ const NEXT_COLS: usize = 7;
 const WHEN_COLS: usize = 16;
 /// Below this many columns inside the frame the rule is dropped and `NEXT` answers alone.
 const FULL_WHEN_W: usize = 86;
+/// Columns the `LAST` column may take: the longest outcome word this draws plus its age.
+const LAST_COLS: usize = 13;
+/// Below this many columns inside the frame the last run is dropped. Shed BEFORE the rule, because
+/// a rule says what a task IS and this says what it last did — the first is the task's identity and
+/// the second is news about it.
+const FULL_LAST_W: usize = 104;
 /// What the empty When row offers, because the field takes either spelling.
 const WHEN_GHOST: &str = "HH:MM or a cron rule";
 /// The `▸ ` gutter.
@@ -219,6 +225,36 @@ fn render_empty(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(empty).centered(), middle);
 }
 
+/// What a task's last run says in its column: the outcome, and how long ago it was.
+///
+/// THE OUTCOME WORD, NOT THE RECEIPT'S STATE VERBATIM. `ended_without_result` is not a phrase to put
+/// in a column, and the in-flight states all mean the same thing to a reader here — that this run
+/// has not finished. A task that has never run gets an em dash, exactly as `NEXT` does for a rule
+/// that will never fire.
+/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+fn last_cell(run: Option<&agent_manager::scheduler::LastRun>, now: Epoch) -> String {
+    use agent_manager::spawn::ReceiptState as R;
+    let Some(run) = run else {
+        return "\u{2014}".to_string();
+    };
+    let word = match run.state {
+        R::Done => "done",
+        R::Failed => "failed",
+        R::NeedsHuman => "needs you",
+        R::EndedWithoutResult => "no result",
+        R::Cancelled => "cancelled",
+        R::OutcomeUnknown => "unknown",
+        // EVERY IN-FLIGHT STATE IS ONE WORD HERE. A reader of this column wants to know whether the
+        // task worked; "claimed" and "staged" are the broker's vocabulary, not an answer to that.
+        R::Unclaimed | R::Claimed | R::Staged | R::Launching | R::Ready | R::NeedsAttention => {
+            return "running".to_string();
+        }
+    };
+    // `age_label`'s own ladder, which is the one every other age on the dashboard uses and is
+    // never wider than three columns.
+    format!("{word} {}", age_label(Some(run.occurrence), now))
+}
+
 /// `folder` as the list names it: `~` for home, or the last component where columns are short.
 ///
 /// A FAR FOLDER IS NEVER SHORTENED TO `~`: home is that machine's, and this machine's `$HOME` is
@@ -287,7 +323,19 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
                 + 2
         }
     };
-    let space = width.saturating_sub(GUTTER_W + FIXED_W + host_w + when_w + 1);
+    // WHAT EACH TASK LAST DID, shed before the rule on a narrow pane.
+    let last_w = match width >= FULL_LAST_W {
+        false => 0,
+        true => {
+            rows.iter()
+                .map(|row| text_cols(&last_cell(row.last_run.as_ref(), now)))
+                .max()
+                .unwrap_or(0)
+                .clamp("LAST".len(), LAST_COLS)
+                + 2
+        }
+    };
+    let space = width.saturating_sub(GUTTER_W + FIXED_W + host_w + when_w + last_w + 1);
     // The folder takes what it needs up to two fifths; the task gets the rest.
     let widest = labels.iter().map(|l| text_cols(l)).max().unwrap_or(0);
     let folder_w = widest.max("FOLDER".len()).min(space * 2 / 5);
@@ -319,27 +367,29 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
     let host_pad = |host: &str| " ".repeat(host_w.saturating_sub(text_cols(&host_chip(host))));
     // One string for the HEADER, whose cells carry no field and so need no split.
     let host_cell = |host: &str| format!("{}{}", host_chip(host), host_pad(host));
-    let after_host = |task: &str, folder: &str| {
+    let after_host = |last: &str, task: &str, folder: &str| {
         format!(
-            "{}  {}",
+            "{}{}  {}",
+            pad_cols(&truncate(last, last_w.saturating_sub(2)), last_w),
             pad_cols(task, task_w),
             truncate_left(folder, folder_w)
         )
     };
-    let columns = |next: &str, when: &str, on: &str, host: &str, task: &str, folder: &str| {
-        format!(
-            "{}{}{}{}{}",
-            before_on(next, when),
-            pad_cols(on, ON_COLS),
-            GAP,
-            host_cell(host),
-            after_host(task, folder)
-        )
-    };
+    let columns =
+        |next: &str, when: &str, on: &str, host: &str, last: &str, task: &str, folder: &str| {
+            format!(
+                "{}{}{}{}{}",
+                before_on(next, when),
+                pad_cols(on, ON_COLS),
+                GAP,
+                host_cell(host),
+                after_host(last, task, folder)
+            )
+        };
     let header = format!(
         "{}{}",
         " ".repeat(GUTTER_W),
-        columns("NEXT", "WHEN", "ON", "HOST", "TASK", "FOLDER")
+        columns("NEXT", "WHEN", "ON", "HOST", "LAST", "TASK", "FOLDER")
     );
     f.render_widget(
         Paragraph::new(Line::styled(header, attention::column_head())),
@@ -388,6 +438,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
                 Span::styled(host_pad(host), body_style),
                 Span::styled(
                     after_host(
+                        &last_cell(row.last_run.as_ref(), now),
                         // One row per entry, whatever a hand-edited file holds.
                         &row.entry.task.replace('\n', " "),
                         folder,

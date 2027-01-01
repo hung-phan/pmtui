@@ -315,6 +315,7 @@ fn the_exit_code_families_are_fixed() {
             detail: String::new(),
             registry: None,
             entries: None,
+            last_runs: None,
         };
         assert_eq!(exit_code(&out), code, "{state}");
     }
@@ -976,6 +977,7 @@ fn a_document_that_cannot_be_serialized_still_names_the_command() {
         pmd_ready: false,
         detail: "1 scheduled task".into(),
         registry: None,
+        last_runs: None,
         entries: Some(vec![ScheduleEntry {
             tz_offset_secs: None,
             id: "sched-1".into(),
@@ -1333,4 +1335,84 @@ fn a_written_daily_rule_stays_readable_by_the_old_field() {
     let packed: String = raw.split_whitespace().collect();
     assert!(packed.contains(r#""at_sod":32400"#), "{raw}");
     assert!(packed.contains(r#""cron":"09***""#), "{raw}");
+}
+
+/// A LIST CARRIES WHAT EACH TASK'S LAST RUN CAME TO, beside the entries rather than inside them.
+///
+/// A reader on another machine has no other way to learn whether a task has ever worked: a job that
+/// SUCCEEDS is retired, which deletes its row and its transcript, so the receipt this reads is all
+/// that outlives it.
+///
+/// IT MUST NOT BE A FIELD ON `ScheduleEntry`. That struct is the on-disk shape and
+/// `--edit --expect <entry JSON>` compares it VERBATIM against what the far host holds, so a field
+/// added to it would refuse every optimistic edit against an older host — and would be written into
+/// the schedules file as well. The assertion below pins the separation, not just the content.
+/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+#[test]
+fn a_list_reports_each_tasks_last_run_beside_the_entries_not_inside_them() {
+    use agent_manager::spawn::{JobOutcome, JobResult, ReceiptState, SpawnReceipt};
+    let (_d, reg, folder) = fixture();
+    create(&reg, &folder, "09:00", "sweep the failures", "op-1");
+    let id = on_disk(&reg)[0].id.clone();
+
+    // A TASK THAT HAS NEVER FIRED HAS NO KEY, rather than a null.
+    let fresh = run_verb(&reg, &["--list"]);
+    assert_eq!(
+        fresh.last_runs.as_ref().map(|m| m.len()),
+        Some(0),
+        "the map is there and empty: a task with no run reports nothing"
+    );
+
+    let occurrence = 1_700_000_000;
+    let mut state = agent_manager::scheduler::SchedulerState::default();
+    state.fired_at.insert(id.clone(), occurrence);
+    agent_manager::state::write_json_atomic(&agent_manager::scheduler::state_path(&reg), &state)
+        .unwrap();
+    let requests =
+        agent_manager::spawn::requests_dir(&agent_manager::scheduler::request_root(&reg));
+    std::fs::create_dir_all(&requests).unwrap();
+    agent_manager::spawn::write_receipt(
+        &requests,
+        &SpawnReceipt {
+            schema_version: agent_manager::spawn::SCHEMA_VERSION,
+            request_id: agent_manager::scheduler::occurrence_id_for(&id, occurrence),
+            state: ReceiptState::Failed,
+            claimed_by: None,
+            session: None,
+            launch_state: None,
+            error: None,
+            next_action: None,
+            args_hash: None,
+            kind: agent_manager::registry::LaunchKind::Job,
+            result: Some(JobResult {
+                outcome: JobOutcome::Failed,
+                summary: "the build would not configure".into(),
+                detail: None,
+            }),
+            work: None,
+            updated_at: 1_700_000_900,
+        },
+    )
+    .unwrap();
+
+    let listed = run_verb(&reg, &["--list"]);
+    let runs = listed.last_runs.expect("a readable list carries the map");
+    let run = runs.get(&id).expect("the task that fired has a key");
+    assert_eq!(run.state, ReceiptState::Failed);
+    assert_eq!(
+        run.summary.as_deref(),
+        Some("the build would not configure")
+    );
+    assert_eq!(
+        run.occurrence, occurrence,
+        "dated by the firing it was for, not by when the receipt was written"
+    );
+
+    // AND THE ENTRY ITSELF IS UNTOUCHED, which is what keeps `--expect` working across builds.
+    let entry = &listed.entries.as_ref().expect("entries")[0];
+    assert_eq!(
+        serde_json::to_value(entry).unwrap(),
+        serde_json::to_value(&on_disk(&reg)[0]).unwrap(),
+        "an entry on the wire is byte-for-byte the entry on disk"
+    );
 }

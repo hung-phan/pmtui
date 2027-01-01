@@ -45,6 +45,10 @@ pub(crate) struct FarSchedules {
     /// can say what that is. `None` from a host that does not publish it.
     /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
     pub(crate) host_zone: Option<i64>,
+    /// What each far task's LAST run came to, keyed by entry id. EMPTY rather than absent from a
+    /// host that predates the field, which reads the same as a task that has never fired — both
+    /// are "nothing to report", and the column draws them alike.
+    pub(crate) last_runs: std::collections::BTreeMap<String, agent_manager::scheduler::LastRun>,
     /// Why the last attempt established nothing, in the words the view draws. `None` when the last
     /// attempt listed.
     pub(crate) trouble: Option<String>,
@@ -65,6 +69,11 @@ pub(crate) struct ScheduleRow {
     /// it as if it were this machine's.
     /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
     pub(crate) zone: Option<i64>,
+    /// What this task's LAST run came to, where it has run. `None` is "nothing to report", which
+    /// covers a task that never fired, a receipt cleaned up behind a retired job, and a far host
+    /// too old to send one — the column draws all three alike.
+    /// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+    pub(crate) last_run: Option<agent_manager::scheduler::LastRun>,
 }
 
 /// The `n` / `e` form. It IS a [`CreateForm`], so the folder row is the create form's own directory
@@ -318,9 +327,11 @@ pub(crate) fn record_far(
             registry,
             entries,
             tz_offset_secs,
+            last_runs,
         } => {
             slot.listed = Some((registry, entries));
             slot.host_zone = tz_offset_secs;
+            slot.last_runs = last_runs;
             None
         }
         RemoteSchedules::Unreachable(why) => Some(format!(
@@ -510,7 +521,11 @@ impl App {
                         host: Option<&str>,
                         registry: &str,
                         entries: &[ScheduleEntry],
-                        host_zone: Option<i64>| {
+                        host_zone: Option<i64>,
+                        runs: &std::collections::BTreeMap<
+            String,
+            agent_manager::scheduler::LastRun,
+        >| {
             let mut sorted: Vec<&ScheduleEntry> = entries.iter().collect();
             sorted.sort_by(|a, b| {
                 (scheduler::sort_key(a), &a.id).cmp(&(scheduler::sort_key(b), &b.id))
@@ -525,6 +540,7 @@ impl App {
                 // The entry's own zone wins; the owning machine's answers for an entry written
                 // before the field existed.
                 zone: entry.tz_offset_secs.or(host_zone),
+                last_run: runs.get(&entry.id).cloned(),
                 entry: entry.clone(),
             }));
         };
@@ -533,7 +549,25 @@ impl App {
         // always meant — and which is the system zone, not the viewer SETTING, when the two differ:
         // the entry fires by the machine's clock, so that is what an unstamped one means.
         let here_zone = Some(agent_manager::clock::local_utc_offset_secs());
-        push(None, None, &here, &self.schedule.entries, here_zone);
+        // THIS MACHINE'S RUNS ARE READ HERE, one receipt per task by computed name. A far host's
+        // came with its listing, because the dashboard cannot read another machine's receipts.
+        let here_runs: std::collections::BTreeMap<String, agent_manager::scheduler::LastRun> = self
+            .schedule
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                agent_manager::scheduler::last_run(&self.registry_path, &entry.id)
+                    .map(|run| (entry.id.clone(), run))
+            })
+            .collect();
+        push(
+            None,
+            None,
+            &here,
+            &self.schedule.entries,
+            here_zone,
+            &here_runs,
+        );
         for host in self.remote.hosts() {
             let far = self.schedule.far(&host.ssh);
             if let Some((registry, entries)) = far.listed {
@@ -543,6 +577,7 @@ impl App {
                     &registry,
                     &entries,
                     far.host_zone,
+                    &far.last_runs,
                 );
             }
         }

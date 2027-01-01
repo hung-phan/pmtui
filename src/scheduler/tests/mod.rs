@@ -292,3 +292,78 @@ fn every_daily_time_round_trips_through_the_rule_and_back() {
         assert_eq!(parsed.daily_sod(), Some(sod), "{rule} did not invert");
     }
 }
+
+/// A TASK'S LAST RUN IS FOUND BY NAME, NOT BY SCANNING. `fire::occurrence_id` is derived from
+/// `(entry id, occurrence)` and the state file records the occurrence each entry last spent, so the
+/// receipt is read by path: one file per entry, and no guessing which receipt belonged to which
+/// task. The alternative — scan the directory and match `session.spawned_by` — cannot attribute a
+/// receipt that never got as far as a session, which is exactly the run a human most wants to see.
+///
+/// AND EVERY MISSING PIECE IS "NOTHING TO REPORT", NOT AN ERROR: a task that never fired, a state
+/// file that is not there, a receipt cleaned up behind a retired job. None of those is worth a row.
+/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+#[test]
+fn a_tasks_last_run_is_read_from_the_receipt_that_run_left() {
+    use crate::spawn::{JobOutcome, JobResult, ReceiptState, SpawnReceipt};
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("registry.json");
+    let occurrence: Epoch = 1_700_000_000;
+
+    // NOTHING HAS FIRED YET, which is not an error and not a run.
+    assert_eq!(
+        last_run(&registry, "sched-1"),
+        None,
+        "a task that has never fired reports nothing"
+    );
+
+    let mut state = SchedulerState::default();
+    state.fired_at.insert("sched-1".into(), occurrence);
+    crate::state::write_json_atomic(&state_path(&registry), &state).unwrap();
+
+    // FIRED, BUT THE RECEIPT IS GONE — a retired job takes its receipt with it.
+    assert_eq!(
+        last_run(&registry, "sched-1"),
+        None,
+        "a spent occurrence with no receipt still reports nothing"
+    );
+
+    let requests = crate::spawn::requests_dir(&request_root(&registry));
+    std::fs::create_dir_all(&requests).unwrap();
+    let id = occurrence_id_for("sched-1", occurrence);
+    crate::spawn::write_receipt(
+        &requests,
+        &SpawnReceipt {
+            schema_version: crate::spawn::SCHEMA_VERSION,
+            request_id: id.clone(),
+            state: ReceiptState::Done,
+            claimed_by: None,
+            session: None,
+            launch_state: None,
+            error: None,
+            next_action: None,
+            args_hash: None,
+            kind: crate::registry::LaunchKind::Job,
+            result: Some(JobResult {
+                outcome: JobOutcome::Done,
+                summary: "swept the overnight failures".into(),
+                detail: None,
+            }),
+            work: None,
+            updated_at: 1_700_000_900,
+        },
+    )
+    .unwrap();
+
+    let run = last_run(&registry, "sched-1").expect("the receipt is there to be read");
+    assert_eq!(run.state, ReceiptState::Done);
+    assert_eq!(run.summary.as_deref(), Some("swept the overnight failures"));
+    // THE OCCURRENCE, NOT THE RECEIPT'S OWN STAMP. The column says which firing it reports on, and
+    // a retried receipt write would otherwise move what a human reads as "when it ran".
+    assert_eq!(
+        run.occurrence, occurrence,
+        "the run is dated by the firing it was for, not by when its receipt was last touched"
+    );
+
+    // ANOTHER TASK'S ID FINDS NOTHING, because the id is part of the hash.
+    assert_eq!(last_run(&registry, "sched-2"), None);
+}

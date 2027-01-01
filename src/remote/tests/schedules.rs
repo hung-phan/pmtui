@@ -81,6 +81,7 @@ fn a_host_with_no_tasks_still_names_its_registry() {
             registry: "/r/registry.json".to_string(),
             entries: Vec::new(),
             tz_offset_secs: None,
+            last_runs: Default::default(),
         }
     );
 }
@@ -260,4 +261,55 @@ fn an_unreachable_host_is_not_an_empty_schedule() {
         fetch_schedules(&h),
         RemoteSchedules::Unreachable("unreachable".to_string())
     );
+}
+
+/// A FAR SUMMARY IS AGENT-AUTHORED TEXT FROM ANOTHER MACHINE, drawn in a column on this terminal.
+/// It is clamped and stripped of every control byte, bidi and zero-width character, exactly as a far
+/// job's transcript is.
+///
+/// AND A RUN WITH NO ENTRY IS DROPPED. `bound_entries` caps the list at `SCHEDULES_MAX`; without
+/// the same bound on this map a far host could send any number of keys about tasks it did not list,
+/// and the map would outgrow the list it is supposed to be about.
+/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+#[test]
+fn a_far_last_run_is_bounded_to_the_list_it_is_about_and_sanitised() {
+    let doc = format!(
+        r#"{{"command":"schedule","verb":"list","id":"","state":"done","changed":false,
+            "pmd_ready":false,"detail":"","registry":"/r/registry.json",
+            "entries":[{{"id":"sched-1","folder":"/w","cron":"0 9 * * *","task":"t","enabled":true}}],
+            "last_runs":{{
+              "sched-1":{{"state":"failed","summary":{},"occurrence":1700000000}},
+              "sched-ghost":{{"state":"done","summary":"about a task not in the list","occurrence":1}}
+            }}}}"#,
+        serde_json::to_string("tidy\u{1b}[31m red\u{7}\u{200b}\u{202e} end").unwrap()
+    );
+
+    let RemoteSchedules::Listed { last_runs, .. } = parse_schedules(Some(0), &doc) else {
+        panic!("a well-formed document lists");
+    };
+
+    assert_eq!(
+        last_runs.keys().collect::<Vec<_>>(),
+        ["sched-1"],
+        "a run about a task this answer did not carry is dropped"
+    );
+    assert_eq!(
+        last_runs["sched-1"].summary.as_deref(),
+        Some("tidy[31m red end"),
+        "the escape, bell, zero-width space and bidi override are all gone"
+    );
+    assert_eq!(
+        last_runs["sched-1"].state,
+        crate::spawn::ReceiptState::Failed
+    );
+}
+
+/// A HOST THAT PREDATES THE FIELD SENDS NO MAP, which is not an error and not a claim about any
+/// task: it reads exactly as a task that has never fired, and the column draws them alike.
+#[test]
+fn a_far_list_without_last_runs_is_an_empty_map_rather_than_a_refusal() {
+    let RemoteSchedules::Listed { last_runs, .. } = parse_schedules(Some(0), &listed(&[])) else {
+        panic!("a list with no `last_runs` is still a list");
+    };
+    assert!(last_runs.is_empty());
 }
