@@ -186,6 +186,13 @@ mod wake;
 
 #[derive(Default)]
 pub(crate) struct PaneInner {
+    /// Run when `observe_server` is asked, so ONE test can stage a writer that moves between a
+    /// caller's read and its write. `forget` probes the server between its instance guard and the
+    /// registry write, and that gap is the only place a racing writer can reach — inside one
+    /// process the guard and the write otherwise compare the same value and always agree.
+    /// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+    #[allow(clippy::type_complexity)]
+    on_observe: Option<Box<dyn Fn() + Send + Sync>>,
     alive: std::sync::Mutex<std::collections::HashSet<String>>,
     fail_alive: bool,
     fail_alive_for: std::collections::HashSet<String>,
@@ -531,6 +538,11 @@ impl FakePane {
     /// Adjust one field of an otherwise-sendable pane.
     /// This fake, reporting `socket` as the server it is on. A removal or a probe that compares a
     /// row's endpoint against the caller's own needs the caller to have one.
+    /// Arm a side effect for the moment `observe_server` is asked. See [`PaneInner::on_observe`].
+    pub(crate) fn while_probing(self, run: impl Fn() + Send + Sync + 'static) -> Self {
+        self.with(|inner| inner.on_observe = Some(Box::new(run)))
+    }
+
     pub(crate) fn on_socket(self, socket: &str) -> Self {
         self.with(|inner| inner.socket = Some(socket.to_string()))
     }
@@ -605,6 +617,9 @@ impl Driver for FakePane {
     }
 
     fn observe_server(&self, session: &str) -> Result<agent_manager::tmux::ServerAnswer> {
+        if let Some(run) = &self.0.on_observe {
+            run();
+        }
         if self.0.unanswered {
             return Ok(agent_manager::tmux::ServerAnswer::Unasked);
         }
