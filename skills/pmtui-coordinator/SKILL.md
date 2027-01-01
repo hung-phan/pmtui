@@ -52,9 +52,10 @@ Keep each entry to one line. The checkpoint is printed back into your context on
 3. **Trim.** Remove finished children from `in_progress`. Shorten `done`.
 4. **Dispatch more.** Dispatch everything in `next`, all before you ask about any of them. First
    write each request's arguments in `dispatched.md`, next to your checkpoint, one section per
-   request id. A request may have no child yet. The dispatch command reports `queued` for it. It is
-   ABSENT from the listing in step 1. Keep it in `in_progress`, and ask about it with the dispatch
-   command again, with the same id and arguments. Report it as `queued`, and do not give a reason.
+   request id. A request may have no child yet. The dispatch command reports `queued` for it. The
+   listing in step 1 shows it as `unclaimed`. Keep it in `in_progress`, and ask about it with the
+   dispatch command again, with the same id and arguments. Report the request as `queued`. The
+   dispatch result does not say why it is waiting, so do not tell your human a cause.
 5. **Report what holds the goal.** Your `status` is one line, so spend it on priority and not on a
    roll call. Say which blocker holds the goal, and say what can proceed without it. For example:
    `Release waits on the signing decision; docs can proceed`.
@@ -66,9 +67,12 @@ Keep each entry to one line. The checkpoint is printed back into your context on
    so. While children work, write `"state": "monitoring"` with `next_check_s`.
 6. **Block only when you must.** Write `"state": "blocked"` only when a blocker needs a decision
    before more work can go out, or when nothing else is in flight. Give one stop per blocker:
-   - a child's question: `ambiguity`
+   Choose the kind by what the ANSWER would authorize. Do not choose it by who asked. A child's
+   question can need a person, and then it is not an `ambiguity`.
+   - a choice inside your goal, which a decider may review for you: `ambiguity`
    - work that did not land: `merge`
    - a path outside the ownership, a run with no result, or a child that needs a person: `stuck`
+   - an answer that would publish, spend, or change something outside this project: `capability`
 
 Then end the wake. Do not sleep, poll in a loop, or hold the turn open for a child.
 

@@ -243,18 +243,28 @@ fn it_forbids_the_shapes_that_have_no_governor() {
     );
     // `queued` HAS TWO CAUSES THE CLI CANNOT TELL APART (`spawn_cli::pending_detail`). A live
     // conductor reported "no child seat yet" to its human with one of sixteen seats in use.
+    //
+    // THE WORDING SAYS WHY NOW. A flat "do not give a reason" reads as concealment to a reader who
+    // does not have this comment, and a published security audit read it exactly that way. The
+    // instruction is unchanged; the skill states the limitation instead of only obeying it.
+    // → `docs/decisions.md`, "a security audit found three wrong instructions, and one finding we
+    // dispute".
     assert!(
-        prose.contains("Report it as `queued`, and do not") && prose.contains("give a reason."),
-        "a queued request is reported without a guessed cause"
+        prose.contains("Report the request as `queued`.")
+            && prose.contains("does not say why it is waiting"),
+        "a queued request is reported with the limitation named and no guessed cause"
     );
-    // AND A WAITING REQUEST IS NOT IN THAT LISTING. `ChildStatus.state` is a `ReceiptState`, which
-    // has no `Queued` variant, and an over-ceiling request is left UNCLAIMED with no receipt at
-    // all, so `list_receipt_ids` cannot see it. A loop told it "reports `queued`" in the listing
-    // would dispatch everything, collect once, and silently lose every request over the ceiling.
+    // AND THE LISTING DOES SHOW IT, which this assertion denied for eleven days. It read "ABSENT
+    // from the listing", and that was true of a build whose listing enumerated RECEIPT ids: an
+    // unclaimed request has no receipt, so `--status` answered `children: []`. That was FIXED on
+    // 2026-12-20 — `spawn::list_requests` now enumerates requests and emits
+    // `ReceiptState::Unclaimed` (`spawn_status.rs`) — and neither the skill nor this guard
+    // followed. A guard outlived its reason and pinned a false instruction in place.
+    // → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
     assert!(
         prose.contains("The dispatch command reports `queued` for it")
-            && prose.contains("ABSENT from the listing"),
-        "a request with no child yet must be named as missing from the listing"
+            && prose.contains("shows it as `unclaimed`"),
+        "a request with no child yet must be named as the listing's `unclaimed`"
     );
     assert!(
         prose.contains("The listing marks it `kind: chat`"),
