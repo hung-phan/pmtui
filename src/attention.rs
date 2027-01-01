@@ -222,6 +222,36 @@ pub fn state_off() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+/// A scheduled task's state as a CHIP, where the theme can carry one.
+///
+/// A user asked for "highlights for ON/OFF and host" after the weight-and-shape label still did not
+/// stand out enough on their terminal. They are right for their theme and most others, and a flat
+/// hue chip would have been wrong for the rest: measured across all 39, `live` as a chip field
+/// clears 3:1 against BOTH the page and the selection band on 30 of them, failing almost only on
+/// light themes. So the chip is asked for per theme ([`crate::theme::chip_field`]) and the label
+/// falls back to [`state_off`]'s ink and weight where it cannot be had.
+///
+/// ONLY `on` IS EVER A CHIP. No hue carries `off`: `muted` clears the bar on 12 themes of 39 and
+/// `dim` on 3, bottoming out at 1.00:1 on `nord`. `off` is the hollow ring and the weight, which is
+/// contrast enough BESIDE a filled green chip and needs no colour of its own.
+/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+pub fn state_style(enabled: bool) -> Style {
+    match enabled {
+        true => crate::theme::chip_field(crate::theme::live()).unwrap_or_else(state_off),
+        false => state_off(),
+    }
+}
+
+/// A scheduled task's HOST as a chip, where the theme can carry one.
+///
+/// `accent.secondary` is the role for "metadata that must read as distinct from a title without
+/// competing with it", which is exactly what a row's machine is, and it clears the chip bar on 30
+/// themes of 39. Falls back to the ordinary ink.
+pub fn host_style() -> Style {
+    crate::theme::chip_field(crate::theme::accent_alt())
+        .unwrap_or_else(|| Style::default().fg(crate::theme::text()))
+}
+
 /// A scheduled task's state, as a word WITH ITS OWN SHAPE.
 ///
 /// The word alone was not a label on a real terminal: `on` in the row's ink sat among five other
@@ -229,10 +259,13 @@ pub fn state_off() -> Style {
 /// the one axis left once no hue survives the palette ([`state_off`]) — a filled ring against a
 /// hollow one reads at any contrast, and it is the vocabulary [`bucket_glyph`] already uses.
 /// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+/// PADDED TO ONE WIDTH, and the padding is INSIDE the label: both strings are 7 columns, so the two
+/// chips draw as equal blocks in one column instead of a ragged edge. A caller that padded them
+/// outside would extend one field by a column and not the other.
 pub fn state_label(enabled: bool) -> &'static str {
     match enabled {
-        true => "\u{25cf} on",
-        false => "\u{25cb} off",
+        true => " \u{25cf} on  ",
+        false => " \u{25cb} off ",
     }
 }
 

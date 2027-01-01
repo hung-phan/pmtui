@@ -1742,6 +1742,13 @@ child. A process that does not hold that role advances nothing, and says so one 
   body ink: a column recedes by weight, never by a quieter colour. The state is a word with a glyph
   — `● on`, `○ off` — because no colour in the product's themes stays legible on all of them.
   → `docs/decisions.md`, "a column a reader cannot find is not a column".
+- **The state and the machine MUST be highlighted where the theme can show a highlight, and MUST
+  stay legible where it cannot.** A task that is on, and every row's machine, are drawn as a
+  coloured chip on a theme whose colour is strong enough against both the page and the selected row.
+  On a theme where it is not, the same cell is drawn as the weighted label instead. The product
+  MUST NOT show a chip a reader cannot see, and a task that is off is never a chip, because no
+  colour in the product's themes can carry one.
+  → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
 - **A write to a task on another machine MUST happen on that machine.** The dashboard delegates it to
   that machine's own `pmtui schedule`, with the task as it was SHOWN, so the far machine refuses a
   write that no longer matches. The folder and the time are sent as typed, and the far machine
