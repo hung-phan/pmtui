@@ -12,7 +12,7 @@ use agent_manager::state::{self, Config, ProjectPaths, Tier};
 use agent_manager::tmux::{Driver, session_name};
 
 use crate::keystrokes::{send_key, send_literal};
-use crate::pmtui_fixture::{PmdSibling, enter_fixture, turn_autopilot_on};
+use crate::pmtui_fixture::{PmdSibling, enter_fixture, select_row, turn_autopilot_on};
 use crate::probe::{
     pid_alive, probe_pane_pid, sessions_column, tmux_available, wait_for_pane_text_within,
     wait_until,
@@ -523,10 +523,15 @@ fn autopilot_off_stops_the_nudges_without_killing_the_session() {
     .unwrap();
 
     // Two rows, seeded on disk (NOT through the create form, whose cadence floor is 60s).
-    // `a-loop` sorts FIRST at every posture rank the driven row can reach, and `z-ctl`
-    // stays Fresh (rank 2) because nothing ever drives it — so the selection, which starts
-    // at 0 and is never moved, is always `a-loop`. Each `m` below also waits for a status
-    // naming `a-loop`, so a mis-selection fails rather than silently retargets.
+    //
+    // THE SELECTION IS PUT ON `a-loop` EXPLICITLY, never assumed. This comment used to claim
+    // "`a-loop` sorts FIRST at every posture rank the driven row can reach ... so the selection,
+    // which starts at 0 and is never moved, is always `a-loop`". That premise is FALSE:
+    // `row_order`'s tiebreak below host, needs-you and enabled is `Reverse(last_activity)` —
+    // newest active first — and the label only breaks a tie below THAT. Two same-rank rows are
+    // therefore ordered by activity, and this test failed once in CI with `m` landing on `z-ctl`,
+    // whose two seconds beat `a-loop`'s nineteen. The product was right and the comment was wrong.
+    // → `docs/review-backlog.md`, "the dial test trusts a sort order it does not set".
     const CADENCE_S: u64 = 5;
     seed_standard_loop_session_at(&fx.reg_path, &fx.proj, "a-loop", CADENCE_S);
     seed_standard_loop_session_at(&fx.reg_path, &fx.proj, "z-ctl", CADENCE_S);
@@ -539,6 +544,7 @@ fn autopilot_off_stops_the_nudges_without_killing_the_session() {
         && wait_for_pane_text_within(&fx.host, &sess, "a-loop", Duration::from_secs(15))
         && wait_for_pane_text_within(&fx.host, &sess, "z-ctl", Duration::from_secs(15));
     let turned_on = rows_up
+        && select_row(&fx, &sock, &sess, "a-loop")
         && turn_autopilot_on(&fx, &sock, &sess)
         && wait_for_pane_text_within(
             &fx.host,

@@ -421,6 +421,39 @@ impl EnterFixture {
 /// a flake: keys that arrive before the prompt has opened land on the DASHBOARD, where `m` would
 /// re-open the prompt and the goal text would scatter across the row — and every later `capture`
 /// would read the wrong screen.
+/// Put the SELECTION on the row named `label`, by walking the list from the top.
+///
+/// A TEST MUST NEVER TRUST THE ROW AT INDEX 0. `row_order`'s tiebreak below host, needs-you and
+/// enabled is `Reverse(last_activity)` — NEWEST ACTIVE FIRST — and the label only breaks a tie below
+/// that. So two same-rank rows are ordered by activity, and a test that seeds two and presses a key
+/// on "the first one" is asserting a race: `autopilot_off_stops_the_nudges_without_killing_the_session`
+/// failed once in CI with `m` landing on `z-ctl` because that row was two seconds newer than
+/// `a-loop`'s nineteen.
+///
+/// The PREVIEW's title names the selected row, which is the only on-screen statement of the
+/// selection that does not depend on where the `▸` happens to be drawn.
+/// → `docs/review-backlog.md`, "the dial test trusts a sort order it does not set".
+pub(crate) fn select_row(fx: &EnterFixture, sock: &str, sess: &str, label: &str) -> bool {
+    let title = format!("\u{250c} {label} ");
+    let selected = || {
+        fx.host
+            .capture_tail(sess, 200)
+            .is_ok_and(|pane| pane.contains(&title))
+    };
+    // To the top first, so the walk below starts from a known end rather than wherever a previous
+    // key left it.
+    for _ in 0..8 {
+        send_key(sock, sess, "Up");
+    }
+    for _ in 0..8 {
+        if wait_until(Duration::from_secs(2), selected) {
+            return true;
+        }
+        send_key(sock, sess, "Down");
+    }
+    false
+}
+
 pub(crate) fn turn_autopilot_on(fx: &EnterFixture, sock: &str, sess: &str) -> bool {
     let goal = send_literal(sock, sess, "m")
         && wait_for_pane_text_within(&fx.host, sess, "goal for", Duration::from_secs(15))
