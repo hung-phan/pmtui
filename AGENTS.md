@@ -41,7 +41,9 @@ How to develop `pmtui`, and what will bite you. This is not a decision log.
   ordering both files guarantee. And GitHub's merge button runs its own three-way merge without the
   repository's merge attributes: PR #310 was refused with "Pull Request has merge conflicts" on both
   journals, and a local `git merge origin/main` on the same commits resolved both cleanly. The union
-  driver does not save you here, and neither does a green CI run.
+  driver does not save you here, and neither does a green CI run. IT ALSO DROPS THE `---` SEPARATOR
+  between two entries inserted at the same anchor, silently and with no marker — seven headings on
+  `main` had lost theirs before anybody looked. Check after any journal merge.
   → `docs/decisions.md`, "an append-only journal has no merge conflict to settle".
 - A code comment says the WHY a reader at that line needs, in a line or two, and links to
   `docs/decisions.md` for the full rationale. No measurement narratives in source.
