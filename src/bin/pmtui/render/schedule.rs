@@ -517,8 +517,21 @@ fn form_row(
     let style = Style::default()
         .fg(agent_manager::theme::soft())
         .add_modifier(Modifier::BOLD);
-    let view = field.caret_view(cols);
     let ghost = open.form.dir_ghost();
+    // THE GHOST'S ROOM IS RESERVED BEFORE THE VALUE IS WINDOWED. `caret_view` fills whatever width
+    // it is given, so asking for the whole field and then offering the ghost "what is left" leaves
+    // it NOTHING once the value is longer than the field — and the completion then vanishes on any
+    // deep folder path, which on macOS is every path, because its temp and home roots are long.
+    // Reproduced on Linux by nesting a folder under `/private/var/folders/zz/…`: `/alpha/` was drawn
+    // only in the candidate list and never as the inline ghost the Folder row promises.
+    //
+    // CAPPED AT HALF THE FIELD, so a long suggestion cannot squeeze out the text a human is typing.
+    // → `docs/decisions.md`, "a completion nobody can see is not a completion".
+    let reserved = ghost
+        .as_deref()
+        .map(|g| text_cols(g).min(cols / 2))
+        .unwrap_or(0);
+    let view = field.caret_view(cols.saturating_sub(reserved));
     let room = cols.saturating_sub(text_cols(&view.left));
     spans.push(Span::styled(view.left, style));
     let caret = style.add_modifier(Modifier::REVERSED);
