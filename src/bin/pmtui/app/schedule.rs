@@ -111,7 +111,13 @@ pub(crate) struct ScheduleForm {
     /// `pmtui-codex` measured it: the draft read "base first UNSENT", the field closed, and the disk
     /// held "base first".
     /// → `docs/decisions.md`, "a remote send leaves the render thread".
-    sent_text: Option<(String, String, String)>,
+    sent_text: Option<(String, String, String, String, String)>,
+    /// The engine the fired job runs on, or `None` for the `(default)` row.
+    ///
+    /// `None` IS A VALUE, not an unset field: a request with no engine takes the SPAWNING session's
+    /// (`app/spawning.rs`, `args.agent.unwrap_or(parent_engine)`), so writing an engine here where
+    /// the form was opened on `(default)` would pin a task that was meant to follow its parent.
+    pub(crate) agent: Option<Engine>,
     pub(crate) form: CreateForm,
 }
 
@@ -119,6 +125,14 @@ impl ScheduleForm {
     pub(crate) const FOLDER: usize = CreateForm::DIRECTORY;
     pub(crate) const WHEN: usize = CreateForm::NAME;
     pub(crate) const TASK: usize = CreateForm::GOAL;
+    /// The Agent row, on the create form's Engine index — a different field of this form, drawn
+    /// under Task, not the create form's Engine toggle: it steps `[(default)] ++ [claude, codex]`
+    /// into [`ScheduleForm::agent`] and leaves `form.engine` alone.
+    pub(crate) const AGENT: usize = CreateForm::ENGINE;
+    /// The Model row, on the create form's Worker Model index — and it IS `form.worker_model`,
+    /// stepped over `form.model_choices` by the create form's own handler. Under `(default)` the
+    /// catalog is empty, because no engine is named to ask for one.
+    pub(crate) const MODEL: usize = CreateForm::WORKER_MODEL;
 
     /// `row` is the entry being edited. `hosts` are the destinations a CREATE may pick between and
     /// `host` the one it starts on; an EDIT passes an empty `hosts` and the row's own machine,
@@ -137,9 +151,11 @@ impl ScheduleForm {
             // day-of-week can shift. The list's NEXT column is what converts; this is the rule.
             form.name = Field::from(row.entry.cron.clone());
             form.goal = Field::from(row.entry.task.clone());
+            form.worker_model.clone_from(&row.entry.model);
         }
         form.refresh_dir_completion();
         Self {
+            agent: row.and_then(|r| r.entry.agent),
             editing: row.map(|r| r.owner.clone()),
             opened_with: row.map(|r| r.entry.clone()),
             op_id: format!(
@@ -155,23 +171,41 @@ impl ScheduleForm {
         }
     }
 
-    /// The three fields as they stand, which is what a submission records and a completion checks.
-    fn typed(&self) -> (String, String, String) {
+    /// Every field as it stands, which is what a submission records and a completion checks. The
+    /// two toggles are in it for the same reason the text is: a row flipped after the dispatch
+    /// would otherwise be discarded by an answer about the values that were sent.
+    fn typed(&self) -> (String, String, String, String, String) {
         (
             self.form.dir.trim().to_string(),
             self.form.name.trim().to_string(),
             self.form.goal.trim().to_string(),
+            self.agent
+                .map(|e| e.label().to_string())
+                .unwrap_or_default(),
+            self.form.worker_model.clone().unwrap_or_default(),
         )
+    }
+
+    /// Step the Agent over `[(default), claude, codex]`, wrapping. The model it could take is
+    /// per-engine, so a flip drops the picked one — the create form's own rule for its Engine
+    /// toggle; the App refills `form.model_choices` after the flip.
+    pub(crate) fn cycle_agent(&mut self, forward: bool) {
+        const RING: [Option<Engine>; 3] = [None, Some(Engine::Claude), Some(Engine::Codex)];
+        let at = RING.iter().position(|e| *e == self.agent).unwrap_or(0);
+        self.agent = RING[(at + if forward { 1 } else { RING.len() - 1 }) % RING.len()];
+        self.form.worker_model = None;
     }
 
     /// Tab / Shift+Tab over the rows, in the order they are drawn. Host leads, because the folder
     /// and the time below it are interpreted on that machine.
     pub(crate) fn step_field(&mut self, forward: bool) {
-        const ORDER: [usize; 4] = [
+        const ORDER: [usize; 6] = [
             CreateForm::HOST,
             ScheduleForm::FOLDER,
             ScheduleForm::WHEN,
             ScheduleForm::TASK,
+            ScheduleForm::AGENT,
+            ScheduleForm::MODEL,
         ];
         let order = &ORDER[usize::from(!self.form.shows_field(CreateForm::HOST))..];
         let at = order
@@ -185,6 +219,16 @@ impl ScheduleForm {
     fn created_id(&self) -> String {
         format!("sched-{}", self.op_id)
     }
+}
+
+/// What a far save sends, gathered so the call takes one argument instead of six.
+struct FarSave<'a> {
+    folder: &'a str,
+    cron: &'a str,
+    task: &'a str,
+    op_id: &'a str,
+    agent: Option<Engine>,
+    model: Option<&'a str>,
 }
 
 /// Everything the Scheduler view holds between frames.
@@ -917,7 +961,14 @@ impl App {
     pub(crate) fn begin_schedule_edit(&mut self) {
         if let Some(row) = self.schedule_selection() {
             let host = row.host.clone();
-            self.schedule.form = Some(ScheduleForm::new(Some(&row), Vec::new(), host));
+            let mut open = ScheduleForm::new(Some(&row), Vec::new(), host);
+            // THE CATALOG FOR THE ENGINE THIS TASK ALREADY NAMES, so the Model row can step the
+            // moment the form opens — the create form does the same on its own Engine field, and
+            // the renderer must do no discovery I/O.
+            if let Some(agent) = open.agent {
+                open.form.model_choices = self.models_for(agent).to_vec();
+            }
+            self.schedule.form = Some(open);
         }
     }
 
@@ -972,6 +1023,8 @@ impl App {
             return;
         }
         let base = open.opened_with.clone();
+        let agent = open.agent;
+        let model = open.form.worker_model.clone();
         let created = open.created_id();
         let op_id = open.op_id.clone();
         let owner = match open.editing.clone() {
@@ -983,7 +1036,18 @@ impl App {
             },
         };
         if owner.ssh.is_some() {
-            self.submit_far_schedule(owner, base, &raw, &cron, &task, &op_id);
+            self.submit_far_schedule(
+                owner,
+                base,
+                FarSave {
+                    folder: &raw,
+                    cron: &cron,
+                    task: &task,
+                    op_id: &op_id,
+                    agent,
+                    model: model.as_deref(),
+                },
+            );
             return;
         }
         // VALIDATED AND COMPLETED ON THE MACHINE THAT WILL RUN IT. For a far task that is the far
@@ -1026,6 +1090,14 @@ impl App {
                         e.task = task;
                         touched = true;
                     }
+                    if base.as_ref().is_none_or(|b| b.agent != agent) {
+                        e.agent = agent;
+                        touched = true;
+                    }
+                    if base.as_ref().is_none_or(|b| b.model != model) {
+                        e.model.clone_from(&model);
+                        touched = true;
+                    }
                     // A SAVE THAT CHANGED NO FIELD WRITES NOTHING, so re-saving an untouched form
                     // cannot rewrite the file in this build's shape behind an older one.
                     touched
@@ -1041,8 +1113,8 @@ impl App {
                         // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
                         tz_offset_secs: Some(zone),
                         task,
-                        agent: None,
-                        model: None,
+                        agent,
+                        model,
                         enabled: true,
                     });
                     true
@@ -1102,15 +1174,22 @@ impl App {
 
     /// Hand the open form to the machine that owns it. The form stays open on any refusal, as a
     /// local one does, so a far path is one edit from fixed.
+    ///
+    /// The fields arrive as one [`FarSave`] rather than six arguments.
     fn submit_far_schedule(
         &mut self,
         owner: Owner,
         base: Option<ScheduleEntry>,
-        folder: &str,
-        cron: &str,
-        task: &str,
-        op_id: &str,
+        save: FarSave<'_>,
     ) {
+        let FarSave {
+            folder,
+            cron,
+            task,
+            op_id,
+            agent,
+            model,
+        } = save;
         // THE ZONE THE PERSON TYPED IN TRAVELS WITH THE RULE. Without it the far host stamps its
         // own, which is the whole bug: a rule typed here for a UTC box would mean 09:00 there.
         // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
@@ -1118,9 +1197,8 @@ impl App {
         let applied = match &base {
             // A CREATE CARRIES ITS OPERATION ID, so a retry after a lost reply finds its own first
             // attempt instead of minting a second task.
-            None => self.dispatch_schedule(
-                &owner,
-                &[
+            None => {
+                let mut verb: Vec<&str> = vec![
                     "--create",
                     "--folder",
                     folder,
@@ -1132,9 +1210,18 @@ impl App {
                     task,
                     "--op-id",
                     op_id,
-                ],
-                Some(owner.clone()),
-            ),
+                ];
+                // NAMED ONLY WHEN THE FORM NAMES ONE, because an OLDER host refuses an unknown
+                // flag outright: a create that always sent `--agent` would stop working against
+                // every host that predates the field, for a row nobody set.
+                if let Some(agent) = agent {
+                    verb.extend_from_slice(&["--agent", agent.label()]);
+                }
+                if let Some(model) = model {
+                    verb.extend_from_slice(&["--model", model]);
+                }
+                self.dispatch_schedule(&owner, &verb, Some(owner.clone()))
+            }
             Some(base) => {
                 // ONLY THE FIELDS THIS HUMAN TOUCHED, against what the form was opened with, and
                 // `--expect` so the far host refuses the write if the entry moved under it.
@@ -1149,6 +1236,28 @@ impl App {
                 }
                 if base.task != task {
                     verb.extend_from_slice(&["--task", task]);
+                }
+                // A FAR EDIT CANNOT CLEAR EITHER ONE. `--edit` applies a flag it was given and
+                // changes nothing for one it was not, so the absent value IS "leave it alone" and
+                // there is no spelling left for "go back to the default". Refused here rather than
+                // sent, because sending nothing would report a save that did not happen.
+                if (base.agent.is_some() && agent.is_none())
+                    || (base.model.is_some() && model.is_none())
+                {
+                    self.status = "could not save: a task on another machine cannot go back to \
+                                   the default agent or model — remove it and make it again"
+                        .into();
+                    return;
+                }
+                if base.agent != agent
+                    && let Some(agent) = agent
+                {
+                    verb.extend_from_slice(&["--agent", agent.label()]);
+                }
+                if base.model.as_deref() != model
+                    && let Some(model) = model
+                {
+                    verb.extend_from_slice(&["--model", model]);
                 }
                 if verb.len() == 2 {
                     self.schedule.form = None;

@@ -443,7 +443,10 @@ pmtui schedule --enable <entry-id> | --disable <entry-id>
   THE ENTRY STORES ONLY WHAT WAS CHOSEN: a task with no engine writes no `agent` key at all, so an
   older pmtui reading the file sees the shape it already knows. `--edit` applies each flag only when
   given, so retiming a task leaves its engine alone.
-  A DASHBOARD-CREATED TASK STILL TAKES THE DEFAULT. The form has no field for either yet.
+  THE FORM SETS BOTH TOO, on its Agent and Model rows — and because the absent flag means "leave it
+  alone", a DELEGATED edit cannot clear either one: the dashboard refuses that save naming the
+  limit, rather than sending a command that would report a change it did not make. A local edit
+  clears them, because it writes the file itself.
 
 | Code | Meaning |
 |---|---|

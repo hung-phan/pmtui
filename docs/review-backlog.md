@@ -586,10 +586,23 @@ nobody has fixed.
   Not a product defect. It is a gate that grades more leniently than its own comment once claimed,
   and the deterministic cover meanwhile is the unit test firing codex's captured title bytes.
 
-## accepted bounds (3) — recorded, not open defects
+## accepted bounds (4) — recorded, not open defects
 
 A finding whose blast radius was traced and journaled, kept so nobody re-derives it as a bug. It is
 NOT in the open list because there is nothing to decide: the bound is the answer.
+
+- **the scheduler** · `a far task cannot be put back to the default agent or model`
+  - **Claim** — the Scheduler form can set Agent and Model on a task anywhere, but clearing either
+    back to `(default)` works only on this machine. A delegated edit is refused, naming the limit.
+  - **Why it is a bound and not a defect** — `pmtui schedule --edit` applies a flag it was given and
+    changes nothing for a flag it was not, so THE ABSENT VALUE ALREADY MEANS "leave it alone" and no
+    spelling is left for "clear it". A sentinel (`--agent default`) would add a value a real engine
+    name could one day collide with, for a want that is rare: the task got its engine from somebody
+    who chose it. The way out is to remove the task and make it again on that host.
+  - **What IS live** — every other field. A far edit sets an agent, changes one, and retimes or
+    retexts the task, all under `--expect`. Only the clear is refused, and the whole save with it,
+    so a person cannot be told a change landed when half of it could not.
+  - → `docs/decisions.md`, "the Scheduler form names the engine and the model" (2027-01-01).
 
 - **the scheduler** · `a retimed entry still launches, and an edited task still runs as read`
   - **Claim** — the request carries neither the `at_sod` it was fired for nor the entry's task text,
