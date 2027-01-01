@@ -107,6 +107,13 @@ display fix.
 whose server is gone keeps the age its ledger holds. A line whose stamp does not parse is skipped
 for the same reason.
 
+**CI FAILED THE PER-FILE GATE ON THE DEFAULT TRAIT BODY, which is the second time today an additive
+default went uncovered.** `tmux/driver.rs` dropped to 93.1% functions because BOTH drivers override
+`session_activity`, so the default never ran in the unit suite. An additive default is a behaviour —
+"a driver that claims nothing reports no activity" — and it needs the test that says so, which the
+lib's own fake provides by not overriding it. Worth knowing before the next `fn … { Default }` on
+this trait.
+
 ---
 
 ## a scheduled task names its engine, through the flags a spawned job already has
