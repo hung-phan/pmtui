@@ -152,6 +152,44 @@ pub(crate) fn audit(
     ))
 }
 
+/// `--job-log` — a READ verb, and THE INVERSE OF [`require_session`]: a `job.log` belongs to a JOB
+/// row, so a SESSION row is refused here exactly as a job row is refused everywhere else.
+///
+/// THE FAR SIDE RENDERS. The answer is the rendered transcript tail, never the raw stream-json:
+/// rendering on the owning host keeps the bytes that cross ssh down to what is drawn, and keeps the
+/// reader from parsing another machine's JSON.
+///
+/// A MISSING OR EMPTY LOG IS AN EMPTY STRING, not a failure — a job that has started and reported
+/// nothing is an ordinary state, and the caller draws its own placeholder for it. A log that is
+/// there and cannot be READ is terminal, because retrying reads the same bytes.
+pub(crate) fn job_log(reg_path: &Path, id: &str, lines: usize) -> Result<String, Refusal> {
+    let reg = read(reg_path)?;
+    // ONE refusal for "not a job" and "not here at all": the caller resolves the row's root before
+    // it calls this, so an id that is in neither state reaches its own "gone from the list" first.
+    let Some(entry) = reg
+        .projects
+        .iter()
+        .find(|p| p.id == id)
+        .filter(|p| p.is_job())
+    else {
+        return Err(Refusal::Terminal(format!(
+            "{id} is not a child job — a session's transcript is its own pane"
+        )));
+    };
+    let file = ProjectPaths::for_session(&entry.root, id).job_log();
+    let raw = match std::fs::read_to_string(&file) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(Refusal::Terminal(format!(
+                "could not read {}: {e}",
+                file.display()
+            )));
+        }
+    };
+    Ok(agent_manager::stream_json::render_transcript_tail(&raw, lines).join("\n"))
+}
+
 /// What steers a session, as `--steering` reads it: the goal (`brief.md`) and the directive
 /// (`directive.md`), each empty when its file is absent. A READ verb, for a dashboard on another
 /// machine whose `g` and `i` would otherwise open on an empty field.

@@ -225,13 +225,14 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
 pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket <name>]
 pmtui session --complete-dir <path> [--json]
 pmtui session --jobs [--json] [--registry <path>]
+pmtui session --job-log --id <job-id> [--lines N] [--json] [--registry <path>]
 ```
 
 | Code | Meaning |
 |---|---|
 | 0 | done — INCLUDING already-in-that-state, so a retry is not an error |
 | 3 | ask again under the SAME arguments (the registry write lease was contended; nothing was written) |
-| 1 | will not work by retrying: no such id, a job row, a corrupt config |
+| 1 | will not work by retrying: no such id, a job row (a SESSION row for `--job-log`), a corrupt config |
 | 2 | usage error |
 
 - Exactly one verb per invocation; two is a usage error, not last-one-wins.
@@ -312,6 +313,30 @@ pmtui session --jobs [--json] [--registry <path>]
   INTEGRABLE from another machine — `a` on one refuses and names its host. Carrying them needs a
   reader bound of its own (a branch name from another machine is attacker-shaped) and an apply
   that runs on that host; neither exists yet.
+- `--job-log` IS A READ VERB, and JOB ROWS ONLY — THE SECOND INVERSION ON THIS SURFACE, and a
+  sharper one than `--jobs`. Every verb above refuses a job row; this verb refuses a SESSION row,
+  with exit 1 naming that it is not a child job. Read the two gates together: `require_session` is
+  what refuses a job everywhere else, and `session_ops::job_log` holds the inverse. It exists
+  because a far job's transcript is otherwise unreachable — the dashboard captures the far tmux
+  pane, and a job's pane is GONE once it ends, so the preview draws nothing for exactly the run a
+  human wants to read.
+  THE FAR SIDE RENDERS: the document's `job_log` is the output of
+  `stream_json::render_transcript_tail`, never the raw stream-json, so the bytes that cross ssh are
+  the bytes that get drawn and the reader parses no other machine's JSON.
+  A JOB WITH NO LOG YET, OR AN EMPTY ONE, IS EXIT 0 AND AN EMPTY STRING: a job that has started and
+  reported nothing is an ordinary state, and the caller draws its own placeholder. PRESENT-AND-EMPTY
+  is therefore the answer, and an ABSENT `job_log` field means an older far build — do not confuse
+  them. A log that is THERE and cannot be read is exit 1, because retrying reads the same bytes.
+  `--lines` is a MODIFIER, accepted only with this verb (any other verb is exit 2, for
+  `--expect-instance`'s reason — a depth silently ignored reads as a depth honoured). It defaults to
+  `JOB_LOG_LINES` (600, the scrollback the LOCAL preview keeps past the visible window, so a far
+  job's transcript scrolls back as far as a near one's) and is CLAMPED to `JOB_LOG_LINES_MAX`
+  (4000) rather than refused; a value that is not a number is exit 2.
+  LIMIT, STATED: it is a one-shot READ with no follow, so a RUNNING far job is shown as of the
+  moment it was asked — a caller that wants it to move must ask again. There is no reader bound in
+  this repo yet either: the verb exists, the far-side FETCH does not, so whoever adds the fetch owes
+  a cap on the answer's size and a strip of control bytes, the way `parse_remote_steering` does —
+  the text is another machine's and is drawn on this terminal.
 - `--directive` refuses EMPTY text for `--goal`'s reason: over ssh an empty argument is more likely
   a shell that expanded to nothing. Clearing is `--rescind-directive`, which removes the file and
   is idempotent (`changed: false` when there was none).
