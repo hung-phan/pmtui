@@ -177,46 +177,24 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     re-run means this costs a CI cycle rather than correctness.
 
 
-- [ ] **src/bin/pmtui/tests/broker_headless.rs:262** · `a drain test races its own launch`
-  - **Claim** — `a_drain_keeps_running_until_the_request_it_found_is_answered` sometimes finds the
-    status "dashboard spawned service-2 from service" where it expects "draining: ". Seen on macOS in
-    2 of 3 full runs of a branch and 1 of 2 of unmodified `main` at ac2b6ea; 5/5 alone.
-  - **THE PRODUCT QUESTION IS ANSWERED (2027-01-01), the test change is not yet written.** Read
-    `broker_loop.rs:132-144`: the drain writes `draining: {why}` only inside the refresh block, and
-    `step_spawns` writes `dashboard spawned …` between refreshes. So the status slot holds whichever
-    was most recent, and BOTH are true.
-    **The newest true statement wins, and that is correct.** A launch completing is newer news than
-    "still draining", and suppressing it to keep `draining:` on screen would hide what actually
-    happened. The drain's guarantee is NOT that it owns the status slot. It is that (a) it keeps
-    running while it owes, and (b) its reason is always retrievable from `broker_debt().why()` —
-    which is what the comment at `:137-138` already promises, because a drain that LINGERS rewrites
-    the reason on its next refresh.
-    So the assertion to replace `status.starts_with("draining: ")` is: after the launch has had its
-    frame, a LATER refresh puts the reason back on the status. The two assertions above it —
-    `Stopped::Asked` at 12 frames and a non-empty `why` — are the substantive ones and stay.
-  - **NOT YET CHANGED, DELIBERATELY.** The flake is macOS-only and does not reproduce on this Linux
-    devbox (5/5 alone, and green here), so the frame count at which a later refresh lands cannot be
-    verified from here — and a timing assertion written blind is how two fixes were shipped wrong on
-    2027-01-01 (see "a completion nobody can see is not a completion"). Write it where it can be
-    run, or run the full suite on macOS first.
-    DO NOT simply drop the status assertion: `Stopped::Asked` passes with the reason never reaching
-    a person at all, which is the half this row exists to protect.
-  - **WHAT A macOS RUN IS NEEDED FOR.** Two questions this devbox cannot answer. First, does it still
-    flake at all on current `main`? Second, how many frames past the twelfth does a refresh take to
-    put the reason back, which is the number the replacement assertion needs.
-
-    ```bash
-    mkdir -p /tmp/drainhunt
-    for i in $(seq 1 10); do
-      PATH=/usr/bin:/bin:/opt/homebrew/bin:$HOME/.cargo/bin cargo test > /tmp/drainhunt/run_$i.log 2>&1
-    done
-    grep -l FAILED /tmp/drainhunt/*.log | wc -l
-    grep -h -A 4 "panicked at" /tmp/drainhunt/*.log | head -20
-    ```
-
-    KEEP EVERY LOG AND GREP THE FILES, never the live run: twice on 2027-01-01 a flake's panic was
-    lost to a filtered invocation, and once the logs were deleted before being read.
-
+- [x] **src/bin/pmtui/tests/broker_headless.rs:262** · `a drain test races its own launch`
+  - **FIXED 2027-01-01, AND THE NUMBER THIS ROW WAITED FOR WAS DERIVABLE ALL ALONG.** The row said a
+    macOS run was needed for the frame count. A refresh lands when the clock has advanced
+    `REFRESH_MS` and a frame advances it by `READINESS_GAP_MS`, so six frames end ON a refresh. Read
+    off the two constants, which is neither blind nor platform-specific.
+  - The test now writes the exact macOS line into `app.status` and asserts a later refresh replaces
+    it, so the recovery is tested on every platform rather than only where the launch wins the slot.
+    The two substantive assertions above it are unchanged.
+  - **VERIFIED BY REMOVING THE WRITE**: with `app.status = format!("draining: {why}")` deleted the
+    test fails on the reason never reaching a person — the half this row said must not be dropped.
+  - **The Mac session closed the hunt: 0 failures in 10 full suite runs** on current `main` plus the
+    #309 fixes, every log kept. So this is a correctness fix to an assertion that asked for
+    something the product never promised, not a regression gate. The second question the row
+    asked — how many frames past the twelfth — is answered by the constants, not by a failure.
+  - A trap worth knowing: each `run_frames_draining` call starts a fresh run with its own clock, so
+    a run shorter than one refresh period reaches no refresh. Two-frame steps were tried here first
+    and read as the product failing to recover. → `docs/decisions.md`, "a drain does not own the
+    status slot".
 - [ ] **src/bin/pmtui/tests/schedule.rs** · `two Scheduler tests fail on every macOS run`
   - **Claim** — `an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it` compares a
     `/var/…` temp path with its canonical `/private/var/…`;
