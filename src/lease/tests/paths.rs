@@ -160,3 +160,83 @@ fn the_spawn_broker_lock_is_keyed_by_the_registry_alone() {
         Path::new("registry.json.spawn-broker.lock")
     );
 }
+
+/// AN ALIAS TO THE REGISTRY IS NOT A SECOND FLEET. Proven by HOLDING the lease under one spelling
+/// and probing the other, because two equal strings would not prove the kernel agrees — a lock is
+/// per inode, and what is asserted here is that both spellings reach one inode.
+#[test]
+fn a_symlinked_registry_shares_the_broker_lease_with_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real/registry.json");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "{}").unwrap();
+    let alias = dir.path().join("alias.json");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+
+    let held = try_acquire(&spawn_broker_lock_path(&real)).unwrap();
+    assert!(held.is_some(), "the target's spelling takes the lease");
+    assert_eq!(
+        is_held(&spawn_broker_lock_path(&alias)).unwrap(),
+        Some(true),
+        "the alias must see the lease its target holds, or both would broker"
+    );
+    assert_eq!(
+        broker_waiters_path(&alias),
+        broker_waiters_path(&real),
+        "and ask for it through one waiters file"
+    );
+}
+
+/// The dashboard singleton too: its scope is a hash of the registry path, so an alias would hash
+/// to a different scope and let two dashboards run on one registry and socket.
+#[test]
+fn a_symlinked_registry_shares_the_dashboard_singleton_with_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real/registry.json");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "{}").unwrap();
+    let alias = dir.path().join("alias.json");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+
+    assert_eq!(pmtui_lock_path(&alias, "am"), pmtui_lock_path(&real, "am"));
+    assert_eq!(
+        daemon_lock_path(&alias, "am"),
+        daemon_lock_path(&real, "am")
+    );
+    assert_ne!(
+        pmtui_lock_path(&real, "am"),
+        pmtui_lock_path(&real, "other"),
+        "the socket still separates two dashboards on one registry"
+    );
+}
+
+/// A REGISTRY THAT DOES NOT EXIST YET STILL COLLAPSES ITS DIRECTORY. The first run creates the
+/// file, so resolving the file alone would leave every path on that run derived from the alias.
+#[test]
+fn an_absent_registry_under_an_aliased_directory_still_resolves() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+
+    assert_eq!(
+        canonical_registry(&alias.join("registry.json")),
+        canonical_registry(&real.join("registry.json")),
+    );
+}
+
+/// A path nothing can resolve is returned unchanged, so a caller reports the real error instead of
+/// one about a path this function invented.
+#[test]
+fn an_unresolvable_registry_keeps_its_spelling() {
+    assert_eq!(
+        canonical_registry(Path::new("/no/such/dir/registry.json")),
+        Path::new("/no/such/dir/registry.json")
+    );
+    assert_eq!(
+        canonical_registry(Path::new("registry.json")),
+        Path::new("registry.json")
+    );
+    assert_eq!(canonical_registry(Path::new("/")), Path::new("/"));
+}

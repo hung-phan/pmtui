@@ -10,6 +10,18 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-01 — an alias to the registry was a second broker, and a second request directory
+
+A confirmed review-backlog row. `Registry::load` follows a file symlink and every registry-derived
+path is a suffix or a hash of the registry's path, so two processes naming one registry through
+different spellings took different broker leases and both brokered, each watching its own
+`<registry>.scheduler`. `lease::canonical_registry` now resolves the spelling inside the derivation
+— three choke points, five call sites — so the locks, the waiters file, the request root, the state
+file and the scheduled-job socket all agree. Two doc comments that claimed this already held are
+corrected. The tests hold the lease under one spelling and probe the other, and all three fail with
+the resolution neutralised.
+→ `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+
 ## 2027-01-01 — the LAST column's own test read the whole screen, like the one I had just fixed
 
 Found while merging main into the macOS branch. #304's

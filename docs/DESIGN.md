@@ -139,6 +139,13 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   AFTER the refresh that finishes the harvest — never mid-harvest and never between a claim and its
   launch. Only a dashboard writes one, and it expires. A broker a person started keeps its lease.
   → `docs/decisions.md`, "a drain yields the broker lease to a dashboard that wants it".
+- EVERY PATH DERIVED FROM THE REGISTRY GOES THROUGH `lease::canonical_registry` — the broker lease
+  and its waiters file, the dashboard and daemon singletons, `<registry>.scheduler`,
+  `<registry>.schedules.json`, `<registry>.scheduler-state.json` and the scheduled-job tmux socket.
+  A derived path is a suffix of, or a hash of, the registry's path, so an alias to one registry
+  would otherwise give it two of each. Resolve at the derivation, not at the argument: the product
+  and its tests then compute the same path from the same function.
+  → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
 - A scheduled request MUST NOT authorise its own folder, its own kind, or itself. The broker matches it
   against the ONE entry its id names in `<registry>.schedules.json`, which the human writes
   (`app/spawning.rs`, `schedule_refusal`), at staging AND again before launch. A union of folders let a

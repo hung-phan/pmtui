@@ -139,12 +139,21 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     worktree and purging NO state. Both are a new capability with its own confirmation naming what
     is kept, NOT a relaxed guard on the existing one.
 
-- [ ] **A symlink alias to the registry is a second lock.** The broker lock path is derived from the
-  registry's SPELLING (`src/lease.rs:133`), `session_cli.rs:571` returns that spelling verbatim, and
-  `Registry::load` follows file symlinks. So two processes naming the same registry through
-  different paths each take their own lock and both broker. **Fix:** canonicalise the registry path
-  before deriving the lock, or refuse a registry argument that is a symlink. Weigh against the
-  blast radius: every lock path in the product is derived this way, not only this one.
+- [x] **A symlink alias to the registry is a second lock.**
+  - **FIXED 2027-01-01, AND IT WAS WORSE THAN THE LOCK.** The same spelling derives
+    `<registry>.scheduler`, so an alias also gave the fleet a second REQUEST DIRECTORY, each broker
+    watching only its own. That is silent lost work, where two brokers are merely a race.
+  - `lease::canonical_registry` resolves inside the derivation, at the three choke points each
+    family funnels through, so the product and its tests compute every path from one function. The
+    blast radius this row warned about turned out to be the argument FOR that layer rather than
+    against it: canonicalising the `--registry` argument instead would have made a test's own
+    tempdir-derived path disagree with the product on macOS, where `/var` is a symlink.
+  - **VERIFIED BY NEUTRALISING IT**: all three new tests fail with the resolution stubbed out, and
+    the lease test HOLDS the lease under one spelling and probes the other, because a lock is per
+    inode and two equal strings would not prove the kernel agrees.
+  - Two doc comments claimed this already held — `spawn_broker_lock_path` and the lock comment in
+    `fire.rs`. Both corrected. → `docs/decisions.md`, "a derived path is only as unique as the
+    spelling it came from".
 ## observed, not yet diagnosed (7)
 
 - [x] **tests/integration/autopilot_dial.rs:529** · `the dial test trusts a sort order it does not set`

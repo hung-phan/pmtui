@@ -39,6 +39,51 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## a derived path is only as unique as the spelling it came from
+
+2027-01-01. A confirmed review-backlog row, fixed rather than recorded, because the harm is silent.
+
+**The defect.** `Registry::load` follows a file symlink, so one registry can be named by two paths.
+Every path the product derives from a registry is that path plus a suffix, or a hash of it. So two
+processes naming one registry through different spellings took DIFFERENT broker leases and BOTH
+brokered — and wrote their spawn requests into different `<registry>.scheduler` directories, where
+each broker watched only its own. `spawn_broker_lock_path`'s own doc comment claimed the opposite,
+"every spelling of the registry's path names the same lock", and so did the scheduler lock comment
+in `fire.rs`. Both are corrected.
+
+A LOCK IS PER INODE, which is why the test holds the lease under one spelling and PROBES the other
+rather than comparing two strings. Two equal paths would not have proved the kernel agrees.
+
+**Chosen: resolve at the derivation, not at the argument.** One `lease::canonical_registry`, called
+from the three choke points each family already funnels through — `registry_socket_lock_path`,
+`registry_sibling` in `lease.rs`, `sibling` and `job_socket` in `scheduler.rs`. Five lines of call
+site, and every lock, waiters file, request root, state file and job socket agrees.
+
+**Rejected: canonicalise the `--registry` argument at each entry point.** It reads like the tidier
+layer and it is the riskier one. The canonical spelling would then propagate into stored state and
+into a managed pane's `PMTUI_REGISTRY`, and — the part that decided it — a test computing a derived
+path from its own tempdir would disagree with the product on macOS, where `/var` is a symlink to
+`/private/var`. Resolving inside the derivation puts the test and the product on ONE function, so
+they cannot disagree. The Mac session had just lost a day to exactly that class of assumption in
+the scheduler tests.
+
+**Rejected: refuse a registry argument that is a symlink.** It would refuse to start on any machine
+whose home is symlinked, and this devbox is one (`/home/phahng` → `/local/home/phahng`). Refusing to
+run is worse than the bug.
+
+**No upgrade window, and that was checked rather than assumed.** `install.sh` deliberately does not
+restart a broker, so a pre-upgrade holder on the old spelling is the normal state after an install.
+Where the ALIAS IS A DIRECTORY — the symlinked-home case, which is every machine here — both
+spellings already name one inode, so an old and a new build still exclude each other. Only a
+symlinked registry FILE makes the lock paths differ, and that machine is already double-brokering
+today.
+
+**The file is usually absent**, since a first run creates it, so the parent is resolved instead and
+the name re-joined. A path nothing can resolve is returned unchanged: the caller opening it reports
+the real error, where a path invented here would move the failure somewhere harder to read.
+
+---
+
 ## an old build refuses the whole list, and that is the safe failure
 
 2027-01-01, measured by the Mac session against a REAL 0.5.2 dashboard reading this 0.5.7 host —
