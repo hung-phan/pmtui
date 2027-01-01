@@ -157,13 +157,36 @@ pub fn text_dim() -> Style {
         .add_modifier(Modifier::DIM)
 }
 
-/// Secondary text ON AN OVERLAY: body ink, dimmed. NOT [`text_dim`], whose theme token is picked
-/// against the page: on the raised [`surface`] it is 1.0:1 in `tokyo-night-moon`, so it vanishes.
-/// → `docs/decisions.md`, "an overlay never draws with the page's dim ink".
-pub fn overlay_dim() -> Style {
+/// Secondary text that must stay FINDABLE: the body ink, with less weight.
+///
+/// NOT [`text_dim`], which dims the already-quietest token — the sum is a colour a reader has to
+/// hunt for, and on a list it erases the column rather than subordinating it. Every hue role
+/// measured worse as text than the ink ([`state_off`] carries the figures), so a quieter column can
+/// only be the SAME ink with less weight.
+/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+pub fn text_quiet() -> Style {
     Style::default()
         .fg(crate::theme::text())
         .add_modifier(Modifier::DIM)
+}
+
+/// Secondary text ON AN OVERLAY. NOT [`text_dim`], whose theme token is picked against the page: on
+/// the raised [`surface`] it is 1.0:1 in `tokyo-night-moon`, so it vanishes.
+/// → `docs/decisions.md`, "an overlay never draws with the page's dim ink".
+pub fn overlay_dim() -> Style {
+    text_quiet()
+}
+
+/// A list's COLUMN HEADER: the body ink, weighted.
+///
+/// Headers drawn in [`text_dim`] were unreadable on a real terminal, which costs the whole list its
+/// structure — a reader who cannot find `WHEN` cannot tell which cell is the rule. Weight separates
+/// the header from the rows beneath it; no hue can (see [`state_off`]).
+/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+pub fn column_head() -> Style {
+    Style::default()
+        .fg(crate::theme::text())
+        .add_modifier(Modifier::BOLD)
 }
 
 /// The ` pmtui ` brand chip, and any other label that wants to read as a chip without
@@ -197,6 +220,20 @@ pub fn state_off() -> Style {
     Style::default()
         .fg(crate::theme::text())
         .add_modifier(Modifier::BOLD)
+}
+
+/// A scheduled task's state, as a word WITH ITS OWN SHAPE.
+///
+/// The word alone was not a label on a real terminal: `on` in the row's ink sat among five other
+/// cells of the same ink, and weight alone is not a difference a reader finds by glancing. Shape is
+/// the one axis left once no hue survives the palette ([`state_off`]) — a filled ring against a
+/// hollow one reads at any contrast, and it is the vocabulary [`bucket_glyph`] already uses.
+/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+pub fn state_label(enabled: bool) -> &'static str {
+    match enabled {
+        true => "\u{25cf} on",
+        false => "\u{25cb} off",
+    }
 }
 
 /// The dashboard's own base pair: the theme's canvas and its ordinary ink.

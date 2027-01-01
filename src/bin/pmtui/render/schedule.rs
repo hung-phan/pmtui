@@ -11,7 +11,9 @@ use agent_manager::scheduler::ScheduleEntry;
 const FULL_FOLDER_W: usize = 70;
 /// `NEXT`, `ON` and the gaps between the columns. `NEXT` takes seven so a `+9` marker fits beside
 /// `HH:MM` without the column shifting under it.
-const FIXED_W: usize = 7 + 2 + 3 + 2 + 2;
+const FIXED_W: usize = 7 + 2 + ON_COLS + 2 + 2;
+/// What the state cell takes: [`attention::state_label`]'s glyph, a space and the longest word.
+const ON_COLS: usize = 5;
 /// What `NEXT` may take, which [`FIXED_W`] budgets EXACTLY. A format width is a minimum, not a cap,
 /// so a wider value displaced every column after it: a leap-day Sunday drew `00:00+1886` and clipped
 /// the folder at every pane width. Measured by `pmtui-codex` at 128 and 80 columns.
@@ -306,7 +308,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
     };
     let columns = |next: &str, when: &str, on: &str, host: &str, task: &str, folder: &str| {
         format!(
-            "{}{on:<3}{}",
+            "{}{on:<ON_COLS$}{}",
             before_on(next, when),
             after_on(host, task, folder)
         )
@@ -317,7 +319,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
         columns("NEXT", "WHEN", "ON", "HOST", "TASK", "FOLDER")
     );
     f.render_widget(
-        Paragraph::new(Line::styled(header, attention::text_dim())),
+        Paragraph::new(Line::styled(header, attention::column_head())),
         head,
     );
     let items: Vec<ListItem> = rows
@@ -328,12 +330,15 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
             // about the one row a person had deliberately changed, and made its text the hardest to
             // read on the page. Only the schedule facts dim — they are the part that no longer
             // applies — and the state says itself, in its own cell.
+            // A QUIETER COLUMN IS THE SAME INK WITH LESS WEIGHT, never a quieter token: the rule and
+            // the next run of a disabled row were drawn in `text_dim()`, which dims the palette's
+            // quietest colour, and on a real terminal the two columns were simply gone.
             let (when_style, body_style) = if row.entry.enabled {
                 let ink = Style::default().fg(attention::text());
                 (ink, ink)
             } else {
                 (
-                    attention::text_dim(),
+                    attention::text_quiet(),
                     Style::default().fg(attention::text()),
                 )
             };
@@ -346,9 +351,13 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
             ListItem::new(Line::from(vec![
                 Span::styled(before_on(&next, &row.entry.cron), when_style),
                 Span::styled(
-                    format!("{:<3}", if row.entry.enabled { "on" } else { "off" }),
+                    // BY COLUMNS, NOT BY CHARACTERS: the glyph is outside ASCII, so a `{:<5}` pad
+                    // would budget it by `char` count and shift every column after it.
+                    pad_cols(attention::state_label(row.entry.enabled), ON_COLS),
                     match row.entry.enabled {
-                        // The resting case keeps the row's own ink; only `off` is coloured.
+                        // The resting case keeps the row's own ink: most rows are on, so weighting
+                        // `on` would make the state column the loudest thing on the page. The glyph
+                        // is what separates the two, and the exceptional state also takes the weight.
                         true => body_style,
                         false => attention::state_off(),
                     },

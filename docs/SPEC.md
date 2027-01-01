@@ -1737,6 +1737,11 @@ child. A process that does not hold that role advances nothing, and says so one 
 - **The Scheduler view MUST name the machines it covers.** It lists this machine and every
   configured host, each row naming its owner. A task is addressed by its machine, its session list
   and its id together, never by its id alone, because two machines name tasks independently.
+- **Every cell of the list MUST be readable, and the on or off state MUST carry its own shape.** The
+  column header and the cells of a task that is off are text a person has to read, so they take the
+  body ink: a column recedes by weight, never by a quieter colour. The state is a word with a glyph
+  — `● on`, `○ off` — because no colour in the product's themes stays legible on all of them.
+  → `docs/decisions.md`, "a column a reader cannot find is not a column".
 - **A write to a task on another machine MUST happen on that machine.** The dashboard delegates it to
   that machine's own `pmtui schedule`, with the task as it was SHOWN, so the far machine refuses a
   write that no longer matches. The folder and the time are sent as typed, and the far machine

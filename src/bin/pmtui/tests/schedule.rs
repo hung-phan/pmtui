@@ -523,9 +523,13 @@ fn space_turns_the_selected_task_off_and_on() {
     create(&mut app, dir.path().to_str().unwrap(), "09:00", "x");
     press(&mut app, KeyCode::Char(' '));
     assert!(!on_disk(&app)[0].enabled);
-    assert!(frame(&app, 100, 28).contains("0 9 * * *  off"));
+    // THROUGH THE PRODUCT'S OWN LABEL, so the glyph cannot drift from what the cell draws.
+    let off = agent_manager::attention::state_label(false);
+    assert!(frame(&app, 100, 28).contains(&format!("0 9 * * *  {off}")));
     press(&mut app, KeyCode::Char(' '));
     assert!(on_disk(&app)[0].enabled);
+    let on = agent_manager::attention::state_label(true);
+    assert!(frame(&app, 100, 28).contains(&format!("0 9 * * *  {on}")));
 }
 
 #[test]
@@ -2052,5 +2056,68 @@ fn an_enabled_task_draws_its_state_in_the_rows_own_ink() {
         buf[(col("on"), y)].style(),
         buf[(col("triage the failures"), y)].style(),
         "an enabled row is one ink throughout: {line}"
+    );
+}
+
+/// A COLUMN A READER CANNOT FIND IS NOT A COLUMN. The header and a disabled row's schedule facts
+/// were drawn in `text_dim()`, which puts `Modifier::DIM` on the palette's QUIETEST token — and on a
+/// real terminal both were simply not there, which costs the list its structure: a reader who cannot
+/// find `WHEN` cannot tell which cell holds the rule.
+///
+/// Two claims, neither of which a text assertion can see. The header carries weight on the ordinary
+/// ink. A disabled row's rule is that SAME ink with less weight — quieter than the row's task, and
+/// never a quieter colour.
+/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+#[test]
+fn the_header_and_a_disabled_rule_stay_on_the_one_ink_that_measures() {
+    let (dir, mut app) = scheduler_app();
+    create(
+        &mut app,
+        dir.path().to_str().unwrap(),
+        "09:00",
+        "triage the failures",
+    );
+    press(&mut app, KeyCode::Char(' '));
+    assert!(!on_disk(&app)[0].enabled, "the task is off: {}", app.status);
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+    terminal.draw(|f| render(f, &app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let ink = agent_manager::theme::text();
+    let at = |needle: &str| {
+        for y in 0..20 {
+            let cells: Vec<String> = (0..120).map(|x| buf[(x, y)].symbol().to_string()).collect();
+            if let Some(x) = (0..cells.len()).find(|&i| cells[i..].concat().starts_with(needle)) {
+                return buf[(x as u16, y)].style();
+            }
+        }
+        panic!("`{needle}` is on screen");
+    };
+
+    let head = at("WHEN");
+    assert_eq!(head.fg, Some(ink), "the header is the ordinary ink");
+    assert!(
+        head.add_modifier.contains(Modifier::BOLD),
+        "weighted, which is what separates it from the rows: {head:?}"
+    );
+    assert!(
+        !head.add_modifier.contains(Modifier::DIM),
+        "and never dimmed, which is what made it vanish: {head:?}"
+    );
+
+    let rule = at("0 9 * * *");
+    let task = at("triage the failures");
+    assert_eq!(
+        rule.fg,
+        Some(ink),
+        "a disabled rule recedes by weight, not by colour: {rule:?}"
+    );
+    assert!(
+        rule.add_modifier.contains(Modifier::DIM),
+        "it does recede — the rule no longer applies: {rule:?}"
+    );
+    assert!(
+        !task.add_modifier.contains(Modifier::DIM),
+        "but the task it would have run does not: {task:?}"
     );
 }

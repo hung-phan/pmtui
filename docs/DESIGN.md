@@ -548,6 +548,13 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   `text_dim()`, whose token can equal the raised background. No animated effects. `selection_bg` is the one measured role:
   `bg.active` when it stands further off `bg.base` AND carries `text.primary` at 4.5:1, else
   `bg.selection`; a test walks every theme. Hue alone cannot carry a selection here.
+- ONLY THE ORDINARY INK MEASURES AS TEXT. Across the 39 themes the worst case is `muted` 1.44:1,
+  `soft` 1.14, `accent` 1.77, `brand` 1.45, `live` 1.42 — against `text.primary`'s 3.64 everywhere.
+  So a cell that must be READ takes the ink, and separates itself by WEIGHT, GLYPH or word:
+  `attention::column_head()` for a list header, `text_quiet()` for a column that recedes, and
+  `state_label()` for a state that needs a shape. `text_dim()` is for text nobody has to read — it
+  dims the quietest token, and a header or a live column drawn in it is not there at all.
+  → `docs/decisions.md`, "a column a reader cannot find is not a column".
 - A Settings row is one `SettingKind` variant plus ONE `Gesture`; neither the renderer nor the key
   handler grows per setting. `Pick` opens the row's list; `Act` does the one remaining thing in a
   single keypress and carries no options, draws no `▾`, and is named by the KEYBAR. An action
