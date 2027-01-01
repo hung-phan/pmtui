@@ -122,6 +122,7 @@ with the feature broken, so it would tick the row and ship the defect.
 
 ---
 
+<<<<<<< HEAD
 ## a scheduled task's last run is read from the receipt it left
 
 2027-01-01, answering the limit stated in "a far job's transcript is fetched when a human looks at
@@ -168,6 +169,7 @@ capped that list at `SCHEDULES_MAX`.
 **Consequence.** The tests go through the REAL read path: the receipt is written at the id
 `occurrence_id_for` derives, so they prove the receipt is FOUND rather than that a column can draw a
 struct handed to it. A test seam would have proved the second and nothing about the first.
+=======
 ## a theme sweep must read nothing through the global it is sweeping
 
 2027-01-01, correcting a claim I made in "a chip is measured per theme, or it is not a chip" (same
@@ -203,6 +205,7 @@ logs and so cannot say which test failed in the one run that did — the exact m
 **Consequence.** A test that sweeps themes asserts per theme, keeps its totals in prose, AND reads
 its colours off a loaded `Theme` rather than through `apply`. A second test pins the only thing the
 pure rule cannot: that the live reader agrees with it on the active theme.
+>>>>>>> origin/main
 
 ---
 

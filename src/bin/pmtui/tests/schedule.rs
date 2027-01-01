@@ -2284,23 +2284,43 @@ fn the_last_column_says_what_each_task_last_did_and_nothing_for_one_that_never_r
     )
     .unwrap();
 
-    let screen = frame(&app, 130, 20);
+    // BY ROW, NOT BY `lines()`. `screen_text` joins every cell with NO newline, so `lines()` yields
+    // the WHOLE SCREEN as one string and a per-row assertion written against it is satisfied by any
+    // other row. The first version of this test did exactly that: its em-dash check passed on the
+    // em dash belonging to a DIFFERENT cell.
+    // → `docs/decisions.md`, "a completion nobody can see is not a completion".
+    let (w, h) = (130u16, 20u16);
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| render(f, &app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let rows: Vec<String> = (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+        .collect();
+    let row = |needle: &str| {
+        rows.iter()
+            .find(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} is on screen: {rows:#?}"))
+            .clone()
+    };
+
     assert!(
-        screen.contains("LAST"),
-        "the column is labelled so a reader can find it: {screen}"
+        row("LAST").contains("LAST"),
+        "the column is labelled so a reader can find it"
     );
+    let swept_row = row("nightly sweep");
     assert!(
-        screen.contains("failed 2h"),
-        "the outcome, and how long ago in the dashboard's own age ladder: {screen}"
+        swept_row.contains("failed 2h"),
+        "the outcome, and how long ago in the dashboard's own age ladder: {swept_row}"
     );
     // THE OTHER TASK HAS NEVER RUN, and that is not a failure to report.
-    let line = screen
-        .lines()
-        .find(|l| l.contains("never run yet"))
-        .expect("the second row is drawn");
+    let never = row("never run yet");
     assert!(
-        line.contains('\u{2014}'),
-        "a task that never ran shows an em dash, not a blank and not a zero: {line}"
+        never.contains('\u{2014}'),
+        "a task that never ran shows an em dash, not a blank and not a zero: {never}"
+    );
+    assert!(
+        !never.contains("failed"),
+        "and it does not borrow the other task's outcome: {never}"
     );
 }
 
