@@ -101,6 +101,46 @@ pub(super) struct PreviewSlot {
     pub(super) too_large: bool,
 }
 
+/// One far JOB's transcript, fetched once and then kept.
+///
+/// UNLIKE A PANE CAPTURE THIS HAS NO TTL ON A SUCCESS. The preview asks for it only when the far
+/// pane is GONE, and a job that has ended never writes to its log again — so a second fetch could
+/// only return the same bytes, at the price of another ssh round trip every `PREVIEW_TTL` for as
+/// long as the row stays selected. `at` is therefore a RETRY clock for the answers that are not
+/// final (a host that could not be reached, or a job whose log is not written yet), and
+/// [`RemoteFleet::job_log`] stops asking once it holds text.
+#[derive(Debug, Clone, Default)]
+pub(super) struct JobLogSlot {
+    pub(super) text: Option<String>,
+    /// The host ANSWERED, whatever it said. Distinguishes "no transcript there" from "nobody has
+    /// asked yet", which the preview must word differently.
+    pub(super) answered: bool,
+    /// Without this a cache miss spawns a thread every frame, as it would for a pane.
+    pub(super) inflight: bool,
+    pub(super) at: Option<Instant>,
+}
+
+/// What a far job's transcript fetch has to say, for the preview that words each case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobLog {
+    /// Nobody has asked yet, or the ask is in flight. NOT "there is none".
+    Loading,
+    /// The host answered with this job's transcript.
+    Text(String),
+    /// The host answered and this job has no transcript: it reported nothing, or the far build is
+    /// too old to have the verb. Both are "nothing to show", and neither is a failure to report.
+    Nothing,
+}
+
+/// How long before a far job transcript that could NOT be read is asked for again. Longer than
+/// `PREVIEW_TTL` because this spawns a process on the far host rather than capturing a pane, and
+/// the thing it reads does not change.
+const JOB_LOG_RETRY: Duration = Duration::from_secs(5);
+
+/// The most bytes a far host's job transcript may weigh, before `serde_json` walks it. A rendered
+/// transcript tail is bounded by the far side's own line count; this refuses a flood.
+pub(super) const MAX_JOB_LOG_BYTES: usize = 1024 * 1024;
+
 /// How long a remote pane's capture is reused before the next draw re-fetches it.
 ///
 /// Was 4s, which made a remote transcript ten times staler than a local one (400ms) and felt
@@ -118,6 +158,9 @@ pub struct RemoteFleet {
     hosts: Vec<RemoteHost>,
     snapshots: Arc<Mutex<BTreeMap<String, HostSnapshot>>>,
     previews: Arc<Mutex<BTreeMap<String, PreviewSlot>>>,
+    /// Each far job's transcript, keyed `(ssh, id)`. Filled ONLY by a focused preview whose far
+    /// pane is gone, so a fleet nobody is looking at pays nothing for this existing.
+    job_logs: Arc<Mutex<BTreeMap<String, JobLogSlot>>>,
     /// Replies each host is offering, from its last successful `--outbox`. UNAUTHENTICATED until
     /// `collect::plan` matches them against this dashboard's own invitations.
     replies: Arc<Mutex<BTreeMap<String, Vec<crate::message::OutboxReply>>>>,
@@ -148,6 +191,7 @@ impl RemoteFleet {
             hosts: hosts.clone(),
             snapshots: Arc::new(Mutex::new(BTreeMap::new())),
             previews: Arc::new(Mutex::new(BTreeMap::new())),
+            job_logs: Arc::new(Mutex::new(BTreeMap::new())),
             replies: Arc::new(Mutex::new(BTreeMap::new())),
             collect: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             acks: Arc::new(Mutex::new(Vec::new())),
@@ -403,6 +447,59 @@ impl RemoteFleet {
         slot.text.clone()
     }
 
+    /// One far JOB's transcript, fetching it in the BACKGROUND on the first ask.
+    ///
+    /// NEVER BLOCKS, exactly as [`RemoteFleet::preview`] does not: the first look answers
+    /// [`JobLog::Loading`] and the text appears a moment later.
+    ///
+    /// CALLED ONLY FROM A FOCUSED PREVIEW WHOSE FAR PANE IS GONE. That is what makes this cheap
+    /// enough to do at all — one ssh round trip per finished job a human actually looks at, rather
+    /// than a transcript per row per poll. A running far job needs none of it, because its pane is
+    /// still there and the capture already shows the same bytes.
+    ///
+    /// ONCE IT HOLDS TEXT IT STOPS ASKING: a job that has ended never writes to its log again. See
+    /// [`JobLogSlot`].
+    pub fn job_log(&self, host: &RemoteHost, id: &str, registry: &str) -> JobLog {
+        let key = format!("{}\0{id}", host.ssh);
+        let Ok(mut map) = self.job_logs.lock() else {
+            return JobLog::Loading;
+        };
+        let slot = map.entry(key.clone()).or_default();
+        // A NON-EMPTY ANSWER IS FINAL. Only a failure or a not-yet-written log is retried, and
+        // then on its own slower clock.
+        let settled = slot.text.is_some();
+        let stale = slot
+            .at
+            .is_none_or(|at| Instant::now().duration_since(at) > JOB_LOG_RETRY);
+        if !settled && stale && !slot.inflight {
+            slot.inflight = true;
+            let (host, id, registry) = (host.clone(), id.to_string(), registry.to_string());
+            let logs = Arc::clone(&self.job_logs);
+            std::thread::spawn(move || {
+                // Stamped BEFORE the round trip, for the reason `preview` stamps `at` early: a
+                // 30-second `READ_DEADLINE` must not let the retry clock fire mid-flight.
+                let asked = Instant::now();
+                let text = fetch_job_log(&host, &id, &registry);
+                if let Ok(mut map) = logs.lock() {
+                    let slot = map.entry(key).or_default();
+                    slot.inflight = false;
+                    slot.at = Some(asked);
+                    // ANSWERED EVEN WHEN THERE IS NOTHING, so the preview can stop saying
+                    // "loading" about a job that simply reported nothing.
+                    if let Some(text) = text {
+                        slot.answered = true;
+                        slot.text = (!text.is_empty()).then_some(text);
+                    }
+                }
+            });
+        }
+        match (&slot.text, slot.answered) {
+            (Some(text), _) => JobLog::Text(text.clone()),
+            (None, true) => JobLog::Nothing,
+            (None, false) => JobLog::Loading,
+        }
+    }
+
     /// Did this pane's last capture run past the size bound? → `docs/decisions.md`, "a pane too
     /// large to read says so".
     pub fn preview_too_large(&self, host: &RemoteHost, session: &str) -> bool {
@@ -535,6 +632,31 @@ impl RemoteFleet {
             // Text IS an answer, so the answer clock moves with it.
             slot.answered_at = Some(Instant::now());
         }
+    }
+
+    /// Seed one far job's transcript, as if the background fetch had landed. The real fetch is a
+    /// thread, so a renderer's first look at a real host always says "loading"; this is how a test
+    /// reaches the frame AFTER that.
+    ///
+    /// `text` EMPTY seeds the answered-with-nothing case, which is a different sentence on the
+    /// panel from "loading" and is otherwise unreachable without a far host.
+    #[cfg(any(test, debug_assertions))]
+    pub fn seed_job_log_for_test(&self, ssh: &str, id: &str, text: &str) {
+        if let Ok(mut map) = self.job_logs.lock() {
+            let slot = map.entry(format!("{ssh}\0{id}")).or_default();
+            slot.answered = true;
+            slot.text = (!text.is_empty()).then(|| text.to_string());
+            slot.at = Some(Instant::now());
+        }
+    }
+
+    /// Has this far job's transcript been asked for? For the test that must prove the ask happens
+    /// ONLY for a focused row whose far pane is gone — a count a rendered frame cannot show.
+    #[cfg(any(test, debug_assertions))]
+    pub fn job_log_asked_for_test(&self, ssh: &str, id: &str) -> bool {
+        self.job_logs
+            .lock()
+            .is_ok_and(|map| map.contains_key(&format!("{ssh}\0{id}")))
     }
 
     /// Backdate a host's last successful fetch so its snapshot reads STALE.
@@ -1712,6 +1834,62 @@ pub(super) fn capture(host: &RemoteHost, session: &str) -> Capture {
         Err(e) if e == ANSWER_TOO_LARGE => Capture::TooLarge,
         Err(_) => Capture::Unreachable,
     }
+}
+
+/// Ask one host for a job's rendered transcript. `None` means the host could not be asked, which
+/// is NOT an answer about the job — the slot keeps retrying. `Some("")` means it answered and there
+/// is nothing to show.
+pub(super) fn fetch_job_log(host: &RemoteHost, id: &str, registry: &str) -> Option<String> {
+    let argv = host.session_argv(id, registry, &["--job-log"]);
+    let out = run_delegated_read(&argv).ok()?;
+    Some(parse_job_log(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// The `job_log` field of a `pmtui session --job-log --json` document, with every control byte but
+/// a newline removed, and bidi and zero-width characters too: the text is ANOTHER MACHINE'S AGENT'S
+/// OUTPUT and it is drawn on this terminal. Returns the empty string for anything that is not such
+/// a document, which the caller words as "nothing to show".
+///
+/// NO TABS, unlike `parse_remote_steering`: that one seeds an editable field a human saves back, so
+/// a dropped tab would look like an edit. This is read-only text, and a tab in a transcript moves
+/// the cursor on a terminal drawing fixed columns.
+///
+/// AN ABSENT FIELD IS A BUILD WITHOUT THE VERB, told apart by the CONTRACT and never the wording:
+/// an older pmtui answers `unknown argument "--job-log"` with exit 2, and a new build's own usage
+/// error does too. Both read as "nothing to show", which is the honest thing to draw either way.
+pub(super) fn parse_job_log(stdout: &str) -> String {
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        command: String,
+        job_log: Option<String>,
+    }
+    if stdout.len() > MAX_JOB_LOG_BYTES {
+        return String::new();
+    }
+    let Ok(doc) = serde_json::from_str::<Doc>(stdout.trim()) else {
+        return String::new();
+    };
+    if doc.command != "session" {
+        return String::new();
+    }
+    doc.job_log
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !crate::state::is_invisible_or_directional(*c))
+        .filter_map(|c| match c {
+            // The panel draws one rendered line per row, so a dropped newline would collapse a
+            // whole run onto one line.
+            '\n' => Some('\n'),
+            // A TAB BECOMES A SPACE RATHER THAN NOTHING. Dropping it glues the words either side
+            // together — `red\tgap` drawn as `redgap` misrepresents the agent's own output — and
+            // keeping it moves the cursor on a panel drawing fixed columns. Neither is acceptable,
+            // so it is replaced. `parse_remote_steering` KEEPS tabs for the opposite reason: that
+            // text seeds an editable field a human saves back, where a dropped tab reads as an edit.
+            '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 /// Which [`Capture`] an exit code means. Pure, because the whole point of the distinction is the

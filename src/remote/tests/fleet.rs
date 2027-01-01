@@ -2160,3 +2160,121 @@ fn the_known_jobs_are_the_snapshots_job_rows() {
     let ids: Vec<String> = known_jobs(&slot).into_iter().map(|j| j.id).collect();
     assert_eq!(ids, ["kid-1"]);
 }
+
+/// A FAR JOB'S TRANSCRIPT IS ANOTHER MACHINE'S AGENT'S OUTPUT, drawn on this terminal. The reader
+/// takes the text and nothing else: no escape can move this cursor, and no bidi or zero-width
+/// character can misrepresent what a line says.
+///
+/// Newlines SURVIVE, because the panel draws the transcript one rendered line per row — stripping
+/// them would collapse a whole run onto one line. Tabs do NOT, unlike `parse_remote_steering`'s
+/// text: that seeds an editable field a human saves back, while this is read-only and a tab moves
+/// the cursor on a panel drawing fixed columns.
+#[test]
+fn a_far_job_transcript_keeps_its_lines_and_loses_every_control_byte() {
+    use crate::remote::fleet::parse_job_log;
+    let doc = |log: &str| {
+        format!(
+            r#"{{"command":"session","state":"done","job_log":{}}}"#,
+            serde_json::to_string(log).unwrap()
+        )
+    };
+
+    assert_eq!(
+        parse_job_log(&doc("first line\nsecond line")),
+        "first line\nsecond line",
+        "the rendered transcript arrives whole, one line per row"
+    );
+    assert_eq!(
+        parse_job_log(&doc("tidy\u{1b}[31m red\u{7}\tgap\u{200b}\u{202e}")),
+        "tidy[31m red gap",
+        "the escape, bell, zero-width space and bidi override go; the tab becomes a space"
+    );
+    // A TAB MUST NOT JOIN THE WORDS EITHER SIDE OF IT. Dropping it outright drew `red\tgap` as
+    // `redgap`, which is the agent's output misreported rather than sanitised.
+    assert_eq!(
+        parse_job_log(&doc("red\tgap")),
+        "red gap",
+        "a tab keeps the word boundary it stood for"
+    );
+}
+
+/// NOT A `session` DOCUMENT IS NOT A TRANSCRIPT. ssh prints banners and error pages, and a host
+/// that refused the verb prints its own usage error — none of which may be drawn as a job's output.
+///
+/// AN ABSENT FIELD IS A BUILD WITHOUT THE VERB, and reads as "nothing to show" rather than as an
+/// error: an older pmtui answers `unknown argument "--job-log"` with exit 2, and a NEW build's own
+/// usage error does too, so the wording can never tell them apart. The contract is the only
+/// discriminator.
+#[test]
+fn only_a_session_document_carrying_the_field_is_read_as_a_transcript() {
+    use crate::remote::fleet::parse_job_log;
+    for (stdout, why) in [
+        (
+            r#"{"command":"schedule","state":"done","job_log":"not ours"}"#,
+            "another command's document",
+        ),
+        (
+            r#"{"command":"session","state":"usage_error"}"#,
+            "a build with no such verb",
+        ),
+        (
+            "ssh: connect to host dead port 22: No route",
+            "an ssh error",
+        ),
+        ("", "nothing at all"),
+    ] {
+        assert_eq!(parse_job_log(stdout), "", "{why} is not a transcript");
+    }
+}
+
+/// THE BOUND IS CHECKED BEFORE `serde_json` WALKS IT, so a flood is refused rather than parsed.
+#[test]
+fn a_transcript_past_the_byte_bound_is_refused_rather_than_parsed() {
+    use crate::remote::fleet::{MAX_JOB_LOG_BYTES, parse_job_log};
+    let huge = "x".repeat(MAX_JOB_LOG_BYTES + 1);
+    let doc = format!(r#"{{"command":"session","state":"done","job_log":"{huge}"}}"#);
+    assert!(doc.len() > MAX_JOB_LOG_BYTES);
+    assert_eq!(parse_job_log(&doc), "", "over the bound, nothing is drawn");
+}
+
+/// A far job's transcript is fetched in a THREAD, so the frame that asks first can only say
+/// "loading" — and that is not the same sentence as "this job reported nothing". The panel words
+/// them differently, so the slot has to keep them apart.
+///
+/// ITS `ssh` CANNOT RUN, deliberately: the fetch then fails immediately and the slot STAYS
+/// `Loading`, which makes both directions of this assertion race-free. A stub that answered would
+/// make "loading" a statement about thread scheduling.
+#[test]
+fn a_far_jobs_transcript_is_loading_until_its_host_answers_and_nothing_after_that() {
+    use crate::remote::fleet::JobLog;
+    let host = RemoteHost {
+        ssh: "devbox.invalid".into(),
+        label: Some("devbox".into()),
+        socket: "pmd".into(),
+        bin: "pmtui".into(),
+        ssh_bin: "/nonexistent-ssh-for-this-test".into(),
+    };
+    let fleet = RemoteFleet::idle_for_test(vec![host.clone()]);
+
+    assert_eq!(
+        fleet.job_log(&host, "kid-1", "/r/registry.json"),
+        JobLog::Loading,
+        "nobody has asked yet, which is not an answer about the job"
+    );
+
+    fleet.seed_job_log_for_test(&host.ssh, "kid-1", "● built it and pushed\n● tests green");
+    assert_eq!(
+        fleet.job_log(&host, "kid-1", "/r/registry.json"),
+        JobLog::Text("● built it and pushed\n● tests green".into()),
+        "once the host answers, the transcript is what the panel draws"
+    );
+
+    // ANSWERED WITH NOTHING IS AN ANSWER. A job that really did report nothing must stop the panel
+    // saying "loading" at it for ever.
+    fleet.seed_job_log_for_test(&host.ssh, "kid-2", "");
+    assert_eq!(
+        fleet.job_log(&host, "kid-2", "/r/registry.json"),
+        JobLog::Nothing,
+        "the host answered and there is no transcript, which is not still loading"
+    );
+}
