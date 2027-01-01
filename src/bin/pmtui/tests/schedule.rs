@@ -676,7 +676,8 @@ fn the_form_draws_the_ghost_the_candidates_and_the_focused_time_hint() {
         let at = text
             .find(label)
             .unwrap_or_else(|| panic!("{label}: {text}"));
-        text[at..].chars().take(60).collect::<String>()
+        // To the cell's border: a macOS temp folder is longer than any fixed count.
+        text[at..].split('│').next().unwrap().to_string()
     };
     press(&mut app, KeyCode::Char('n'));
     set_folder(&mut app, &format!("{}/al", dir.path().display()));
@@ -1820,7 +1821,10 @@ fn a_time_from_a_host_with_no_zone_is_marked_rather_than_converted() {
 /// the number was both unbounded and uninformative.
 #[test]
 fn a_distant_occurrence_keeps_the_next_column_inside_its_budget() {
-    let (dir, mut app) = scheduler_app();
+    let (_dir, mut app) = scheduler_app();
+    // A fixed zone and a short folder, so neither the clock nor TMPDIR moves the columns.
+    app.settings.tz_offset_secs = Some(0);
+    let folder = "/far/work";
     agent_manager::state::write_json_atomic(
         &schedules_path(&app.registry_path),
         &agent_manager::scheduler::Schedules {
@@ -1828,7 +1832,7 @@ fn a_distant_occurrence_keeps_the_next_column_inside_its_budget() {
                 ScheduleEntry {
                     tz_offset_secs: Some(0),
                     id: "leap".into(),
-                    folder: dir.path().to_path_buf(),
+                    folder: folder.into(),
                     cron: "0 0 29 feb */7".into(),
                     task: "leap-day Sundays".into(),
                     enabled: true,
@@ -1836,7 +1840,7 @@ fn a_distant_occurrence_keeps_the_next_column_inside_its_budget() {
                 ScheduleEntry {
                     tz_offset_secs: Some(0),
                     id: "soon".into(),
-                    folder: dir.path().to_path_buf(),
+                    folder: folder.into(),
                     cron: "0 9 * * *".into(),
                     task: "every morning".into(),
                     enabled: true,
@@ -1864,9 +1868,8 @@ fn a_distant_occurrence_keeps_the_next_column_inside_its_budget() {
         // THE FOLDER IS WHAT A DISPLACED COLUMN CLIPPED, which is the observable `pmtui-codex`
         // reported: `/far/work` became `/far/wo` on every row once the leap-day row pushed them.
         // Both rows name the same folder, so it must appear TWICE in full.
-        let folder = dir.path().display().to_string();
         assert_eq!(
-            text.matches(&folder).count(),
+            text.matches(folder).count(),
             2,
             "both folders are drawn whole at {width}: {text}"
         );
