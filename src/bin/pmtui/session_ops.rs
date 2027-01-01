@@ -1088,9 +1088,11 @@ fn reach_for_removal(
         Endpoint::At(ref named) if ours.is_some_and(|ours| named != ours) => {
             Reach::Refuse(Refusal::Terminal(format!(
                 "{} runs on tmux server {named}, not {}, so it must be removed from a pmtui on \
-                 that server. Nothing here was changed.",
+                 that server. Nothing here was changed. If {named} is gone for good, drop the row \
+                 and claim nothing about the child: pmtui session --id {} --forget --yes.",
                 row.id,
                 ours.unwrap_or_default(),
+                row.id,
             )))
         }
         // THE NAME MATCHES; THE SERVER BEHIND IT MIGHT NOT. A socket name is an ADDRESS, and the
@@ -1143,7 +1145,9 @@ fn reach_for_removal(
                     verdict => Reach::Refuse(Refusal::Terminal(format!(
                         "{} was not changed: {}, so nothing here can prove the terminal it would \
                          kill is its own. Kept: its row, its log and state under {}{}, and its \
-                         parent was not told it was cancelled.",
+                         parent was not told it was cancelled. If that server is gone for good, \
+                         drop the row without any claim about the child: pmtui session --id {} \
+                         --forget --yes.",
                         row.id,
                         match &verdict {
                             Attested::AnotherServer { answered } => format!(
@@ -1159,6 +1163,7 @@ fn reach_for_removal(
                             .and_then(|l| l.branch.as_deref())
                             .map(|b| format!(", and its branch {b}"))
                             .unwrap_or_default(),
+                        row.id,
                     ))),
                 }
             }
@@ -1189,7 +1194,9 @@ fn reach_for_removal(
             "{id} was not changed: nothing records which tmux server it ran on, so removing it \
              here could end an unrelated terminal, delete its log, state and any clean checkout, \
              and answer its parent as cancelled here. Once you have found that server, name it: \
-             pmtui session --id {id} --remove --yes --socket NAME --launched-on NAME.",
+             pmtui session --id {id} --remove --yes --socket NAME --launched-on NAME. If it is \
+             gone for good, drop the row and claim nothing: pmtui session --id {id} --forget \
+             --yes.",
             id = row.id
         ))),
         Endpoint::Unknown => Reach::EndIt { bound: None },
@@ -1289,6 +1296,189 @@ pub(crate) enum Broker {
     Held,
     /// The caller does not hold it. [`remove`] takes it for the removal, or refuses.
     Take,
+}
+
+/// What a [`forget`] left behind, so the caller can name it.
+#[derive(Debug, Default)]
+pub(crate) struct Forgotten {
+    /// The session's state subtree, kept. Always set — `forget` never purges.
+    pub(crate) state_dir: std::path::PathBuf,
+    /// The job worktree's branch, when the row had one. Kept, with its commits.
+    pub(crate) branch: Option<String>,
+    /// The tmux server the running-terminal probe asked, when the driver names one.
+    pub(crate) checked: Option<String>,
+}
+
+/// DROP THE ROW AND SAY NOTHING ABOUT THE CHILD.
+///
+/// For the row whose recorded server has died: `--launched-on` is read only for a row whose records
+/// name NO socket, and a scheduled entry's socket is reoccupied by its next firing, so
+/// [`remove`]'s `AnotherServer` refusal is permanent rather than transient and a person has no way
+/// to say the server is gone. Measured on a user's own fleet, 2026-12-31: the row recorded
+/// `3962112:1798736400`, its socket was answered by `941706:1798746001`, `/proc/3962112` was
+/// absent, and every route refused.
+///
+/// NOT A RELAXED `remove`, AND THAT IS THE WHOLE POINT. Two fixes that read an empty address or an
+/// absent pid as proof of death were tried and reverted, because each let a removal destroy a LIVE
+/// job's checkout and publish `cancelled` for it. This kills nothing, writes no receipt, prunes no
+/// worktree and purges no state, so it needs no proof about the server at all — there is nothing
+/// for a wrong guess to destroy. What it costs is that the files stay, which the caller reports.
+/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+///
+/// AN UNLOCKED WRITE LEASE IS ACCEPTED HERE, unlike in [`remove`]. `refuse_an_unlocked_deletion`
+/// exists because a removal deletes a resume marker, a worktree and a state subtree while nothing
+/// holds back a writer re-creating the session underneath it. A forget deletes no file, so its
+/// whole scope is the row, and the launch re-check inside the final write covers that.
+pub(crate) fn forget(
+    reg_path: &Path,
+    id: &str,
+    session: &str,
+    driver: &dyn agent_manager::tmux::Driver,
+    // `--expect-instance`: the row-instance token the confirmation was opened against, as
+    // [`remove`] takes it. Forgetting the wrong instance is the harm this guards.
+    expect_instance: Option<&str>,
+    broker: Broker,
+) -> Result<Forgotten, Refusal> {
+    // The broker lease first and the registry lease second, never the other way round: a broker
+    // mid-harvest holds the broker lease and reaches for the registry.
+    // → `docs/decisions.md`, "a job is removed under the broker lease, whoever asked".
+    let hint = read(reg_path)?;
+    let hinted = hint.projects.iter().find(|p| p.id == id).cloned();
+    let _broker_lease = match hinted.as_ref() {
+        Some(row) if row.is_job() && broker == Broker::Take => {
+            let path = agent_manager::lease::spawn_broker_lock_path(reg_path);
+            match agent_manager::lease::try_acquire(&path) {
+                Ok(Some(held)) => Some(held),
+                Ok(None) => {
+                    return Err(Refusal::Retryable(format!(
+                        "{id} was not changed: another process holds the spawn-broker lease, and a job \
+                         row is dropped under it. Nothing was touched; forget it again."
+                    )));
+                }
+                Err(error) => {
+                    return Err(Refusal::Retryable(format!(
+                        "{id} was not changed: the spawn-broker lock could not be opened ({error}). \
+                         Nothing was touched; forget it again."
+                    )));
+                }
+            }
+        }
+        _ => None,
+    };
+    let lease = Registry::lease(reg_path).map_err(refuse)?;
+    let reg = read(reg_path)?;
+    let Some(row) = reg.projects.iter().find(|p| p.id == id).cloned() else {
+        return Err(Refusal::Terminal(format!("no session called {id}")));
+    };
+    if let Some(refusal) = a_job_the_hint_missed(broker, _broker_lease.is_some(), row.is_job(), id)
+    {
+        return Err(refusal);
+    }
+    // THE SAME COMPARISON EVERY GUARDED VERB MAKES, which is the row's `instance_id` and NOT the
+    // launch's request id. This compared the request id first: with a row's real instance token it
+    // REFUSED, with the request id it dropped the row, and a chat row with no launch could never
+    // match at all. Measured on macOS by the `pmtui` session.
+    // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    let expected = expect_instance.map(str::to_string);
+    if let Some(want) = expected.as_deref()
+        && let Some(refusal) = a_row_that_is_not_the_one_confirmed(want, Some(&row), id)
+    {
+        return Err(refusal);
+    }
+
+    // A FORGET MUST NOT BECOME A DELAYED KILL, which is what it was until this gate.
+    //
+    // `daemon::reap::sweep_orphan_loops` ends every `pm-*` session with no row, so dropping the row
+    // of a LIVE terminal hands it to the next pmd start — and an install restarts pmd. Measured on
+    // macOS with real panes: a forgotten job row and a forgotten chat row both kept running, then
+    // `pmd` logged "startup swept 2 orphan project terminal(s)" and both were gone. The control,
+    // the same rows without a forget, survived the same start.
+    //
+    // THE CONDITION IS THE SWEEP'S OWN: IS A SESSION OF THAT NAME PRESENT ON THIS SOCKET?
+    //
+    // ATTESTATION IS THE WRONG QUESTION HERE, and asking it left a hole. This first gated on
+    // `reach_for_removal` returning `Reach::EndIt`, which is a verdict about whether a KILL could
+    // be bound to the right server — so a live pane whose row recorded no socket answered `Refuse`
+    // (unknown endpoint), fell straight past the gate, and was swept by the next pmd start. That is
+    // the very row whose `--remove` refusal now recommends `--forget`. The `AnotherServer` verdict
+    // had the same hole wherever the replacement server held a pane of that name. Both found on
+    // macOS with real panes by the `pmtui` session; the second by reading, after the first.
+    //
+    // `sweep_orphan_loops` kills BY NAME on the socket it runs against, so the name being present
+    // there is exactly the condition and nothing about identity bears on it. A dead or silent
+    // server answers nothing and still passes, which is the dead end this verb exists for, and a
+    // live child on ANOTHER server is outside that sweep's reach as well as this probe's.
+    // → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+    let answer = driver.observe_server(session);
+    if let Ok(agent_manager::tmux::ServerAnswer::Answered {
+        present: true,
+        identity,
+    }) = &answer
+    {
+        let here = driver.socket().unwrap_or("this pmtui's tmux server");
+        // NEITHER VERB MAY SEND A PERSON TO THE OTHER AND BACK. `--remove` refuses a row whose
+        // recorded server is not this one and recommends `--forget`; this refuses because a pane of
+        // that name is here. Recommending a bare `--remove` then closes a CIRCLE, and the person
+        // walks it until one of the two terminals ends by itself. So the way out is named for the
+        // case at hand. Found by the `pmtui` session, by reading, after it had cleared the rest.
+        let recorded = row.launch.as_ref().and_then(|l| l.socket.as_deref());
+        // A SOCKET NAME IS AN ADDRESS, SO THE NAME MATCHING IS NOT THE ROW'S SERVER ANSWERING. A row
+        // recording THIS socket name, whose server process has since been replaced, took the
+        // same-server arm below and was told to use `--remove` — which refuses on the identity
+        // mismatch and recommends `--forget`. A third circle, found the same way as the first two.
+        // → `docs/decisions.md`, "a socket path is an address, not a server process".
+        let replaced = matches!(
+            (row.launch.as_ref().and_then(|l| l.server.as_deref()), identity),
+            (Some(recorded), Some(answered)) if recorded != answered
+        );
+        let way_out = match recorded {
+            // The pane here is NOT this row's child: its own records name another server. Removing
+            // it needs a pmtui on that server; nothing here can speak for it.
+            Some(theirs) if theirs != here => format!(
+                "That terminal is NOT this row's child — the row records {theirs}, so something \
+                 else answers to the same name here. Remove the row from a pmtui on {theirs}, or \
+                 end that other terminal first and forget this row then."
+            ),
+            // Same socket NAME, different server PROCESS: the server this row ran on is gone and a
+            // replacement holds the name. Nothing here can speak for the row either, and `--remove`
+            // refuses on exactly that identity mismatch.
+            Some(_) if replaced => format!(
+                "That terminal is NOT this row's child — {here} is answered by a DIFFERENT server \
+                 process than the one the row records, so the name is all they share. End that \
+                 terminal first and forget this row then; no verb here can close it while it runs."
+            ),
+            // The row names no server, so a person may vouch that it ran here; `--remove` reads
+            // `--launched-on` for exactly this row and no other.
+            None => format!(
+                "This row records no server, so say it ran here and close it properly: pmtui \
+                 session --id {id} --remove --yes --launched-on {here}."
+            ),
+            _ => format!("Close it properly instead: pmtui session --id {id} --remove --yes."),
+        };
+        return Err(Refusal::Terminal(format!(
+            "{id} was not changed: a terminal named {session} is running on {here}, so forgetting \
+             the row would leave a terminal no row owns and the next pmd start would end it. \
+             {way_out}"
+        )));
+    }
+
+    let out = Forgotten {
+        state_dir: ProjectPaths::for_session(&row.root, id).state_dir(),
+        branch: crate::app::job_worktree(&row).map(|w| w.branch),
+        // THE SOCKET THE PROBE ASKED, NAMED. A chat row records no socket, so a forget run with the
+        // wrong `--socket` cannot see a live pane and pmd on the right one then sweeps it. The verb
+        // has no way to know; saying which server it checked is what lets a person notice.
+        checked: driver.socket().map(str::to_string),
+    };
+    // The belt the unlocked lease needs: `retain` decides against the registry as it is NOW, and it
+    // compares the instance the guard above cleared rather than the id alone.
+    lease
+        .update(|reg| {
+            reg.projects
+                .retain(|p| p.id != id || (expected.is_some() && p.instance_id != expected))
+        })
+        .map_err(refuse)?;
+    Ok(out)
 }
 
 pub(crate) fn remove(

@@ -221,7 +221,8 @@ pmtui session --id <session-id> <one verb> [--json] [--registry <path>] [--socke
 #   --pause | --resume | --rename <name> | --tier standard|autopilot | --cadence <secs|30m>
 #   --goal <text> | --directive <text> | --rescind-directive | --message <text>
 #   --answer <text> --stop <id> | --remove --yes [--launched-on <socket>] | --audit | --steering
-#   [--expect-instance <token>]   (with --remove or --message only)
+#   --forget --yes
+#   [--expect-instance <token>]   (with --remove, --forget or --message only)
 pmtui session --create <CreateSpec JSON> [--json] [--registry <path>] [--socket <name>]
 pmtui session --complete-dir <path> [--json]
 pmtui session --jobs [--json] [--registry <path>]
@@ -252,7 +253,32 @@ pmtui session --job-log --id <job-id> [--lines N] [--json] [--registry <path>]
   oldest-first and the overlay tail-follows, so keeping the head hid the rows `v` was pressed for
   under a title saying the opposite. The audit field is BOXED in `Output`, or
   `result_large_err` refuses the verb.
-- `--expect-instance <token>` is a MODIFIER, accepted only with `--remove` and `--message` (any
+- `--forget --yes` DROPS THE ROW AND CLAIMS NOTHING ABOUT THE CHILD. It kills no terminal, writes no
+  receipt, prunes no worktree and purges no state, so its document's `detail` NAMES what it kept —
+  the state directory, and the worktree branch when the row had one. It exists for the row whose
+  recorded tmux server has died, which `--remove` refuses for ever: `--launched-on` is read only for
+  a row whose records name no socket, and a scheduled entry's socket is reoccupied by its next
+  firing. Both of those refusals now name this verb.
+  IT IS NOT A RELAXED `--remove`. Two fixes that read an empty address or an absent pid as proof of
+  death were tried and reverted, because each let a removal destroy a live job's checkout and
+  publish `cancelled` for it. A forget needs no proof about the server because a wrong guess has
+  nothing to destroy. A job row is still dropped under the spawn-broker lease (exit 3 if another
+  process holds it), and `--yes` is required, as for `--remove`.
+  IT REFUSES WITH **exit 1** WHILE A TERMINAL OF THAT NAME IS PRESENT on the `--socket` it was
+  given, naming `--remove` instead: a terminal with no row is ended by the next pmd start, so
+  forgetting a live one would kill it later rather than never. The check is the sweep's own — by
+  NAME on that socket — and not an attestation about whose terminal it is. A dead or silent server
+  still passes. On success the `detail` NAMES the server it asked, because a row that records no
+  socket cannot be checked on any other, and a forget run against the wrong one would not see its
+  pane.
+  THE REFUSAL NAMES A WAY OUT THAT IS NOT THE OTHER VERB'S REFUSAL. Where the row records another
+  server, the terminal here is not its child and only a pmtui on that server can remove the row;
+  where the row records none, `--remove --yes --launched-on <this socket>` is the vouch that closes
+  it. A bare "use `--remove`" would send a person round a circle, because that verb refuses the same
+  two rows and recommends this one.
+  → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+- `--expect-instance <token>` is a MODIFIER, accepted only with `--remove`, `--forget` and
+  `--message` (any
   other verb is exit 2 — a guard that is silently not there is worse than no guard). It is the
   row-instance token the asking confirmation or composer was opened against, published per row by
   `--list` and by the schedules/sessions listing a dashboard reads.

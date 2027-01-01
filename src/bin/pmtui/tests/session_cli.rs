@@ -2203,3 +2203,103 @@ fn the_job_logs_depth_defaults_and_clamps() {
     let nan = rejected(&["--id", "a", "--job-log", "--lines", "lots"]);
     assert_eq!((nan.command, exit_code(&nan)), ("session", 2), "{nan:?}");
 }
+
+/// `--forget` DROPS THE ROW AND KILLS NOTHING, and says what it left behind.
+///
+/// The pane is ABSENT here, which is the case the verb is for. A live one is refused by
+/// `forget_refuses_while_the_terminal_is_running_because_the_next_pmd_would_end_it`.
+/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+#[test]
+fn forget_drops_the_row_and_names_what_it_kept() {
+    let (_d, reg) = fixture();
+    let pane = crate::tests::FakePane::default();
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--forget", "--yes"], pane.clone());
+
+    assert_eq!((out.state, out.changed), ("done", true));
+    assert_eq!(exit_code(&out), 0);
+    assert!(
+        pane.terminated().is_empty(),
+        "no terminal was ended: {:?}",
+        pane.terminated()
+    );
+    assert!(Registry::load(&reg).unwrap().projects.is_empty());
+    assert!(
+        out.detail.contains("nothing was killed") && out.detail.contains("is kept"),
+        "a caller told only \"forgotten\" would think the files were gone: {}",
+        out.detail
+    );
+}
+
+/// A FORGET IS NOT A DELAYED KILL, which is what it was until this gate.
+///
+/// `daemon::reap::sweep_orphan_loops` ends every `pm-*` session with no row, so dropping the row of
+/// a LIVE terminal hands it to the next pmd start — and an install restarts pmd. Measured on macOS
+/// with real panes by the `pmtui` session: a forgotten job row and a forgotten chat row both kept
+/// running, then pmd logged "startup swept 2 orphan project terminal(s)" and both were gone, while
+/// the control rows without a forget survived the same start.
+/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+#[test]
+fn forget_refuses_while_the_terminal_is_running_because_the_next_pmd_would_end_it() {
+    let (_d, reg) = fixture();
+    let root = Registry::load(&reg).unwrap().projects[0].root.clone();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let pane = crate::tests::FakePane::live(&session, "> idle");
+
+    let out = run_verb_on(&reg, &["--id", "alpha", "--forget", "--yes"], pane.clone());
+
+    assert_eq!(exit_code(&out), 1, "{}", out.detail);
+    assert!(
+        out.detail.contains("--remove"),
+        "it must name the verb that DOES close a reachable session: {}",
+        out.detail
+    );
+    assert!(
+        pane.terminated().is_empty(),
+        "and it ended nothing on the way out: {:?}",
+        pane.terminated()
+    );
+    assert_eq!(
+        Registry::load(&reg).unwrap().projects.len(),
+        1,
+        "the row is still there"
+    );
+}
+
+/// FORGET DROPS A ROW FOR GOOD, so over ssh it is confirmed in the arguments or it does not run —
+/// `--remove`'s rule, for the same reason. The refusal says what forget does NOT do, because that
+/// is the half a caller reaching for it after a refused removal needs to weigh.
+#[test]
+fn forget_without_yes_is_a_usage_error() {
+    let doc = rejected(&["--id", "alpha", "--forget"]);
+    assert_eq!(exit_code(&doc), 2);
+    assert_eq!(doc.command, "session");
+    assert!(doc.detail.contains("--yes"), "{}", doc.detail);
+    assert!(
+        doc.detail.contains("tells its parent nothing"),
+        "{}",
+        doc.detail
+    );
+}
+
+/// `--expect-instance` qualifies `--forget` as it qualifies `--remove`: forgetting the wrong
+/// instance is exactly the harm that guard exists for.
+#[test]
+fn expect_instance_qualifies_forget_too() {
+    assert_eq!(
+        parsed(&[
+            "--id",
+            "alpha",
+            "--forget",
+            "--yes",
+            "--expect-instance",
+            "r1",
+        ])
+        .expect_instance
+        .as_deref(),
+        Some("r1")
+    );
+    let doc = rejected(&["--id", "alpha", "--pause", "--expect-instance", "r1"]);
+    assert_eq!(exit_code(&doc), 2);
+    assert!(doc.detail.contains("--forget"), "{}", doc.detail);
+}
