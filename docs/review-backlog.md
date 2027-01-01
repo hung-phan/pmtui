@@ -208,7 +208,7 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     ```bash
     mkdir -p /tmp/drainhunt
     for i in $(seq 1 10); do
-      PATH=/usr/bin:/bin:$HOME/.cargo/bin cargo test > /tmp/drainhunt/run_$i.log 2>&1
+      PATH=/usr/bin:/bin:/opt/homebrew/bin:$HOME/.cargo/bin cargo test > /tmp/drainhunt/run_$i.log 2>&1
     done
     grep -l FAILED /tmp/drainhunt/*.log | wc -l
     grep -h -A 4 "panicked at" /tmp/drainhunt/*.log | head -20
@@ -254,7 +254,7 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     TO TICK THIS ROW, run on macOS and paste the result:
 
     ```bash
-    PATH=/usr/bin:/bin:$HOME/.cargo/bin cargo test --bins -- \
+    PATH=/usr/bin:/bin:/opt/homebrew/bin:$HOME/.cargo/bin cargo test --bins -- \
       an_edited_task_returns_to_the_form_flattened_and_a_failure_keeps_it \
       the_form_draws_the_ghost_the_candidates_and_the_focused_time_hint \
       a_deep_folder_still_gets_its_completion_drawn_on_the_folder_row
@@ -522,7 +522,7 @@ nobody has fixed.
     git worktree add --detach /tmp/pmtui-macos "$(git rev-parse origin/main)"
     cd /tmp/pmtui-macos
     for i in $(seq 1 5); do
-      CARGO_TARGET_DIR=/tmp/pmtui-macos-target PATH=/usr/bin:/bin:$HOME/.cargo/bin \
+      CARGO_TARGET_DIR=/tmp/pmtui-macos-target PATH=/usr/bin:/bin:/opt/homebrew/bin:$HOME/.cargo/bin \
         cargo test --test integration -- --ignored --test-threads=1 > /tmp/js_$i.log 2>&1
     done
     grep -l FAILED /tmp/js_*.log; grep -h -A 6 "panicked at" /tmp/js_*.log | head -30

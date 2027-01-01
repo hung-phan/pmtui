@@ -65,10 +65,23 @@ impl ScheduleEntry {
     ///
     /// SERIALIZED ALONGSIDE `cron`, so one registry can be shared with an older pmtui or pmd. A
     /// plain daily rule means exactly what `at_sod` meant, so both fields describe one intent and
-    /// neither build is lied to. A rule naming anything else has NO such value, the field is
-    /// omitted, and the older build refuses that entry — which is the honest outcome, because
-    /// firing `*/15` once a day at some invented hour is worse than refusing it.
-    /// → `docs/decisions.md`, "a refused write leaves the file exactly as it found it".
+    /// neither build is lied to. A rule naming anything else has NO such value and the field is
+    /// omitted, because firing `*/15` once a day at some invented hour is worse than refusing it.
+    ///
+    /// THE OLDER BUILD THEN REFUSES THE WHOLE LIST, NOT THAT ENTRY. This comment claimed per-entry
+    /// refusal and was wrong: `at_sod` is REQUIRED on a pre-cron build and serde fails a
+    /// `Vec<Entry>` as a unit, so ONE entry without it makes every entry in that document or file
+    /// unreadable. Measured against a real 0.5.2 dashboard reading a 0.5.7 host: adding
+    /// `0 9-17/2 * * 1-5` beside a daily task made tab 3 draw NO far rows and say "its tasks are
+    /// unknown"; removing only that task brought the daily row back.
+    ///
+    /// NOT WORKED AROUND, DELIBERATELY. Omitting the unreadable entries from what an old reader
+    /// receives would make a host with two tasks report ONE AS THE WHOLE LIST, which `docs/SPEC.md`
+    /// forbids in as many words: "A machine that cannot answer MUST NOT read as a machine with no
+    /// tasks." An unreadable answer reported as unknown is the SAFE failure and the one already
+    /// specified; a short list presented as complete is a lie about the fleet. There is no third
+    /// option, because a pre-cron reader cannot be told "there are two and you may read one".
+    /// → `docs/decisions.md`, "an old build refuses the whole list, and that is the safe failure".
     pub fn legacy_at_sod(&self) -> Option<u32> {
         crate::schedule::cron::parse(&self.cron)
             .ok()
