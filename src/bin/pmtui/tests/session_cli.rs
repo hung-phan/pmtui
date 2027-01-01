@@ -84,6 +84,7 @@ fn the_exit_code_families_are_fixed() {
             completion: None,
             steering: None,
             jobs: None,
+            job_log: None,
             detail: String::new(),
         };
         assert_eq!(exit_code(&out), code, "{state}");
@@ -120,6 +121,7 @@ fn rendering_has_two_forms() {
         completion: None,
         steering: None,
         jobs: None,
+        job_log: None,
     };
     assert_eq!(render(&out, false), "alpha: paused");
     let doc: serde_json::Value = serde_json::from_str(&render(&out, true)).unwrap();
@@ -2015,4 +2017,189 @@ fn the_polls_jobs_call_is_a_valid_invocation() {
     let args = parse(&words[2..]).expect("parses").expect("not help");
     assert_eq!(args.verb, super::Verb::Jobs);
     assert!(args.json);
+}
+
+// ---- `--job-log`: the one verb that wants a JOB row ---------------------------------------
+
+/// Turn `fixture`'s `alpha` into a JOB row, which is what `--job-log` needs and every other verb
+/// refuses. The same `LaunchRecord` the `--audit` and `--jobs` tests build.
+fn make_alpha_a_job(reg: &std::path::Path) {
+    let mut registry = Registry::load(reg).unwrap();
+    registry.projects[0].launch = Some(agent_manager::registry::LaunchRecord {
+        server: None,
+        request_id: "r1".into(),
+        args_hash: "h".into(),
+        state: agent_manager::registry::LaunchState::Started,
+        outcome: None,
+        kind: agent_manager::registry::LaunchKind::Job,
+        branch: None,
+        base_commit: None,
+        land_target: None,
+        socket: None,
+    });
+    registry.save(reg).unwrap();
+}
+
+/// Write `alpha`'s `job.log` with one stream-json event per line of `texts`.
+fn write_job_log(dir: &std::path::Path, texts: &[&str]) {
+    let paths = agent_manager::state::ProjectPaths::for_session(dir.join("proj"), "alpha");
+    std::fs::create_dir_all(paths.steps_dir()).unwrap();
+    let raw: String = texts
+        .iter()
+        .map(|t| {
+            serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}})
+                .to_string()
+                + "\n"
+        })
+        .collect();
+    std::fs::write(paths.job_log(), raw).unwrap();
+}
+
+/// THE VERB'S POINT: a far job's RENDERED transcript tail, so a dashboard on another machine can
+/// show what a finished job produced — its pane is gone by then, so a capture answers nothing.
+/// The far side renders, so the answer is prose and the reader parses no stream-json.
+#[test]
+fn the_job_log_verb_renders_a_jobs_transcript_tail() {
+    let (dir, reg) = fixture();
+    make_alpha_a_job(&reg);
+    write_job_log(dir.path(), &["first", "second", "third"]);
+    let before = std::fs::read_to_string(&reg).unwrap();
+
+    let out = run_verb(&reg, &["--id", "alpha", "--job-log"]);
+    assert_eq!((out.state, exit_code(&out)), ("done", 0), "{out:?}");
+    assert_eq!((out.command, out.verb), ("session", "job_log"));
+    assert_eq!(
+        out.job_log.as_deref(),
+        Some("first\nsecond\nthird"),
+        "rendered, never the raw stream-json"
+    );
+    assert!(out.detail.contains("3 transcript lines"), "{}", out.detail);
+    assert_eq!(
+        std::fs::read_to_string(&reg).unwrap(),
+        before,
+        "a READ verb must not touch the registry"
+    );
+
+    // AND `--lines` IS THE DEPTH, counted from the newest end like every other tail here.
+    let deep = run_verb(&reg, &["--id", "alpha", "--job-log", "--lines", "1"]);
+    assert_eq!(deep.job_log.as_deref(), Some("third"));
+    assert!(
+        deep.detail.ends_with("1 transcript line"),
+        "and counts it in the singular: {:?}",
+        deep.detail
+    );
+}
+
+/// A JOB THAT HAS REPORTED NOTHING YET IS AN ORDINARY STATE, not a failure: exit 0 and an EMPTY
+/// string, which the caller draws its own placeholder for. An ABSENT field means an older far
+/// build instead, so the two must not be confused.
+#[test]
+fn the_job_log_verb_answers_empty_for_a_job_with_no_log() {
+    let (_dir, reg) = fixture();
+    make_alpha_a_job(&reg);
+
+    let out = run_verb(&reg, &["--id", "alpha", "--job-log"]);
+    assert_eq!((out.state, exit_code(&out)), ("done", 0), "{out:?}");
+    assert_eq!(out.command, "session");
+    assert_eq!(out.job_log.as_deref(), Some(""));
+    assert!(
+        out.detail.contains("nothing reported yet"),
+        "{}",
+        out.detail
+    );
+    // The field is PRESENT in the rendered document, which is what a far reader parses.
+    let doc: serde_json::Value = serde_json::from_str(&render(&out, true)).unwrap();
+    assert_eq!(doc["job_log"], "");
+}
+
+/// A LOG THAT IS THERE AND CANNOT BE READ IS TERMINAL, because retrying reads the same bytes —
+/// unlike the absent log above, which is an answer.
+#[test]
+fn the_job_log_verb_fails_when_the_log_cannot_be_read() {
+    let (dir, reg) = fixture();
+    make_alpha_a_job(&reg);
+    let paths = agent_manager::state::ProjectPaths::for_session(dir.path().join("proj"), "alpha");
+    // A DIRECTORY where the log goes: the one read failure a test can arrange without root.
+    std::fs::create_dir_all(paths.job_log()).unwrap();
+
+    let out = run_verb(&reg, &["--id", "alpha", "--job-log"]);
+    assert_eq!((out.state, exit_code(&out)), ("failed", 1), "{out:?}");
+    assert_eq!(out.command, "session");
+    assert_eq!(out.job_log, None);
+    assert!(out.detail.contains("could not read"), "{}", out.detail);
+}
+
+/// THE INVERSION, PINNED: every other verb refuses a JOB row, and this one refuses a SESSION row.
+/// `fixture`'s `alpha` is a plain session, so it is the case a reader of the table above expects to
+/// work — and it must not.
+#[test]
+fn the_job_log_verb_refuses_a_session_row() {
+    let (_dir, reg) = fixture();
+    let out = run_verb(&reg, &["--id", "alpha", "--job-log"]);
+    assert_eq!((out.state, exit_code(&out)), ("failed", 1), "{out:?}");
+    assert_eq!(out.command, "session");
+    assert_eq!(out.job_log, None, "and no transcript is handed back");
+    assert!(
+        out.detail.contains("not a child job"),
+        "the refusal names that it is not a job: {:?}",
+        out.detail
+    );
+}
+
+/// AND AN UNKNOWN ID IS THE SAME FAMILY, as it is for `--audit`.
+#[test]
+fn the_job_log_verb_refuses_an_unknown_id() {
+    let (_dir, reg) = fixture();
+    let out = run_verb(&reg, &["--id", "nope", "--job-log"]);
+    assert_eq!((out.state, exit_code(&out)), ("failed", 1), "{out:?}");
+    assert_eq!(out.command, "session");
+    assert_eq!(out.job_log, None);
+}
+
+/// TWO VERBS IS A USAGE ERROR, `--job-log` included, and the document still carries the skew
+/// discriminator — an older far build answers exit 2 for the unknown flag and must not be told
+/// apart from this by wording.
+#[test]
+fn the_job_log_verb_cannot_be_combined_with_another_verb() {
+    // BOTH ORDERS. Only one of them proves THIS verb goes through the shared guard: written the
+    // other way round, the refusal comes from the second verb's own `set` and a `--job-log` that
+    // assigned the slot directly would still pass.
+    for argv in [
+        ["--id", "alpha", "--job-log", "--audit"],
+        ["--id", "alpha", "--audit", "--job-log"],
+    ] {
+        let err = rejected(&argv);
+        assert_eq!((err.state, exit_code(&err)), ("usage_error", 2), "{err:?}");
+        let doc: serde_json::Value = serde_json::from_str(&render(&err, true)).unwrap();
+        assert_eq!(doc["command"], "session");
+    }
+    // AND IT NAMES A SESSION, so the missing-id guard is the shared one.
+    assert_eq!(exit_code(&rejected(&["--job-log"])), 2);
+}
+
+/// `--lines` DEFAULTS AND CLAMPS rather than refusing a big number, qualifies this verb alone, and
+/// is still a usage error when it is not a number at all.
+#[test]
+fn the_job_logs_depth_defaults_and_clamps() {
+    assert_eq!(
+        parsed(&["--id", "a", "--job-log"]).lines,
+        super::JOB_LOG_LINES
+    );
+    assert_eq!(
+        parsed(&["--id", "a", "--job-log", "--lines", "12"]).lines,
+        12
+    );
+    assert_eq!(
+        parsed(&["--lines", "99999999", "--id", "a", "--job-log"]).lines,
+        super::JOB_LOG_LINES_MAX,
+        "given on either side of its verb, and clamped"
+    );
+    let stray = rejected(&["--id", "a", "--audit", "--lines", "10"]);
+    assert!(
+        stray.detail.contains("only qualifies --job-log"),
+        "{}",
+        stray.detail
+    );
+    let nan = rejected(&["--id", "a", "--job-log", "--lines", "lots"]);
+    assert_eq!((nan.command, exit_code(&nan)), ("session", 2), "{nan:?}");
 }

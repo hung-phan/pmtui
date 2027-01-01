@@ -1767,6 +1767,16 @@ child. A process that does not hold that role advances nothing, and says so one 
   row and the result, and try again. It MUST NOT retire a row whose destination it could not read.
 - The row of a scheduled job has no parent. The product MUST NOT invent one. With no parent to give a
   default, the engine is Claude. The job counts toward the limit on live children like each other child.
+- **A person MUST be able to read a finished job's output from any machine in the fleet, for as long
+  as the product keeps that job.** A job writes its own transcript, and that transcript outlives its
+  terminal. The dashboard shows it for a job on this machine, and asks the owning machine for it for
+  a job on another — once, when a person looks at that row, because a job that has ended never adds
+  to it. While the answer has not arrived the product says it is loading; once it has, the product
+  says what the job reported, or says that it reported nothing. The product MUST NOT answer by
+  naming a file on another machine, and MUST NOT name a parent a scheduled job does not have.
+  LIMIT: a job that succeeds is retired, which deletes its transcript with the rest of its state, so
+  what a successful run achieved is read from its receipt and not from this.
+  → `docs/decisions.md`, "a far job's transcript is fetched when a human looks at it".
 - **A scheduled job runs on a terminal server that the dashboard owns, and that server stays up after
   its last job ends.** The server is named from the session list, so a second list is a second server.
   A job of a session runs on the server of the agent, where the terminal of the parent already keeps

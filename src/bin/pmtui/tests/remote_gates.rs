@@ -4603,3 +4603,95 @@ fn a_message_is_refused_while_a_verb_on_the_same_far_session_is_out() {
     );
     super::schedule::let_writes_answer(&held);
 }
+
+/// A FINISHED FAR JOB'S TRANSCRIPT IS ON ITS OWN HOST, AND THE PANEL NOW FETCHES IT.
+///
+/// This said "the job is over — its result is on its parent's receipt" and drew nothing, which is
+/// two failures at once: it sends a human to a file on another machine, and a SCHEDULED job has no
+/// parent to have a receipt. Reported as "when i view the schedule output, i cannot see anything if
+/// i am not in the host".
+/// → `docs/decisions.md`, "a far job's transcript is fetched when a human looks at it".
+#[test]
+fn a_finished_far_jobs_transcript_is_drawn_from_its_own_host() {
+    let (mut app, _d) = remote_app();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    app.projects[0].job = true;
+    // The job ended, so its far pane is gone — which is the ONLY state that asks for a transcript.
+    app.remote.seed_pane_gone_for_test(&host.ssh, &session);
+    app.remote.seed_job_log_for_test(
+        &host.ssh,
+        "alpha",
+        "\u{25cf} swept the overnight failures\n\u{25cf} 3 were the same flake",
+    );
+
+    let screen = draw(&app);
+    assert!(
+        screen.contains("swept the overnight failures"),
+        "the far host's own transcript is what the panel draws: {screen}"
+    );
+    assert!(
+        !screen.contains("parent's receipt"),
+        "and it no longer points at a file on another machine: {screen}"
+    );
+    // THE SAME WORD AS A LOCAL JOB, because it is the same transcript.
+    assert!(
+        screen.contains("\u{b7} job "),
+        "titled as the job it is: {screen}"
+    );
+}
+
+/// ANSWERED-WITH-NOTHING IS NOT STILL-LOADING. A job that really did report nothing would
+/// otherwise sit on "loading" for as long as the row stayed selected — the same defect
+/// `a_remote_row_whose_far_tmux_refused_the_pane_says_so_rather_than_loading_forever` fixed one
+/// surface over.
+#[test]
+fn a_far_job_that_reported_nothing_says_so_rather_than_loading_forever() {
+    let (mut app, _d) = remote_app();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    app.projects[0].job = true;
+    app.remote.seed_pane_gone_for_test(&host.ssh, &session);
+    // The host answered, and there is no transcript.
+    app.remote.seed_job_log_for_test(&host.ssh, "alpha", "");
+
+    let screen = draw(&app);
+    assert!(
+        screen.contains("reported nothing"),
+        "the host answered, and the panel says what it answered: {screen}"
+    );
+    assert!(
+        !screen.contains("loading the job's transcript"),
+        "nothing is loading once the answer is in: {screen}"
+    );
+}
+
+/// THE FETCH COSTS ONE ssh ROUND TRIP PER FINISHED JOB SOMEBODY LOOKS AT, and that is the whole
+/// reason it is affordable. A far job whose pane is STILL THERE is already showing the same bytes
+/// through its capture, so asking its host for a transcript would buy nothing and spend a process
+/// on that machine every time the row was drawn.
+///
+/// THIS ONE PASSES WITH THE FIX REVERTED, and says so rather than implying otherwise: it asserts a
+/// negative about a path the old code did not have. It is here to pin the cost guarantee FORWARD —
+/// a later change that fetches eagerly, or on a row whose pane is alive, breaks it — not to pin the
+/// fix. The two tests above are the ones that fail without it.
+#[test]
+fn a_far_job_with_a_live_pane_is_never_asked_for_its_transcript() {
+    let (mut app, _d) = remote_app();
+    let host = app.remote.hosts()[0].clone();
+    let session = agent_manager::tmux::session_name("alpha", std::path::Path::new("/w/alpha"));
+    app.projects[0].job = true;
+    // A capture that landed, and NO `seed_pane_gone_for_test`: the job is still running.
+    app.remote
+        .seed_preview_for_test(&host.ssh, &session, "\u{25cf} still working on it");
+
+    let screen = draw(&app);
+    assert!(
+        screen.contains("still working on it"),
+        "a live far job draws its capture, as it always did: {screen}"
+    );
+    assert!(
+        !app.remote.job_log_asked_for_test(&host.ssh, "alpha"),
+        "and its host was never asked for a transcript it does not need: {screen}"
+    );
+}

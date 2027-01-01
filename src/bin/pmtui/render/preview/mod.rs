@@ -10,6 +10,8 @@ mod head;
 mod log;
 mod stop_block;
 
+use agent_manager::remote::fleet::JobLog;
+
 // The one decision-tone table, shared with the fleet decision lane (`render::decisions`).
 pub(crate) use autopilot::autopilot_tone;
 pub(crate) use checkpoint::*;
@@ -224,9 +226,25 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                     // GONE OUTRANKS THE KEPT TEXT: the keeping is for a FAILED READ, and an
                     // absent pane is an answer. → `docs/decisions.md`, "an absent pane outranks
                     // the capture that was kept for a failed read".
-                    _ if gone => PreviewLog::Empty(if v.job {
-                        "the job is over — its result is on its parent's receipt"
-                    } else if v.enabled {
+                    // A FINISHED FAR JOB HAS A TRANSCRIPT, AND IT IS ON ITS OWN HOST. This used to
+                    // say "its result is on its parent's receipt" and draw nothing — which sends a
+                    // human to a file on another machine, and names a parent a SCHEDULED job does
+                    // not have at all. Its host is asked for the same rendered transcript the local
+                    // `Job` arm draws, once, and only because someone is looking at this row.
+                    // → `docs/decisions.md`, "a far job's transcript is fetched when a human looks
+                    // at it".
+                    _ if gone && v.job => match remote_job_log(app, v) {
+                        JobLog::Text(text) => PreviewLog::RemoteJob(text),
+                        JobLog::Loading => {
+                            PreviewLog::Empty("loading the job's transcript\u{2026}")
+                        }
+                        // THE HOST ANSWERED. Not "loading", which would sit there for ever on a job
+                        // that really did report nothing, and not a receipt it has not got.
+                        JobLog::Nothing => {
+                            PreviewLog::Empty("the job is over and reported nothing")
+                        }
+                    },
+                    _ if gone => PreviewLog::Empty(if v.enabled {
                         // ENABLED AND GONE: there is no key here that starts it. `Enter` on an
                         // enabled remote row attaches, and attaching to a session that is not
                         // there is not a way out — `r` is one of the three verbs that still
@@ -280,7 +298,9 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
         // chat is the human's own conversation, not the agent pmd drives.
         PreviewLog::Chat(_) => format!(" {} · chat ", v.label()),
         PreviewLog::Step(seq) => format!(" {} · Wake #{seq} ", v.label()),
-        PreviewLog::Job => format!(" {} · job ", v.label()),
+        // THE SAME WORD AS A LOCAL JOB, because it is the same transcript read from the machine
+        // that owns it — titling it differently would suggest a different thing is being shown.
+        PreviewLog::Job | PreviewLog::RemoteJob(_) => format!(" {} · job ", v.label()),
         PreviewLog::Empty(_) => format!(" {} ", v.label()),
     };
     // HOW FAR BACK the transcript is held: a scrolled pane and a quiet agent look identical otherwise.
@@ -381,6 +401,28 @@ fn remote_pane_log(app: &crate::app::App, v: &agent_manager::view::ProjectView) 
     app.remote
         .preview(&host, &session)
         .filter(|text| !text.trim().is_empty())
+}
+
+/// One far JOB's transcript, asked of its own host in the background.
+///
+/// [`JobLog::Loading`] whenever the row cannot be addressed — an unresolvable label, a host that
+/// has not published its registry path yet — because "we cannot ask yet" is not "there is nothing
+/// there", and the second would be a claim about the job.
+fn remote_job_log(app: &crate::app::App, v: &agent_manager::view::ProjectView) -> JobLog {
+    let Some(host_label) = v.host.as_deref() else {
+        return JobLog::Loading;
+    };
+    // ONE RESOLVER, AND IT IS THE SAFETY GATE: a label two hosts share answers None, exactly as in
+    // `remote_pane` — otherwise this panel draws one machine's transcript under the other's title.
+    let Some(host) = app.remote.host_by_label(host_label) else {
+        return JobLog::Loading;
+    };
+    // THE FAR HOST'S OWN REGISTRY PATH. Without it the far CLI resolves the id in whatever fleet
+    // its default registry names, which is a different session list.
+    let Some(registry) = app.remote.snapshot(&host.ssh).registry else {
+        return JobLog::Loading;
+    };
+    app.remote.job_log(host, &v.id, &registry)
 }
 
 /// Has the far tmux said this row's pane does not exist? `false` while nothing is known, so a

@@ -71,6 +71,11 @@ pub(crate) enum Verb {
     /// `message --list`, whose job filter is load-bearing — `--to` a job must fail.
     /// → `docs/decisions.md`, "a far host's child jobs are read through `session --jobs`".
     Jobs,
+    /// A READ VERB: the RENDERED transcript tail of a JOB child's own `job.log`, so a dashboard on
+    /// another machine can show what a finished far job produced — its pane is gone by then, so a
+    /// capture answers nothing. JOB ROWS ONLY, the inverse of every verb above: a session row is
+    /// refused here the way a job row is refused there.
+    JobLog,
 }
 
 impl Verb {
@@ -95,6 +100,7 @@ impl Verb {
             Self::SetDirective(_) => "directive",
             Self::RescindDirective => "rescind_directive",
             Self::Jobs => "jobs",
+            Self::JobLog => "job_log",
         }
     }
 
@@ -123,6 +129,7 @@ impl Verb {
             Self::SetDirective(_) => "given a directive".into(),
             Self::RescindDirective => "without a directive".into(),
             Self::Jobs => "read".into(),
+            Self::JobLog => "read".into(),
         }
     }
 }
@@ -157,7 +164,23 @@ pub(crate) struct Args {
     /// confirmation behind it keeps the behaviour this surface always had.
     /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
     pub(crate) expect_instance: Option<String>,
+    /// `--lines`: how deep a `--job-log` tail to render, already defaulted and clamped by
+    /// [`parse`], so the arm has one number and no policy.
+    pub(crate) lines: usize,
 }
+
+/// `--job-log`'s default DEPTH in rendered lines: EXACTLY what the local preview asks for past its
+/// visible window, so a far job's transcript scrolls back as far as a near one's rather than
+/// stopping a page in.
+///
+/// THE CONSTANT ITSELF, not a copy of its value. The two must agree by construction — a duplicated
+/// `600` here and there is two numbers that drift the first time one of them is tuned, and nothing
+/// would fail when they did.
+const JOB_LOG_LINES: usize = crate::render::preview::PREVIEW_SCROLLBACK;
+
+/// Ceiling on `--lines`. The answer is built in memory whole and crosses ssh whole, and no preview
+/// can scroll past this, so a caller asking for a million lines is given a deep tail, not a refusal.
+const JOB_LOG_LINES_MAX: usize = 4_000;
 
 /// The families the exit code is derived from.
 #[derive(Debug)]
@@ -195,6 +218,10 @@ pub(crate) struct Output {
     /// `--jobs` only; absent everywhere else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) jobs: Option<Vec<agent_manager::view::SessionSummary>>,
+    /// `--job-log` only; absent everywhere else. PRESENT AND EMPTY is the answer for a job that has
+    /// reported nothing yet — absent means an older far build that does not know the verb.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) job_log: Option<String>,
 }
 
 /// A usage error keeps this surface's shape, so the discriminator survives it.
@@ -210,6 +237,7 @@ pub(crate) fn usage(verb: &'static str, message: String) -> Output {
         completion: None,
         steering: None,
         jobs: None,
+        job_log: None,
     }
 }
 
@@ -269,6 +297,8 @@ const KNOWN_FLAGS: &[&str] = &[
     "--rescind-directive",
     "--start-pmd",
     "--jobs",
+    "--job-log",
+    "--lines",
     "--launched-on",
 ];
 
@@ -292,6 +322,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     let mut launched_on: Option<String> = None;
     let mut stop: Option<String> = None;
     let mut expect_instance: Option<String> = None;
+    let mut lines: Option<usize> = None;
     let mut verb: Option<Verb> = None;
     let json = argv.iter().any(|a| a == "--json");
     let mut i = 0;
@@ -324,7 +355,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                     "session",
                     "give exactly one of --pause/--resume/--restart/--fork/--rename/--tier/\
                      --cadence/--goal/--directive/--rescind-directive/--message/--answer/--remove/\
-                     --audit/--steering/--create/--complete-dir/--jobs"
+                     --audit/--steering/--create/--complete-dir/--jobs/--job-log"
                         .into(),
                 ));
             }
@@ -459,6 +490,21 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 set(Verb::Jobs, &mut verb)?;
                 i += 1;
             }
+            "--job-log" => {
+                set(Verb::JobLog, &mut verb)?;
+                i += 1;
+            }
+            // A QUALIFIER, like `--stop`: it may be given on either side of its verb. CLAMPED, not
+            // refused — a caller asking for more tail than anyone can read wants the deepest there
+            // is, and a ceiling it cannot learn about is not worth an exit 2.
+            "--lines" => {
+                let raw = value("how many transcript lines")?;
+                let n: usize = raw.parse().map_err(|_| {
+                    usage("session", format!("--lines takes a number, not {raw:?}"))
+                })?;
+                lines = Some(n.min(JOB_LOG_LINES_MAX));
+                i += 2;
+            }
             "--directive" => {
                 let d = value("the directive text")?;
                 // Refused empty for `--goal`'s reason; clearing is `--rescind-directive`.
@@ -552,6 +598,11 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     if expect_instance.is_some() && !matches!(verb, Verb::Remove | Verb::Message(_)) {
         return bad("--expect-instance only qualifies --remove and --message".into());
     }
+    // Accepted nowhere else for `--expect-instance`'s reason: a depth that is silently ignored
+    // reads as a depth that was honoured.
+    if lines.is_some() && verb != Verb::JobLog {
+        return bad("--lines only qualifies --job-log".into());
+    }
     Ok(Some(Args {
         id,
         verb,
@@ -561,6 +612,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
         start_pmd,
         launched_on,
         expect_instance,
+        lines: lines.unwrap_or(JOB_LOG_LINES),
     }))
 }
 
@@ -663,6 +715,8 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
     let mut read_steering: Option<session_ops::Steering> = None;
     // Set by the jobs arm.
     let mut read_jobs: Option<Vec<agent_manager::view::SessionSummary>> = None;
+    // Set by the job-log arm: the rendered tail that verb exists to print.
+    let mut read_job_log: Option<String> = None;
     // Set when `--start-pmd` ran the start: what it did, for the outcome line.
     let mut started_pmd: Option<crate::daemonctl::DaemonEnsure> = None;
     // Whether a pmd holds this registry's lease, starting one first when `--start-pmd` asked.
@@ -871,6 +925,14 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
             read_audit = Some(Box::new(audit));
             Done::AlreadyThere
         }),
+        // THE ONE VERB THAT WANTS A JOB ROW. `session_ops::job_log` holds that inversion, beside
+        // the `require_session` every other verb goes through, so the two gates are read together.
+        (Verb::JobLog, Some(_)) => {
+            session_ops::job_log(&reg_path, &args.id, args.lines).map(|text| {
+                read_job_log = Some(text);
+                Done::AlreadyThere
+            })
+        }
         (Verb::Remove, Some(root)) => {
             // Derived the way the dashboard derives it, so the CLI cannot end another terminal.
             let session = agent_manager::tmux::session_name(&args.id, std::path::Path::new(root));
@@ -968,11 +1030,28 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 let n = c.options.len();
                 detail = format!("{n} director{}", if n == 1 { "y" } else { "ies" });
             }
+            // THE TAIL IS NOT ECHOED into the line a human reads, for `--goal`'s reason: it is
+            // hundreds of lines. An empty one is named, because that is the answer a caller has to
+            // tell from a failure.
+            if let Some(t) = &read_job_log {
+                detail = match t.is_empty() {
+                    true => format!("{}: nothing reported yet", args.id),
+                    false => {
+                        let n = t.lines().count();
+                        format!(
+                            "{}: {n} transcript line{}",
+                            args.id,
+                            if n == 1 { "" } else { "s" }
+                        )
+                    }
+                };
+            }
             let mut document = out(args, verb_name, State::Done(done), detail);
             document.audit = read_audit;
             document.completion = completion.map(Box::new);
             document.steering = read_steering.map(Box::new);
             document.jobs = read_jobs;
+            document.job_log = read_job_log;
             if let Some(c) = created {
                 document.id = c.created.id;
             }
@@ -1017,6 +1096,7 @@ fn out(args: &Args, verb: &'static str, state: State, detail: String) -> Output 
         completion: None,
         steering: None,
         jobs: None,
+        job_log: None,
     }
 }
 
@@ -1029,6 +1109,7 @@ Usage: pmtui session --id <session-id> <one verb> [--json] [--registry <path>]
        pmtui session --create <spec JSON> [--json] [--registry <path>]
        pmtui session --complete-dir <path> [--json]
        pmtui session --jobs [--json] [--registry <path>]
+       pmtui session --job-log --id <job-id> [--lines N] [--json] [--registry <path>]
 
 Verbs (exactly one):
   --pause                 stop driving it (the registry switch pmd reads)
@@ -1062,6 +1143,11 @@ Verbs (exactly one):
                           than refusing them: it is what a dashboard on another machine draws a
                           far session's children from. A finished job retires when it reports,
                           so this shows mostly running ones.
+  --job-log               print the RENDERED transcript tail of that JOB's own job.log and change
+                          nothing. A READ verb, and JOB ROWS ONLY: every verb above refuses a job
+                          row, and this one refuses a session row. A job with no log yet answers 0
+                          with an empty transcript. --lines sets the depth (default 600, at most
+                          4000).
   --message <text>        type it into the session's pane, through the same gate as `s`
   --answer <text> --stop <id>
                           settle one open decision. The id is the one `--list` reports under
@@ -1074,6 +1160,7 @@ Verbs (exactly one):
                           read ONLY for a launched row whose own records name none, which is
                           otherwise refused and clearable by nothing. Give it with a --socket
                           that matches, because the removal then runs on that server.
+  --lines <n>             with --job-log only: how many rendered transcript lines to answer with
   --start-pmd             with --create (Autopilot), --tier autopilot or --restart: start this
                           host's pmd if none runs, rather than only report that none does
   --id <session-id>       who to act on, as shown by `pmtui message --list`
