@@ -10,6 +10,18 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-01 — the journals now merge by union, because four hand resolutions was three too many
+
+Both journals are newest-first, so every PR that adds an entry collides with every other one that
+did: four resolutions in one day, all mechanically identical, and one of them emptied both files.
+Both charters forbid rewriting a landed entry, so the only thing either side can have done is
+insert — which is what git's `union` driver is for.
+
+Proved in a scratch repository reproducing the real collision: union keeps both entries in order
+where the default driver conflicts. It does drop the blank line before an incoming heading, so one
+seam needs tidying after such a merge; that is the whole cost.
+→ `docs/decisions.md`, "an append-only journal has no merge conflict to settle".
+
 ## 2027-01-01 — a macOS test row that was half a product defect
 
 The row said two Scheduler tests fail on every macOS run and called both test bugs. One was:

@@ -39,6 +39,40 @@ source. Where an entry has no date, the evidence predates this record; version m
 
 ---
 
+## an append-only journal has no merge conflict to settle
+
+2027-01-01, after four of them in one day — and one resolution that emptied both files.
+
+**The shape of the problem.** `docs/decisions.md` and `docs/progress.md` are ordered NEWEST FIRST
+by their own charters, so every pull request that adds an entry adds it at the same offset and
+collides with every other one that did. Four resolutions landed in a single day (#302, #303, #304
+and the macOS branch), each mechanically identical: keep both blocks, newest first.
+
+There was never a disagreement for a human to settle. Both charters forbid rewriting a landed
+entry, so the only thing either side can have done is INSERT — which is exactly the case git's
+`union` driver is for.
+
+**Chosen.** `.gitattributes` marks both files `merge=union`. Both sides are kept, no markers are
+written, and the newest-first order survives because each side inserted at the top.
+
+**MEASURED, in a scratch repository reproducing the real collision** — two branches each inserting a
+new entry above the same existing one. Union merged them cleanly with both entries present and in
+order, where the default driver conflicts.
+
+**LIMIT, STATED: it drops the blank line before an incoming heading.** The merged text reads
+`main body` immediately followed by `## SIDE entry`, which markdown wants a blank line between. So a
+merge that used this driver needs that ONE seam tidied; that is the whole cost, and it is not data
+loss.
+
+**Why this rather than more care.** The resolution that emptied both journals used
+`open(p, 'w')` inside a comprehension reading the same path — the write truncates before the read —
+and deleted 10,916 lines of one file and 8,185 of the other. It was caught by `wc -l`, reset rather
+than patched on top, and nothing was pushed. But the lesson is not "be careful with one-liners": it
+is that a mechanical resolution performed by hand four times a day is a resolution that should not
+be performed by hand at all.
+
+---
+
 ## a completion nobody can see is not a completion
 
 2027-01-01, from a backlog row that said two Scheduler tests fail on every macOS run and called
