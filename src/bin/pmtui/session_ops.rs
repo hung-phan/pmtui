@@ -1413,11 +1413,33 @@ pub(crate) fn forget(
         driver.observe_server(session),
         Ok(agent_manager::tmux::ServerAnswer::Answered { present: true, .. })
     ) {
+        let here = driver.socket().unwrap_or("this pmtui's tmux server");
+        // NEITHER VERB MAY SEND A PERSON TO THE OTHER AND BACK. `--remove` refuses a row whose
+        // recorded server is not this one and recommends `--forget`; this refuses because a pane of
+        // that name is here. Recommending a bare `--remove` then closes a CIRCLE, and the person
+        // walks it until one of the two terminals ends by itself. So the way out is named for the
+        // case at hand. Found by the `pmtui` session, by reading, after it had cleared the rest.
+        let recorded = row.launch.as_ref().and_then(|l| l.socket.as_deref());
+        let way_out = match recorded {
+            // The pane here is NOT this row's child: its own records name another server. Removing
+            // it needs a pmtui on that server; nothing here can speak for it.
+            Some(theirs) if theirs != here => format!(
+                "That terminal is NOT this row's child — the row records {theirs}, so something \
+                 else answers to the same name here. Remove the row from a pmtui on {theirs}, or \
+                 end that other terminal first and forget this row then."
+            ),
+            // The row names no server, so a person may vouch that it ran here; `--remove` reads
+            // `--launched-on` for exactly this row and no other.
+            None => format!(
+                "This row records no server, so say it ran here and close it properly: pmtui \
+                 session --id {id} --remove --yes --launched-on {here}."
+            ),
+            _ => format!("Close it properly instead: pmtui session --id {id} --remove --yes."),
+        };
         return Err(Refusal::Terminal(format!(
-            "{id} was not changed: its terminal {session} is running on {}, so forgetting the row \
-             would leave a terminal no row owns and the next pmd start would end it. Close it \
-             properly instead: pmtui session --id {id} --remove --yes.",
-            driver.socket().unwrap_or("this pmtui's tmux server")
+            "{id} was not changed: a terminal named {session} is running on {here}, so forgetting \
+             the row would leave a terminal no row owns and the next pmd start would end it. \
+             {way_out}"
         )));
     }
 

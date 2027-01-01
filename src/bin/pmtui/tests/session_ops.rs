@@ -3286,11 +3286,24 @@ fn forget_refuses_while_a_pane_of_that_name_is_running_whatever_the_row_records(
             .expect_err("a live pane of that name is on the socket the sweep would run against");
 
         assert!(!why.is_retryable(), "{}", why.message());
-        assert!(
-            why.message().contains("pm-here") && why.message().contains("--remove"),
-            "it names the server it asked and the verb that closes properly: {}",
-            why.message()
-        );
+        assert!(why.message().contains("pm-here"), "{}", why.message());
+        // NEITHER VERB MAY SEND A PERSON TO THE OTHER AND BACK, so the way out is named for the
+        // case at hand rather than as a bare `--remove` both refusals would bounce between.
+        match socket {
+            // The row records another server, so the pane here belongs to something else and only
+            // a pmtui on that server can remove the row.
+            Some(theirs) => assert!(
+                why.message().contains("is NOT this row's child") && why.message().contains(theirs),
+                "{}",
+                why.message()
+            ),
+            // No server recorded, so a person may vouch that it ran here.
+            None => assert!(
+                why.message().contains("--launched-on pm-here"),
+                "{}",
+                why.message()
+            ),
+        }
         assert_eq!(
             Registry::load(&reg).unwrap().projects.len(),
             1,

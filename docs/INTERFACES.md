@@ -271,6 +271,11 @@ pmtui session --job-log --id <job-id> [--lines N] [--json] [--registry <path>]
   still passes. On success the `detail` NAMES the server it asked, because a row that records no
   socket cannot be checked on any other, and a forget run against the wrong one would not see its
   pane.
+  THE REFUSAL NAMES A WAY OUT THAT IS NOT THE OTHER VERB'S REFUSAL. Where the row records another
+  server, the terminal here is not its child and only a pmtui on that server can remove the row;
+  where the row records none, `--remove --yes --launched-on <this socket>` is the vouch that closes
+  it. A bare "use `--remove`" would send a person round a circle, because that verb refuses the same
+  two rows and recommends this one.
   → `docs/decisions.md`, "a row is forgotten without a claim about its child".
 - `--expect-instance <token>` is a MODIFIER, accepted only with `--remove`, `--forget` and
   `--message` (any

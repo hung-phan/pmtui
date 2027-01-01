@@ -102,6 +102,14 @@ that sweep's reach as well as this probe's. A live NAMESAKE on our own socket is
 is correct for a different reason: forgetting the row would have the sweep end an unrelated
 terminal.
 
+**AND NEITHER VERB MAY SEND A PERSON TO THE OTHER AND BACK.** `--remove` refuses a row whose
+recorded server is not this one and recommends `--forget`; `--forget` refuses because a pane of that
+name is here. A bare "use `--remove`" closes a CIRCLE, and the person walks it until one of the two
+terminals ends by itself. The Mac session found this by reading, after it had cleared every other
+case. So the forget refusal names the way out for the case at hand: where the row records ANOTHER
+server the pane here is not its child, and only a pmtui on that server can remove the row; where the
+row records NO server a person may vouch that it ran here, with `--remove --launched-on`.
+
 **One residue, documented rather than fixed.** A chat row records no socket, so a forget run against
 the WRONG `--socket` cannot see its live pane, and pmd on the right one then sweeps it. The verb has
 no way to know which server to ask. The success `detail` therefore NAMES the server it asked, which
