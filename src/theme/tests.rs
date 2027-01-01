@@ -220,37 +220,63 @@ fn contrast_is_the_wcag_ratio() {
 /// The failures are almost entirely LIGHT themes, where a pale field leaves the glyphs showing
 /// through it nothing to stand against.
 ///
-/// THE COUNTS ARE PROSE BECAUSE A TALLY HERE IS RACY, and so is reading the global twice. `apply`
-/// sets a global and `cargo test` runs the theme sweeps in PARALLEL, so a count accumulated across
-/// iterations is not reproducible — measured: 30 for `brand` under a full suite and 29 when
-/// filtered — and a test that measured one side itself while `chip_field` read the other desynced
-/// whenever the other sweep applied a theme between them (`gruvbox-dark` reported a field its own
-/// 2.54/2.11 refuses, in full runs only).
+/// THIS SWEEP NEVER TOUCHES THE GLOBAL, and that is the whole point of it.
 ///
-/// So this takes each theme's three colours ONCE and asserts against `chip_field_against`, which
-/// reads nothing. A theme switch mid-loop then just means the locals describe a different theme,
-/// and the claim still holds for whichever theme they came from.
+/// `apply` sets a process-wide theme and `cargo test` runs the theme sweeps in PARALLEL, so ANY
+/// sequence of global reads can straddle another test's switch. I got this wrong twice. First a
+/// tally across iterations was not reproducible — 30 for `brand` under a full suite, 29 filtered.
+/// Then I split the pure rule out, read the two backgrounds into locals and called THAT race-proof
+/// — but the HUES are global reads too, taken a moment later, so the comparison still mixed one
+/// theme's hue with another's background: measured `catppuccin-frappe` computing "clears" from
+/// 1.59:1 and 1.15:1, three failures in twenty-five runs, with every run's log kept.
+///
+/// There is no atomic multi-read through that API, so this reads nothing through it: each theme is
+/// LOADED and its colours taken off the instance. Deterministic, and it also stops this sweep
+/// perturbing every other test that reads a colour.
+///
+/// MEASURED, and recorded as prose for the reason above: `live` and `accent.secondary` field a chip
+/// on 30 of the 39 shipped themes, `brand` on 29, `muted` on 12, `dim` on 3 — bottoming out at
+/// 1.00:1 on `nord`, which is why `off` is never a chip whatever a render site would prefer. The
+/// failures are almost entirely LIGHT themes, where a pale field leaves the glyphs showing through
+/// it nothing to stand against.
 /// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
 #[test]
 fn every_theme_fields_a_chip_only_where_the_hue_measures() {
-    for theme in available() {
-        apply(&theme.id).unwrap();
-        // ONE read each, before any assertion, so both sides of every comparison below describe the
-        // same theme whatever another test does next.
-        let (page, band) = (base_bg(), selection_bg());
-        for hue in [live(), accent_alt(), brand(), muted(), dim()] {
+    use opaline::names::tokens;
+    for meta in available() {
+        let theme = load(&meta.id).expect("a shipped theme loads");
+        let at = |token: &str| -> Color { theme.color(token).into() };
+        let page = at(tokens::BG_BASE);
+        // `selection_bg`'s OWN rule, applied to THIS theme's colours rather than the active one's.
+        let declared = at(tokens::BG_SELECTION);
+        let raised = at(tokens::BG_ACTIVE);
+        let ink = at(tokens::TEXT_PRIMARY);
+        let band =
+            if contrast(raised, page) > contrast(declared, page) && contrast(ink, raised) >= 4.5 {
+                raised
+            } else {
+                declared
+            };
+
+        for token in [
+            tokens::SUCCESS,
+            tokens::ACCENT_SECONDARY,
+            tokens::ACCENT_TERTIARY,
+            tokens::TEXT_MUTED,
+            tokens::TEXT_DIM,
+        ] {
+            let hue = at(token);
             let clears = contrast(hue, page) >= CHIP_MIN && contrast(hue, band) >= CHIP_MIN;
             assert_eq!(
                 chip_field_against(hue, page, band).is_some(),
                 clears,
-                "{}: the field and the measurement disagree ({:.2} page, {:.2} band)",
-                theme.id,
+                "{}/{token}: the field and the measurement disagree ({:.2} page, {:.2} band)",
+                meta.id,
                 contrast(hue, page),
                 contrast(hue, band)
             );
         }
     }
-    apply(DEFAULT_THEME).unwrap();
 }
 
 /// AND THE LIVE FUNCTION IS THE PURE ONE PLUS THE GLOBAL READ, which is the only thing
