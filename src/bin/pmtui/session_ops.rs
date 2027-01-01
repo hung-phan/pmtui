@@ -1305,6 +1305,8 @@ pub(crate) struct Forgotten {
     pub(crate) state_dir: std::path::PathBuf,
     /// The job worktree's branch, when the row had one. Kept, with its commits.
     pub(crate) branch: Option<String>,
+    /// The tmux server the running-terminal probe asked, when the driver names one.
+    pub(crate) checked: Option<String>,
 }
 
 /// DROP THE ROW AND SAY NOTHING ABOUT THE CHILD.
@@ -1392,32 +1394,40 @@ pub(crate) fn forget(
     // `pmd` logged "startup swept 2 orphan project terminal(s)" and both were gone. The control,
     // the same rows without a forget, survived the same start.
     //
-    // SO A POSITIVE ANSWER THAT IT IS RUNNING IS A REFUSAL, and nothing else is. `Reach::EndIt`
-    // with a bound identity IS that answer: the launch's own server attested `StillRunning`. With
-    // no identity to bind — a chat child, or a row with no launch, which lives on the server its
-    // dashboard runs on — nothing has been attested yet, so this asks. A server that is DEAD or
-    // SILENT still passes, which is the whole dead end this verb exists for.
+    // THE CONDITION IS THE SWEEP'S OWN: IS A SESSION OF THAT NAME PRESENT ON THIS SOCKET?
+    //
+    // ATTESTATION IS THE WRONG QUESTION HERE, and asking it left a hole. This first gated on
+    // `reach_for_removal` returning `Reach::EndIt`, which is a verdict about whether a KILL could
+    // be bound to the right server — so a live pane whose row recorded no socket answered `Refuse`
+    // (unknown endpoint), fell straight past the gate, and was swept by the next pmd start. That is
+    // the very row whose `--remove` refusal now recommends `--forget`. The `AnotherServer` verdict
+    // had the same hole wherever the replacement server held a pane of that name. Both found on
+    // macOS with real panes by the `pmtui` session; the second by reading, after the first.
+    //
+    // `sweep_orphan_loops` kills BY NAME on the socket it runs against, so the name being present
+    // there is exactly the condition and nothing about identity bears on it. A dead or silent
+    // server answers nothing and still passes, which is the dead end this verb exists for, and a
+    // live child on ANOTHER server is outside that sweep's reach as well as this probe's.
     // → `docs/decisions.md`, "a row is forgotten without a claim about its child".
-    if let Reach::EndIt { bound } = reach_for_removal(reg_path, &row, &reg, driver, None) {
-        let running = match bound {
-            Some(_) => true,
-            None => matches!(
-                driver.observe_server(session),
-                Ok(agent_manager::tmux::ServerAnswer::Answered { present: true, .. })
-            ),
-        };
-        if running {
-            return Err(Refusal::Terminal(format!(
-                "{id} was not changed: its terminal is running and this pmtui can reach it, so \
-                 forgetting the row would leave a terminal no row owns and the next pmd start \
-                 would end it. Close it properly instead: pmtui session --id {id} --remove --yes."
-            )));
-        }
+    if matches!(
+        driver.observe_server(session),
+        Ok(agent_manager::tmux::ServerAnswer::Answered { present: true, .. })
+    ) {
+        return Err(Refusal::Terminal(format!(
+            "{id} was not changed: its terminal {session} is running on {}, so forgetting the row \
+             would leave a terminal no row owns and the next pmd start would end it. Close it \
+             properly instead: pmtui session --id {id} --remove --yes.",
+            driver.socket().unwrap_or("this pmtui's tmux server")
+        )));
     }
 
     let out = Forgotten {
         state_dir: ProjectPaths::for_session(&row.root, id).state_dir(),
         branch: crate::app::job_worktree(&row).map(|w| w.branch),
+        // THE SOCKET THE PROBE ASKED, NAMED. A chat row records no socket, so a forget run with the
+        // wrong `--socket` cannot see a live pane and pmd on the right one then sweeps it. The verb
+        // has no way to know; saying which server it checked is what lets a person notice.
+        checked: driver.socket().map(str::to_string),
     };
     // The belt the unlocked lease needs: `retain` decides against the registry as it is NOW, and it
     // compares the instance the guard above cleared rather than the id alone.

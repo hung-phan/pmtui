@@ -1021,6 +1021,13 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
                 if let Some(branch) = &kept.branch {
                     detail.push_str(&format!(", and its worktree on {branch}"));
                 }
+                // WHICH SERVER WAS ASKED. A chat row records no socket, so a forget run with the
+                // wrong `--socket` cannot see a live pane, and pmd on the right one then sweeps it.
+                if let Some(socket) = &kept.checked {
+                    detail.push_str(&format!(
+                        " (no terminal of that name was running on {socket})"
+                    ));
+                }
             }
             if let Some(a) = &read_audit {
                 detail = format!(

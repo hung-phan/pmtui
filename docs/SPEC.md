@@ -247,9 +247,11 @@ with. It MUST NOT be reachable without `--yes`.
 
 **A forget MUST NOT become a delayed kill.** A terminal with no row is ended by the next daemon start, so
 forgetting a row whose terminal is RUNNING would kill it later rather than never. The product MUST refuse
-while the terminal answers positively that it is running and this process can reach it, and MUST name the
-removal instead. A server that is dead or silent MUST still pass, because that is the case the verb exists
-for.
+while a terminal of that name is present on the server it would be swept from, and MUST name the removal
+instead. A server that is dead or silent MUST still pass, because that is the case the verb exists for.
+The refusal MUST NOT depend on proving whose terminal it is: the sweep ends a terminal by NAME, so the
+name being there is the whole condition. The product MUST name the server it asked, because a row that
+records no server cannot be checked on any other.
 
 To retire a job is to stop its terminal, remove its row, and delete the state of that session. It deletes
 nothing else. The receipt of the parent holds what the run achieved.

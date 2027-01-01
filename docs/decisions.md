@@ -83,13 +83,29 @@ real panes on macOS: a forgotten job row and a forgotten chat row both kept runn
 logged "startup swept 2 orphan project terminal(s)" and both were gone. The control — the same rows
 without a forget — survived the same start. An install restarts pmd, so this was not a corner.
 
-That defeats the verb's whole promise, so it now REFUSES while the terminal answers positively that
-it is running and this process can reach it, naming `--remove` instead. `Reach::EndIt` with a bound
-identity IS that answer, since the launch's own server attested `StillRunning`; with no identity to
-bind — a chat child, or a row with no launch — nothing has been attested, so `observe_server` is
-asked. A DEAD OR SILENT SERVER STILL PASSES, which is the dead end this verb is for, and a job on
-another server is outside the sweep's reach anyway. The test that asserted the old behaviour — a
-live pane forgotten and left running — now asserts the refusal, because its premise was the bug.
+That defeats the verb's whole promise, so it now REFUSES while a session of that name is present on
+this driver's socket. The test that asserted the old behaviour — a live pane forgotten and left
+running — now asserts the refusal, because its premise was the bug.
+
+**THE CONDITION IS THE SWEEP'S OWN, AND GETTING THAT WRONG COST A SECOND ROUND.** The first gate
+asked `reach_for_removal` for `Reach::EndIt`, which is a verdict about whether a KILL could be bound
+to the right server. That is a different question, and the difference is a hole: a live pane whose
+row records no socket answers `Refuse` — unknown endpoint — so it fell straight past the gate and
+the next pmd start swept it. THAT IS THE VERY ROW whose `--remove` refusal recommends this verb. The
+`AnotherServer` verdict had the same hole wherever the replacement server held a pane of that name.
+The Mac session measured the first and read the second.
+
+`sweep_orphan_loops` kills BY NAME on the socket it runs against, so `observe_server(session)` is
+the whole condition and nothing about identity bears on it. A dead or silent server answers nothing
+and still passes, which is the dead end this verb is for; a live child on ANOTHER server is outside
+that sweep's reach as well as this probe's. A live NAMESAKE on our own socket is refused too, which
+is correct for a different reason: forgetting the row would have the sweep end an unrelated
+terminal.
+
+**One residue, documented rather than fixed.** A chat row records no socket, so a forget run against
+the WRONG `--socket` cannot see its live pane, and pmd on the right one then sweeps it. The verb has
+no way to know which server to ask. The success `detail` therefore NAMES the server it asked, which
+is all it can honestly offer.
 
 **The same review found the guard comparing the wrong field.** It compared `launch.request_id`,
 which is the launch re-check `remove` uses as a BELT, not the identity every guarded verb compares.

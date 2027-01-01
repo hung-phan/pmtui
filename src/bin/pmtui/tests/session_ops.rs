@@ -3120,7 +3120,10 @@ fn forget_drops_the_row_that_another_server_refuses_and_kills_nothing() {
     let marker = paths.state_dir().join("checkpoint.json");
     std::fs::write(&marker, "{}").unwrap();
     let session = agent_manager::tmux::session_name("alpha", &root);
-    let pane = FakePane::live(&session, "> something else entirely").on_socket("pm-here");
+    // NO PANE OF THAT NAME ON THIS SERVER, which is the user's own case: the recorded server was
+    // replaced and nothing here answers to the name. A LIVE namesake here is refused instead, by
+    // `forget_refuses_while_a_pane_of_that_name_is_running_whatever_the_row_records`.
+    let pane = FakePane::default().on_socket("pm-here");
 
     // The refusal this row is stuck behind, and it now names the way out.
     let why = super::remove(
@@ -3237,4 +3240,61 @@ fn forget_refuses_an_id_no_row_has() {
 
     assert!(!why.is_retryable(), "{}", why.message());
     assert!(why.message().contains("nope"), "{}", why.message());
+}
+
+/// THE HOLE THE ATTESTATION GATE LEFT, which is every row whose endpoint cannot be placed.
+///
+/// The first gate asked `reach_for_removal` whether a kill could be BOUND to the right server, and
+/// a live pane whose row records no socket answers `Refuse` — so it fell past the gate and the next
+/// pmd start swept it. That is the very row whose `--remove` refusal recommends `--forget`. The
+/// `AnotherServer` verdict had the same hole wherever the replacement server held a pane of that
+/// name. Found on macOS with real panes by the `pmtui` session.
+///
+/// `sweep_orphan_loops` kills BY NAME on its own socket, so the gate asks exactly that and nothing
+/// about identity bears on it.
+/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+#[test]
+fn forget_refuses_while_a_pane_of_that_name_is_running_whatever_the_row_records() {
+    let session_of = |reg: &std::path::Path, root: &std::path::Path| {
+        let _ = reg;
+        agent_manager::tmux::session_name("alpha", root)
+    };
+    // A launch that records NO socket and NO server: `reach_for_removal` cannot place it.
+    for socket in [None, Some("am-elsewhere")] {
+        let (_d, reg, root) = fixture();
+        Registry::update(&reg, |r| {
+            for entry in r.projects.iter_mut().filter(|entry| entry.id == "alpha") {
+                entry.launch = Some(LaunchRecord {
+                    server: None,
+                    request_id: "r1".into(),
+                    args_hash: "h".into(),
+                    state: LaunchState::Started,
+                    outcome: None,
+                    kind: LaunchKind::Job,
+                    branch: None,
+                    base_commit: None,
+                    land_target: None,
+                    socket: socket.map(str::to_string),
+                });
+            }
+        })
+        .unwrap();
+        let session = session_of(&reg, &root);
+        let pane = FakePane::live(&session, "> working").on_socket("pm-here");
+
+        let why = super::forget(&reg, "alpha", &session, &pane, None, super::Broker::Take)
+            .expect_err("a live pane of that name is on the socket the sweep would run against");
+
+        assert!(!why.is_retryable(), "{}", why.message());
+        assert!(
+            why.message().contains("pm-here") && why.message().contains("--remove"),
+            "it names the server it asked and the verb that closes properly: {}",
+            why.message()
+        );
+        assert_eq!(
+            Registry::load(&reg).unwrap().projects.len(),
+            1,
+            "the row is still there for socket {socket:?}"
+        );
+    }
 }
