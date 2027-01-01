@@ -139,6 +139,17 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   AFTER the refresh that finishes the harvest — never mid-harvest and never between a claim and its
   launch. Only a dashboard writes one, and it expires. A broker a person started keeps its lease.
   → `docs/decisions.md`, "a drain yields the broker lease to a dashboard that wants it".
+- EVERY SIBLING OF THE REGISTRY GOES THROUGH `lease::canonical_registry` — the broker lease and its
+  waiters file, the registry write lock, the save itself, `<registry>.scheduler`,
+  `<registry>.schedules.json`, `<registry>.scheduler-state.json`. An alias to one registry would
+  otherwise give it two of each, and a SAVE through an alias would replace the link with a regular
+  file and split the fleet in two. Resolve at the derivation, not at the argument: the product and
+  its tests then compute the same path from the same function.
+- A HASHED NAME — the dashboard and daemon singletons, the scheduled-job tmux socket — keeps the
+  LITERAL spelling. Resolving it renames the lock, so a new build cannot see the singleton a running
+  old pmd holds; a sibling path has no such cost, because both spellings of it name one inode under
+  a symlinked directory. The price is that a FILE alias still gets one of each per spelling.
+  → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
 - A scheduled request MUST NOT authorise its own folder, its own kind, or itself. The broker matches it
   against the ONE entry its id names in `<registry>.schedules.json`, which the human writes
   (`app/spawning.rs`, `schedule_refusal`), at staging AND again before launch. A union of folders let a

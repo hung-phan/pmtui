@@ -368,15 +368,20 @@ pub fn job_socket(registry: &Path) -> String {
 
     format!(
         "pm-sched-{:016x}",
+        // The literal spelling, for the reason `registry_socket_lock_path` gives: resolving a
+        // HASHED name renames it, and a scheduled job already running would be left on a server
+        // the new name does not point to.
         crate::lease::fnv64(registry.as_os_str().as_bytes())
     )
 }
 
 /// Suffixed rather than joined, so the path is derived the same way
 /// [`crate::lease::spawn_broker_lock_path`] derives the broker lock and a registry in any directory
-/// keeps its scheduler files next to it.
+/// keeps its scheduler files next to it. Under the registry's real spelling, for the reason that
+/// function's [`crate::lease::canonical_registry`] gives: an alias would put this fleet's requests
+/// in a directory its own broker does not watch.
 fn sibling(registry: &Path, suffix: &str) -> PathBuf {
-    let mut name = registry.as_os_str().to_os_string();
+    let mut name = crate::lease::canonical_registry(registry).into_os_string();
     name.push(suffix);
     PathBuf::from(name)
 }

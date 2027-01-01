@@ -48,6 +48,22 @@ fn socket_lock_path(root: &Path, kind: &str, socket: &str) -> std::path::PathBuf
 fn registry_socket_lock_path(registry: &Path, kind: &str, socket: &str) -> std::path::PathBuf {
     use std::os::unix::ffi::OsStrExt;
 
+    // THE LITERAL SPELLING, UNLIKE EVERY SIBLING PATH, AND THE DIFFERENCE IS THE UPGRADE.
+    //
+    // A sibling path lands in the registry's own directory, so resolving it is free: under a
+    // symlinked DIRECTORY both spellings already name one inode, and a running old build and a new
+    // one still exclude each other. A hash of the path string has no such property — resolving it
+    // RENAMES the lock, so a new build cannot see the singleton an old one holds.
+    //
+    // Measured by the Mac session against a pre-resolution pmd: the old client said `pmd_ready
+    // true` and the resolved client said "no pmd runs here", then "socket belongs to another
+    // registry" with `--start-pmd`. It heals when the binary is replaced in place, because pmd
+    // restarts itself on the new build, and NOT when the running one came from another path.
+    //
+    // What that leaves open: a registry reached through a FILE alias still gets a singleton per
+    // spelling. Narrow, now that a save writes through an alias instead of over it, and a visible
+    // failure (two dashboards) rather than a silent one.
+    // → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
     let mut scope = registry.as_os_str().as_bytes().to_vec();
     scope.push(0);
     scope.extend_from_slice(socket.as_bytes());
@@ -125,15 +141,55 @@ pub fn pmtui_takeover_path(registry: &Path, socket: &str) -> std::path::PathBuf 
     registry_socket_lock_path(registry, "pmtui-takeover", socket)
 }
 
+/// The registry's REAL spelling, which every path derived from a registry goes through.
+///
+/// A DERIVED PATH IS ONLY AS UNIQUE AS THE SPELLING IT CAME FROM. `Registry::load` follows a file
+/// symlink, so one registry can be named by two paths; a lock, a waiters file or a request root is
+/// that path plus a suffix or a hash of it. Two processes naming one registry through different
+/// paths would therefore take DIFFERENT broker leases and both broker, and write their spawn
+/// requests into different directories. Resolving here, at the one choke point each family already
+/// funnels through, makes every derived path agree without any caller being told.
+///
+/// THE FILE IS OFTEN ABSENT — a first run creates it — so its parent is resolved instead and the
+/// name re-joined, which still collapses a symlinked directory. A path nothing can resolve is
+/// returned unchanged: a caller opening it will report the real error, and inventing a different
+/// path here would only move the failure somewhere harder to read.
+///
+/// → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+pub fn canonical_registry(registry: &Path) -> std::path::PathBuf {
+    if let Ok(real) = std::fs::canonicalize(registry) {
+        return real;
+    }
+    match (registry.parent(), registry.file_name()) {
+        // A BARE NAME'S PARENT IS THE EMPTY PATH, AND THAT IS THE CURRENT DIRECTORY. Left as
+        // "unresolvable", `--registry registry.json` kept its spelling while the file was absent
+        // and became absolute on the first write, so the hashed names differed before and after
+        // it. `canonicalize("")` is an error, so the empty parent is spelled `.` here.
+        (Some(dir), Some(name)) => std::fs::canonicalize(if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        })
+        .map(|dir| dir.join(name))
+        .unwrap_or_else(|_| registry.to_path_buf()),
+        _ => registry.to_path_buf(),
+    }
+}
+
+/// `<registry>.<suffix>`, beside the registry under its real spelling.
+fn registry_sibling(registry: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = canonical_registry(registry).into_os_string();
+    name.push(suffix);
+    std::path::PathBuf::from(name)
+}
+
 /// `<registry>.spawn-broker.lock`: the spawn broker's lease, keyed by the registry alone. The
 /// dashboard singleton ([`pmtui_lock_path`]) is per `(registry, socket)`, so two dashboards on one
 /// registry under different sockets both hold one; only the holder of this lease turns spawn
 /// requests into rows, so no request can become two children. It sits beside the registry file,
-/// so every spelling of the registry's path names the same lock.
+/// under [`canonical_registry`], so every spelling of the registry's path names the same lock.
 pub fn spawn_broker_lock_path(registry: &Path) -> std::path::PathBuf {
-    let mut name = registry.as_os_str().to_os_string();
-    name.push(".spawn-broker.lock");
-    std::path::PathBuf::from(name)
+    registry_sibling(registry, ".spawn-broker.lock")
 }
 
 /// `<registry>.spawn-broker.waiters`: the file every process WAITING for
@@ -160,9 +216,7 @@ pub fn spawn_broker_lock_path(registry: &Path) -> std::path::PathBuf {
 /// wrong thing. → `docs/decisions.md`, "a drain yields the broker lease to a dashboard that wants
 /// it".
 pub fn broker_waiters_path(registry: &Path) -> std::path::PathBuf {
-    let mut name = registry.as_os_str().to_os_string();
-    name.push(".spawn-broker.waiters");
-    std::path::PathBuf::from(name)
+    registry_sibling(registry, ".spawn-broker.waiters")
 }
 
 /// Join the waiters at `lock_path` by taking a SHARED lock, held until the guard drops.
