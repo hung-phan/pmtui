@@ -173,6 +173,11 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
             args: SpawnArgs {
                 message: entry.task.clone(),
                 dir: Some(entry.folder.clone()),
+                // ABSENT STAYS ABSENT, so an entry that names neither still gets the default the
+                // spawn layer resolves from the dashboard — which is what it got before the fields
+                // existed.
+                agent: entry.agent,
+                model: entry.model.clone(),
                 ..SpawnArgs::default()
             }
             .normalized(),

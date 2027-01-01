@@ -94,6 +94,8 @@ impl Fleet {
                     folder: folder.clone(),
                     cron: "0 9 * * *".into(),
                     task: "sweep the logs".into(),
+                    agent: None,
+                    model: None,
                     enabled: true,
                 }],
                 ..Default::default()
@@ -558,6 +560,8 @@ fn make_due(registry: &Path, folder: &Path) {
                 folder: folder.to_path_buf(),
                 cron: agent_manager::scheduler::daily_at(at_sod),
                 task: "sweep the logs".into(),
+                agent: None,
+                model: None,
                 enabled: true,
             }],
             ..Default::default()

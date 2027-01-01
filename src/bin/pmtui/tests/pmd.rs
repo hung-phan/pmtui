@@ -831,6 +831,8 @@ fn a_scheduled_task_alone_starts_the_daemon() {
                 folder: dir.path().to_path_buf(),
                 cron: "0 9 * * *".into(),
                 task: "sweep the logs".into(),
+                agent: None,
+                model: None,
                 enabled: true,
             }],
             ..Default::default()
@@ -867,6 +869,8 @@ fn a_disabled_scheduled_task_leaves_the_daemon_alone() {
                 folder: dir.path().to_path_buf(),
                 cron: "0 9 * * *".into(),
                 task: "sweep the logs".into(),
+                agent: None,
+                model: None,
                 enabled: false,
             }],
             ..Default::default()

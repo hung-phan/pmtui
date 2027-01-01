@@ -392,7 +392,9 @@ fn kind_of(session: bool) -> LaunchKind {
     }
 }
 
-fn parse_agent(value: &str) -> Result<Engine, String> {
+/// ONE SPELLING AND ONE REFUSAL FOR `--agent`, shared with the `schedule` surface: a scheduled task
+/// carries the same choice, and two validators would accept two different sets of engine names.
+pub(crate) fn parse_agent(value: &str) -> Result<Engine, String> {
     Engine::ALL
         .into_iter()
         .find(|engine| engine.label() == value)

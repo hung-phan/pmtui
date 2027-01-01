@@ -46,6 +46,8 @@ fn authorise(b: &Broker, folder: &Path) {
                 folder: folder.to_path_buf(),
                 cron: "0 9 * * *".into(),
                 task: "sweep the logs".into(),
+                agent: None,
+                model: None,
                 enabled: true,
             }],
             ..Default::default()

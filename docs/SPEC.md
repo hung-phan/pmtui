@@ -836,6 +836,12 @@ deletes a task there, and switches it on or off. A delete asks first.
 
 - A scheduled task belongs to a folder. It has a folder, a recurrence rule, a task and an on or off
   state. It needs no session, and to run it makes no session.
+- **A scheduled task MAY name the engine and the model its job runs on.** It MUST take the host
+  default when it names neither, which is what every task written before this could say. A task
+  that names neither MUST NOT record either, so an older product reading the file sees the shape it
+  already knows. The command surface MUST use the same two flags a spawned job takes, so one
+  product has one way to choose an engine. The Scheduler view offers no field for this yet, so a
+  task made there takes the default.
 - A rule is a five-field cron expression. A time written as `HH:MM` means the daily rule at that
   time, and the product stores one rule either way.
 - The product MUST refuse a task with no folder that exists, no rule it can read, or no task text,

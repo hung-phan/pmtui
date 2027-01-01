@@ -89,6 +89,8 @@ fn both_files_round_trip_through_json() {
             folder: PathBuf::from("/tmp/proj"),
             cron: "0 9 * * *".into(),
             task: "sweep the inbox".into(),
+            agent: None,
+            model: None,
             enabled: false,
         }],
         deleted: vec!["sched-gone".into()],
@@ -105,6 +107,7 @@ fn both_files_round_trip_through_json() {
     assert_eq!(back, state);
 }
 
+mod engine_choice;
 mod fire;
 
 /// A LEGACY LATCH IS RESOLVED IN THE ENTRY'S ZONE, not at parse time. A day index means "every
@@ -244,6 +247,8 @@ fn a_daily_rule_serializes_the_legacy_field_too() {
         folder: PathBuf::from("/tmp/proj"),
         cron: "0 9 * * *".into(),
         task: "sweep".into(),
+        agent: None,
+        model: None,
         enabled: true,
     };
 
@@ -272,6 +277,8 @@ fn a_rule_that_is_not_a_daily_time_omits_the_legacy_field() {
             folder: PathBuf::from("/tmp/proj"),
             cron: cron.into(),
             task: "sweep".into(),
+            agent: None,
+            model: None,
             enabled: true,
         };
         let json = serde_json::to_string(&entry).expect("serialises");

@@ -238,6 +238,12 @@ and day-of-week are OR'd when you restrict both, which is how cron has always re
 is the 13th **and** every Friday. A field starting with `*` does not count as restricted even with a
 step, so `0 0 */1 * mon` is every Monday.
 
+**Choosing the engine needs the command, not the view.** A scheduled job runs on the host default
+engine, and the form has no field for anything else yet. To pick one, use
+`pmtui schedule --create … --agent claude` or `--agent codex`, and `--model <name>` to pin a model.
+They are the same two flags `pmtui spawn` takes. `--edit` applies each only when you give it, so
+retiming a task leaves its engine alone, and a task made before these flags keeps the default.
+
 **Rules are on YOUR clock.** A task records the clock you typed it on, and the machine that owns it
 fires it at that moment — so a 09:00 task you make for a devbox kept on UTC fires at 02:00 there. The
 **NEXT** column shows when each task next runs on your clock, with `+1` when that lands tomorrow where
