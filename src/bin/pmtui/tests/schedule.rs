@@ -2640,3 +2640,46 @@ fn a_far_edit_sends_the_agent_it_was_changed_to() {
         "still compared over there: {sent}"
     );
 }
+
+/// A FAR CREATE CARRIES THE TWO FLAGS, and only when the form names them — an older host refuses an
+/// unknown flag outright, so a create that always sent `--agent` would stop working against every
+/// host that predates the field, for a row nobody set.
+#[test]
+fn a_far_create_sends_the_agent_and_model_the_form_names() {
+    let (dir, mut app) = scheduler_app();
+    app.remote = RemoteFleet::idle_for_test(vec![stub_host(
+        dir.path(),
+        r#"{"command":"schedule","state":"done"}"#,
+        r#"{"command":"schedule","verb":"create","id":"sched-x","state":"done","changed":true,"pmd_ready":true,"detail":"made"}"#,
+        0,
+    )]);
+    record_far(
+        &app.schedule.far,
+        "far.invalid",
+        "devbox",
+        listed(Vec::new()),
+    );
+    seed_catalogs(&mut app);
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::BackTab); // the Host row is drawn first
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
+    set_folder(&mut app, "/home/far/work/platform");
+    press(&mut app, KeyCode::Tab);
+    type_in(&mut app, "07:30");
+    press(&mut app, KeyCode::Tab);
+    type_in(&mut app, "sweep");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right); // (default) -> claude -> codex
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right); // codex's one catalog model
+    press(&mut app, KeyCode::Enter);
+    let sent = sent(dir.path());
+    assert!(sent.contains("--create"), "{sent}");
+    assert!(sent.contains("--agent") && sent.contains("codex"), "{sent}");
+    assert!(
+        sent.contains("--model") && sent.contains("codex-x"),
+        "{sent}"
+    );
+}
