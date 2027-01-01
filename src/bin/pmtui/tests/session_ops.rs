@@ -3361,17 +3361,9 @@ fn forget_does_not_recommend_remove_when_the_recorded_server_was_replaced() {
 
 /// THE GUARD REFUSES BEFORE THE WRITE, AND THE ROW STAYS LISTED.
 ///
-/// THIS DOES NOT COVER THE `dropped` CHECK, and saying so is the point. That check exists because
-/// the `retain` performing the drop returns `()`, so the first version ran it and answered `Ok`
-/// whatever it did — `pmtui-codex` found that by reading the merged code. Reaching it needs the row
-/// to change identity BETWEEN the guard and the write, which needs a second writer: inside one
-/// process the guard and the `retain` compare the same value and always agree. Verified by
-/// neutralising the check and finding the whole suite still green.
-///
-/// Staging it with threads would pin a timing window rather than the decision, which is the reason
-/// `a_job_the_hint_missed` gives for the same choice a few hundred lines up. So what is asserted
-/// here is the reachable half: a token the row does not carry refuses, a matching one drops it, and
-/// neither ever reports a drop that did not happen.
+/// The reachable half of the promise: a token the row does not carry refuses, a matching one drops
+/// it. The UNREACHABLE half — a row that changes identity between the guard and the write — is
+/// `forget_refuses_when_the_row_moves_between_the_guard_and_the_write`.
 /// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
 #[test]
 fn forget_refuses_rather_than_claiming_a_row_it_did_not_drop() {
@@ -3459,4 +3451,45 @@ fn a_guarded_forget_refuses_an_unlocked_lease_and_an_unguarded_one_does_not() {
     super::forget(&reg, "alpha", &session, &pane, None, super::Broker::Take)
         .expect("an unguarded forget does not need the lock");
     assert!(Registry::load(&reg).unwrap().projects.is_empty());
+}
+
+/// A ROW THAT WENT AWAY UNDER AN UNLOCKED LEASE IS NOT REPORTED AS DROPPED.
+///
+/// The `retain` performing the drop returns `()`, so the first version ran it and answered `Ok`
+/// whatever it did. `pmtui-codex` found that by reading the merged code.
+///
+/// WHERE THE GAP ACTUALLY IS, which took a failed attempt to find: while the write lease is HELD,
+/// no other writer can move the row, so the guard and the write always agree — staging it through a
+/// second `Registry::update` deadlocks against forget's own lease, which is the product being right.
+/// The gap is the UNLOCKED lease that an unguarded forget accepts on purpose. There the row can go
+/// between the read and the write, and "forgotten" would be a claim about a row this call never
+/// touched.
+///
+/// Staged through the probe, the one call `forget` makes between its read and its write, so the
+/// writer lands exactly where a real one would.
+#[test]
+fn forget_refuses_when_the_row_goes_away_under_an_unlocked_lease() {
+    let (_d, reg, root) = fixture();
+    // A directory at the lock path makes the open fail, so the lease is unlocked — the same device
+    // `a_removal_refuses_an_unlocked_lease_rather_than_deleting_unserialised` uses.
+    std::fs::create_dir_all(agent_manager::lease::write_lock_path(&reg)).unwrap();
+    let session = agent_manager::tmux::session_name("alpha", &root);
+    let moved = reg.clone();
+    let pane = FakePane::default().while_probing(move || {
+        // Another writer drops the row first. Unserialised, which is what an unlocked lease allows.
+        let mut r = Registry::load(&moved).unwrap();
+        r.projects.retain(|p| p.id != "alpha");
+        r.save(&moved).unwrap();
+    });
+
+    let why = super::forget(&reg, "alpha", &session, &pane, None, super::Broker::Take)
+        .expect_err("this call dropped nothing");
+
+    assert!(matches!(why, super::Refusal::Stale(_)), "{why:?}");
+    assert!(
+        why.message()
+            .contains("no longer the one this was deciding about"),
+        "{}",
+        why.message()
+    );
 }

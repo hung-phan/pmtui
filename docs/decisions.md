@@ -154,11 +154,18 @@ changed identity between the guard and the write said "forgotten" about a row st
 count is now taken inside the closure, against the registry that write actually saw, and a drop that
 did not happen is `Stale` — the answer to a confirmation that went stale is a new one.
 
-NOT COVERED BY A TEST, AND THAT IS STATED RATHER THAN HIDDEN. Reaching it needs the row to change
-between the guard and the write, which needs a second writer: inside one process the two comparisons
-read the same value and always agree. Verified by neutralising the check and finding the suite still
-green. Threads would pin a timing window rather than the decision, which is the reason
-`a_job_the_hint_missed` gives for the same choice.
+WHERE THAT GAP ACTUALLY IS TOOK A FAILED ATTEMPT TO FIND, and the failure is the product being
+right. While the write lease is HELD no other writer can move the row, so the guard and the write
+always agree — staging a second `Registry::update` inside the call DEADLOCKS against forget's own
+lease. The gap is the UNLOCKED lease an unguarded forget accepts on purpose: there the row can go
+between the read and the write, and "forgotten" would be a claim about a row this call never
+touched. The test stages a writer at the probe, the one call made between the read and the write,
+and fails with the check neutralised.
+
+CI FOUND THE COVERAGE BEFORE I DID. The first version of this fix shipped the branch with the gap
+merely DOCUMENTED, and the per-file gate failed `bin/pmtui/session_ops.rs` at 94.97% lines. An
+honest note about an uncovered branch is not a substitute for covering it, and the 95% bar is what
+said so.
 
 **AND `--expect-instance` NOW NEEDS A HELD LOCK.** An unguarded forget accepts an unlocked lease
 deliberately — its whole scope is the row, it deletes no file, and refusing would take away a
