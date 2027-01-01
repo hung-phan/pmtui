@@ -144,6 +144,14 @@ impl App {
         let prev_gate = std::mem::take(&mut self.idle_gate);
         let mut new_gate: std::collections::HashMap<String, (u64, u32)> =
             std::collections::HashMap::new();
+        // WHEN EACH TERMINAL LAST MOVED, asked ONCE for the whole server rather than per row.
+        //
+        // THE LEDGER ALONE WAS NOT AN ANSWER. `read_agent_loop` takes `last_activity` from the
+        // ledger's `updated_at`, which only pmd writes, so a session pmd has never driven had NO
+        // age and the column read `—` beside a terminal that moved seconds ago. Measured on a real
+        // fleet: six rows, two of them enabled with live tmux sessions.
+        // → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the fallback".
+        let pane_activity = self.agent_tmux.session_activity();
         let mut views: Vec<ProjectView> = reg
             .projects
             .iter()
@@ -159,6 +167,15 @@ impl App {
                     .and_then(|name| agent_manager::registry::normalize_display_name(name).ok())
                     .flatten();
                 v.work_summary = session_work_summary(p, &paths);
+                // THE PANE FIRST, THE LEDGER SECOND. A terminal's own activity is what a person
+                // means by "last active"; the ledger is pmd's heartbeat, which says nothing about a
+                // row pmd does not drive. The ledger still answers for a row whose server is gone,
+                // which is the only reason it stays.
+                if let Some(seen) =
+                    pane_activity.get(&agent_manager::tmux::session_name(&p.id, &p.root))
+                {
+                    v.last_activity = Some(v.last_activity.map_or(*seen, |led| led.max(*seen)));
+                }
                 v.project_name = p
                     .root
                     .file_name()

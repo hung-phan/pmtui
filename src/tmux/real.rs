@@ -486,6 +486,33 @@ impl TmuxDriver {
         Ok(())
     }
 
+    /// Every session's last activity, keyed by name. Empty when the server is unreachable.
+    ///
+    /// `#{session_activity}` is a Unix timestamp tmux keeps per session. One invocation answers for
+    /// the whole server. A line that does not split or whose stamp does not parse is SKIPPED rather
+    /// than defaulted: a missing answer must read as no answer.
+    pub fn session_activity_map(&self) -> std::collections::HashMap<String, crate::clock::Epoch> {
+        let out = self
+            .base()
+            .arg("list-sessions")
+            .arg("-F")
+            .arg("#{session_name} #{session_activity}")
+            .output();
+        match out {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|line| {
+                    let (name, stamp) = line.rsplit_once(' ')?;
+                    Some((
+                        name.to_owned(),
+                        stamp.trim().parse::<crate::clock::Epoch>().ok()?,
+                    ))
+                })
+                .collect(),
+            _ => std::collections::HashMap::new(),
+        }
+    }
+
     /// Every session name, or empty when the server is unreachable.
     pub fn list_sessions(&self) -> Vec<String> {
         let out = self
@@ -639,6 +666,10 @@ pub(super) fn parse_server_identity(text: &str) -> Option<String> {
 }
 
 impl Driver for TmuxDriver {
+    fn session_activity(&self) -> std::collections::HashMap<String, crate::clock::Epoch> {
+        self.session_activity_map()
+    }
+
     fn spawn_step(
         &self,
         session: &str,
