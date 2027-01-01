@@ -7,11 +7,11 @@ use crate::spawn::{self, SpawnRequest};
 const NINE: u32 = 9 * 3_600;
 
 /// Day 1 local, at `sod` seconds after midnight, with the offset the tests use (UTC).
-fn at(day: i64, sod: u32) -> i64 {
+pub(super) fn at(day: i64, sod: u32) -> i64 {
     day * 86_400 + i64::from(sod)
 }
 
-fn fixture(entries: Vec<ScheduleEntry>) -> (tempfile::TempDir, PathBuf) {
+pub(super) fn fixture(entries: Vec<ScheduleEntry>) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let registry = dir.path().join("registry.json");
     crate::state::write_json_atomic(
@@ -36,6 +36,8 @@ fn at_cron(id: &str, folder: &Path, cron: &str) -> ScheduleEntry {
         folder: folder.to_path_buf(),
         cron: cron.into(),
         task: format!("do the {id} work"),
+        agent: None,
+        model: None,
         enabled: true,
     }
 }
@@ -48,7 +50,7 @@ fn latch(registry: &Path, id: &str, occurrence: i64) {
         .expect("seed the latch");
 }
 
-fn requests(registry: &Path) -> Vec<SpawnRequest> {
+pub(super) fn requests(registry: &Path) -> Vec<SpawnRequest> {
     let dir = spawn::requests_dir(&request_root(registry));
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();

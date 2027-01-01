@@ -428,11 +428,22 @@ a field on the task".
 pmtui schedule --list [--json] [--registry <path>] [--socket <name>]
 pmtui schedule --create --folder <path> (--at HH:MM | --cron <expr>) --task <text>
                         --op-id <id> [--tz-offset <secs>] [--start-pmd]
+                        [--agent claude|codex] [--model <name>]
 pmtui schedule --edit <entry-id> --expect <entry JSON> [--folder <path>]
                         [(--at HH:MM | --cron <expr>) [--tz-offset <secs>]] [--task <text>]
+                        [--agent claude|codex] [--model <name>]
 pmtui schedule --delete <entry-id> --expect <entry JSON>
 pmtui schedule --enable <entry-id> | --disable <entry-id>
 ```
+
+- `--agent` and `--model` CHOOSE THE ENGINE A SCHEDULED JOB RUNS ON, and they are the same two flags
+  `pmtui spawn` takes, parsed by the same function (`spawn_cli::parse_agent`), so the two surfaces
+  cannot drift. Omit either and the job takes the host default, which is what every task written
+  before these flags does. An unknown engine name is exit 2, with `spawn`'s own wording.
+  THE ENTRY STORES ONLY WHAT WAS CHOSEN: a task with no engine writes no `agent` key at all, so an
+  older pmtui reading the file sees the shape it already knows. `--edit` applies each flag only when
+  given, so retiming a task leaves its engine alone.
+  A DASHBOARD-CREATED TASK STILL TAKES THE DEFAULT. The form has no field for either yet.
 
 | Code | Meaning |
 |---|---|

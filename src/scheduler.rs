@@ -56,6 +56,18 @@ pub struct ScheduleEntry {
     pub tz_offset_secs: Option<i64>,
     /// The job's prompt.
     pub task: String,
+    /// Which CLI the child runs. `None` means the default the spawn layer resolves, which is what
+    /// every entry written before this field meant.
+    ///
+    /// OPTIONAL-WITH-DEFAULT, NOT REQUIRED, like every field added to this struct since: serde
+    /// fails a `Vec<ScheduleEntry>` as a unit, so a field an older build must have makes one
+    /// entry take the whole host's list down with it, while an unknown field is ignored.
+    /// → `docs/decisions.md`, "an old build refuses the whole list, and that is the safe failure".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::registry::Engine>,
+    /// The child's model. `None` means the default; see [`ScheduleEntry::agent`] for the serde rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
 }
@@ -108,6 +120,10 @@ struct Wire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tz_offset_secs: Option<i64>,
     task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<crate::registry::Engine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
     #[serde(default = "enabled_by_default")]
     enabled: bool,
 }
@@ -122,6 +138,8 @@ impl From<ScheduleEntry> for Wire {
             at_sod,
             tz_offset_secs: entry.tz_offset_secs,
             task: entry.task,
+            agent: entry.agent,
+            model: entry.model,
             enabled: entry.enabled,
         }
     }
@@ -138,6 +156,8 @@ impl From<Wire> for ScheduleEntry {
                 .unwrap_or_default(),
             tz_offset_secs: wire.tz_offset_secs,
             task: wire.task,
+            agent: wire.agent,
+            model: wire.model,
             enabled: wire.enabled,
         }
     }

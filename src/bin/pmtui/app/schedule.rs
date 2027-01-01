@@ -1041,6 +1041,8 @@ impl App {
                         // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
                         tz_offset_secs: Some(zone),
                         task,
+                        agent: None,
+                        model: None,
                         enabled: true,
                     });
                     true

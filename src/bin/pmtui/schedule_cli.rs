@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
+use agent_manager::registry::Engine;
 use agent_manager::scheduler::{self, ScheduleEntry, Schedules, schedules_path};
 use serde::Serialize;
 
@@ -33,6 +34,10 @@ pub(crate) enum Verb {
         /// current offset, which is what a person typing into a terminal here means.
         tz_offset_secs: Option<i64>,
         task: String,
+        /// The child's engine and model. `None` for either means the default the spawn layer
+        /// resolves, which is what every task had before these flags existed.
+        agent: Option<Engine>,
+        model: Option<String>,
         op_id: String,
     },
     /// Change the named fields of one task, if it still holds the values the caller saw.
@@ -43,6 +48,8 @@ pub(crate) enum Verb {
         cron: Option<String>,
         tz_offset_secs: Option<i64>,
         task: Option<String>,
+        agent: Option<Engine>,
+        model: Option<String>,
     },
     /// Remove one task, if it still holds the values the caller saw.
     Delete {
@@ -236,6 +243,8 @@ const KNOWN_FLAGS: &[&str] = &[
     "--cron",
     "--tz-offset",
     "--task",
+    "--agent",
+    "--model",
     "--op-id",
     "--expect",
 ];
@@ -271,6 +280,8 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
     let mut when_flag = "--at";
     let mut tz_offset_secs: Option<i64> = None;
     let mut task: Option<String> = None;
+    let mut agent: Option<Engine> = None;
+    let mut model: Option<String> = None;
     let mut op_id: Option<String> = None;
     let mut expect: Option<Box<ScheduleEntry>> = None;
     // The verb word and the entry it names, so the modifiers are checked against it after the loop.
@@ -401,6 +412,18 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 task = Some(text.trim().to_string());
                 i += 2;
             }
+            // THE SPAWN SURFACE'S OWN PARSER, so `pmtui spawn --agent` and a scheduled task cannot
+            // accept two different sets of engine names. `--model` is taken raw there too: the
+            // engine is the authority on which models it has.
+            "--agent" => {
+                agent =
+                    Some(crate::spawn_cli::parse_agent(&value("claude or codex")?).map_err(usage)?);
+                i += 2;
+            }
+            "--model" => {
+                model = Some(value("a model id")?);
+                i += 2;
+            }
             "--op-id" => {
                 let id = value("a stable operation id")?;
                 if !plain_token(&id) {
@@ -432,14 +455,20 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
         ("--folder", folder.is_some()),
         (when_flag, cron.is_some()),
         ("--task", task.is_some()),
+        ("--agent", agent.is_some()),
+        ("--model", model.is_some()),
         ("--op-id", op_id.is_some()),
         ("--expect", expect.is_some()),
     ];
     // A MODIFIER BELONGS TO ITS VERB. Accepting one the verb never reads would let a caller
     // believe it asked for something this invocation did not do.
     let allowed: &[&str] = match word {
-        "create" => &["--folder", "--at", "--cron", "--task", "--op-id"],
-        "edit" => &["--folder", "--at", "--cron", "--task", "--expect"],
+        "create" => &[
+            "--folder", "--at", "--cron", "--task", "--agent", "--model", "--op-id",
+        ],
+        "edit" => &[
+            "--folder", "--at", "--cron", "--task", "--agent", "--model", "--expect",
+        ],
         "delete" => &["--expect"],
         _ => &[],
     };
@@ -470,13 +499,23 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 .ok_or_else(|| usage("--create needs --at HH:MM or --cron \"M H * * *\"".into()))?,
             tz_offset_secs,
             task: task.ok_or_else(|| usage("--create needs --task".into()))?,
+            agent,
+            model,
             op_id: op_id.ok_or_else(|| {
                 usage("--create needs --op-id, so a retry cannot mint a second task".into())
             })?,
         },
         "edit" => {
-            if folder.is_none() && cron.is_none() && task.is_none() {
-                return bad("--edit needs at least one of --folder/--at/--cron/--task".into());
+            if folder.is_none()
+                && cron.is_none()
+                && task.is_none()
+                && agent.is_none()
+                && model.is_none()
+            {
+                return bad(
+                    "--edit needs at least one of --folder/--at/--cron/--task/--agent/--model"
+                        .into(),
+                );
             }
             // A ZONE WITH NO TIME TO BE A ZONE OF IS A USAGE ERROR, not a silent no-op. It would
             // otherwise restamp a time the caller never touched, or — read the other way — let a
@@ -496,6 +535,8 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
                 cron,
                 tz_offset_secs,
                 task,
+                agent,
+                model,
             }
         }
         "delete" => Verb::Delete {
@@ -582,6 +623,8 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             task,
             cron,
             tz_offset_secs,
+            agent,
+            model,
             ..
         } => {
             let id = created_id(op_id);
@@ -608,7 +651,15 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
                 ));
             }
             match schedules.entries.iter().find(|e| e.id == id) {
-                Some(e) if e.folder == folder && e.cron == *cron && e.task == *task => {
+                // The engine and the model are part of WHAT THE TASK IS, so a retry that names a
+                // different one is a different task rather than the same one twice.
+                Some(e)
+                    if e.folder == folder
+                        && e.cron == *cron
+                        && e.task == *task
+                        && e.agent == *agent
+                        && e.model == *model =>
+                {
                     Applied::Already
                 }
                 Some(_) => Applied::Refused(format!(
@@ -628,6 +679,8 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
                                 .unwrap_or_else(agent_manager::clock::local_utc_offset_secs),
                         ),
                         task: task.clone(),
+                        agent: *agent,
+                        model: model.clone(),
                         enabled: true,
                     });
                     Applied::Changed
@@ -640,6 +693,8 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             cron,
             tz_offset_secs,
             task,
+            agent,
+            model,
             ..
         } => {
             let Some(entry) = schedules.entries.iter_mut().find(|e| e.id == *id) else {
@@ -665,6 +720,15 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             }
             if let Some(task) = task {
                 next.task = task.clone();
+            }
+            // A FLAG THAT WAS NOT GIVEN CHANGES NOTHING, so an edit of the time leaves the engine
+            // the task already had. There is no spelling here for "go back to the default"; that is
+            // the absent value, and this surface cannot tell it from "leave it alone".
+            if agent.is_some() {
+                next.agent = *agent;
+            }
+            if model.is_some() {
+                next.model.clone_from(model);
             }
             // ALREADY THERE BEATS A STALE REFUSAL, AND IS CHECKED FIRST. `--expect` exists to catch a
             // LOST UPDATE — somebody else's change landing between this caller's read and its write.
@@ -867,7 +931,9 @@ pmtui schedule — one action on the daily tasks this host holds
 
 Usage: pmtui schedule --list [--json] [--registry <path>]
        pmtui schedule --create --folder <path> --at HH:MM --task <text> --op-id <id>
-       pmtui schedule --edit <entry-id> --expect <entry JSON> [--folder <path>] [--at HH:MM] [--task <text>]
+                      [--agent claude|codex] [--model <id>]
+       pmtui schedule --edit <entry-id> --expect <entry JSON> [--folder <path>] [--at HH:MM]
+                      [--task <text>] [--agent claude|codex] [--model <id>]
        pmtui schedule --delete <entry-id> --expect <entry JSON>
        pmtui schedule --enable <entry-id> | --disable <entry-id>
 
@@ -888,6 +954,8 @@ Verbs (exactly one):
                           host's own: this machine validates and completes it.
   --at HH:MM              the time of day, in THIS machine's local time.
   --task <text>           what the job is asked to do.
+  --agent claude|codex    the CLI the job runs (default: the dashboard's own).
+  --model <id>            the model the job runs on (default: the dashboard's own).
   --op-id <id>            a stable id for this create, up to 64 letters, digits, '-' and '_'. The
                           entry id becomes sched-<id>, so a retry after a lost reply finds the
                           first attempt and creates nothing.

@@ -830,6 +830,8 @@ fn far_entry(id: &str, at_sod: u32, task: &str, enabled: bool) -> ScheduleEntry 
         folder: PathBuf::from("/home/far/work/platform"),
         cron: agent_manager::scheduler::daily_at(at_sod),
         task: task.into(),
+        agent: None,
+        model: None,
         enabled,
     }
 }
@@ -1835,6 +1837,8 @@ fn a_distant_occurrence_keeps_the_next_column_inside_its_budget() {
                     folder: folder.into(),
                     cron: "0 0 29 feb */7".into(),
                     task: "leap-day Sundays".into(),
+                    agent: None,
+                    model: None,
                     enabled: true,
                 },
                 ScheduleEntry {
@@ -1843,6 +1847,8 @@ fn a_distant_occurrence_keeps_the_next_column_inside_its_budget() {
                     folder: folder.into(),
                     cron: "0 9 * * *".into(),
                     task: "every morning".into(),
+                    agent: None,
+                    model: None,
                     enabled: true,
                 },
             ],

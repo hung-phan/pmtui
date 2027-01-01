@@ -76,6 +76,20 @@ offset can move `0 0 * * mon` onto Sunday. It does not only move the hour.
 `--tz-offset` qualifies a rule. On `--edit` it needs `--at` or `--cron` beside it. Alone it is a
 usage error.
 
+## The engine the job runs on
+
+Add `--agent claude` or `--agent codex` to choose the engine. Add `--model <name>` to pin the model.
+They are the same two flags a spawned job takes.
+
+Omit them and the job takes the host default. Every task written before these flags does that, and
+nothing changes for it.
+
+`--edit` applies each flag only when you give it. So you can retime a task and leave its engine
+alone. An unknown engine name is a usage error.
+
+Name an engine when the task needs one. A task that reads a long transcript and a task that edits
+code do not need the same engine. Do not name a model you have not used on that host.
+
 ## Step 4: make the operation id, and keep it
 
 A create is IDEMPOTENT ON `--op-id`. The entry id becomes `sched-` plus that operation id. So the

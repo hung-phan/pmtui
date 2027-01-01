@@ -99,6 +99,8 @@ fn every_verb_parses() {
             folder: "/tmp".into(),
             cron: "0 9 * * *".into(),
             task: "sweep".into(),
+            agent: None,
+            model: None,
             op_id: "op-1".into(),
         }
     );
@@ -122,6 +124,8 @@ fn every_verb_parses() {
         folder: "/tmp".into(),
         cron: "0 9 * * *".into(),
         task: "sweep".into(),
+        agent: None,
+        model: None,
         enabled: true,
     };
     assert_eq!(
@@ -148,6 +152,8 @@ fn every_verb_parses() {
             folder: None,
             cron: Some("30 10 * * *".into()),
             task: None,
+            agent: None,
+            model: None,
         }
     );
 }
@@ -224,6 +230,8 @@ fn an_expectation_for_another_entry_is_refused() {
         folder: "/tmp".into(),
         cron: "0 0 * * *".into(),
         task: "x".into(),
+        agent: None,
+        model: None,
         enabled: true,
     };
     let out = rejected(&["--delete", "sched-1", "--expect", &expectation(&other)]);
@@ -648,6 +656,8 @@ fn a_verb_for_an_unknown_entry_is_terminal() {
         folder: "/tmp".into(),
         cron: "0 0 * * *".into(),
         task: "x".into(),
+        agent: None,
+        model: None,
         enabled: true,
     };
     assert_eq!(
@@ -984,6 +994,8 @@ fn a_document_that_cannot_be_serialized_still_names_the_command() {
             folder: PathBuf::from(std::ffi::OsString::from_vec(vec![0x66, 0xff])),
             cron: "0 0 * * *".into(),
             task: "x".into(),
+            agent: None,
+            model: None,
             enabled: true,
         }]),
     };
@@ -1105,6 +1117,8 @@ fn a_tz_offset_without_a_time_is_a_usage_error() {
         folder: "/tmp".into(),
         cron: "0 9 * * *".into(),
         task: "sweep".into(),
+        agent: None,
+        model: None,
         enabled: true,
     };
     let out = rejected(&[
@@ -1258,6 +1272,8 @@ fn a_zone_without_a_rule_is_a_usage_error() {
         folder: PathBuf::from("/tmp"),
         cron: "0 9 * * *".into(),
         task: "x".into(),
+        agent: None,
+        model: None,
         enabled: true,
     })
     .unwrap();
@@ -1295,6 +1311,8 @@ fn a_refused_or_noop_write_does_not_touch_the_file() {
         folder: PathBuf::from(&folder),
         cron: "0 11 * * *".into(),
         task: "something else".into(),
+        agent: None,
+        model: None,
         enabled: true,
     })
     .unwrap();
@@ -1415,4 +1433,135 @@ fn a_list_reports_each_tasks_last_run_beside_the_entries_not_inside_them() {
         serde_json::to_value(&on_disk(&reg)[0]).unwrap(),
         "an entry on the wire is byte-for-byte the entry on disk"
     );
+}
+
+// ---- the engine and the model ----------------------------------------------------------
+
+/// `--agent` AND `--model` BELONG TO BOTH WRITE VERBS, and reach the entry on disk. The scheduler
+/// passes them to the spawn request, so this is the whole path from a far caller to the child.
+#[test]
+fn an_engine_and_a_model_are_created_and_then_edited() {
+    let (_d, reg, folder) = fixture();
+    let out = run_verb(
+        &reg,
+        &[
+            "--create",
+            "--folder",
+            &folder,
+            "--at",
+            "09:00",
+            "--task",
+            "sweep",
+            "--op-id",
+            "op-1",
+            "--agent",
+            "codex",
+            "--model",
+            "gpt-5-codex",
+        ],
+    );
+    assert_eq!(exit_code(&out), 0, "{out:?}");
+    let saved = &on_disk(&reg)[0];
+    assert_eq!(saved.agent, Some(agent_manager::registry::Engine::Codex));
+    assert_eq!(saved.model.as_deref(), Some("gpt-5-codex"));
+
+    // AN EDIT THAT NAMES ONLY THE ENGINE LEAVES EVERY OTHER FIELD, including the model.
+    let out = run_verb(
+        &reg,
+        &[
+            "--edit",
+            &saved.id,
+            "--expect",
+            &expectation(saved),
+            "--agent",
+            "claude",
+        ],
+    );
+    assert_eq!(exit_code(&out), 0, "{out:?}");
+    assert!(out.changed);
+    let saved = &on_disk(&reg)[0];
+    assert_eq!(saved.agent, Some(agent_manager::registry::Engine::Claude));
+    assert_eq!(
+        saved.model.as_deref(),
+        Some("gpt-5-codex"),
+        "a flag that was not given changes nothing"
+    );
+    assert_eq!(saved.cron, "0 9 * * *");
+    assert_eq!(saved.task, "sweep");
+}
+
+/// A TASK THAT NAMES NEITHER SAVES NEITHER, so an existing file keeps its shape and an older
+/// reader sees no new key. → `docs/decisions.md`, "an old build refuses the whole list".
+#[test]
+fn a_create_with_no_engine_saves_no_engine() {
+    let (_d, reg, folder) = fixture();
+    create(&reg, &folder, "09:00", "sweep", "op-1");
+
+    let saved = &on_disk(&reg)[0];
+    assert_eq!(saved.agent, None);
+    assert_eq!(saved.model, None);
+    let json = serde_json::to_string(saved).unwrap();
+    assert!(!json.contains("agent"), "{json}");
+    assert!(!json.contains("model"), "{json}");
+}
+
+/// AN ENGINE THIS BUILD DOES NOT HAVE IS A USAGE ERROR, in `spawn`'s own words and under the same
+/// exit code 2 — the two surfaces share `spawn_cli::parse_agent`, so they cannot accept two
+/// different sets of names.
+#[test]
+fn an_unknown_engine_name_is_a_usage_error() {
+    for words in [
+        vec![
+            "--create", "--folder", "/tmp", "--at", "09:00", "--task", "sweep", "--op-id", "op-1",
+            "--agent", "gemini",
+        ],
+        vec!["--edit", "sched-1", "--agent", "gemini"],
+    ] {
+        let out = rejected(&words);
+        assert_eq!(exit_code(&out), 2, "{out:?}");
+        assert!(
+            out.detail.contains("--agent must be claude or codex"),
+            "{}",
+            out.detail
+        );
+    }
+}
+
+/// NEITHER FLAG BELONGS TO A VERB THAT CANNOT READ IT, and `--agent` on its own is enough to make
+/// an `--edit` a change rather than a no-op request.
+#[test]
+fn the_engine_flags_belong_only_to_create_and_edit() {
+    for verb in [
+        vec!["--delete", "sched-1", "--agent", "codex"],
+        vec!["--enable", "sched-1", "--model", "opus"],
+        vec!["--list", "--agent", "codex"],
+    ] {
+        let out = rejected(&verb);
+        assert_eq!(exit_code(&out), 2, "{out:?}");
+        assert!(
+            out.detail.contains("does not belong with"),
+            "{}",
+            out.detail
+        );
+    }
+    // The "at least one field" gate counts them, so `--edit --model` alone is accepted by `parse`.
+    let seen = ScheduleEntry {
+        tz_offset_secs: None,
+        id: "sched-1".into(),
+        folder: "/tmp".into(),
+        cron: "0 9 * * *".into(),
+        task: "sweep".into(),
+        agent: None,
+        model: None,
+        enabled: true,
+    };
+    let parsed = parsed(&[
+        "--edit",
+        "sched-1",
+        "--model",
+        "opus",
+        "--expect",
+        &expectation(&seen),
+    ]);
+    assert!(matches!(parsed.verb, Verb::Edit { .. }));
 }
