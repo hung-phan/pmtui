@@ -12,7 +12,6 @@ fn codex_consult_argv_is_read_only_bounded_and_prepends_the_system_prompt() {
     );
     let joined = argv.join(" ");
     // Shell-timeout bound, same outer bound as the claude path.
-    assert_eq!(&argv[0], "timeout");
     assert!(argv.windows(3).any(|w| w == ["-k", "5", "180"]));
     // codex, non-interactive, READ-ONLY (mirrors claude's --permission-mode plan: reads yes,
     // writes never — the worker owns the tree), outside-a-git-repo tolerant.
@@ -49,4 +48,40 @@ fn codex_consult_omits_model_flag_when_unset() {
         !argv.contains(&"-m".to_string()),
         "no -m when the model pin is unset (codex uses its default)"
     );
+}
+
+/// BOTH ENGINES START WITH AND WITHOUT `timeout`, run for real against a PATH that holds only stubs.
+/// macOS ships no `timeout`, and a consult that named it as the program never ran there.
+#[test]
+fn a_consult_runs_whether_or_not_the_machine_has_timeout() {
+    use std::os::unix::fs::PermissionsExt;
+    let stub = |dir: &std::path::Path, name: &str| {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\necho {name} \"$1\" \"$2\" \"$3\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let claude = build_supervisor_command("m", "s", "{}", "p", 180, 5, None);
+    let codex = build_supervisor_command_codex(None, "s", "p", "/tmp/x.last", 180, 5);
+    for (argv, engine, first) in [
+        (&claude[3..], "claude", "claude --bare -p --model"),
+        (&codex[..], "codex", "codex exec -s read-only"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = || {
+            let out = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .env("PATH", dir.path())
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        stub(dir.path(), engine);
+        assert_eq!(run(), first, "{engine} without timeout");
+        stub(dir.path(), "timeout");
+        assert_eq!(run(), "timeout -k 5 180", "{engine} with timeout");
+    }
 }

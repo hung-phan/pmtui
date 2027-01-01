@@ -32,6 +32,27 @@ pub const SUPERVISOR_BUDGET_USD_ENV: &str = "PM_SUPERVISOR_BUDGET_USD";
 /// inventing a default id that is wrong on another deployment.
 pub const SUPERVISOR_CODEX_MODEL_ENV: &str = "PM_SUPERVISOR_CODEX_MODEL";
 
+/// Runs its arguments under `timeout` where that exists, and directly where it does not.
+///
+/// macOS ships no `timeout`, so naming it as the program made every consult there exit 127. Without
+/// it the harness's own reap deadline is the bound.
+/// → `docs/decisions.md`, "a consult starts on a machine with no `timeout`".
+const BOUNDED_RUN: &str = "command -v timeout >/dev/null 2>&1 && exec timeout \"$@\"; \
+     shift 3; exec \"$@\"";
+
+/// The argv prefix that bounds a consult; the engine's own argv follows it.
+fn bounded_run(timeout_s: u64, kill_grace_s: u64) -> [String; 7] {
+    [
+        "/bin/sh".into(),
+        "-c".into(),
+        BOUNDED_RUN.into(),
+        "consult".into(),
+        "-k".into(),
+        kill_grace_s.to_string(),
+        timeout_s.to_string(),
+    ]
+}
+
 /// Build the argv for ONE supervisor consult: a headless, model-pinned, shell-timeout-bounded
 /// `claude` that reads a goal plus a worker's question and returns one JSON object.
 ///
@@ -44,9 +65,9 @@ pub const SUPERVISOR_CODEX_MODEL_ENV: &str = "PM_SUPERVISOR_CODEX_MODEL";
 ///   on another deployment — hence [`SUPERVISOR_MODEL_ENV`].
 /// - `--bare` is where the cost goes: 45,508 input tokens and $0.291 without it, 1,574 with. It
 ///   also shrinks the injection surface (no auto-discovered CLAUDE.md or MCP tools).
-/// - There is NO `--max-turns` on this CLI, so the `timeout -k <grace> <secs>` wrapper is the only
-///   bound that always applies. The caller enforces its own reap deadline in Rust too, because a
-///   headless `claude -p` has been measured hanging 180 seconds.
+/// - There is NO `--max-turns` on this CLI, so `timeout -k <grace> <secs>` bounds it where the
+///   machine has one. The caller enforces its own reap deadline in Rust too, because a headless
+///   `claude -p` has been measured hanging 180 seconds.
 /// - A missing `claude` is NOT a spawn error: `argv[0]` is `env`, which exits 127. It surfaces as a
 ///   non-zero exit / empty stdout on the consult and must be diagnosed there.
 ///
@@ -70,10 +91,7 @@ pub fn build_supervisor_command(
         .iter()
         .map(|s| s.to_string())
         .collect();
-    argv.push("timeout".into());
-    argv.push("-k".into());
-    argv.push(kill_grace_s.to_string());
-    argv.push(timeout_s.to_string());
+    argv.extend(bounded_run(timeout_s, kill_grace_s));
     argv.push("claude".into());
     argv.push("--bare".into());
     argv.push("-p".into());
@@ -131,14 +149,8 @@ pub fn build_supervisor_command_codex(
     timeout_s: u64,
     kill_grace_s: u64,
 ) -> Vec<String> {
-    // Seeded from a literal (rather than `Vec::new()` + a run of `push`) so the fixed prefix reads
-    // in one place and clippy's `vec_init_then_push` stays quiet — same posture as the claude
-    // builder above, which seeds its `env …` prefix the same way.
-    let mut argv: Vec<String> = vec![
-        "timeout".into(),
-        "-k".into(),
-        kill_grace_s.to_string(),
-        timeout_s.to_string(),
+    let mut argv = bounded_run(timeout_s, kill_grace_s).to_vec();
+    argv.extend([
         "codex".into(),
         "exec".into(),
         "-s".into(),
@@ -146,7 +158,7 @@ pub fn build_supervisor_command_codex(
         "--skip-git-repo-check".into(),
         "--output-last-message".into(),
         last_message_path.to_string(),
-    ];
+    ]);
     if let Some(m) = model {
         argv.push("-m".into());
         argv.push(m.to_string());
