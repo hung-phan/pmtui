@@ -10,6 +10,23 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-01 — an alias to the registry was a second broker, and a second request directory
+
+A confirmed review-backlog row, and the Mac session's review of the fix found two more things than
+the row did. `Registry::load` follows a file symlink and every registry-derived path is a suffix or
+a hash of the registry's path, so two processes naming one registry through different spellings took
+different broker leases and both brokered, each watching its own `<registry>.scheduler`. Worse, a
+SAVE through an alias replaced the link with a regular file, splitting one fleet into two registries
+that then diverged in silence — on every build before this one.
+
+`lease::canonical_registry` now resolves inside the derivation, for the sibling paths, the write
+lock and the save. The HASHED names keep the literal spelling on purpose: resolving one renames it,
+so a new build would not see the singleton a running old pmd holds, measured on macOS and true on
+this devbox too. Two doc comments that claimed this already held are corrected, and one paragraph of
+the decision entry that claimed there was no upgrade window is corrected with the measurement that
+refuted it. Every new test fails with its own fix neutralised.
+→ `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+## 2026-12-31 — two Scheduler tests failed on macOS because of the machine, not the product
 ## 2027-01-01 — a drain test asked for something the product never promised
 
 `a_drain_keeps_running_until_the_request_it_found_is_answered` asserted that `draining: ` was on the

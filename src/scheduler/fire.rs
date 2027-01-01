@@ -82,9 +82,11 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
     // THE LEASE MAKES THE LATCH HOLD ACROSS PROCESSES. One pmd owns one socket, so two can run on
     // one registry, and both would read the same unspent day and publish. Under this lock the
     // second reads the day the first already spent, and `schedule::due`'s high-water mark then
-    // returns `Idle`. The lock is keyed by the state file's path alone, so every spelling of that
-    // path names one lock. → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing
-    // one makes no session".
+    // returns `Idle`. The lock is keyed by the state file's path alone, and `state_path` resolves
+    // the registry's real spelling, which is what makes "every spelling names one lock" true — this
+    // comment asserted it while the derivation still used the literal path.
+    // → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no
+    // session", and "a derived path is only as unique as the spelling it came from".
     let state_file = state_path(registry);
     let _lease = match crate::lease::acquire_with_retry(
         &crate::lease::write_lock_path(&state_file),
