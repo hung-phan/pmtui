@@ -282,14 +282,7 @@ impl App {
                             }
                         },
                     };
-                    // A FROZEN LEDGER DOES NOT OUTRANK A WORKING AGENT: on an undriven row
-                    // nothing advances the ledger or the needs-you marker, so a question already
-                    // settled in the terminal would keep `needs you` on a visibly working row.
-                    // The STOP STAYS in `v.stops` — only the claim changes.
-                    if !agent_manager::daemon::pmd_drives_row(v.mode, v.tier)
-                        && v.posture.needs_attention()
-                        && v.agent_working == Some(true)
-                    {
+                    if live_work_outranks_the_record(&v) {
                         v.posture = Posture::Working;
                         v.next_action = "working".to_string();
                     }
@@ -643,6 +636,27 @@ pub(crate) fn session_work_summary(entry: &ProjectEntry, paths: &ProjectPaths) -
                 .and_then(intent_title)
         })
         .or_else(|| entry.initial_prompt.as_deref().and_then(intent_title))
+}
+
+/// Whether a visibly working pane OUTRANKS this row's recorded posture.
+///
+/// A FROZEN LEDGER DOES NOT OUTRANK A WORKING AGENT. On a row pmd does not drive, nothing advances
+/// the ledger or the needs-you marker, so a question already settled in the terminal would keep
+/// `needs you` on a row whose agent is plainly mid-turn. The STOP ITSELF STAYS in `v.stops` — only
+/// the claim changes.
+///
+/// `Fresh` IS JUST AS FROZEN, and this gate missed that for as long as it existed: it asked only
+/// whether the posture needed ATTENTION, so a Standard row whose agent was working drew the quiet
+/// word. `docs/SPEC.md` already promised the opposite — "a working terminal therefore sets the state
+/// that the dashboard shows" — so the code disagreed with the spec rather than lacking a feature.
+///
+/// EVERY OTHER POSTURE IS LEFT ALONE. `Running` and `Monitoring` exist only on a row pmd drives,
+/// which the first test excludes, and `Working` is already the answer.
+/// → `docs/decisions.md`, "a frozen Fresh is as stale as a frozen needs you".
+fn live_work_outranks_the_record(v: &ProjectView) -> bool {
+    !agent_manager::daemon::pmd_drives_row(v.mode, v.tier)
+        && (v.posture.needs_attention() || v.posture == Posture::Fresh)
+        && v.agent_working == Some(true)
 }
 
 #[cfg(test)]

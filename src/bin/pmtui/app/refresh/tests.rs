@@ -96,3 +96,71 @@ fn live_activity_combines_with_the_hook_in_the_fail_safe_direction() {
         "Codex's stable idle composer overrides a stale optional notify byte"
     );
 }
+
+/// A VISIBLY WORKING AGENT OUTRANKS A FROZEN RECORD, and `fresh`/`idle` is as frozen as `needs you`.
+///
+/// Reported by the human against a session they were watching work: the gate asked only whether the
+/// posture needed ATTENTION, so a Standard row mid-turn drew the quiet word. `docs/SPEC.md` already
+/// said a working terminal sets the state the dashboard shows.
+mod live_work {
+    use super::super::live_work_outranks_the_record;
+    use agent_manager::registry::Mode;
+    use agent_manager::state::Tier;
+    use agent_manager::view::Posture;
+
+    fn row(
+        posture: Posture,
+        tier: Tier,
+        working: Option<bool>,
+    ) -> agent_manager::view::ProjectView {
+        let mut v = crate::tests::view("row", posture, Vec::new());
+        v.mode = Mode::AgentLoop;
+        v.tier = Some(tier);
+        v.agent_working = working;
+        v
+    }
+
+    #[test]
+    fn a_working_pane_outranks_a_quiet_record_on_an_undriven_row() {
+        for posture in [Posture::Fresh, Posture::NeedsYou, Posture::Stuck] {
+            assert!(
+                live_work_outranks_the_record(&row(posture, Tier::Standard, Some(true))),
+                "{posture:?} is frozen on an undriven row, and the pane is working"
+            );
+        }
+    }
+
+    #[test]
+    fn an_idle_pane_leaves_the_record_alone() {
+        for working in [Some(false), None] {
+            assert!(
+                !live_work_outranks_the_record(&row(Posture::Fresh, Tier::Standard, working)),
+                "{working:?} is not evidence of work"
+            );
+        }
+    }
+
+    /// ON A DRIVEN ROW THE RECORD IS LIVE, so it is never overridden: pmd advances the ledger there,
+    /// and `running` is the word that belongs to a turn it started.
+    #[test]
+    fn a_driven_row_keeps_its_record() {
+        for posture in [Posture::Fresh, Posture::NeedsYou] {
+            assert!(
+                !live_work_outranks_the_record(&row(posture, Tier::Autopilot, Some(true))),
+                "{posture:?} on autopilot is pmd's to move"
+            );
+        }
+    }
+
+    /// AND A POSTURE THAT ALREADY NAMES LIVE WORK IS NOT REWRITTEN, so the override cannot mask a
+    /// state that came from somewhere better informed.
+    #[test]
+    fn a_posture_that_already_names_work_is_left_alone() {
+        for posture in [Posture::Working, Posture::Running, Posture::Monitoring] {
+            assert!(
+                !live_work_outranks_the_record(&row(posture, Tier::Standard, Some(true))),
+                "{posture:?} is not a frozen quiet record"
+            );
+        }
+    }
+}
