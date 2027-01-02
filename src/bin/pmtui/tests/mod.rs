@@ -928,7 +928,7 @@ pub(crate) fn wait_until_free(lock: &std::path::Path) {
     );
 }
 
-fn view(id: &str, posture: Posture, stops: Vec<Stop>) -> ProjectView {
+pub(crate) fn view(id: &str, posture: Posture, stops: Vec<Stop>) -> ProjectView {
     ProjectView {
         id: id.into(),
         host: None,

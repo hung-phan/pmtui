@@ -10,6 +10,24 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-02 — a working Standard session no longer reads idle
+
+The human, straight after choosing the word: *"i feel fresh is currently show the working session
+too"*. Right, and a spec violation rather than a gap — `docs/SPEC.md` already said a working terminal
+sets the state the dashboard shows on a row the supervisor does not drive.
+
+`refresh`'s override fired only when the recorded posture NEEDED ATTENTION, so it fixed a stale
+`needs you` and missed a stale `fresh`. On an undriven row nothing advances the ledger, so the two
+are equally frozen. The condition is now the pure `live_work_outranks_the_record` and includes
+`Fresh`.
+
+Measured against a control on a real dashboard, with one Standard row and a pane printing every
+100ms: the old gate drew `idle` with an `○` glyph, the new one draws `working` with `●`. The glyph
+was wrong too — `status_category` reads the posture — so a working session sorted as idle.
+
+Four tests on the predicate, one mutation-checked.
+→ `docs/decisions.md`, "a frozen Fresh is as stale as a frozen needs you".
+
 ## 2027-01-02 — the quiet state reads idle instead of fresh
 
 The human asked what `fresh` meant, said the session it was on was not fresh, and then chose: *"idle

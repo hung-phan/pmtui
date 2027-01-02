@@ -163,12 +163,12 @@ and the time since the last activity.
 | `finished` | A child job that ended. Resume does not apply to a job. |
 
 `idle` is the one people ask about. It means the harness has nothing in flight, NOT that the session
-is asleep or unused. A **Standard** session reads `idle` for as long as you own it, because pmd skips
-an undriven session's whole tick and so never moves its ledger. Two things still reach such a row: a
+is asleep or unused. A **Standard** session reads `idle` whenever it is at rest, because pmd skips an
+undriven session's whole tick and so never moves its ledger. Two things still reach such a row: a
 marker that reports a blocked agent raises `needs you`, and a pane that is visibly busy shows
-`working`. At rest there is nothing left to move the word. Read the glyph and the age column to see
-that the session is alive. On **Autopilot** the word does move: `running`, then `monitoring`, then
-back.
+`working`. So a Standard session you are typing in reads `working` while it answers you, and `idle`
+between your turns. On **Autopilot** the word comes from the ledger instead: `running`, then
+`monitoring`, then back.
 
 This word used to read `fresh`, which said "new" and meant no such thing. **`--json` still prints
 `"state": "fresh"`**, and so does a remote listing, because another build parses that field and an
