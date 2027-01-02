@@ -44,6 +44,10 @@ FONT_CANDIDATES = [
     ("/System/Library/Fonts/Menlo.ttc", 1),
     ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 0),
     ("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf", 0),
+    # Fedora/Amazon Linux put the same faces under a per-family directory, so a Debian-only list
+    # left this script unable to draw anything at all on the devbox it is re-made on.
+    ("/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf", 0),
+    ("/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf", 0),
 ]
 
 # A terminal falls back per glyph; PIL does not, so a character the mono face lacks would be drawn
@@ -51,6 +55,7 @@ FONT_CANDIDATES = [
 FALLBACK_CANDIDATES = [
     "/System/Library/Fonts/Apple Symbols.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
 ]
 
 
@@ -209,7 +214,9 @@ def cells(frame: str) -> list[list[tuple[str, tuple, tuple, bool]]]:
     return rows
 
 
-def render(frame: str, out: Path) -> None:
+def image(frame: str) -> Image.Image:
+    """One capture as an image. Separate from [`render`] so `demo-gif.py` can join several
+    frames without writing a PNG for each one."""
     rows = cells(frame)
     width = max((len(r) for r in rows), default=0)
     img = Image.new(
@@ -227,9 +234,14 @@ def render(frame: str, out: Path) -> None:
                 draw.rectangle([left, top, left + CELL_W, top + CELL_H], fill=bg)
             if ch != " ":
                 draw.text((left, top), ch, font=faces.pick(ch, is_bold), fill=fg)
+    return img
+
+
+def render(frame: str, out: Path) -> None:
+    img = image(frame)
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out)
-    print(f"{out} ({img.width}x{img.height}) from {len(rows)} rows of {width} cells")
+    print(f"{out} ({img.width}x{img.height})")
 
 
 def self_check() -> None:

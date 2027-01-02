@@ -79,6 +79,39 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         });
         g.frame("main");
 
+        // THE SCHEDULER FIRST, while the status line is still clean: every later surface leaves a
+        // receipt there, and a Scheduler frame carrying "restart cancelled" from the Task board
+        // reads as a defect to anybody reading the README animation these frames become.
+        //
+        // `3` selects it. Its rows come from the seeded schedules file — no pmd and no
+        // clock work, because a scheduled task is a folder's row rather than a session's.
+        g.key("3");
+        // THE VIEW'S OWN HEADING. The tab strip spells `3  Scheduler` on every screen in the
+        // product, so the word alone proves nothing; the heading is drawn by this view only.
+        g.await_text("schedule", "SCHEDULER \u{b7}");
+        g.frame("schedule");
+
+        g.literal("n");
+        g.await_text("schedule-form", "New scheduled task");
+        // THE AGENT ROW WITH A VALUE ON IT, which is the half of this form a command line used to
+        // own. Three Tabs from the Folder row reach it (When, Task, Agent) and `→` steps it off
+        // `(default)`; the Model row below offers that engine's catalog, which on a machine with no
+        // engine installed is empty and reads `(default)`.
+        g.key("Tab");
+        g.key("Tab");
+        g.key("Tab");
+        g.key("Right");
+        g.await_text("the Agent row stepped off the default", "< claude >");
+        g.frame("schedule-form");
+        g.key("Escape");
+        g.await_gone(
+            "the Scheduler list after cancelling create",
+            "New scheduled task",
+        );
+
+        g.key("1");
+        g.await_text("the Session view before the Task board", "SESSIONS");
+
         // `2` selects the Task view; Tab no longer toggles it.
         g.key("2");
         // The Task lane title. The Session rail spells its group `NEEDS YOU (2)`, and its
@@ -593,6 +626,7 @@ fn seed_gallery(fx: &EnterFixture) {
     Registry { projects: entries }
         .save(&fx.reg_path)
         .expect("write gallery registry");
+    seed_gallery_schedules(fx);
 
     let mut needs = AgentLoopState::fresh(Engine::Claude, Some(300), now - 900);
     needs.run = JobRun::Blocked {
@@ -724,6 +758,76 @@ fn entry(
         conversation_id: None,
         cadence_s,
     }
+}
+
+/// Six scheduled tasks for the Scheduler tab, one of them off and two naming their engine — the
+/// shapes the list draws differently, in a list long enough to read as a fleet's rather than a
+/// demo's. The folder is the fixture's own project root, so nothing outside the scratch tree is
+/// named.
+fn seed_gallery_schedules(fx: &EnterFixture) {
+    use agent_manager::scheduler::{ScheduleEntry, Schedules, daily_at, schedules_path};
+    let task =
+        |id: &str, at_sod: u32, task: &str, enabled: bool, agent: Option<Engine>| ScheduleEntry {
+            id: id.into(),
+            folder: fx.proj.clone(),
+            cron: daily_at(at_sod),
+            tz_offset_secs: Some(0),
+            task: task.into(),
+            agent,
+            model: None,
+            enabled,
+        };
+    state::write_json_atomic(
+        &schedules_path(&fx.reg_path),
+        &Schedules {
+            entries: vec![
+                task(
+                    "sched-triage",
+                    27000,
+                    "Triage the overnight failures and open one issue for each",
+                    true,
+                    None,
+                ),
+                task(
+                    "sched-deps",
+                    32400,
+                    "Check the dependencies for advisories",
+                    true,
+                    Some(Engine::Codex),
+                ),
+                task(
+                    "sched-flake",
+                    43200,
+                    "Re-run the suite and name any test that flaked",
+                    true,
+                    None,
+                ),
+                task(
+                    "sched-backlog",
+                    48600,
+                    "Re-read the review backlog and rank what is left",
+                    true,
+                    Some(Engine::Claude),
+                ),
+                task(
+                    "sched-digest",
+                    63000,
+                    "Summarise the day and post the digest",
+                    true,
+                    None,
+                ),
+                task(
+                    "sched-weekly",
+                    66600,
+                    "Draft the weekly note from this week's progress entries",
+                    false,
+                    None,
+                ),
+            ],
+            deleted: Vec::new(),
+        },
+    )
+    .expect("write gallery schedules");
 }
 
 fn save_session(root: &Path, id: &str, autonomy: Tier, ledger: AgentLoopState) {
