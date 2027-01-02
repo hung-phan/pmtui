@@ -895,8 +895,21 @@ pub(crate) fn run_list(
             // stale `needs-you.json` crosses as `needs you` — `status_category` tests
             // `needs_attention()` BEFORE the Standard arm — so it never goes green and is counted
             // on its header as needing a human it does not need.
+            //
+            // AND `Fresh` IS AS FROZEN AS `needs you`, which this gate missed: a session that is
+            // plainly working exported `state: "fresh"` beside `working: true`, so the receiving
+            // dashboard drew a filled glyph next to the word `idle`. Measured on this repo's own
+            // session and reported by the human from the far dashboard. The dashboard's own
+            // `refresh` was widened first and this surface was not, because a wholesale revert
+            // here cleared a different regression and took the widening with it.
+            //
+            // `Some(true)` AND NOT `!= Some(false)`, which is the difference from `refresh`. This
+            // command has no cross-tick state: `None` here means one short recheck found NO
+            // movement, the opposite of the dashboard's "not yet confirmed idle". `pmtui-codex`
+            // measured what sharing that reading costs — a quiet pane with an open Publish stop
+            // crossed as `working, needs_you: false`.
             if !agent_manager::daemon::pmd_drives_row(row.entry.mode, row.view.tier)
-                && row.view.posture.needs_attention()
+                && (row.view.posture.needs_attention() || row.view.posture == Posture::Fresh)
                 && row.view.agent_working == Some(true)
             {
                 row.view.posture = Posture::Working;
