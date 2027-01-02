@@ -12,45 +12,45 @@ How to develop `pmtui`, and what will bite you. This is not a decision log.
 6. [Invariants That Bite](#invariants-that-bite)
 7. [Test Placement](#test-placement)
 8. [Git](#git)
+9. [Backlog.md](#backlogmd)
 
 ## Documentation
 
-| File | Owns |
+| Where | Owns |
 |---|---|
+| `backlog task` | work to do, work in flight, and one Done record per landed change |
+| `backlog decision` | every decision, its evidence, and the alternatives rejected |
 | `README.md` | install and getting started |
 | `docs/GUIDE.md` | day-to-day usage |
 | `docs/SPEC.md` | the product's guarantees — the canonical design, present tense |
 | `docs/DESIGN.md` | the design rules the code keeps: ownership, pane input, children, lifecycle, trust, rendering, updates, code organization |
 | `docs/INTERFACES.md` | the `spawn`, `message` and `session` command surfaces: commands, flags, exit codes and their rules |
-| `docs/decisions.md` | every decision, its evidence, and the alternatives rejected; newest first (append-only) |
-| `docs/progress.md` | a journal: one entry per landed change, newest first (append-only) |
-| `docs/review-backlog.md` | findings a review confirmed and nobody has fixed yet; tick and delete |
 | `AGENTS.md` | how to develop this project, and the short list of what will bite you |
 
-- Rationale goes in `docs/decisions.md`. Not here, and not in long code comments.
-- When behaviour changes: update `docs/SPEC.md`, add the decision to `docs/decisions.md`, and
-  add an entry to `docs/progress.md` — all in the same change. A changed rule or command
-  surface also updates `docs/DESIGN.md` or `docs/INTERFACES.md`.
-- BOTH JOURNALS ARE NEWEST FIRST. A new decision goes at the TOP of `docs/decisions.md`, the same
-  as `docs/progress.md`; do not look for a topical home and do not append at the end. The topical
-  sections under "The undated foundation" are closed — nothing is added there. Cite another entry
-  by its TITLE and date, never by "above" or "below": position is not stable in a file ordered
-  newest-first. → `docs/decisions.md`, "The Charter".
-- DATE A JOURNAL ENTRY IN UTC, and MERGE MAIN INTO A JOURNAL-TOUCHING PR LOCALLY BEFORE YOU MERGE
-  IT. Two agents on two clocks put a 2026-12-31 entry above a 2027-01-01 one, which is the one
-  ordering both files guarantee. And GitHub's merge button runs its own three-way merge without the
-  repository's merge attributes: PR #310 was refused with "Pull Request has merge conflicts" on both
-  journals, and a local `git merge origin/main` on the same commits resolved both cleanly. The union
-  driver does not save you here, and neither does a green CI run. IT ALSO DROPS THE `---` SEPARATOR
-  between two entries inserted at the same anchor, silently and with no marker — seven headings on
-  `main` had lost theirs before anybody looked. Check after any journal merge.
-  → `docs/decisions.md`, "an append-only journal has no merge conflict to settle".
-- A code comment says the WHY a reader at that line needs, in a line or two, and links to
-  `docs/decisions.md` for the full rationale. No measurement narratives in source.
-- Before you remove a guard, or re-add one that was removed, read its `docs/decisions.md` entry:
-  several rules in `docs/DESIGN.md` and `docs/INTERFACES.md` exist because the obvious alternative
-  was measured wrong, so changing one needs new evidence of the kind that entry names, not fresh
-  reasoning from the code.
+BACKLOG OWNS TASKS, DECISIONS AND HISTORY. Run `backlog agent-instructions` first, and change a
+record only through the CLI, because the command also updates the links and the index.
+
+- Rationale goes in a `backlog decision`. Not here, and not in long code comments.
+- When behaviour changes, in the same change: update `docs/SPEC.md`, record the decision with
+  `backlog decision create "<choice>" -s accepted --context --alternatives --consequences`, and
+  close the task with `backlog task edit <id> -s Done --final-summary "<changes, commands, exit
+  codes>"`. A changed rule or command surface also updates `docs/DESIGN.md` or
+  `docs/INTERFACES.md`.
+- A confirmed review finding nobody has fixed is a task: `backlog task create "<finding>"
+  -l review-finding`. A finding you dispute is a decision that keeps the current behaviour, with
+  the finding and the reason in `--alternatives`.
+- To change a decision, run `backlog decision supersede <old> --with <new>`. Never edit the old one.
+- `docs/decisions.md`, `docs/progress.md` and `docs/review-backlog.md` ARE CLOSED. Nothing is added
+  to them, and `scripts/migrate-journals-to-backlog.py` has already copied every entry into backlog
+  under its own title. They stay because 600+ source comments cite an entry there by TITLE; either
+  that file or `backlog decision search "<title>"` answers such a pointer. Read them as history, and
+  write the new record in backlog.
+- A code comment says the WHY a reader at that line needs, in a line or two, and names the decision
+  it comes from. No measurement narratives in source.
+- Before you remove a guard, or re-add one that was removed, read its decision: several rules in
+  `docs/DESIGN.md` and `docs/INTERFACES.md` exist because the obvious alternative was measured
+  wrong, so changing one needs new evidence of the kind that decision names, not fresh reasoning
+  from the code.
 - `docs/superpowers/specs/` holds dated per-feature write-ups. Link them; do not restate them.
   The original design is
   [`2026-08-12-agent-manager-daemon-design.md`](docs/superpowers/specs/2026-08-12-agent-manager-daemon-design.md).
@@ -70,8 +70,8 @@ a stale comment is worse than none. Write only what the code cannot show.
 Same rule for documentation: add a line when it saves the next agent real time, not
 to be thorough.
 
-The measurement that justifies a rule goes in `docs/decisions.md`, not above the code.
-Link it from the comment when a reader needs the evidence.
+The measurement that justifies a rule goes in its `backlog decision`, not above the code.
+Name that decision in the comment when a reader needs the evidence.
 
 ## Product Model
 
@@ -209,7 +209,8 @@ Capture the pane after each meaningful action. Use `send-keys -l --` for literal
 
 The short list. Each rule's full statement, and its neighbours, live in
 [`docs/DESIGN.md`](docs/DESIGN.md) and [`docs/INTERFACES.md`](docs/INTERFACES.md); the evidence
-lives in `docs/decisions.md`. Read the linked section before you change code it covers.
+lives in its `backlog decision`, under the same title the pointer names. Read the linked section
+before you change code it covers.
 
 - One project session, one tmux terminal. pmd is the sole writer of `state.json`, the worker of
   `needs-you.json` and `checkpoint.json`, and pmtui of the human-owned files.
@@ -319,3 +320,13 @@ NO step logs is GitHub never allocating a macOS runner, and a rerun is a lottery
 remedy — measured on v0.5.12, where all four builds passed and the upload answered 500, leaving NO
 release object at all, so the rerun took the `create` path. Neither needs a re-tag.
 → `docs/review-backlog.md`, "build darwin/arm64 is not allocated a runner".
+
+<!-- BACKLOG.MD GUIDELINES START -->
+<!-- backlog.md-instructions-version: 2.0.0 -->
+## Backlog.md
+
+This project uses Backlog.md for tasks (plans, acceptance criteria, Q&A), drafts, milestones, docs and project decisions.
+
+- `backlog agent-instructions` — Start here for Backlog work.
+- `backlog <command> --help` — Commands and options (record changes via CLI only).
+<!-- BACKLOG.MD GUIDELINES END -->
