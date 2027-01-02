@@ -10,6 +10,25 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-02 — a host no longer exports `fresh` for a session that is working
+
+Reported from the human's laptop and located by their own second observation: *"when i run pmtui
+remotely it shows correct. when i view from mac, it display idle"*. Both machines were on v0.5.12, so
+the stale binary I first blamed was not it.
+
+This repository's own session, mid-turn, exported `state: "fresh"` beside `working: true`. A
+receiving dashboard draws its glyph from one field and its word from the other, so the row reported a
+turn and no turn at once.
+
+The cause was mine and recent: widening the dashboard's correction to cover `Fresh` was the right
+change, and reverting `message_cli.rs` wholesale to clear a separate regression took the widening
+with it. The listing's gate now fires on `Fresh` too, and keeps its own `Some(true)` pane test —
+`None` means the opposite on that surface.
+
+Two tests, both mutation-checked: one fails when the gate narrows again, the other when it adopts
+the dashboard's reading, which is the regression `pmtui-codex` measured.
+→ `docs/decisions.md`, "a host exports one answer about a session, not two".
+
 ## 2027-01-02 — v0.5.12, and a release that failed on GitHub's API
 
 Published with nine assets after ONE rerun of the `release` job. Carries #330: an undriven row's

@@ -3183,3 +3183,103 @@ fn the_listing_reads_idle_to_a_person_and_fresh_to_a_build() {
         "and the document keeps the spelling every shipped build parses"
     );
 }
+
+/// A WORKING SESSION MUST NOT CROSS AS `fresh`, which is how the reported bug survived into the
+/// listing after the dashboard's own correction was widened.
+///
+/// The human, from their Mac: *"when i run pmtui remotely it shows correct. when i view from mac,
+/// it display idle"*. Measured on this repository's own session, which was mid-turn: the host
+/// exported `state: "fresh"` beside `working: true`, so the receiving dashboard drew its glyph from
+/// one field and its word from the other — a filled `\u{25cf}` next to the word `idle`.
+#[test]
+fn a_working_pane_is_not_exported_as_fresh() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let root = fx.dir.path().join("w/me");
+    let session = agent_manager::tmux::session_name("me", &root);
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "me");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    agent_manager::state::write_text_atomic(&paths.config(), r#"{"autonomy":"standard"}"#).unwrap();
+    // NO MARKER AND NO LEDGER, so the posture is `Fresh` — the state this gate used to ignore.
+    let pane = FakePane::live(&session, "thinking hard\nno prompt here\n");
+    let listing = MessageCli {
+        list: true,
+        outbox: false,
+        ack: None,
+        reply: None,
+        to: None,
+        message: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    let env = |key: &str| match key {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        _ => None,
+    };
+    let driver = |_: &str| Some(Box::new(pane.clone()) as Box<dyn tmux::Driver>);
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &driver,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+    assert_eq!(
+        me.summary.working,
+        Some(true),
+        "precondition: the pane is busy"
+    );
+    assert_eq!(
+        me.summary.state, "working",
+        "the two fields must not contradict each other"
+    );
+}
+
+/// AND `None` STILL DOES NOT COUNT AS WORK HERE, which is the line between this surface and the
+/// dashboard's. `None` in a listing means one short recheck found NO movement; on the dashboard it
+/// means a multi-frame gate has not confirmed idle yet. `pmtui-codex` measured what sharing that
+/// reading costs: a quiet Standard pane with an open Publish stop crossed as
+/// `state=working, needs_you=false`, and the receiving board moved it out of NeedsYou.
+#[test]
+fn an_unmoved_pane_is_not_exported_as_working() {
+    let fx = Fx::new(&[("me", "w/me")]);
+    let root = fx.dir.path().join("w/me");
+    let session = agent_manager::tmux::session_name("me", &root);
+    let paths = agent_manager::state::ProjectPaths::for_session(&root, "me");
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    agent_manager::state::write_text_atomic(&paths.config(), r#"{"autonomy":"standard"}"#).unwrap();
+    // A SETTLED PROMPT: live, and the recheck finds the same bytes, so `working` stays unknown.
+    let pane = FakePane::live(&session, "> \n");
+    let listing = MessageCli {
+        list: true,
+        outbox: false,
+        ack: None,
+        reply: None,
+        to: None,
+        message: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    let env = |key: &str| match key {
+        "PMTUI_SESSION" => Some("me".to_string()),
+        _ => None,
+    };
+    let driver = |_: &str| Some(Box::new(pane.clone()) as Box<dyn tmux::Driver>);
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &driver,
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (_, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    let me = peers.iter().find(|p| p.summary.id == "me").unwrap();
+    assert_ne!(
+        me.summary.working,
+        Some(true),
+        "precondition: nothing confirmed work"
+    );
+    assert_ne!(
+        me.summary.state, "working",
+        "an unmoved pane is not evidence of a turn"
+    );
+}

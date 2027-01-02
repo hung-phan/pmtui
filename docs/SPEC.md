@@ -1174,7 +1174,10 @@ advances the record of that session, so the record stays as it was when the mode
 terminal therefore sets the state that the dashboard shows. The open decision stays in the record and
 stays visible. Only the claim that the product waits for a person goes away.
 
-**ON A SESSION THE SUPERVISOR DOES NOT DRIVE, THE STATE WORD AND THE GLYPH MUST READ ONE PANE.** The
+**ON A SESSION THE SUPERVISOR DOES NOT DRIVE, THE STATE WORD AND THE GLYPH MUST READ ONE PANE —
+INCLUDING IN WHAT A HOST EXPORTS.** A listing carries the state and the activity as separate fields,
+and a reader draws its word from one and its glyph from the other. So a host MUST NOT report a
+session as working in one field and quiet in the other. The
 record of such a session does not advance, so the product MUST show work when the terminal is
 working. A supervisor park MUST NOT outlive the drive that made it: with no report from the agent the
 product MUST NOT keep it. An agent's OWN report of monitoring MUST survive, because the worker wrote
