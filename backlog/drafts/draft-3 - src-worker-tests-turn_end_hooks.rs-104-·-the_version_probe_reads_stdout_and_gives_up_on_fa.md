@@ -1,5 +1,5 @@
 ---
-id: TASK-302
+id: DRAFT-3
 title: >-
   src/worker/tests/turn_end_hooks.rs:104 ·
   the_version_probe_reads_stdout_and_gives_up_on_fa
@@ -13,6 +13,9 @@ ordinal: 302000
 workflow_history:
   - at: '2027-01-02T11:06:04Z'
     status: To Do
+  - at: '2027-01-02T11:37:16Z'
+    from: To Do
+    status: Draft
 ---
 
 ## Description

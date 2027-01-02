@@ -1,5 +1,5 @@
 ---
-id: TASK-4
+id: DRAFT-1
 title: >-
   .github/workflows/release.yml · build darwin/arm64 is not allocated a runner,
   and a
@@ -13,6 +13,9 @@ ordinal: 4000
 workflow_history:
   - at: '2027-01-02T10:53:56Z'
     status: To Do
+  - at: '2027-01-02T11:36:37Z'
+    from: To Do
+    status: Draft
 ---
 
 ## Description

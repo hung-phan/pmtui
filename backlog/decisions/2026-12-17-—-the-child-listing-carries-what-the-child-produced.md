@@ -1,8 +1,10 @@
 ---
+superseded_by: decision-166
+updated_date: '2027-01-02T11:35:21Z'
 id: decision-163
 title: 2026-12-17 — the child listing carries what the child produced
 date: '2027-01-02T10:57:00Z'
-status: accepted
+status: superseded
 ---
 ## Context
 

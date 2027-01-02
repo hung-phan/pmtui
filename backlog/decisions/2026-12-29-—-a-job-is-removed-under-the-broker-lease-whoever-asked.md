@@ -1,8 +1,10 @@
 ---
+superseded_by: decision-285
+updated_date: '2027-01-02T11:35:24Z'
 id: decision-272
 title: 2026-12-29 — a job is removed under the broker lease, whoever asked
 date: '2027-01-02T10:59:14Z'
-status: accepted
+status: superseded
 ---
 ## Context
 

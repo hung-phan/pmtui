@@ -1,5 +1,5 @@
 ---
-id: TASK-306
+id: DRAFT-7
 title: >-
   a_real_codex_turn_writes_its_conversation_id bounds the title turn, it does
   not observe
@@ -13,6 +13,9 @@ ordinal: 306000
 workflow_history:
   - at: '2027-01-02T11:06:09Z'
     status: To Do
+  - at: '2027-01-02T11:38:17Z'
+    from: To Do
+    status: Draft
 ---
 
 ## Description

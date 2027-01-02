@@ -1,5 +1,5 @@
 ---
-id: TASK-304
+id: DRAFT-5
 title: >-
   tests/integration/job_scheduler.rs · flake observed under the full serial
   suite, WITH its
@@ -13,6 +13,9 @@ ordinal: 304000
 workflow_history:
   - at: '2027-01-02T11:06:06Z'
     status: To Do
+  - at: '2027-01-02T11:37:30Z'
+    from: To Do
+    status: Draft
 ---
 
 ## Description

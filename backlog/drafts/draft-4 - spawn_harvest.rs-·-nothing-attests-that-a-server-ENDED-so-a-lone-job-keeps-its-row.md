@@ -1,5 +1,5 @@
 ---
-id: TASK-303
+id: DRAFT-4
 title: >-
   spawn_harvest.rs · nothing attests that a server ENDED, so a lone job keeps
   its row
@@ -13,6 +13,9 @@ ordinal: 303000
 workflow_history:
   - at: '2027-01-02T11:06:05Z'
     status: To Do
+  - at: '2027-01-02T11:37:23Z'
+    from: To Do
+    status: Draft
 ---
 
 ## Description
