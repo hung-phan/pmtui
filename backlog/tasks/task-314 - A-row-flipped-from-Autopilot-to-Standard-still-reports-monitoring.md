@@ -1,14 +1,15 @@
 ---
 id: TASK-314
 title: A row flipped from Autopilot to Standard still reports monitoring
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2027-01-02T12:04:20Z'
-updated_date: '2027-01-02T12:05:43Z'
+updated_date: '2027-01-02T12:10:32Z'
 field_updated_at:
-  status: '2027-01-02T12:05:43.958Z'
+  status: '2027-01-02T12:10:32.896Z'
   assignee: '2027-01-02T12:05:43.958Z'
+  content: '2027-01-02T12:10:32.896Z'
 labels: []
 dependencies: []
 priority: high
@@ -20,6 +21,17 @@ workflow_history:
   - at: '2027-01-02T12:05:43Z'
     from: To Do
     status: In Progress
+  - at: '2027-01-02T12:10:32Z'
+    checked: {ac: [1]}
+  - at: '2027-01-02T12:10:32Z'
+    checked: {ac: [2]}
+  - at: '2027-01-02T12:10:32Z'
+    checked: {ac: [3]}
+  - at: '2027-01-02T12:10:32Z'
+    checked: {ac: [4]}
+  - at: '2027-01-02T12:10:32Z'
+    from: In Progress
+    status: Done
 ---
 
 ## Description
@@ -40,8 +52,14 @@ marker's own `status` text either way.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 On a Standard row with no open stops, a marker whose state is monitoring no longer yields Posture::Monitoring
-- [ ] #2 A marker whose state is blocked still yields Posture::NeedsYou on a Standard row
-- [ ] #3 An unreadable marker does not demote the row, and only a NotFound on symlink_metadata counts as absent
-- [ ] #4 cargo test passes with the pinned test the_agents_own_monitoring_report_survives updated to the new behaviour
+- [x] #1 On a Standard row with no open stops, a marker whose state is monitoring no longer yields Posture::Monitoring
+- [x] #2 A marker whose state is blocked still yields Posture::NeedsYou on a Standard row
+- [x] #3 An unreadable marker does not demote the row, and only a NotFound on symlink_metadata counts as absent
+- [x] #4 cargo test passes with the pinned test the_agents_own_monitoring_report_survives updated to the new behaviour
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Landed as #342 (58193a1). On a Standard row with no open stops a monitoring or working marker no longer sets the posture; blocked still raises needs-you and an unreadable marker still keeps the posture, absence being NotFound from symlink_metadata alone. Measured: prototypes reads state=fresh in message --list --json where it read monitoring. cargo build/fmt/clippy/test all green (1575+55+2043+21); both guards mutation-checked. Decision recorded as decision-410.
+<!-- SECTION:FINAL_SUMMARY:END -->
