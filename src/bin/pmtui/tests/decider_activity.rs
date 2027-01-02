@@ -175,3 +175,50 @@ fn refresh_verifies_the_deterministic_decider_terminal() {
     app.refresh();
     assert!(!app.projects[0].decider_live);
 }
+
+/// A QUIET ROW DRAWS `idle` AND TRAVELS AS `fresh`. The two words answer different questions, and
+/// `fresh` was the wrong one on screen: a Standard session somebody has worked in all week reports
+/// it, because pmd never moves an undriven row's ledger off idle.
+///
+/// The second half is the skew contract. `SessionSummary::state` keeps the spelling every shipped
+/// build knows, so an older dashboard reading a newer host still parses it instead of falling back
+/// to `UNKNOWN_POSTURE`, which is `Running` and would draw a quiet far row as busy.
+#[test]
+fn a_quiet_row_draws_idle_and_travels_as_fresh() {
+    let mut view = consulting_view(10_000);
+    view.posture = Posture::Fresh;
+    view.advice_inflight = None;
+    view.advice_queue.clear();
+    view.decider_live = false;
+
+    assert_eq!(primary_status_label(&view), "idle", "what a person reads");
+    assert_eq!(
+        Posture::Fresh.label(),
+        "fresh",
+        "what every other build reads"
+    );
+    assert_eq!(
+        Posture::from_label(Posture::Fresh.label()),
+        Some(Posture::Fresh),
+        "and it still round-trips"
+    );
+}
+
+/// EVERY OTHER POSTURE IS UNTOUCHED, so the mapper cannot quietly rename a second word.
+#[test]
+fn only_the_quiet_posture_is_reworded() {
+    for posture in [
+        Posture::Working,
+        Posture::Monitoring,
+        Posture::NeedsYou,
+        Posture::Running,
+        Posture::Stuck,
+        Posture::Done,
+    ] {
+        assert_eq!(
+            crate::display::posture_word(posture),
+            posture.label(),
+            "{posture:?} is drawn as it travels"
+        );
+    }
+}

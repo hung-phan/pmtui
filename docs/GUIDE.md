@@ -156,19 +156,23 @@ and the time since the last activity.
 | `reviewing` | The decider is reading a question for you. Autopilot only. |
 | `review pending` | A question is queued for the decider. Autopilot only. |
 | `monitoring` | The agent handed work to the background and asked to be woken later. |
-| `fresh` | **Nothing is in flight.** No turn, no nap, no open decision. |
+| `idle` | **Nothing is in flight.** No turn, no nap, no open decision. |
 | `starting…` | The broker is launching a job you asked for. |
 | `paused` | Nothing will move it until you resume it. |
 | `offline` | The terminal is gone. The session does not wait on you. |
 | `finished` | A child job that ended. Resume does not apply to a job. |
 
-`fresh` is the one that surprises people. It means the harness has nothing in flight, NOT that the
-session is new. A **Standard** session reads `fresh` for as long as you own it, because pmd skips an
-undriven session's whole tick and so never moves its ledger off idle. Two things still reach such a
-row: a marker that reports a blocked agent raises `needs you`, and a pane that is visibly busy shows
-`working`. At rest there is nothing left to move the word, so it stays on `fresh`. Read the glyph and
-the age column to see that the session is alive. On **Autopilot** the word does move: `running`, then
-`monitoring`, then back.
+`idle` is the one people ask about. It means the harness has nothing in flight, NOT that the session
+is asleep or unused. A **Standard** session reads `idle` for as long as you own it, because pmd skips
+an undriven session's whole tick and so never moves its ledger. Two things still reach such a row: a
+marker that reports a blocked agent raises `needs you`, and a pane that is visibly busy shows
+`working`. At rest there is nothing left to move the word. Read the glyph and the age column to see
+that the session is alive. On **Autopilot** the word does move: `running`, then `monitoring`, then
+back.
+
+This word used to read `fresh`, which said "new" and meant no such thing. **`--json` still prints
+`"state": "fresh"`**, and so does a remote listing, because another build parses that field and an
+older dashboard must keep reading it. Branch on `needs_you`, never on the word.
 
 The list indents a session below the session that asked for it:
 

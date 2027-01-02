@@ -3140,3 +3140,46 @@ fn a_cross_host_name_is_refused_with_the_id_and_spends_no_hop() {
         hops.display()
     );
 }
+
+/// THE HUMAN LINE SAYS `idle` AND THE DOCUMENT SAYS `fresh`, from one listing. Two surfaces, two
+/// audiences: a person reads the line, and another build reads the field. They must not drift
+/// apart, which is why both come from the same `Posture` through `display::posture_word`.
+#[test]
+fn the_listing_reads_idle_to_a_person_and_fresh_to_a_build() {
+    let fx = Fx::new(&[("peer", "peer")]);
+    let listing = MessageCli {
+        reply: None,
+        list: true,
+        outbox: false,
+        ack: None,
+        to: None,
+        message: None,
+        registry: Some(fx.registry.clone()),
+        json: false,
+    };
+    let env = |_: &str| None;
+    let deps = MessageDeps {
+        env: &env,
+        clock: &At(NOW),
+        driver: &|_| Some(Box::new(FakePane::default()) as Box<dyn tmux::Driver>),
+        default_registry: &|| PathBuf::from("/nonexistent/pmtui-test/registry.json"),
+    };
+    let (path, peers) = run_list(&listing, &deps).expect("the registry is readable");
+    assert_eq!(
+        peers[0].summary.state, "fresh",
+        "the posture this build computed"
+    );
+
+    let plain = render_list_plain(&path, &peers);
+    assert!(plain.contains("idle"), "what a person reads: {plain}");
+    assert!(
+        !plain.contains("fresh"),
+        "the wire word does not reach the line: {plain}"
+    );
+
+    let json: serde_json::Value = serde_json::from_str(&render_list_json(&path, &peers)).unwrap();
+    assert_eq!(
+        json["sessions"][0]["state"], "fresh",
+        "and the document keeps the spelling every shipped build parses"
+    );
+}

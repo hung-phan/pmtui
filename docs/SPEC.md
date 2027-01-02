@@ -1174,6 +1174,13 @@ advances the record of that session, so the record stays as it was when the mode
 terminal therefore sets the state that the dashboard shows. The open decision stays in the record and
 stays visible. Only the claim that the product waits for a person goes away.
 
+**A SESSION WITH NOTHING IN FLIGHT MUST READ `idle`, AND MUST TRAVEL AS `fresh`.** Nothing in flight
+means no turn, no wake pending and no open decision. A person reads `idle` on the dashboard and in
+the session listing. The `state` field of a document keeps the word `fresh`, because another build
+parses that field and an older dashboard MUST keep reading it. A consumer MUST branch on `needs_you`
+and MUST NOT branch on the word. A word a build does not know MUST be printed as it was received,
+never replaced with a guess.
+
 A session that is idle at its prompt with an open decision still needs a person. A decision on a session
 that the supervisor does drive keeps its place.
 

@@ -66,7 +66,27 @@ pub(crate) fn primary_status_label(v: &ProjectView) -> &'static str {
     {
         "review pending"
     } else {
-        v.posture.label()
+        posture_word(v.posture)
+    }
+}
+
+/// A posture AS A PERSON READS IT, which is not always the word it travels as.
+///
+/// `Fresh` DRAWS AS `idle`. The two words answer different questions and the product was using the
+/// wrong one: `fresh` reads as "this session is new", and what it reports is that the harness has
+/// nothing in flight — no turn, no nap, no open decision. A Standard session somebody has worked in
+/// all week draws it, because `pmd_drives_row` is false there and so nothing ever moves the ledger
+/// off idle. `idle` is also what the top bar's own count already calls these rows.
+///
+/// THE WIRE WORD IS UNCHANGED. `SessionSummary::state` still carries `fresh`
+/// (`src/view/summary.rs`), so `--json`, a remote listing and `Posture::from_label` all keep the
+/// spelling every shipped build knows — an older dashboard reading a newer host would otherwise fall
+/// back to `UNKNOWN_POSTURE`, which is `Running`, and draw a quiet far row as busy.
+/// → `docs/decisions.md`, "fresh draws as idle, and travels as fresh".
+pub(crate) fn posture_word(posture: Posture) -> &'static str {
+    match posture {
+        Posture::Fresh => "idle",
+        other => other.label(),
     }
 }
 
