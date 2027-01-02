@@ -10,6 +10,21 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-02 — v0.6.0 drops the legacy asset name
+
+The human asked why a release carries both `agent-manager_*` and `pmtui_*` tarballs. The answer was
+the rename's compatibility window, and the data said the window had closed: the legacy name's
+download count sat at a flat 4 — one per platform, the shape of a crawler — on the eight releases
+from v0.5.5 to v0.5.12, while every variable download was on the new name.
+
+`release.yml` no longer copies the build tree to the old name. `install.sh` STILL asks for both,
+because that is the other direction: a current script installing an OLD tag needs the only name that
+tag carries, and `test_a_release_before_the_rename_is_found_under_the_old_asset_name` keeps it
+honest.
+
+A release now publishes five assets instead of nine.
+→ `docs/decisions.md`, "the legacy asset name stops being published".
+
 ## 2027-01-02 — a host no longer exports `fresh` for a session that is working
 
 Reported from the human's laptop and located by their own second observation: *"when i run pmtui
