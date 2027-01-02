@@ -143,9 +143,32 @@ and the time since the last activity.
 - The glyph shows activity. `●` means that the agent works now. `○` means that it is idle or
   finished. A filled glyph means that the session needs you. Yellow means that the decision is
   reversible. Red means that it is not.
-- The state is one of `needs you`, `working`, `monitoring`, `paused`, `offline`, or `finished` (a
-  child job that ended). `offline` means that the terminal is gone and the session does not wait on
-  you.
+- The state word says what is happening to the session **right now**. It is not a grade and not a
+  history. A session you have worked in all week reads `fresh` the moment nothing is in flight for
+  it.
+
+| State | What it means |
+|---|---|
+| `needs you` | A decision is open. Press `s` to answer it. |
+| `stuck` | A decision is open AND the agent reported a dead end. Same key, worse news. |
+| `running` | A turn is running now. |
+| `working` | The agent is busy in the terminal, on a session pmd does not drive. |
+| `reviewing` | The decider is reading a question for you. Autopilot only. |
+| `review pending` | A question is queued for the decider. Autopilot only. |
+| `monitoring` | The agent handed work to the background and asked to be woken later. |
+| `fresh` | **Nothing is in flight.** No turn, no nap, no open decision. |
+| `starting…` | The broker is launching a job you asked for. |
+| `paused` | Nothing will move it until you resume it. |
+| `offline` | The terminal is gone. The session does not wait on you. |
+| `finished` | A child job that ended. Resume does not apply to a job. |
+
+`fresh` is the one that surprises people. It means the harness has nothing in flight, NOT that the
+session is new. A **Standard** session reads `fresh` for as long as you own it, because pmd skips an
+undriven session's whole tick and so never moves its ledger off idle. Two things still reach such a
+row: a marker that reports a blocked agent raises `needs you`, and a pane that is visibly busy shows
+`working`. At rest there is nothing left to move the word, so it stays on `fresh`. Read the glyph and
+the age column to see that the session is alive. On **Autopilot** the word does move: `running`, then
+`monitoring`, then back.
 
 The list indents a session below the session that asked for it:
 

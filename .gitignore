@@ -29,3 +29,6 @@ typescript
 
 # Workflow agent worktrees — transient, never committed.
 .claude/worktrees/
+
+# Python bytecode from the capture scripts.
+__pycache__/

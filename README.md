@@ -7,7 +7,7 @@
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20WSL-1a1b26?style=for-the-badge)
 ![Rust](https://img.shields.io/badge/Rust-edition%202024-1a1b26?style=for-the-badge&logo=rust)
 ![Runs on](https://img.shields.io/badge/runs%20on-tmux-1a1b26?style=for-the-badge&logo=tmux)
-![Status](https://img.shields.io/badge/status-beta-1a1b26?style=for-the-badge)
+![Status](https://img.shields.io/badge/status-active-1a1b26?style=for-the-badge)
 
 [Install](#install) · [Get started](#get-started) · [Guide](docs/GUIDE.md) · [Spec](docs/SPEC.md)
 
@@ -15,7 +15,7 @@
 
 ---
 
-![A 30-second demo of pmtui. In the Sessions view, Autopilot sessions run and two sessions need you. The selection moves and the preview shows each live transcript. The user answers a decision with s and that session runs again. Then the Tasks board and the help overlay open.](docs/demo.gif)
+![A 25-second demo of pmtui. The Sessions view lists twelve sessions on one machine. Some run on Autopilot and two need a decision. The user answers one with s. Then the switcher, the Tasks board and one task's detail. Then the Scheduler, where six tasks run on a cron rule. A new scheduled task names the agent and the model it will run on. The help overlay closes the demo.](docs/demo.gif)
 
 `pmtui` supervises long `claude` and `codex` sessions. A session is one agent, one conversation, one
 project directory and one tmux terminal. The terminal stays when you close the dashboard.
@@ -25,6 +25,74 @@ pmtui has two programs:
 - **`pmtui`** is the dashboard. It reads and writes files, so it works when `pmd` does not run.
 - **`pmd`** is an optional driver. It nudges each Autopilot session when its agent is idle. It reads
   the decisions that the agent reports, and it tells you about the decisions that need you.
+
+## Why pmtui
+
+Three jobs, and pmtui is not the first tool at any one of them. It is the one that does all three in
+the same window.
+
+- **A dashboard over persistent agent sessions.** Every session, its state at a glance, and a real
+  terminal behind each one.
+- **Delegation to a crew of agents.** This is what [Firstmate](https://github.com/kunchenguid/firstmate)
+  does well: one command center hands work to autonomous agents and reads their results. pmtui does
+  it with child jobs and a coordinator skill.
+- **Unattended work that still asks a person.** This is the part most tools leave out, and it is the
+  reason the other two are worth having.
+
+Two things make it a supervisor rather than a launcher.
+
+**Autopilot asks a second agent before it asks you.** A session on Autopilot reports every wake in
+one file. pmtui reads that report and routes each open question by what the answer would authorize.
+A question about the work goes to an independent decider, which is read-only and runs on its own
+engine and model. A question that needs your authority always reaches you: publishing, merging, and
+calling the goal met are yours by definition. So a session keeps working at three in the morning,
+and you answer only what nobody else can. Press `v` to read every decision that was made for you,
+and who made it.
+
+**Sessions reach each other as peers.** One agent messages another through the same pane gate your
+own `s` key uses. So it can do nothing to a peer that you could not do by typing. The peer has its
+own goal and its own human, and it can refuse. Six messages per peer per ten minutes is the ceiling.
+Two agents left alone will talk for as long as you pay them. Work that needs no conversation goes to
+a child job instead: one headless run that does the task, reports JSON and exits. Sixteen run at
+once.
+
+This also crosses machines. One dashboard lists the sessions on every host in your `pmtui.json`. To
+change a far row, the dashboard runs that host's own `pmtui session` over ssh and writes nothing
+locally. To collect a reply from an agent over there, it reads that machine's outbox.
+
+**Sharing is an ssh target, not an account.** Two people work on the same fleet by naming each
+other's hosts in `pmtui.json`. There is nothing to sign up for, nothing to invite anybody to, and no
+server in the middle holding your sessions. If you can already ssh to the machine, you can already
+see and steer what runs on it.
+
+None of it hides the agent from you. Each session is a real tmux terminal. Press Enter and you are
+typing in it. The terminal stays when you close the dashboard, and stopping `pmd` never kills it.
+
+### What to expect, and what not to
+
+Read this before you install. It is the list we would want.
+
+- **Access is ssh's, and it is per machine.** Anybody who can reach a host can see and steer every
+  session on it. There are no per-session permissions, no roles and no audit of who answered what
+  from where. Share a host with somebody you would already give a shell to.
+- **It needs tmux.** Linux, macOS and WSL. There is no GUI and no web page.
+- **Two engines, and the subscription is yours.** `claude` and `codex`, and nothing else is wired.
+  pmtui runs them as you, on your machines, and brings no quota of its own.
+- **The decider is advice, not a safety net.** It is a second agent reading a question, and it can be
+  wrong. It never reviews a question that needs your authority, and it cannot write to your project.
+  Read `v` and judge for yourself.
+- **Autopilot costs money while you sleep.** Every nudge is a turn you pay for. The cadence is
+  yours to set (`c`), and Standard sessions are never nudged at all.
+- **A far agent's reply needs your dashboard open.** The reply waits in that machine's outbox for one
+  hour, and your dashboard is what collects it. Close the dashboard for the night and a late reply
+  expires.
+- **Each machine runs its own `pmd`.** Your dashboard shows far sessions and delegates writes to
+  them, but it does not drive them. A host with no `pmd` has no Autopilot.
+- **A far host's child job is visible, not integrable.** You can see a job another machine started.
+  You cannot adopt it as a row of your own.
+
+The open defects we know about are in [`docs/review-backlog.md`](docs/review-backlog.md), with what
+was measured and what is still a guess. Nothing in it is hidden from you.
 
 ## Install
 
