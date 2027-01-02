@@ -409,7 +409,7 @@ fn the_preview_hides_the_schedule_when_nothing_drives_the_row() {
     // *"When i swap the mode to standard from autopilot, i don't want check in or timer in the
     // ui"*. And it was not merely clutter: `next: monitoring · check in 3377s · every 1m`
     // describes a heartbeat that, on Standard, nobody runs — a countdown to an event that will
-    // not happen. The posture stays (the agent really did report `monitoring`); the numbers go.
+    // not happen. The numbers go, and so does the park itself.
     let dir = tempfile::tempdir().unwrap();
     let (reg_path, root) = reg_with_tier(dir.path(), "bot", Tier::Standard);
     let sp = ProjectPaths::for_session(&root, "bot");
@@ -452,8 +452,15 @@ fn the_preview_hides_the_schedule_when_nothing_drives_the_row() {
         !screen.contains("nothing is scheduled"),
         "the report section must not restate the schedule: {screen}"
     );
-    // The agent's own reported state survives — that part was never a lie.
-    assert!(screen.contains("monitoring"), "{screen}");
+    // The PARK goes with its numbers: nothing wakes a Standard row, so the row reads idle.
+    // → `backlog decision`, "A park is not a state on a row nobody drives".
+    assert!(
+        !screen.contains("monitoring"),
+        "a park nobody will end must not be the row's word: {screen}"
+    );
+    assert!(screen.contains("idle"), "{screen}");
+    // The agent's own account is not lost — the head's `current` line carries its status text.
+    assert!(screen.contains("napping"), "{screen}");
 }
 
 #[test]
