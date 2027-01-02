@@ -658,6 +658,32 @@ mod standard_marker {
         );
     }
 
+    /// AN ENTRY THAT EXISTS BUT CANNOT BE STATTED KEEPS THE POSTURE TOO. `Path::exists()` answers
+    /// `false` for any metadata error, so a self-referential marker — where `stat` returns `ELOOP`
+    /// — read as ABSENT and demoted. Found by `pmtui-codex` in the fix for the malformed case,
+    /// which only ever exercised a successful `stat`.
+    #[test]
+    fn a_marker_that_cannot_be_statted_keeps_the_posture() {
+        let dir = tempfile::tempdir().unwrap();
+        let sp = parked(dir.path());
+        let marker = sp.needs_you();
+        std::fs::create_dir_all(marker.parent().expect("a parent")).unwrap();
+        // A LINK TO ITSELF: the entry is there, and every read of it fails with ELOOP.
+        std::os::unix::fs::symlink(&marker, &marker).unwrap();
+        assert!(
+            std::fs::read(&marker).is_err(),
+            "precondition: it cannot be read"
+        );
+        assert!(!marker.exists(), "precondition: exists() says no");
+
+        let v = ProjectView::read_agent_loop("bot", &sp, true, 2000);
+        assert_eq!(
+            v.posture,
+            Posture::Monitoring,
+            "an entry we could not stat is not an entry that is gone"
+        );
+    }
+
     /// A `working` REPORT IS NOT A CLAIM ABOUT NOW. It says the agent made progress on its LAST
     /// wake and wants another tick; whether it is working at this instant is the PANE's answer,
     /// which this layer cannot see.

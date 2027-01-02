@@ -26,8 +26,16 @@ opposite and a quiet row with an open Publish stop crossed as `working, needs_yo
 `!session_live` as death, which `AGENTS.md` forbids; and it demoted on any `parse_report` error,
 including malformed JSON. Three copies of a rule turned out not to be one rule.
 
-Nine tests, both halves mutation-checked. Verified on the real fleet: the two rows with no marker
-moved to `idle`, and the two whose markers say monitoring kept it.
+A FOURTH error came back in the fix for the third: `Path::exists()` is `false` for any metadata
+error, so a self-referential marker read as absent. Absence now needs `symlink_metadata` and
+`NotFound`. The same mistake twice in one change, once for a read and once for a stat.
+
+Ten tests, every half mutation-checked. Verified on the real fleet: the two rows with no marker moved
+to `idle`, and the two whose markers say monitoring kept it.
+
+`pmtui-codex` also filed a standalone report, now in `docs/review-backlog.md`: a live permission
+dialog hides an open Publish stop from the header and the Task board. It predates this change and
+survives it, so it is not folded in.
 → `docs/decisions.md`, "the word follows the pane the glyph follows".
 
 ## 2027-01-02 — v0.5.11

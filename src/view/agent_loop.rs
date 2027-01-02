@@ -100,14 +100,24 @@ impl ProjectView {
                 // worker wrote that marker and the worker still runs, so it is a current account of
                 // itself rather than a stale park.
                 // → `docs/decisions.md`, "the word follows the pane the glyph follows".
-                // The agent's own `monitoring`, and an unreadable marker, both KEEP the posture.
+                // The agent's own `monitoring` KEEPS the posture.
                 Ok(report) if report.state == job::WakeState::Monitoring => {}
-                Err(_) if marker.exists() => {}
                 // A `working` report says the agent made progress on its LAST wake, which is not a
-                // claim about now — the pane answers that, in `app::refresh`. That and a missing
-                // marker are the two cases where a park is only a stale file.
-                _ => {
+                // claim about now — the pane answers that, in `app::refresh`. So a park with one is
+                // still only a stale file.
+                Ok(_) => {
                     if matches!(posture, Posture::Monitoring | Posture::Running) {
+                        posture = Posture::Fresh;
+                    }
+                }
+                // AN UNREADABLE MARKER KEEPS THE POSTURE, and only a marker that is genuinely
+                // ABSENT demotes. `parse_report` answers `Err` for malformed, oversized and
+                // unreadable alike, and a read failure is not evidence the agent stopped
+                // monitoring.
+                Err(_) => {
+                    if marker_is_absent(&marker)
+                        && matches!(posture, Posture::Monitoring | Posture::Running)
+                    {
                         posture = Posture::Fresh;
                     }
                 }
@@ -235,6 +245,23 @@ fn agent_loop_working(l: &AgentLoopState, paths: &ProjectPaths) -> Option<bool> 
         .map(|m| m.len())
         .ok()?;
     Some(size <= baseline)
+}
+
+/// Whether there is no marker at the path AT ALL, as opposed to one this process could not read.
+///
+/// `Path::exists()` IS NOT THIS QUESTION. It answers `false` for any metadata error, so an entry
+/// that is genuinely there reads as absent whenever `stat` fails — `pmtui-codex` exercised a
+/// self-referential `needs-you.json`, where `stat` returns `ELOOP` and `exists()` said no.
+///
+/// `symlink_metadata` DOES NOT FOLLOW THE LINK, so the broken symlink above answers `Ok` and the
+/// posture is kept. Only `NotFound` establishes absence; every other error keeps it too, which is
+/// the same fail-safe direction the rest of this reconciliation takes.
+/// → `docs/decisions.md`, "the word follows the pane the glyph follows".
+fn marker_is_absent(path: &std::path::Path) -> bool {
+    matches!(
+        std::fs::symlink_metadata(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// Glanceable posture for an agent-loop session from its ledger `run`. A `Blocked`

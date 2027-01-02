@@ -91,6 +91,13 @@ sound and the evidence is not: nothing in the listing can tell a refused probe f
 Fixing it needs a positive death signal of the kind `AGENTS.md` already demands for a destructive
 step, not a falsy liveness flag.
 
+AND A FOURTH ERROR CAME BACK IN THE FIX FOR THE THIRD. `Path::exists()` answers `false` for ANY
+metadata error, not only absence, so a marker that is genuinely there read as gone whenever `stat`
+failed. `pmtui-codex` exercised a self-referential `needs-you.json`, where `stat` returns `ELOOP`.
+Absence is now established with `symlink_metadata` — which does not follow the link, so the entry
+answers `Ok` — and only `NotFound` demotes. The same mistake twice in one change, once for a read
+and once for a stat: A FAILED QUESTION IS NOT A NEGATIVE ANSWER.
+
 Measured on the human's real fleet with the fixed binary: `blackbolt` and `start-up`, which have no
 marker, moved from `monitoring` to `idle`. `SoundTroopers` and `prototypes`, whose markers say
 monitoring, kept it.
