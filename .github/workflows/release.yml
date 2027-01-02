@@ -196,13 +196,8 @@ jobs:
           cp "target/${{ matrix.target }}/release/pmd" "dist/$name/"
           cp "target/${{ matrix.target }}/release/pmtui" "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
-          # THE OLD `agent-manager_...` ASSET NAME IS NO LONGER PUBLISHED, as of v0.6.0. It existed
-          # so an install predating the rename could still fetch by the name it knew. Its download
-          # count sat at exactly 4 — one per platform, the shape of a crawler rather than of
-          # updating installs — on the eight releases from v0.5.5 to v0.5.12, while every variable
-          # download was on the new name.
-          # `install.sh` STILL ASKS FOR BOTH. That direction is the other one and is not affected: a
-          # current script installing an OLD tag needs the only name that tag carries.
+          # Only this name ships, as of v0.6.0. `install.sh` still ASKS for both, so a current
+          # script can install a tag from before the rename.
           # → `docs/decisions.md`, "the legacy asset name stops being published".
       # THE TARBALL, not the build tree. Every matrix entry builds natively, so what ships can be run
       # where it was made: extract it exactly as a human would and ask both binaries to speak. A
