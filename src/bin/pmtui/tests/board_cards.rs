@@ -261,7 +261,7 @@ fn a_deleted_parent_shows_the_raw_id() {
 
 /// A LANE IS A STATE, NOT A PLACE, so a card has no section header to inherit its host from the way
 /// a rail row does. The metadata line is the only place the board can answer "which machine", and
-/// the host outranks the project folder there. See `docs/decisions.md`.
+/// the host outranks the project folder there. See `backlog decision`.
 #[test]
 fn a_remote_card_names_its_host_and_a_local_one_names_none() {
     let mut remote = view("remote", Posture::Monitoring, vec![]);
@@ -320,7 +320,7 @@ fn a_narrow_card_sheds_the_folder_before_the_host() {
 /// A LONG TARGET SHORTENS ITSELF RATHER THAN EVICTING THE ENGINE. The chip's budget is the room
 /// left after the engine, not a constant: a fixed 18 columns took the whole metadata line of a
 /// 26-column paused card against the real unlabelled devbox target, and the engine went with the
-/// dial — so a codex session was indistinguishable from a claude one. See `docs/decisions.md`.
+/// dial — so a codex session was indistinguishable from a claude one. See `backlog decision`.
 #[test]
 fn a_long_unlabelled_host_never_costs_the_engine() {
     let mut remote = view("remote", Posture::Monitoring, vec![]);

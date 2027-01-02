@@ -1236,7 +1236,7 @@ fn a_consult_that_exceeds_the_harness_deadline_escalates() {
 /// It also pins that the failure is STILL COUNTED. `advice_failed` is the consult-delivery circuit
 /// breaker, and `pmtui-codex` showed an exemption would suppress real failures: a kill can fail
 /// after a genuine no-result or after a successful exit, and nothing here tells those apart.
-/// → `docs/decisions.md`, "a consult's reap is cleanup, not evidence".
+/// → `backlog decision`, "a consult's reap is cleanup, not evidence".
 #[test]
 fn an_unconfirmed_reap_does_not_change_what_a_timed_out_consult_records() {
     let (mut fx, _sess) = marker_fx(Tier::Autopilot, |_| {});

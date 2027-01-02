@@ -9,7 +9,7 @@ INCOMPLETE: there were eleven, and the two it missed were both in `spawn_harvest
 `job_terminal_answer`, the guard that authorizes retiring a row and pruning its worktree. Two
 independent reviews found it after the holds had already shipped. An enumeration built from a grep of
 one function name is not a proof of coverage.
-→ `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+→ `backlog decision`, "a receipt a reader cannot interpret is not an absent one".
 
 ## The defect
 

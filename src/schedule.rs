@@ -4,7 +4,7 @@
 //! this offset, should it fire?", which is a pure function and therefore a test table. The two
 //! callers that matter disagree about almost everything else: pmd fires, the dashboard renders, and
 //! both must answer this identically or the tab shows a time the supervisor does not keep.
-//! → `docs/decisions.md`, "a schedule is intent, and the day it fired is runtime state".
+//! → `backlog decision`, "a schedule is intent, and the day it fired is runtime state".
 
 use crate::clock::Epoch;
 
@@ -56,7 +56,7 @@ impl Due {
 /// ONLY THE LATEST OCCURRENCE IS EVER CONSIDERED, so a machine that slept through twenty fires at
 /// most one on waking and never looks at the other nineteen. The catch-up policy is a consequence
 /// of that shape rather than a rule with a counter behind it.
-/// → `docs/decisions.md`, "a scheduled occurrence is keyed by its instant, not by its day".
+/// → `backlog decision`, "a scheduled occurrence is keyed by its instant, not by its day".
 pub fn due(cron: &cron::Cron, fired_at: Option<Epoch>, now: Epoch, offset_secs: i64) -> Due {
     let Some(occurrence) = cron.last_at_or_before(now, offset_secs) else {
         return Due::Idle;

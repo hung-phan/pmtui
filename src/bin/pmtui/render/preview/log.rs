@@ -43,7 +43,7 @@ pub(crate) enum PreviewLog {
     /// Why it exists at all: a far job's `job.log` is on the far disk, and the pane capture that
     /// stands in for it is gone the moment the job ends — so a finished far job had nothing to show
     /// and said so by pointing at a receipt nobody fetches.
-    /// → `docs/decisions.md`, "a far job's transcript is fetched when a human looks at it".
+    /// → `backlog decision`, "a far job's transcript is fetched when a human looks at it".
     RemoteJob(String),
     /// Nothing to show, plus the HONEST reason. Never says "no wakes yet" when the
     /// real situation is "the agent session isn't up".

@@ -818,7 +818,7 @@ fn create_chat_requests_report_liveness_and_errors_and_are_consumed() {
 /// queue and the drain are a frame apart and `refresh` runs in between, so reading
 /// `selected_view()` here locked a DIFFERENT session's `input.lock` and marked its attach intent
 /// while handing the terminal to the queued pane — leaving the pane the human was typing in
-/// unlocked for pmd. See `docs/decisions.md`.
+/// unlocked for pmd. See `backlog decision`.
 #[test]
 fn attach_requests_resolve_the_queued_registry_entry_and_report_missing_rows() {
     let dir = tempfile::tempdir().unwrap();

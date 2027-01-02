@@ -34,7 +34,7 @@ pub(crate) struct SendTarget {
     /// Measured by `pmtui-codex`: with the row recreated under a DIFFERENT root, `--message`
     /// reported `Changed` against the REPLACEMENT, whose new pane was the only one live, while the
     /// composer still held the old root.
-    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     pub(crate) instance: Option<String>,
     /// The PROJECT ROOT (the path the human entered on create), from which the
     /// interlock rebuilds the per-session state dir and the `pmchat-…` name.

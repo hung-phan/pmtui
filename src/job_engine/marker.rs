@@ -299,7 +299,7 @@ impl JobScheduler {
         next.resume_unconfirmed = false;
         // Capped like every sibling copy of this text, and the FO-1 streak below compares the
         // STORED form — `cap_detail` one-lines, so a raw-vs-stored comparison never matches a
-        // multi-line status. → `docs/decisions.md`, "the ledger's two prose lines are capped"
+        // multi-line status. → `backlog decision`, "the ledger's two prose lines are capped"
         let status = report.status.clone().map(crate::job::cap_detail);
         let plan = report.next_step.clone().map(crate::job::cap_detail);
         // Keep-prior for status too (symmetric with the plan below): a TERSE bump that omits
@@ -522,7 +522,7 @@ impl JobScheduler {
                     // and `{now}` is only seconds. Two namesakes blocking in the same second then
                     // minted the SAME stop id, and the id is the one thing keeping an answer on
                     // the machine it was typed for. `stops.rs` already mints with a uuid. See
-                    // `docs/decisions.md`.
+                    // `backlog decision`.
                     let id = format!(
                         "stop-{}-{}-{}-{now}-{}",
                         self.project_id,
@@ -541,7 +541,7 @@ impl JobScheduler {
                     //
                     // Ordinary uncertainty with no human-owned effect still auto-flows under
                     // Autopilot, which is the review the tier exists to provide.
-                    // → `docs/decisions.md`, "a typed human-owned effect outranks the risk label".
+                    // → `backlog decision`, "a typed human-owned effect outranks the risk label".
                     let kind = if draft.effect.requires_human()
                         && policy::is_worker_uncertainty(draft.kind)
                     {
@@ -657,7 +657,7 @@ impl JobScheduler {
                 // newest of {answered, nudged} on the feed is an answer" is exactly "a human
                 // answer is owed and undelivered". Deferred, not dropped: `Ok(None)` lets
                 // `drive` carry on to the nudge that delivers it. Testing `pending_context`, or
-                // the question TEXT, was tried and does not work — see docs/decisions.md, "A
+                // the question TEXT, was tried and does not work — see backlog decision, "A
                 // report written before an answer was delivered is deferred".
                 // shortcut: read off the bounded feed, so an answer pushed out by more than
                 // AUTOPILOT_EVENTS_MAX later events stops deferring; upgrade to a ledger flag if
@@ -915,7 +915,7 @@ impl JobScheduler {
         let asked = open.first().and_then(|(stop, _)| stop.question.clone());
         // THE OTHER MULTI-STOP WRITER. These stops reach the human exactly as a reported escalation
         // does, so they owe the same per-decision identity; without it a repeat of any but the first
-        // is invisible to the stale-report filter. → `docs/decisions.md`.
+        // is invisible to the stale-report filter. → `backlog decision`.
         let asked_each: Vec<u64> = open.iter().map(|(_, fingerprint)| *fingerprint).collect();
         next.open_stops = open.into_iter().map(|(stop, _)| stop).collect();
         next.continuations = 0;

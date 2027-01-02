@@ -8,13 +8,13 @@ lives. `AGENTS.md` keeps a short list of the rules that bite most often and link
 |---|---|
 | The product's guarantees | [`SPEC.md`](SPEC.md) |
 | Commands, flags and exit codes | [`INTERFACES.md`](INTERFACES.md) |
-| Why a rule exists, and its evidence | [`decisions.md`](decisions.md) |
+| Why a rule exists, and its evidence | `backlog decision` |
 | How to develop and verify | [`AGENTS.md`](../AGENTS.md) |
 
 Each rule is one or two sentences and, where the reasoning matters, a pointer:
-`→ docs/decisions.md, "<entry>"`. The evidence — what was measured, what was tried and reverted,
+`→ backlog decision, "<entry>"`. The evidence — what was measured, what was tried and reverted,
 which bug it came from — lives THERE and not here. If a rule needs a paragraph to state, the
-paragraph belongs in `docs/decisions.md` and the rule belongs here.
+paragraph belongs in `backlog decision` and the rule belongs here.
 
 ---
 
@@ -44,7 +44,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   `<registry>.schedules.json`, the tasks. pmd is the only writer of `<registry>.scheduler-state.json`,
   the day each task last spent, and takes its write lease before it reads that file. Every scheduler
   path is a sibling of the registry, so a second registry is a second scheduler.
-  → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session"
+  → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session"
   (2026-12-29).
 - `control.json` carries human cadence and immediate-wake requests. pmd consumes those requests and
   updates its ledger.
@@ -57,13 +57,13 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   caller's own steps. `session_ops::drop_row` is the case: the files it deletes are addressed by
   `(root, id)` alone, so the launch it rechecks must stay true until the row is gone. There is no
   second lock to order against, and a nested `Registry::update` inside a leased scope reports
-  `Contended` rather than hanging. → `docs/decisions.md`, "the files a row names are deleted under
+  `Contended` rather than hanging. → `backlog decision`, "the files a row names are deleted under
   its lease".
 - "ONE pmtui" IS A DASHBOARD, NOT A PROCESS. A delegated verb runs a second pmtui on the owning
   host, so `answers.json` has two writers and takes the same lease (`state::try_append_answer`, and
   contention is the 3 family). `config.json` and `control.json` deliberately do NOT — three of
   config's writes span a human prompt, and both files' lost updates are visible on the next frame.
-  See `docs/decisions.md` before leasing either.
+  See `backlog decision` before leasing either.
 - One pmd owns a tmux socket. Another registry must use another socket.
 - One pmtui owns a registry/socket pair. Confirmed takeover replaces only that dashboard and must
   preserve pmd plus every project terminal.
@@ -84,7 +84,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 - claude's turn signal counts `Stop`, `StopFailure` and (claude >= 2.1.335 only) `Interrupt` as
   ends, one byte each. Do not
   add start or `background_tasks` holds, and do not read `#{pane_title}` for busy (see
-  `docs/decisions.md`, "claude's Interrupt and StopFailure are turn ends").
+  `backlog decision`, "claude's Interrupt and StopFailure are turn ends").
 - Do not add a claude recheck arm. It was tried and reverted; re-adding needs a pane capture of
   claude stranding text in its box.
 - Before pmd answers a terminal menu, it proves that the menu is live: it sends one navigation key
@@ -98,7 +98,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   separate maps, and each gate consults the other: a message out for a far session refuses a verb on
   it, and a verb refuses a message. The resource is THE FAR SESSION, not one map — each check reads
   ONE map, because `Mutex` is not reentrant.
-  → `docs/decisions.md`, "one far session serializes across both registries".
+  → `backlog decision`, "one far session serializes across both registries".
 - A DELEGATED WRITE WHOSE ANSWER ONLY REPORTS IS DISPATCHED, NOT AWAITED, under
   `WriteKey { ssh, registry, kind, id }` in `App::sending_writes` — ONE registry and one drain for
   every kind, and every dispatch goes through the shared `--start-pmd` fallback. `Delegation::Dispatched` is not `Sent`: nothing may be decorated, dropped or chained on
@@ -109,7 +109,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   retires that row's draft, and a CREATE holds its form read-only under a submission tag, keyed by a
   constant so one far registry takes one create at a time. EVERY far write dispatches: there is no inline twin
   left, which is what makes one gate per far session sufficient.
-  → `docs/decisions.md`, "one registry for every delegated write, and a fourth state for \"not yet\"",
+  → `backlog decision`, "one registry for every delegated write, and a fourth state for \"not yet\"",
   and "a dispatched removal retires its draft in the drain, not at the call".
 - A REMOTE `s` IS DISPATCHED, NOT AWAITED: it runs off the render thread keyed by
   `(ssh, registry, id)`, and the composer is closed only by the answer to the SUBMISSION TAG that
@@ -120,7 +120,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   everything past `spawn`, 255 included, is reported as UNKNOWN and points at the far pane. Every
   failure names the ROW, and each answer records itself, because one status line and one
   `record_status` per frame lose the first of two. Quitting cancels no send and says which are out.
-  → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+  → `backlog decision`, "a remote send is dispatched, and only its own answer spends it".
 
 ## 3. Children and messaging
 
@@ -138,7 +138,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 - A `--drain` broker gives the lease up when a dashboard writes `<registry>.spawn-broker.yield`,
   AFTER the refresh that finishes the harvest — never mid-harvest and never between a claim and its
   launch. Only a dashboard writes one, and it expires. A broker a person started keeps its lease.
-  → `docs/decisions.md`, "a drain yields the broker lease to a dashboard that wants it".
+  → `backlog decision`, "a drain yields the broker lease to a dashboard that wants it".
 - EVERY SIBLING OF THE REGISTRY GOES THROUGH `lease::canonical_registry` — the broker lease and its
   waiters file, the registry write lock, the save itself, `<registry>.scheduler`,
   `<registry>.schedules.json`, `<registry>.scheduler-state.json`. An alias to one registry would
@@ -149,14 +149,14 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   LITERAL spelling. Resolving it renames the lock, so a new build cannot see the singleton a running
   old pmd holds; a sibling path has no such cost, because both spellings of it name one inode under
   a symlinked directory. The price is that a FILE alias still gets one of each per spelling.
-  → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+  → `backlog decision`, "a derived path is only as unique as the spelling it came from".
 - A scheduled request MUST NOT authorise its own folder, its own kind, or itself. The broker matches it
   against the ONE entry its id names in `<registry>.schedules.json`, which the human writes
   (`app/spawning.rs`, `schedule_refusal`), at staging AND again before launch. A union of folders let a
   request borrow the folder of a DIFFERENT enabled entry. The entry id comes from the directory that
   owns the request, never from the request body, so a forged id cannot borrow a session row. This is
   DEFENCE IN DEPTH and not a security boundary: a job runs as the same user and can write
-  `schedules.json` itself. → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one
+  `schedules.json` itself. → `backlog decision`, "a scheduled task belongs to a folder, and firing one
   makes no session" (2026-12-29).
 - A destination the broker cannot READ is not a destination it may treat as absent. It keeps the row and
   the result and retries, because retiring the row loses a finished job's answer for good.
@@ -173,7 +173,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   pane gate. The costs are real and must stay stated — a cross-host reply arrives only while a
   dashboard runs, and `message` otherwise needs none. A reply is never addressed by `--to` on the
   far side (an unreachable `--to` must still FAIL LOUDLY, or a typo becomes an outbox entry nobody
-  collects); it uses the token the envelope handed it. See `docs/decisions.md`.
+  collects); it uses the token the envelope handed it. See `backlog decision`.
 - A spawned child is a JOB: one headless `claude -p` / `codex exec` run that does its task, reports
   a result and EXITS. Its end is the process being gone, never an inference about idleness, and its
   result is the harness's own final payload. A `done` job is retired automatically unless it left
@@ -197,7 +197,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
 - A job is ANSWERED ONCE, and one harvest runs at a time. The recorded answer beats anything a later
   pass can reconstruct — INCLUDING an answer this build cannot read, which is held rather than
   replaced, on both the completion path and the cancel path.
-  → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+  → `backlog decision`, "a receipt a reader cannot interpret is not an absent one".
 - `d` writes the `cancelled` receipt for a job AND for a session. A job's recorded terminal outcome
   is never overwritten — the terminal-state check owns that, not the form. A receipt this build
   cannot read is refused AHEAD of that check, and `d` reports it as a warning rather than being
@@ -227,7 +227,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   row's `instance_id`, through `a_row_that_is_not_the_one_confirmed`, like every other guarded verb.
   A chat row records no socket, so a forget run against the WRONG `--socket` cannot see its pane;
   the detail line names the server it asked, which is all the verb can honestly offer.
-  → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+  → `backlog decision`, "a row is forgotten without a claim about its child".
 - A DESTRUCTIVE STEP KILLS ON THE SERVER ITS PROBE CLEARED, not at that server's ADDRESS.
   `observe_server` and a following `terminate` are two connections, and a socket path can be
   answered by a different process in between, which no `Killed` variant can see. So `remove` and the
@@ -238,7 +238,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   live-but-empty server names no session at all. It binds the server INCARNATION only: a same-named
   session recreated on that same server is not distinguished. A caller with no recorded identity (a
   chat child, by design) passes `None` and keeps the unbound path.
-  → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+  → `backlog decision`, "a kill reaches the server the probe cleared".
 - A GUARDED VERB COMPARES A ROW INSTANCE, NOT A ROW ADDRESS. `ProjectEntry.instance_id` is minted by
   the three writes that REGISTER a row — create, fork, broker staging — and carried unchanged by
   rename, restart and every tier change. `d` and `s` capture it when the confirmation or composer
@@ -255,7 +255,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   Existing rows are stamped by an explicit idempotent migration under an actually-held lease, which
   a write-capable dashboard runs on its own registry before its first actionable frame; nothing
   mints in deserialize, in `--list`, or while evaluating the guard.
-  → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+  → `backlog decision`, "a guarded verb compares a row instance, not a row address".
 - A human attach is detected by tmux clients plus a short-lived attach-intent marker. Terminal
   liveness alone never means a human is present.
 - The foreground `tmux attach-session` carries `arm_parent_death` (`PR_SET_PDEATHSIG`, linux only).
@@ -277,7 +277,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   next rule). The listing's own `live` is no longer always false over ssh (`run_list` falls back to
   `DEFAULT_SOCKET`), but it is still never read: `remote_view` seeds `session_live: true` and that
   seed is the guard.
-  → `docs/decisions.md`, "the poll asks the far tmux which panes exist, in a second plain
+  → `backlog decision`, "the poll asks the far tmux which panes exist, in a second plain
   invocation".
 - A PANE'S STATE HAS TWO CLOCKS AND THEY ARE NOT INTERCHANGEABLE. `PreviewSlot::at` is the RETRY
   clock and advances on EVERY capture, a failed one included, or an unreachable host is re-asked
@@ -288,7 +288,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   `answered_at` and `fetched` are stamped when the command was SENT, not when it returned, so a set
   taken before a pane existed cannot outrank a capture that already saw it. `apply_capture` is
   split out of the fetch thread to make exactly this testable without ssh.
-  → `docs/decisions.md`, "an absent pane outranks the capture that was kept for a failed read".
+  → `backlog decision`, "an absent pane outranks the capture that was kept for a failed read".
 - THE PAIRING IS NAME-BASED and therefore skew-sensitive: `refresh` computes `tmux::session_name`
   locally against names the far tmux printed. Any change to `session_names.rs` is a fleet-wide false
   `offline` against a host that has not upgraded. The skew-proof form is the far host reporting its
@@ -306,14 +306,14 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   far lease was contended and nothing was written. Collapsing `Sent` with `Refused` DESTROYS
   HUMAN-TYPED PROSE: `remove_project`'s delegated branch discards the row's unsent draft, which is
   right after a removal and wrong after a refusal. `deliver_remote` states the rule in source.
-  → `docs/decisions.md`, "a row is named by `(host, id)`".
+  → `backlog decision`, "a row is named by `(host, id)`".
 - ID-ONLY LOOKUPS SURVIVE and each must say why it is safe: `app/create.rs`, `app/forking.rs`,
   `app/board.rs`. `render/decisions.rs` and `render/turns.rs` left this list when `v` learned to
   open on a far row: both now read `render::AuditSource`, which resolves `(host, id)`. The safe ones are safe because the row
   is LOCAL BY CONSTRUCTION, and they say `view.host.is_none() && view.id == id` rather than resting
   on local rows sorting first. `host_of` is gone — its last callers `g` and `i` refuse a remote
   row, so it could only answer `None`. Sweep; this list is a starting point, not a guarantee.
-  → `docs/decisions.md`, "a row is named by `(host, id)`, never by its id alone".
+  → `backlog decision`, "a row is named by `(host, id)`, never by its id alone".
 - A PROMPT OR CONFIRMATION SEPARATES THE KEY'S CAPTURE FROM THE KEYPRESS, and `refresh` clamps the
   selection onto a neighbour in between — the local namesake sorts immediately before the remote
   one. So the MODE carries the host (`Confirming`, `Renaming`, `EditingCadence`; `SendTarget`
@@ -324,7 +324,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   THE ANSWER OVERLAY'S STOP IS ONE LOOKUP, `App::answering_stop`: the renderer, the option cursor
   and the submit all read it. Two copies of that lookup is how the overlay came to DISPLAY one stop
   and SUBMIT another, so a new reader goes through the helper rather than past it.
-  → `docs/decisions.md`, "a row is named by `(host, id)`, never by its id alone".
+  → `backlog decision`, "a row is named by `(host, id)`, never by its id alone".
 - A QUEUED ACTION CARRIES ITS ROW. `pending_attach_loop` is `(id, session)`, `pending_fork` is
   `(RowKey, bool)`, and `pending_create_chat` carries its own `label`, because the run is a FRAME
   after the queue and `refresh` clamps the selection in between. There is no production
@@ -363,7 +363,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   ACTION and never in the key handler, because every verb is reachable by key, pointer and keybar
   chip — a missed gate lets `Enter` LAUNCH A LOCAL session under the remote row's id. Every gate
   site has a test in `src/bin/pmtui/tests/remote_gates.rs`; add one there with the site.
-  → `docs/decisions.md`, "the four local prompts refuse a remote row, and name the host".
+  → `backlog decision`, "the four local prompts refuse a remote row, and name the host".
 - A PROMPT IS LOCAL, the write is delegated. `begin_send`, `begin_cadence_edit`, `begin_rename`,
   `begin_answer`, `begin_goal_edit`/`begin_autopilot_goal` (which skip `selected_brief` entirely
   for a remote row — it resolves `brief.md` out of THIS registry),
@@ -371,7 +371,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   must build their state WITHOUT the local registry or ledger for a remote row — neither is on
   this machine, so the shared path answers "gone from the list" and the delegating submit below
   never runs. FOUR bugs of exactly that shape have shipped — the last one left `d` unable to close
-  a remote session at all; see `docs/decisions.md`.
+  a remote session at all; see `backlog decision`.
 - EVERY LOCAL GATE SITS BELOW THE REMOTE ARM. `plan_send` asks THIS machine's driver, so a remote
   target must return before it — and before the chat lock, which reads a root that is not this
   machine's. The far `pmtui session` runs the same `send_decision` under the far `input.lock`.
@@ -396,7 +396,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   that host's rows as `stale` rather than losing them (`fetch_document` errors and the poll keeps
   `slot.sessions`), and only EMPTIES them on a cold start that never listed successfully. The
   skew-free way to pass it is an `env PMTUI_SOCKET=` prefix, which an older build ignores — until
-  then a host whose pmd owns a non-default socket still reads `working: null`. → `docs/decisions.md`, "a far row's working comes from the far side's pane".
+  then a host whose pmd owns a non-default socket still reads `working: null`. → `backlog decision`, "a far row's working comes from the far side's pane".
 - AND ONLY A PAUSED REMOTE ROW MAY BE TOLD TO PRESS Enter: on an enabled one Enter attaches.
 - AN ABSENT PANE OUTRANKS THE KEPT CAPTURE. `render_preview`'s remote arm tests `gone` BEFORE the
   kept text, because the keeping is for a FAILED READ while an absent pane is an ANSWER — the other
@@ -405,7 +405,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   background fetch, so a row whose pane returns would stop re-fetching until a poll contradicted
   `gone`. `gone` is therefore
   load-bearing for what is DRAWN, so weakening any of the four "silence is not death" guards above
-  now blanks LIVE previews. → `docs/decisions.md`, "an absent pane outranks the capture that was
+  now blanks LIVE previews. → `backlog decision`, "an absent pane outranks the capture that was
   kept for a failed read".
 - A DELEGATED PAUSE WRITES BOTH SWITCHES AND ENDS THE AGENT. `session_ops::pause` is the ONE
   implementation, shared by `p` and `--pause`; writing only `registry.enabled` reported "paused"
@@ -422,7 +422,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   `AlreadyAlive` from a fresh start, so without that guard `seed_conversation_id` writes a minted
   uuid into `registry.json` for a conversation the agent never had. `Resumed::already_running` is
   that third state — `started: None` already means "pmd owns the launch".
-  → `docs/decisions.md`, "resume flips the switch and starts the agent".
+  → `backlog decision`, "resume flips the switch and starts the agent".
 - THE VALUE GUARD TESTS `KNOWN_FLAGS`, never a leading dash. `--message`, `--rename`, `--answer`
   and `--goal` carry human prose, and a dash test refused anything a human began with one.
 - A DELEGATED VERB CARRIES `--socket` as well as `--registry`. `session_argv` was the one form
@@ -482,7 +482,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   the EXTRACTED first input message and required to reach the newline-delimited `\n\nUser prompt:\n`
   inside it. Tested against the whole payload instead, an assistant reply closes the match across the
   field boundary; tested with the bare words, one human message carrying both halves does. The two
-  threads RACE, so order separates nothing and the title's id can overwrite a good one. → `docs/decisions.md`, "codex names a session on its own thread".
+  threads RACE, so order separates nothing and the title's id can overwrite a good one. → `backlog decision`, "codex names a session on its own thread".
 
 ## 7. Rendering and keys
 
@@ -494,7 +494,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   the next frame re-fits.
 - A SESSION IS THREE LINES. Identity = glyph + name only, never shortened. The state line is
   indented `ROW_DETAIL_INDENT` (4) and carries the state word, `[A]`/`[S]`/`[?]` (the third is a
-  dial nobody wrote, and is never guessed — see `docs/decisions.md`), the
+  dial nobody wrote, and is never guessed — see `backlog decision`), the
   `user` chip, the cadence, the engine and the age flush RIGHT; the state word and tier tag are
   never shed, the rest are admitted
   against the room left, the engine yields its columns to the age, and the cadence is
@@ -509,7 +509,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   machine still spends the age's reserved column. `RemoteHost::display` stays the MATCH KEY and is
   never shortened: two targets can share a short name, and a collision routes a delegated verb to
   the wrong machine.
-  → `docs/decisions.md`, "a row's host chip is a ladder, and an overlay truncates the id before it".
+  → `backlog decision`, "a row's host chip is a ladder, and an overlay truncates the id before it".
 - AN OVERLAY THAT ACTS ON A SESSION NAMES ITS HOST, truncating the ID FIRST and appending the chip
   after (`render::overlay_title`) — the other order mangles the host for an ordinary id and drops
   it for a long one. Covered: both confirmations, cadence, rename, goal, directive, the composer
@@ -518,7 +518,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   IDENTITY yields first and the root second — the chip is reserved before both, because reserving
   it out of the root's budget alone let a long label and id clip it off the end). NOT the model picker: `e`/`w` refuse a remote row before it opens. A test must COUNT the
   chip — a bare `contains` passes with the fix reverted.
-  → `docs/decisions.md`, "a row's host chip is a ladder, and an overlay truncates the id before it".
+  → `backlog decision`, "a row's host chip is a ladder, and an overlay truncates the id before it".
 - THE SORT TIERS DESCRIBE ROOTS ONLY. `push_descendants` emits a root's children straight after it
   with no tier test, so a key places a row's ROOT and the subtree follows: a needy child of a PAUSED
   parent is drawn LAST in its machine, and a paused child of a live parent is drawn above running
@@ -555,7 +555,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   machine and makes the header claim a number nobody can act on.
 - No VERDICT row. The needy COUNT lives on each machine's section header and is UNSHEDDABLE —
   `group_header` sizes the `\u{b7} N need you` tail FIRST and the machine name takes what is left.
-  That count is what replaced the retired `NEEDS YOU` section, whose ordering `docs/decisions.md`
+  That count is what replaced the retired `NEEDS YOU` section, whose ordering `backlog decision`
   records as load-bearing for discoverability, so a change that drops it removes the only
   accounting of needy sessions in the list.
 - A STATUS LINE NAMES A SESSION BY WHAT THE SCREEN SHOWS: `App::shown_name(host, id)` (the
@@ -582,7 +582,7 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   `attention::column_head()` for a list header, `text_quiet()` for a column that recedes, and
   `state_label()` for a state that needs a shape. `text_dim()` is for text nobody has to read — it
   dims the quietest token, and a header or a live column drawn in it is not there at all.
-  → `docs/decisions.md`, "a column a reader cannot find is not a column".
+  → `backlog decision`, "a column a reader cannot find is not a column".
 - A CHIP IS NOT TEXT, AND IS ASKED FOR PER THEME. `theme::chip_field(hue)` is the SECOND measured
   role: a field when the hue clears 3:1 against BOTH `bg.base` AND `selection_bg` — a chip is drawn
   under each, and a hue that clears the page can still vanish under the band — and `None` otherwise,
@@ -594,8 +594,8 @@ paragraph belongs in `docs/decisions.md` and the rule belongs here.
   process-wide and the suite runs in parallel, so any sequence of reads can straddle another sweep's
   switch — `load` each theme and take its colours off the instance, assert per theme, and keep the
   totals in prose.
-  → `docs/decisions.md`, "a theme sweep must read nothing through the global it is sweeping".
-  → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+  → `backlog decision`, "a theme sweep must read nothing through the global it is sweeping".
+  → `backlog decision`, "a chip is measured per theme, or it is not a chip".
 - A Settings row is one `SettingKind` variant plus ONE `Gesture`; neither the renderer nor the key
   handler grows per setting. `Pick` opens the row's list; `Act` does the one remaining thing in a
   single keypress and carries no options, draws no `▾`, and is named by the KEYBAR. An action

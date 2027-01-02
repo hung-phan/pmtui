@@ -63,7 +63,7 @@ fn registry_socket_lock_path(registry: &Path, kind: &str, socket: &str) -> std::
     // What that leaves open: a registry reached through a FILE alias still gets a singleton per
     // spelling. Narrow, now that a save writes through an alias instead of over it, and a visible
     // failure (two dashboards) rather than a silent one.
-    // → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+    // → `backlog decision`, "a derived path is only as unique as the spelling it came from".
     let mut scope = registry.as_os_str().as_bytes().to_vec();
     scope.push(0);
     scope.extend_from_slice(socket.as_bytes());
@@ -155,7 +155,7 @@ pub fn pmtui_takeover_path(registry: &Path, socket: &str) -> std::path::PathBuf 
 /// returned unchanged: a caller opening it will report the real error, and inventing a different
 /// path here would only move the failure somewhere harder to read.
 ///
-/// → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+/// → `backlog decision`, "a derived path is only as unique as the spelling it came from".
 pub fn canonical_registry(registry: &Path) -> std::path::PathBuf {
     if let Ok(real) = std::fs::canonicalize(registry) {
         return real;
@@ -207,13 +207,13 @@ pub fn spawn_broker_lock_path(registry: &Path) -> std::path::PathBuf {
 /// holder's. `pmtui-codex` measured the primitive on Linux — a `LOCK_EX|LOCK_NB` probe acquired with
 /// no waiters, blocked with two, STAYED blocked after the first exited normally, and acquired once
 /// the second was `SIGKILL`ed and reaped.
-/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+/// → `backlog decision`, "a waiter proves itself by holding a lock, not by describing itself".
 ///
 /// KEYED BY THE REGISTRY ALONE, like the lock it is about, and deliberately NOT like
 /// [`pmtui_takeover_path`], which is per `(registry, socket)` because it hands over the DASHBOARD
 /// singleton. Two dashboards on one registry under different sockets each hold their own
 /// singleton, and only one of them can be the broker, so a socket-keyed request would name the
-/// wrong thing. → `docs/decisions.md`, "a drain yields the broker lease to a dashboard that wants
+/// wrong thing. → `backlog decision`, "a drain yields the broker lease to a dashboard that wants
 /// it".
 pub fn broker_waiters_path(registry: &Path) -> std::path::PathBuf {
     registry_sibling(registry, ".spawn-broker.waiters")
@@ -229,7 +229,7 @@ pub fn broker_waiters_path(registry: &Path) -> std::path::PathBuf {
 /// not true of the first one: it gave up and reported a wait it had never run. `pmtui-codex`
 /// measured 5,254 of 100,000 real calls answering `None` under continuous probing from another
 /// process, so this is reachable rather than theoretical.
-/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+/// → `backlog decision`, "a waiter proves itself by holding a lock, not by describing itself".
 pub fn join_waiters(lock_path: &Path) -> io::Result<Option<ProjectLease>> {
     if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent)?;

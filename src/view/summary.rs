@@ -45,7 +45,7 @@ pub struct SessionSummary {
     /// THE ROW INSTANCE, published so a dashboard can capture it when a confirmation opens and hand
     /// it back as `--expect-instance`. Absent from a host that predates the field, and from a row
     /// no migration has stamped — in both cases the guarded verb refuses rather than guessing.
-    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
 

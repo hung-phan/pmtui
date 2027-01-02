@@ -486,7 +486,7 @@ pub(crate) fn socket_from_tmux_env(tmux_var: &str) -> Option<String> {
 /// list", so the sender believed a live peer was dead. Measured from a second machine on
 /// 2026-12-19 and again on `36b7112`. Ids are pre-qualified by the caller, so the cross-host arm
 /// can pass `agent-manager@laptop` and this never has to know about hosts.
-/// → `docs/decisions.md`, "a name across hosts is refused with the id, like a name at home".
+/// → `backlog decision`, "a name across hosts is refused with the id, like a name at home".
 fn name_hint(by_name: &[String], to: &str) -> String {
     match by_name {
         [] => "no session with that id — see --list".to_string(),
@@ -551,7 +551,7 @@ fn failed(to: &str, from: &str, hop: u32, detail: impl Into<String>) -> MessageO
 /// naming a token it was never given. The nonce check that makes a forgery useless belongs to the
 /// COLLECTOR on the sender's machine ([`crate::collect::plan`]), which drops a reply no invitation
 /// names, one from the wrong host, and one whose invitation has expired. So every line here is
-/// unauthenticated BY DESIGN. → `docs/decisions.md`, "an outbox is attacker-writable".
+/// unauthenticated BY DESIGN. → `backlog decision`, "an outbox is attacker-writable".
 pub(crate) fn run_outbox(
     cli: &MessageCli,
     deps: &MessageDeps<'_>,
@@ -621,7 +621,7 @@ fn read_outbox_dir(dir: &Path) -> Vec<(PathBuf, agent_manager::message::OutboxRe
 /// file whose name disagrees with its body can still be dropped. Reading the name instead left
 /// such a file undeletable, so the sender acked, believed it done, and had the reply typed into a
 /// human's pane again on every poll forever.
-/// → `docs/decisions.md`, "a reply token's id is one path component".
+/// → `backlog decision`, "a reply token's id is one path component".
 ///
 /// EVERY COPY GOES, and one failure does not end the scan: two sessions can hold the same token,
 /// and dropping only the first left the other to be redelivered for ever.
@@ -978,7 +978,7 @@ pub(crate) fn run_message(cli: &MessageCli, deps: &MessageDeps<'_>) -> MessageOu
     // ANOTHER MACHINE'S FLEET, resolved before the local registry is even read: an id is unique
     // within ONE registry, so `bot@devbox` is not a row this machine has and the lookup below
     // would answer "no session with that id" for a peer that exists. The remote arm sits ABOVE
-    // every local gate for the same reason it does in the dashboard — see `docs/decisions.md`.
+    // every local gate for the same reason it does in the dashboard — see `backlog decision`.
     let addr = Address::parse(&to);
     if addr.host.is_some() {
         return send_across_hosts(cli, deps, &addr, &from, &text, &state_dir);
@@ -1309,7 +1309,7 @@ fn send_across_hosts(
     // GATED ON A NAME MATCHING, not on the id being absent. Refusing every absent id would also
     // change the answer for a genuinely missing session and for a far CHILD JOB, which the listing
     // omits by design, and nobody measured either of those.
-    // → `docs/decisions.md`, "a name across hosts is refused with the id, like a name at home".
+    // → `backlog decision`, "a name across hosts is refused with the id, like a name at home".
     if !far_answer.sessions.iter().any(|s| s.id == addr.id) {
         let by_name: Vec<String> = far_answer
             .sessions

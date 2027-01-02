@@ -124,7 +124,7 @@ fn a_directory_in_place_of_the_signal_is_classified_without_panicking() {
 /// human "pmd misses most turn ends … restart the session" — a cause it cannot prove from a lifetime
 /// count, and a remedy that fixes nothing when the deficit is stale. That wording is gone too; this
 /// test owns the classifier, `awaiting_report_exit.rs` owns the sentence.
-/// → `docs/decisions.md`, "a shortfall is a ratio, not a count".
+/// → `backlog decision`, "a shortfall is a ratio, not a count".
 #[test]
 fn a_long_session_missing_one_percent_of_its_turns_is_healthy() {
     let dir = tempfile::tempdir().unwrap();

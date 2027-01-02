@@ -50,7 +50,7 @@ pub(crate) use switching::switch_matches;
 /// WHICH ROW, ON WHICH MACHINE — `(host, id)`. The only safe way to name a row: an id is unique
 /// within ONE registry and a remote row brings its own, so `position(|v| v.id == id)` took the
 /// FIRST match and a click or a quick-switch landed on the local session of that name. `refresh`
-/// keeps the selection by this same pair. See `docs/decisions.md`.
+/// keeps the selection by this same pair. See `backlog decision`.
 pub(crate) type RowKey = (Option<String>, String);
 
 /// How [`App`] gets a driver for ANOTHER private tmux server, by socket name. A named type because
@@ -223,12 +223,12 @@ pub(crate) struct App {
     /// drafts survive selection changes but are never written into project state.
     /// Unsent composer text, keyed by [`RowKey`]. BY THE PAIR because a draft written for one
     /// machine was loaded into a send aimed at the other: `s` on the devbox row popped the local
-    /// namesake's text. Measured; see `docs/decisions.md`.
+    /// namesake's text. Measured; see `backlog decision`.
     pub(crate) message_drafts: std::collections::HashMap<RowKey, Composer>,
     /// REMOTE SENDS DISPATCHED AND NOT YET ANSWERED, shared with the threads running them.
     ///
     /// `s` carries prose a human typed, so the composer and its draft are held until something says
-    /// the far host took it. → `docs/decisions.md`, "a remote send is dispatched, and only its own
+    /// the far host took it. → `backlog decision`, "a remote send is dispatched, and only its own
     /// answer spends it".
     pub(crate) sending_messages: std::sync::Arc<
         std::sync::Mutex<std::collections::BTreeMap<sending::SendKey, sending::SendSlot>>,
@@ -238,7 +238,7 @@ pub(crate) struct App {
     /// ONE registry for every kind, told apart by [`schedule::WriteKey::kind`]: a second map per
     /// verb family would mean a second drain, a second duplicate-gate and a second place for the
     /// "answer only reports once" rule to be got wrong.
-    /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+    /// → `backlog decision`, "a delegated write runs off the render thread, under a key".
     pub(crate) sending_writes: std::sync::Arc<
         std::sync::Mutex<std::collections::BTreeMap<schedule::WriteKey, schedule::WriteSlot>>,
     >,
@@ -257,7 +257,7 @@ pub(crate) struct App {
     /// this process can know. Keyed on `(host, token, at, body)` and never the token alone — the
     /// far outbox names its file after the token, so a peer replying twice under one token
     /// overwrites the first, and a token-keyed set would lose the second silently. That is the
-    /// defect the far side's own cache had; see `docs/decisions.md`.
+    /// defect the far side's own cache had; see `backlog decision`.
     ///
     /// IT DIES WITH THE PROCESS, and a restart inside the ack's two-second window therefore types
     /// one reply into the pane TWICE. Deliberate: the durable record is the far outbox, so the only
@@ -293,7 +293,7 @@ pub(crate) struct App {
     /// in between made the attach take a DIFFERENT session's `input.lock` and write its
     /// attach-intent marker while handing the terminal to the queued pane — leaving the pane the
     /// human was typing in unlocked for pmd. `pending_create_chat` beside it carries its own
-    /// label for the same reason. See `docs/decisions.md`.
+    /// label for the same reason. See `backlog decision`.
     pub(crate) pending_attach_loop: Option<(String, String)>,
     /// A fork `f` asked for. It runs at the start of the next frame's input drain, after that
     /// frame drew the "forking" status, because the fork blocks the dashboard while it waits for
@@ -304,7 +304,7 @@ pub(crate) struct App {
     /// local rows sort first, so the LOCAL NAMESAKE is where it lands. `fork_selected` re-read the
     /// selection and would then take the local branch, forking THIS machine's conversation into a
     /// new local row, worktree and branch. The action-level gate could not catch it: it asked the
-    /// NEW selection. See `docs/decisions.md`.
+    /// NEW selection. See `backlog decision`.
     pub(crate) pending_fork: Option<(RowKey, bool)>,
     /// An ARMED auto-open: the session id of a never-woken session pmtui could not
     /// create itself (pmd already holds the lease, or codex, which only creates on a
@@ -441,7 +441,7 @@ pub(crate) struct App {
     /// The `3 Scheduler` view: this machine's cached entries, every configured host's last answer,
     /// the cursor and the open overlay. Its rows are keyed by OWNER — `(ssh target, registry, entry
     /// id)` — for `RowKey`'s reason: two machines mint the same `sched-<nanos>`.
-    /// → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
+    /// → `backlog decision`, "a scheduled task's host is its registry, not a field on the task".
     pub(crate) schedule: schedule::ScheduleView,
     /// CLICK-to-select map for the SESSIONS list: each entry is `(absolute terminal row, index into
     /// projects)` for a row the LAST frame drew. Rebuilt by [`render_sessions`] every frame from the
@@ -679,7 +679,7 @@ impl App {
 
     /// Size the selected row's detached pane(s) to the preview's TEXT width, deduped against
     /// [`App::agent_pane_fit`] so a still dashboard forks nothing. Skipped for a preview too small
-    /// to reflow an engine into. See docs/decisions.md, "The preview fits the agent's own terminal
+    /// to reflow an engine into. See backlog decision, "The preview fits the agent's own terminal
     /// to the preview's TEXT width".
     pub(crate) fn fit_agent_pane(
         &self,

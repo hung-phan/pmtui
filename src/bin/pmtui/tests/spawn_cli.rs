@@ -1157,7 +1157,7 @@ fn a_non_final_receipt_at_deadline_is_in_progress() {
     // to wait out, and the broker HOLDS on a receipt it cannot read rather than writing the next
     // transition over it. So polling re-reads the same bytes until the deadline and then reports
     // `in_progress` — a parent left polling a child it will never hear about.
-    // → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+    // → `backlog decision`, "a receipt a reader cannot interpret is not an absent one".
     let session = Session::new();
     let requests = session.requests();
     let mut waiter = FakeWaiter::with(|n| {
@@ -1355,7 +1355,7 @@ fn a_request_the_dashboard_could_never_read_or_write_is_refused_by_the_command()
     // `request_file_present` answer false on a directory nothing can read, so this said "this
     // session never asked for X" — a positive claim about history, from a command that never
     // managed to look. `NotFound` is the only absence; everything else is a reader that could not
-    // see. Recorded as a `docs/review-backlog.md` row by a review of the disposition change, and
+    // see. Recorded as a `backlog task` row by a review of the disposition change, and
     // the same fixture: a FILE where the requests directory belongs.
     let out = session.run(
         &cli(&["--request-id", REQUEST_ID, "--cancel"]),
@@ -2184,7 +2184,7 @@ fn an_orphaned_jobs_answer_ends_the_re_ask_and_outcome_unknown_would_not() {
 /// so on a host whose dashboard is closed one sits here with no receipt beside it — and the listing
 /// used to answer `children: []`, which reads as "you never asked" rather than "nothing is running
 /// it". Measured on a real fleet: two requests waited unclaimed while `--status` said nothing.
-/// → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+/// → `backlog decision`, "an unclaimed request is reported, not omitted".
 #[test]
 fn spawn_status_lists_a_staged_request_that_no_broker_has_claimed() {
     let session = Session::new();
@@ -2574,7 +2574,7 @@ fn a_receipt_from_a_newer_writer_lists_the_state_it_names() {
 /// lists by file NAME and listed it anyway. So one such link produced TWO entries for one request:
 /// an `unreadable` one, and an `unclaimed` one that positively claims nothing picked the request up
 /// — exactly the harmful claim an earlier review measured. Found by two independent reviewers.
-/// → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+/// → `backlog decision`, "a receipt a reader cannot interpret is not an absent one".
 #[test]
 fn a_dangling_receipt_symlink_does_not_list_one_request_twice() {
     let session = Session::new();

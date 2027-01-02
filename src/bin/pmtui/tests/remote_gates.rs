@@ -24,7 +24,7 @@ const LISTING: &str = r#"{"registry":"/r/registry.json","sessions":[
 /// The token the fixture's far `alpha` publishes. A CURRENT far host publishes one for every row,
 /// and a guarded verb must carry it: a removal whose confirmation captured nothing is refused,
 /// because the snapshot cannot tell "this row has no token" from "this row's replacement has not
-/// been polled yet". → `docs/decisions.md`, "a guarded verb compares a row instance, not a row
+/// been polled yet". → `backlog decision`, "a guarded verb compares a row instance, not a row
 /// address".
 const INSTANCE: &str = "alpha-inst-1";
 
@@ -39,7 +39,7 @@ pub(super) fn summary() -> SessionSummary {
 /// (`RemoteFleet::idle_for_test`). The `--list` arm is read by
 /// `the_fleet_read_keeps_rows_when_the_answer_is_not_a_listing`, which calls `fleet::fetch`
 /// directly. That a stub answering the session document to EVERYTHING fed the poll a garbage pane
-/// set is the bug those fixtures had; see `docs/decisions.md`.
+/// set is the bug those fixtures had; see `backlog decision`.
 /// The `--audit` document the stub answers, with ONE decider run so the overlay has something to
 /// draw and the count in the status is falsifiable.
 ///
@@ -202,7 +202,7 @@ pub(super) fn stub_ssh_refusing(dir: &std::path::Path) -> String {
 /// The row-only `"alpha: done over there"` was deleted with the inline path. Asserting the ABSENCE
 /// of a delegation against it had gone vacuous: a host-named status does not start with it, so
 /// `!starts_with(DELEGATED)` passed for free. Use [`nothing_in_flight`] for that question instead.
-/// → `docs/decisions.md`, "the last inline write leaves the render thread".
+/// → `backlog decision`, "the last inline write leaves the render thread".
 const DELEGATED_WITH_HOST: &str = "alpha on devbox: done over there";
 
 /// The status a DISPATCHED verb leaves once the drain has read the far host's answer. The stub
@@ -239,7 +239,7 @@ fn press_s(app: &mut crate::app::App) {
 /// a verb that has not run yet. None of the verbs converted so far BRANCH on the answer, so nothing
 /// else in this suite can tell the two apart — which is exactly why the contract is pinned here,
 /// before `remove`, `restart`, `fork` and the goal-then-tier pair move and start depending on it.
-/// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+/// → `backlog decision`, "a delegated write runs off the render thread, under a key".
 #[test]
 fn a_dispatched_verb_says_dispatched_and_refuses_a_second_one() {
     let (mut app, dir) = remote_app();
@@ -293,7 +293,7 @@ fn a_dispatched_verb_says_dispatched_and_refuses_a_second_one() {
 /// answer — leaves the far write's fate unknown, so those point at the row rather than inviting a
 /// second press of a verb that may already have applied. An older far pmtui is told apart by the
 /// CONTRACT, never the wording, because a new build's usage error also exits 2.
-/// → `docs/decisions.md`, "one registry for every delegated write, and a fourth state for \"not yet\"".
+/// → `backlog decision`, "one registry for every delegated write, and a fourth state for \"not yet\"".
 #[test]
 fn a_dispatched_verbs_failures_each_say_which_one_they_were() {
     let key = || (Some("devbox".to_string()), "alpha".to_string());
@@ -382,7 +382,7 @@ fn a_dispatched_verbs_failures_each_say_which_one_they_were() {
 /// anything, so this is a hazard the dispatch created.
 ///
 /// The gate is therefore per far SESSION, not per verb family, and the inline path asks it too.
-/// → `docs/decisions.md`, "an inline verb must not overtake a dispatched one".
+/// → `backlog decision`, "an inline verb must not overtake a dispatched one".
 #[test]
 fn an_inline_verb_is_refused_while_a_dispatched_one_is_still_out() {
     let (mut app, dir) = remote_app();
@@ -798,7 +798,7 @@ fn a_far_pmd_that_failed_to_start_is_reported_beside_the_saved_goal() {
 /// row and the gate would refuse the second as a duplicate. Armed over an unwritten goal, a far
 /// session nudges the OLD direction under a status that said otherwise — the defect `--goal` exists
 /// to fix. Shape specified by `pmtui-codex`.
-/// → `docs/decisions.md`, "a goal and the dial it arms are one operation".
+/// → `backlog decision`, "a goal and the dial it arms are one operation".
 #[test]
 fn a_refused_goal_never_arms_the_dial_and_a_refused_dial_still_saves_the_goal() {
     let key = (Some("devbox".to_string()), "alpha".to_string());
@@ -1230,7 +1230,7 @@ fn forking_a_busy_remote_row_is_refused_without_a_round_trip() {
 /// host. Each looked the session up by id ALONE, while `refresh` keys the selection on
 /// `(host, id)` because two hosts can hold one id — so these are the sites where a collision
 /// wrote to the WRONG MACHINE's session. `AGENTS.md` asked for this gate for `e`/`w` by name.
-/// See `docs/decisions.md`.
+/// See `backlog decision`.
 ///
 /// `g` IS NO LONGER ONE OF THEM. It delegates `--goal` to the owning host now, because refusing it
 /// left a far session that `m` had just armed with no way to be given a direction — see
@@ -1323,7 +1323,7 @@ fn q_quits_in_one_press_even_while_a_refusal_stands() {
 /// THE TWO SITES THAT ARE NOT A SELECTION. The create form prefills from the selected session, and
 /// the preview caches by it — both by id alone, so a local namesake answered for the remote row.
 /// The cache is the only member of this family that needs NO local registry entry: two rows sharing
-/// an id is enough. See `docs/decisions.md`.
+/// an id is enough. See `backlog decision`.
 #[test]
 fn a_remote_row_neither_prefills_the_create_form_nor_shares_a_preview_cache() {
     let (mut app, dir) = remote_app();
@@ -1366,7 +1366,7 @@ fn a_remote_row_neither_prefills_the_create_form_nor_shares_a_preview_cache() {
 /// so on a collision it found the LOCAL row, read `host: None`, answered "not remote" — silently —
 /// and every delegated verb ran its LOCAL path. For `d` that purged the local namesake's state and
 /// dropped it from this registry while the remote session went untouched. Live where one id exists
-/// on two machines; `personal-wiki` did. See `docs/decisions.md`.
+/// on two machines; `personal-wiki` did. See `backlog decision`.
 #[test]
 fn a_delegated_verb_on_a_collision_reaches_the_host_and_not_the_namesake() {
     let mut local = crate::tests::view("alpha", agent_manager::view::Posture::Monitoring, vec![]);
@@ -1399,7 +1399,7 @@ fn a_delegated_verb_on_a_collision_reaches_the_host_and_not_the_namesake() {
 /// immediately before it. So the write landed on THIS machine: `R` renamed the namesake's registry
 /// entry, and `c` set its `cadence_s` AND wrote `control.json` under an empty root, materialising a
 /// stray `.project-state/` in pmtui's working directory. No test moved the selection between a
-/// prompt opening and its submit, which is why this shipped twice. See `docs/decisions.md`.
+/// prompt opening and its submit, which is why this shipped twice. See `backlog decision`.
 #[test]
 fn a_prompt_opened_on_a_remote_row_never_writes_this_machine_when_the_selection_drifts() {
     for verb in ["rename", "cadence"] {
@@ -1458,7 +1458,7 @@ fn a_prompt_opened_on_a_remote_row_never_writes_this_machine_when_the_selection_
 /// TWO MAPS KEYED BY SESSION ID, which a collision makes one entry. The draft is visible before
 /// Enter so it is not silent, but it is text written for one machine loaded into a send aimed at
 /// another; the escalation dedupe is worse, because the swallowed notification is one a human
-/// never sees. Both measured. See `docs/decisions.md`.
+/// never sees. Both measured. See `backlog decision`.
 #[test]
 fn a_draft_and_an_escalation_belong_to_one_machine_each() {
     let mut local = crate::tests::view("alpha", agent_manager::view::Posture::Monitoring, vec![]);
@@ -1503,7 +1503,7 @@ fn a_draft_and_an_escalation_belong_to_one_machine_each() {
 /// as it does for "this row is local", and `remove_project` reads `false` as "do it here" — so `d`
 /// ran the LOCAL path with the REMOTE id and `session_ops::remove` found the namesake in this
 /// registry. Only a local registry ENTRY is needed, not a local row: that function reads the
-/// registry, not `App::projects`. See `docs/decisions.md`.
+/// registry, not `App::projects`. See `backlog decision`.
 #[test]
 fn a_remote_row_that_left_the_listing_never_falls_back_to_the_namesake() {
     let (mut app, dir) = remote_app();
@@ -1533,7 +1533,7 @@ fn a_remote_row_that_left_the_listing_never_falls_back_to_the_namesake() {
 
 /// AN ID IS UNIQUE WITHIN ONE REGISTRY, so two machines can hold one — and every place that
 /// resolved a row by id ALONE took the FIRST match, which on a collision is the local one. These
-/// pin the three selection surfaces. See `docs/decisions.md`.
+/// pin the three selection surfaces. See `backlog decision`.
 #[test]
 fn a_click_and_a_switch_land_on_the_machine_they_name() {
     let mut local = crate::tests::view("alpha", agent_manager::view::Posture::Monitoring, vec![]);
@@ -1642,7 +1642,7 @@ fn seed_local_namesake(
 /// A CHIP FOR A KEY THAT CAN ONLY REFUSE IS A LIE, and chips are clickable into the same handler.
 /// `e` refuses a remote row, and `w` does too at EVERY tier — while `c` and `r` share
 /// their old `Applies` variants and ARE delegated, which is why this needed two new local-only
-/// variants rather than a conjunct on the shared ones. See `docs/decisions.md`.
+/// variants rather than a conjunct on the shared ones. See `backlog decision`.
 ///
 /// `Goal` and `Directive` ARE OFFERED, and the same rule is why: both delegate now, so HIDING them
 /// would be the lie.
@@ -1688,7 +1688,7 @@ fn the_keybar_hides_the_local_only_chips_on_a_remote_row() {
 /// click is enough, so no gate in an action can catch it. With a local namesake the frame read that
 /// session's marker, ledger and checkpoint, drew ITS pane under a head chipped `@devbox`, and
 /// `fit_agent_pane` resized ITS tmux window. The remote arm must answer instead.
-/// See `docs/decisions.md`.
+/// See `backlog decision`.
 #[test]
 fn the_preview_of_a_remote_row_ignores_a_local_namesake() {
     let (mut app, dir) = remote_app();
@@ -1769,7 +1769,7 @@ fn a_local_session_sharing_the_remote_rows_id_is_not_edited_instead() {
 /// defensible alone: `m` delegated `--tier autopilot` and returned, and `g` refused because
 /// `brief.md` was resolved out of THIS machine's registry. Together they armed a far session with
 /// no direction and no way to give it one — the directionless nudge the local path refuses
-/// outright. → `docs/decisions.md`, "the goal is delegated like the dial".
+/// outright. → `backlog decision`, "the goal is delegated like the dial".
 #[test]
 fn a_remote_goal_is_edited_here_and_written_there() {
     let (mut app, _d) = remote_app();
@@ -2546,7 +2546,7 @@ fn compose_and_submit(app: &mut crate::app::App, text: &str) {
 /// `pmtui-codex` broke a row-and-bytes comparison by dispatching "yes", pressing `Esc`, reopening
 /// the same row and retyping an identical "yes" — the first answer then closed the second composer
 /// and sent the person to the board, which was the first submission's return route and not theirs.
-/// → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+/// → `backlog decision`, "a remote send is dispatched, and only its own answer spends it".
 #[test]
 fn a_second_send_is_refused_and_an_answer_closes_only_its_own_composer() {
     let (mut app, dir) = remote_app();
@@ -2623,7 +2623,7 @@ fn held_sends(held: &super::schedule::HeldWrites) -> usize {
 /// into it. The submission tag alone then still matched, and the first answer closed the form and
 /// took words that had NEVER been sent. Measured by `pmtui-codex` with no `Esc` and no reopen: cached
 /// drafts went to zero. The text equality is the other half of the test, and neither half is enough.
-/// → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+/// → `backlog decision`, "a remote send is dispatched, and only its own answer spends it".
 #[test]
 fn words_added_after_a_dispatch_are_not_discarded_by_its_answer() {
     let (mut app, _d) = remote_app();
@@ -2883,7 +2883,7 @@ fn a_paused_remote_row_is_resumed_rather_than_attached() {
 /// `enabled: false` until the next poll, and `p` then refused a pause the human could not perform
 /// at all. `session_ops::set_enabled` answers `Done::AlreadyThere`, a documented SUCCESS, so the
 /// far host is authoritative and never stale.
-/// → `docs/decisions.md`, "already paused is not a far write", and its reversal.
+/// → `backlog decision`, "already paused is not a far write", and its reversal.
 #[test]
 fn p_on_a_paused_remote_row_sends_pause_and_lets_its_host_answer() {
     let doc = LISTING.replace("\"enabled\":true", "\"enabled\":false");
@@ -3258,7 +3258,7 @@ fn the_fork_action_checks_the_host_itself_not_only_the_key() {
 /// NOTE the direction. The fifth review described the opposite path — a queued REMOTE row
 /// drifting onto the local namesake — but `request_fork` delegates a remote row IMMEDIATELY and
 /// never queues it, so `pending_fork` only ever holds a local row. Carrying the key closes both
-/// directions; only this one is reachable. See `docs/decisions.md`.
+/// directions; only this one is reachable. See `backlog decision`.
 #[test]
 fn a_queued_fork_never_follows_the_selection_onto_another_machine() {
     let (mut app, dir) = remote_app();
@@ -3597,7 +3597,7 @@ fn a_remote_rows_terminal_is_gone_only_when_its_host_says_so() {
 /// one moved to `Applies::LocalAutopilot`. `v` reads THIS machine's ledger, so on a remote row the
 /// Board chip could only refuse — and a chip is clickable into the same handler.
 /// `the_keybar_hides_the_local_only_chips_on_a_remote_row` reads only the NORMAL bar, so it cannot
-/// see this. Found by review. See `docs/decisions.md`.
+/// see this. Found by review. See `backlog decision`.
 #[test]
 fn the_board_keybar_hides_the_local_only_chips_on_a_remote_row() {
     let (mut app, _d) = remote_app();
@@ -3618,7 +3618,7 @@ fn the_board_keybar_hides_the_local_only_chips_on_a_remote_row() {
 /// used to re-resolve the state directory from the LIVE SELECTION by id alone: the attach took
 /// the local namesake's `input.lock` and wrote its attach-intent marker while handing the
 /// terminal to the queued pane — leaving the pane the human was actually typing in UNLOCKED for
-/// pmd, which is the one invariant `AGENTS.md` calls absolute. See `docs/decisions.md`.
+/// pmd, which is the one invariant `AGENTS.md` calls absolute. See `backlog decision`.
 #[test]
 fn a_queued_attach_locks_the_session_it_queued_not_the_one_now_selected() {
     let (mut app, dir) = remote_app();
@@ -3670,7 +3670,7 @@ fn a_queued_attach_locks_the_session_it_queued_not_the_one_now_selected() {
 /// read that one `true` as "it was removed" and ran the whole delegated branch — which DISCARDS
 /// the row's unsent composer draft. `AGENTS.md`: "Drafts never enter project state and clear only
 /// after successful delivery or removal." Hence [`Delegation`]'s third arm: collapsing `Sent` and
-/// `Refused` is the same overloading that caused the first bug. See `docs/decisions.md`.
+/// `Refused` is the same overloading that caused the first bug. See `backlog decision`.
 #[test]
 fn a_refused_remote_remove_keeps_the_draft_it_did_not_deliver() {
     let (mut app, dir) = remote_app();
@@ -4416,7 +4416,7 @@ fn pause_resume_and_the_dial_dispatch_rather_than_blocking() {
 ///
 /// The snapshot cannot answer this question. It is a cache, so "the row carries no token" is also
 /// what it says about a row whose replacement it has not polled yet.
-/// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+/// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
 #[test]
 fn a_removal_that_captured_no_instance_sends_nothing() {
     let (mut app, _d) = remote_app();
@@ -4456,7 +4456,7 @@ fn a_removal_that_captured_no_instance_sends_nothing() {
 ///
 /// The text is what tells them apart, exactly as it does for the message composer and the Scheduler
 /// form — a tag alone cannot, because the slot's tag belongs to A either way.
-/// → `docs/decisions.md`, "a removal retires the draft it was sent with".
+/// → `backlog decision`, "a removal retires the draft it was sent with".
 #[test]
 fn a_removal_does_not_retire_a_draft_typed_after_it_was_sent() {
     let (mut app, dir) = remote_app();
@@ -4526,7 +4526,7 @@ fn an_answer_refused_by_the_gate_keeps_its_overlay_and_text() {
 /// fork on one session on 2026-12-31, and recorded the fork reaching the host FIRST. That is the
 /// hazard "an inline verb must not overtake a dispatched one" was written about, which outlived the
 /// deletion of the inline path — a map boundary is not a resource boundary.
-/// → `docs/decisions.md`, "one far session serializes across both registries".
+/// → `backlog decision`, "one far session serializes across both registries".
 #[test]
 fn a_verb_is_refused_while_a_message_to_the_same_far_session_is_out() {
     let (mut app, _d) = remote_app();
@@ -4565,7 +4565,7 @@ fn a_verb_is_refused_while_a_message_to_the_same_far_session_is_out() {
 
 /// AND THE OTHER DIRECTION: a message is refused while a VERB is out for the same far session. Both
 /// halves are needed, because either gate alone leaves the ordering hazard open in one direction.
-/// → `docs/decisions.md`, "one far session serializes across both registries".
+/// → `backlog decision`, "one far session serializes across both registries".
 #[test]
 fn a_message_is_refused_while_a_verb_on_the_same_far_session_is_out() {
     let (mut app, _d) = remote_app();
@@ -4610,7 +4610,7 @@ fn a_message_is_refused_while_a_verb_on_the_same_far_session_is_out() {
 /// two failures at once: it sends a human to a file on another machine, and a SCHEDULED job has no
 /// parent to have a receipt. Reported as "when i view the schedule output, i cannot see anything if
 /// i am not in the host".
-/// → `docs/decisions.md`, "a far job's transcript is fetched when a human looks at it".
+/// → `backlog decision`, "a far job's transcript is fetched when a human looks at it".
 #[test]
 fn a_finished_far_jobs_transcript_is_drawn_from_its_own_host() {
     let (mut app, _d) = remote_app();

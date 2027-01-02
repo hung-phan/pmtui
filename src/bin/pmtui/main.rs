@@ -233,7 +233,7 @@ fn emit_listing<T>(
 /// never resolves the dashboard's defaults (the registry path under `$HOME`).
 fn parse_action(argv: &[String]) -> std::result::Result<Action, spawn_cli::UsageError> {
     // FOR A PERSON, not a skew probe: a host that predates this flag cannot answer it, which is why
-    // remote callers read `session`'s `command` field instead (docs/decisions.md, 2026-12-04).
+    // remote callers read `session`'s `command` field instead (backlog decision, 2026-12-04).
     if argv
         .first()
         .is_some_and(|arg| arg == "--version" || arg == "-V")
@@ -892,7 +892,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
         // A CHILD'S LAST BYTES CAN LAND AFTER ITS RESTORE. `restore_tui` clears, but output still
         // in the tty's queue is written over the fresh frame, and ratatui then only rewrites the
         // cells it believes changed — so the scribble stays. One more clear on the frame AFTER a
-        // handoff repairs it. See `docs/decisions.md`.
+        // handoff repairs it. See `backlog decision`.
         if crate::session::took_the_terminal() {
             terminal.clear()?;
         }

@@ -126,7 +126,7 @@ fn the_checkpoint_bounds_in_the_skill_match_the_enforced_ones() {
 /// name: swapping two kinds between the two headings left it green, and a ninth `StopKind` needed no
 /// entry anywhere. Membership comes from `policy::is_worker_uncertainty`, whose own match is
 /// exhaustive, so a new kind fails to compile there before it can go unnamed here.
-/// → `docs/decisions.md`, "the worker skill names the kinds that reach a human".
+/// → `backlog decision`, "the worker skill names the kinds that reach a human".
 #[test]
 fn the_skill_names_the_kinds_that_reach_a_human_and_the_kinds_that_do_not() {
     use crate::pmstate::StopKind;

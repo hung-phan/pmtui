@@ -21,7 +21,7 @@ use crate::view::{Posture, ProjectView, SessionSummary};
 /// state word there buckets idle unless that host says the pane is working — which is the safe
 /// direction and the same answer a known-but-quiet state word gets. The choice still governs a
 /// DRIVEN far row, which keeps the posture arms.
-/// → `docs/decisions.md`, "a far row's glyph follows its host's answer".
+/// → `backlog decision`, "a far row's glyph follows its host's answer".
 pub const UNKNOWN_POSTURE: Posture = Posture::Running;
 
 /// One remote session as a dashboard row. `host` is the label drawn, not the ssh target.

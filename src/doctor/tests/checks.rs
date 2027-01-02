@@ -1556,7 +1556,7 @@ fn the_bus_reading_handles_unparseable_output_a_refusal_and_a_missing_program() 
 /// "the turn-end hook is firing for only some turns … restart the session" named a fault the
 /// scheduler had already decided not to act on, with a remedy that cannot fix an engine-side
 /// notify. Every other test for this check seeds claude, which is why the codex case went unnoticed.
-/// → `docs/decisions.md`, "a shortfall is a ratio, not a count".
+/// → `backlog decision`, "a shortfall is a ratio, not a count".
 #[test]
 fn a_codex_rows_turn_signal_is_advisory_rather_than_a_warning() {
     let dir = tempfile::tempdir().unwrap();
@@ -1610,7 +1610,7 @@ fn a_codex_rows_turn_signal_is_advisory_rather_than_a_warning() {
 /// A LATCHED DECIDER IS REPORTED, because nothing else says so. `latch_off` prints one stderr line
 /// per run and then every policy-eligible decision escalates with no verdict, which a human reads as
 /// "pmd keeps asking me things". Measured on a real fleet, not invented: see
-/// `docs/decisions.md`, "three right refusals are not a broken decider".
+/// `backlog decision`, "three right refusals are not a broken decider".
 #[test]
 fn a_latched_decider_is_a_warning_with_its_reason_and_no_false_remedy() {
     let dir = tempfile::tempdir().unwrap();

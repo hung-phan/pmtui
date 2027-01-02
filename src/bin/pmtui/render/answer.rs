@@ -48,7 +48,7 @@ pub(crate) fn render_answer(
         // THE STOP THIS OVERLAY CAPTURED, never `stops.first()`: when a tick retires the captured
         // stop under an open overlay, drawing the sibling that takes its place puts a question
         // nobody chose over the old draft while the keys still answer the retired one. Say it is
-        // gone instead. → `docs/decisions.md`.
+        // gone instead. → `backlog decision`.
         let Some(stop) = app.answering_stop() else {
             let inner = draw_overlay_frame(
                 f,

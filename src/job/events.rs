@@ -118,7 +118,7 @@ pub struct DecisionRecord {
     /// `summary` holds only the FIRST question, which made the repeat test in `marker.rs` blind to a
     /// re-asked second question. Empty on a record written before this field existed, and on every
     /// non-escalation kind.
-    /// → `docs/decisions.md`, "a repeat is recognised per question, not per group".
+    /// → `backlog decision`, "a repeat is recognised per question, not per group".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<u64>,
 }

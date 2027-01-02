@@ -254,7 +254,7 @@ fn a_drain_stops_when_nothing_is_outstanding() {
 /// twelve frames is real process timing: it did on macOS in 2 of 3 runs and never on this devbox,
 /// which is the whole flake. What the drain DOES promise is that a later refresh puts the reason
 /// back, so that is what this waits for.
-/// → `docs/decisions.md`, "a drain does not own the status slot".
+/// → `backlog decision`, "a drain does not own the status slot".
 #[test]
 fn a_drain_keeps_running_until_the_request_it_found_is_answered() {
     let fx = broker();
@@ -458,7 +458,7 @@ fn a_headless_broker_that_loses_the_lease_asks_for_nothing() {
 /// `pmtui-codex` measured the primitive here too: a `LOCK_EX|LOCK_NB` probe acquired with no
 /// waiters, blocked with two, STAYED blocked after the first exited normally, and acquired once the
 /// second was `SIGKILL`ed and reaped.
-/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+/// → `backlog decision`, "a waiter proves itself by holding a lock, not by describing itself".
 #[test]
 fn a_hand_over_is_honoured_while_any_waiter_holds_its_lock() {
     let fx = broker();
@@ -533,7 +533,7 @@ fn a_drain_hands_the_lease_over_when_a_dashboard_asks() {
 }
 
 /// A broker WITHOUT `--drain` is a human's own process and keeps its lease: only an auto-drain
-/// yields. → `docs/decisions.md`, "a drain yields the broker lease to a dashboard that wants it".
+/// yields. → `backlog decision`, "a drain yields the broker lease to a dashboard that wants it".
 #[test]
 fn a_broker_without_drain_keeps_the_lease_even_when_asked() {
     let fx = broker();
@@ -577,7 +577,7 @@ fn a_waiters_lock_that_cannot_be_opened_is_reported_and_not_fatal() {
 /// exclusively for the microseconds of its test, so a dashboard's join can lose that race — and
 /// unlike the CLI, which must retry inside its own deadline, a dashboard simply asks again on the
 /// next frame. What it must NOT do is report a fault or record a lock it never took.
-/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+/// → `backlog decision`, "a waiter proves itself by holding a lock, not by describing itself".
 #[test]
 fn a_dashboard_whose_join_is_contended_records_nothing_and_says_nothing() {
     let fx = fixture(LaunchKind::Job, "", None, None);
@@ -642,7 +642,7 @@ fn a_waiters_probe_that_cannot_run_keeps_the_lease_and_is_reported() {
 /// This is the decision, not the plumbing — whether an exec failed depends on this process's own
 /// binary being replaced, which a test runner cannot do to itself, and one attempt is already
 /// covered in `selfexec/tests.rs`.
-/// → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+/// → `backlog decision`, "a draining broker becomes the new build at a frame boundary".
 #[test]
 fn a_failed_refresh_backs_off_and_an_unchanged_one_is_eligible_next_frame() {
     use crate::broker_loop::next_refresh_attempt_after;

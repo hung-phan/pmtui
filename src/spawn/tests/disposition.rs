@@ -149,7 +149,7 @@ fn a_foreign_receipt_holds_even_when_it_also_carries_the_illegal_state() {
 
 /// `unclaimed` STAYS ABSENCE, BY A MEASURED DECISION. A forged one would otherwise take a request id
 /// for ever: `proves_staged` reads any state that is not `claimed` as proof a row was staged.
-/// → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+/// → `backlog decision`, "an unclaimed request is reported, not omitted".
 #[test]
 fn a_receipt_carrying_unclaimed_is_illegal_and_does_not_hold() {
     let d = dir_with(&raw(ID, "unclaimed", ""), ID);

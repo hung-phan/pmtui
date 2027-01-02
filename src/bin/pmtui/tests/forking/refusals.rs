@@ -225,7 +225,7 @@ fn fork_with_nothing_selected_names_the_key() {
 /// could not stop keeps its row, "because removing the row would hide a live process" — and
 /// `Killed::Unconfirmed` is exactly that case wearing an `Ok`. The sibling above covers an `Err`;
 /// this covers the kill that answered without killing, where the pane is deliberately LEFT ALIVE.
-/// → `docs/decisions.md`, "a discard that proved nothing keeps the row".
+/// → `backlog decision`, "a discard that proved nothing keeps the row".
 #[test]
 fn a_fork_whose_kill_proved_nothing_keeps_its_disabled_row() {
     let reused_id = SOURCE_ID.to_ascii_uppercase();

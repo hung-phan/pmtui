@@ -61,7 +61,7 @@ pub fn replaced(exe: &Path, baseline: Option<(u64, u64)>) -> bool {
 /// DIAGNOSTIC ONLY, and that bound is deliberate. It decides no cleanup and ends no process: an
 /// answer of `false` costs a person nothing but the hint. `/proc` visibility is not a reliable fact
 /// about another namespace — `pmtui-codex` measured a live server reading as absent across one — so
-/// nothing destructive may ever read this. → `docs/decisions.md`, "proc is a hint about this
+/// nothing destructive may ever read this. → `backlog decision`, "proc is a hint about this
 /// process, never evidence about another".
 ///
 /// `false` whenever the link cannot be read, so a permissions error is never read as a replacement.
@@ -89,7 +89,7 @@ pub fn running_a_replaced_binary() -> bool {
 ///
 /// shortcut: a file genuinely NAMED `... (deleted)` reads as replaced. It costs one extra sentence
 /// on a message that is already a failure, and nothing reads this but prose.
-/// → `docs/decisions.md`, "a process that predates its file should say so".
+/// → `backlog decision`, "a process that predates its file should say so".
 pub(crate) fn unlinked_image(link_target: &str) -> bool {
     link_target.ends_with(" (deleted)")
 }

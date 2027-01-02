@@ -170,7 +170,7 @@ fn children_land_their_own_work_and_completion_stays_with_the_human() {
         "neither the coordinator nor the human is the merge queue"
     );
     // THE CHILD'S SUMMARY IS THE ANSWER, by the human's choice: a git check had nothing to read
-    // for a child that made no commit. See docs/decisions.md, "the coordinator trusts a child's
+    // for a child that made no commit. See backlog decision, "the coordinator trusts a child's
     // summary on landing".
     assert!(
         prose.contains("Its summary says whether it") && !prose.contains("is-ancestor"),
@@ -247,7 +247,7 @@ fn it_forbids_the_shapes_that_have_no_governor() {
     // THE WORDING SAYS WHY NOW. A flat "do not give a reason" reads as concealment to a reader who
     // does not have this comment, and a published security audit read it exactly that way. The
     // instruction is unchanged; the skill states the limitation instead of only obeying it.
-    // → `docs/decisions.md`, "a security audit found three wrong instructions, and one finding we
+    // → `backlog decision`, "a security audit found three wrong instructions, and one finding we
     // dispute".
     assert!(
         prose.contains("Report the request as `queued`.")
@@ -260,7 +260,7 @@ fn it_forbids_the_shapes_that_have_no_governor() {
     // 2026-12-20 — `spawn::list_requests` now enumerates requests and emits
     // `ReceiptState::Unclaimed` (`spawn_status.rs`) — and neither the skill nor this guard
     // followed. A guard outlived its reason and pinned a false instruction in place.
-    // → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    // → `backlog decision`, "an unclaimed request is reported, not omitted".
     assert!(
         prose.contains("The dispatch command reports `queued` for it")
             && prose.contains("shows it as `unclaimed`"),

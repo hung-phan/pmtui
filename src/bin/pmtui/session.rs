@@ -32,7 +32,7 @@ fn restore_tui(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     // these are ones a child can leave behind and pmtui never sets, so nothing else would ever
     // put them back. A remote attach made this visible: after Ctrl+Q the dashboard came back
     // dropping characters at intervals ("test" read as " est") and showing cells from the frame
-    // before — see `docs/decisions.md`.
+    // before — see `backlog decision`.
     let _ = std::io::stdout().write_all(RESET_INHERITED_MODES.as_bytes());
     let _ = std::io::stdout().flush();
     terminal.clear()?;
@@ -549,7 +549,7 @@ pub(crate) fn editor_command() -> String {
 /// `Some("")`, which used to beat `$EDITOR` AND the `vi` fallback, so EVERY handoff in the product
 /// — brief, goal, directive, send and the scheduled task — died with `could not launch editor ""`.
 /// Hit live under real tmux by the agent that added the scheduled task's own handoff.
-/// → `docs/decisions.md`, "the scheduled task is composed in $EDITOR, by the create form's own key".
+/// → `backlog decision`, "the scheduled task is composed in $EDITOR, by the create form's own key".
 pub(crate) fn editor_command_from(visual: Option<String>, editor: Option<String>) -> String {
     // Trimmed, not just tested: the name goes straight to `Command::new`, which would look for a
     // program literally called `" vim "`.
@@ -574,7 +574,7 @@ pub(crate) fn editor_command_from(visual: Option<String>, editor: Option<String>
 /// supporting editor arguments and is not what git's `GIT_EDITOR` promises either. So the parse
 /// prevents text being read as shell syntax; it cannot protect against whoever sets the environment
 /// choosing which executable runs, and is not meant to.
-/// → `docs/decisions.md`, "an editor setting may carry arguments, and is parsed without a shell".
+/// → `backlog decision`, "an editor setting may carry arguments, and is parsed without a shell".
 ///
 /// `tmp` is appended as ONE literal word after the parse, so a temp path containing a space is
 /// never re-split.

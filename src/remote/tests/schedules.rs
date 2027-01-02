@@ -1,5 +1,5 @@
 //! Reading another host's scheduled tasks, where the one rule is that a failure must never read
-//! as "that host has no tasks". → `docs/decisions.md`, "a scheduled task's host is its registry,
+//! as "that host has no tasks". → `backlog decision`, "a scheduled task's host is its registry,
 //! not a field on the task".
 
 use crate::remote::fleet::{
@@ -270,7 +270,7 @@ fn an_unreachable_host_is_not_an_empty_schedule() {
 /// AND A RUN WITH NO ENTRY IS DROPPED. `bound_entries` caps the list at `SCHEDULES_MAX`; without
 /// the same bound on this map a far host could send any number of keys about tasks it did not list,
 /// and the map would outgrow the list it is supposed to be about.
-/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+/// → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
 #[test]
 fn a_far_last_run_is_bounded_to_the_list_it_is_about_and_sanitised() {
     let doc = format!(

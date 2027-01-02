@@ -312,7 +312,7 @@ impl App {
         // compare anything. `session` and `root` were resolved when the field opened and
         // `session_name` is a pure function of `(id, root)`, so a replacement at the same address
         // has the IDENTICAL pane name — the composer's prose would land in the new session's agent.
-        // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+        // → `backlog decision`, "a guarded verb compares a row instance, not a row address".
         if let Some(expected) = t.instance.as_deref()
             && !self.row_still_carries(&t.id, expected)
         {
@@ -337,7 +337,7 @@ impl App {
     /// slot — a refusal, possibly. Reporting only the PENDING ones dropped it with no screen and no
     /// log line. Both halves are snapshotted together here, and the finished ones are logged, because
     /// the status pane is already gone. Both reported by `pmtui-codex`.
-    /// → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+    /// → `backlog decision`, "a remote send is dispatched, and only its own answer spends it".
     pub(crate) fn report_sends_at_exit(&self) -> Option<String> {
         let (answered, pending): (Vec<String>, Vec<String>) = {
             let map = self.sending_messages.lock().ok()?;
@@ -412,7 +412,7 @@ impl App {
     /// A FAILURE SPENDS NOTHING AT ALL. The draft and the composer stay exactly as they are, and an
     /// ssh loss is reported as unknown rather than failed — the far pane is the only place that can
     /// say whether it arrived.
-    /// → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+    /// → `backlog decision`, "a remote send is dispatched, and only its own answer spends it".
     pub(crate) fn drain_sent_messages(&mut self) {
         let Ok(mut map) = self.sending_messages.lock() else {
             return;

@@ -308,7 +308,7 @@ fn every_daily_time_round_trips_through_the_rule_and_back() {
 ///
 /// AND EVERY MISSING PIECE IS "NOTHING TO REPORT", NOT AN ERROR: a task that never fired, a state
 /// file that is not there, a receipt cleaned up behind a retired job. None of those is worth a row.
-/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+/// → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
 #[test]
 fn a_tasks_last_run_is_read_from_the_receipt_that_run_left() {
     use crate::spawn::{JobOutcome, JobResult, ReceiptState, SpawnReceipt};

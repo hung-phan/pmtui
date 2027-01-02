@@ -3081,7 +3081,7 @@ const FAR_LISTING_NAMED: &str = r#"{
 /// told a LIVE peer was dead, while `--to agent-manager@<host>` delivered at once. The same probe
 /// showed the refusal ADVANCING the sender's hop count, which the local arm avoids on purpose:
 /// a job is "refused HERE — before the hop ledger, so it costs no budget".
-/// → `docs/decisions.md`, "a name across hosts is refused with the id, like a name at home".
+/// → `backlog decision`, "a name across hosts is refused with the id, like a name at home".
 #[test]
 fn a_cross_host_name_is_refused_with_the_id_and_spends_no_hop() {
     let fx = Fx::new(&[("me", "w/me")]);

@@ -896,7 +896,7 @@ fn set_launch_state(b: &Broker, state: LaunchState) {
 /// one, or the receipt becoming unreadable between the frame check and the lookup. The hold is
 /// correct by construction rather than by this test, and is kept for that reason; this test guards
 /// the outcome, including against a future change to the frame check that would stop holding first.
-/// → `docs/decisions.md`, "a failed lookup must not erase the endpoint it could not read".
+/// → `backlog decision`, "a failed lookup must not erase the endpoint it could not read".
 #[test]
 fn a_failed_endpoint_lookup_leaves_a_legacy_receipt_byte_identical() {
     let mut b = staged_then_crashed();
@@ -965,7 +965,7 @@ fn recovery_from_attempted_says_the_terminal_is_gone_when_its_server_answered() 
 /// `has-session` answers `Ok(false)` for an unreachable socket exactly as it does for a session that
 /// ended, and this recovery is the one reader that turns that into "its terminal is gone" in the
 /// parent's receipt — a claim about a child that may be working, whose files are kept and whose row
-/// stays enabled. → `docs/decisions.md`, "a named socket nobody answered is not an empty one".
+/// stays enabled. → `backlog decision`, "a named socket nobody answered is not an empty one".
 #[test]
 fn recovery_from_attempted_does_not_say_the_terminal_is_gone_when_nothing_answered() {
     let mut b = staged_then_crashed();
@@ -1094,7 +1094,7 @@ fn a_child_no_record_can_place_is_offered_no_attach_command() {
 /// write, and the launch reporting `None` — are each caught, but only by tests named for READINESS,
 /// which is coverage that a later edit to those tests removes without anyone noticing. This asserts
 /// the recorded value against what the driver reported, by name.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn a_launch_records_the_server_its_own_new_session_reported() {
     let mut b = broker();
@@ -1123,7 +1123,7 @@ fn a_launch_records_the_server_its_own_new_session_reported() {
 /// then not entitled to say the child is here: its own server is a GUESS, and the previous shape of
 /// this test asserted that guess. `pmtui-codex` measured where guessing leads, so the answer is now
 /// `outcome_unknown` — which keeps the row, keeps it enabled, and sends nothing a second time.
-/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+/// → `backlog decision`, "an endpoint nothing names is not an endpoint known to be empty".
 #[test]
 fn a_recovered_child_no_record_can_place_is_outcome_unknown() {
     let mut b = staged_then_crashed();
@@ -2565,7 +2565,7 @@ fn an_announced_hold_stops_overwriting_every_other_status() {
 /// is read as absence on purpose. A disposition that held everything it could not parse would
 /// reverse that quietly, and the existing test for it asserts only that the parse FAILS — nothing
 /// held the consequence until this.
-/// → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+/// → `backlog decision`, "an unclaimed request is reported, not omitted".
 #[test]
 fn a_forged_unclaimed_receipt_is_still_read_as_no_receipt_at_all() {
     let mut b = broker();
@@ -2658,7 +2658,7 @@ fn newer_writer_receipt(id: &str) -> String {
 /// spawning for EVERY project on the host, permanently, which a downgrade with jobs in flight
 /// reaches without any malice. Leaving the queue is neither an answer nor abandonment — the receipt
 /// is not written, and discovery offers the request again.
-/// → `docs/decisions.md`, "a held seat goes back to the admission gate".
+/// → `backlog decision`, "a held seat goes back to the admission gate".
 #[test]
 fn a_job_held_past_the_grace_gives_up_its_seat_and_is_offered_again() {
     let mut b = broker();

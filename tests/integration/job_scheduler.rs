@@ -991,7 +991,7 @@ done
     );
     // The seed's 1s cadence would read the pane again while the answered dialog is still redrawing,
     // and park it on a person over the audit asserted below.
-    // → `docs/decisions.md`, "the dialog test runs at a cadence the product sets".
+    // → `backlog decision`, "the dialog test runs at a cadence the product sets".
     agent_manager::job::save(
         &paths,
         &agent_manager::job::AgentLoopState::fresh(
@@ -1173,7 +1173,7 @@ fn the_next_nudge_echoes_the_agents_reported_next_step() {
         // A PANE'S PATH IS ITS SHELL'S: without this, zsh's `~/.zshenv` prepends to `PATH` inside
         // the pane and a REAL engine answers instead of the nudge-counting stub, so the marker this
         // test waits 60s for is never written.
-        // → `docs/decisions.md`, "a pane's PATH is its shell's, not the server's".
+        // → `backlog decision`, "a pane's PATH is its shell's, not the server's".
         .env("SHELL", "/bin/sh")
         .env("ECC_GATEGUARD", "off")
         .env("PM_TURN_HOOK", "off")

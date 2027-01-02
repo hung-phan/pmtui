@@ -15,7 +15,7 @@
 //!
 //! `checkpoint.json` has had exactly these guards since it was introduced and `doctor` carries a
 //! second copy; this module is the one implementation, so the next reader of a worker-written file
-//! inherits it instead of rediscovering the hazard. → `docs/decisions.md`.
+//! inherits it instead of rediscovering the hazard. → `backlog decision`.
 
 use std::fs::File;
 use std::io::Read;

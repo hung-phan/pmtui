@@ -243,7 +243,7 @@ pub(super) fn exact(session: &str) -> String {
 /// - PANE form (`=<name>:`): `send-keys`, `paste-buffer`, `capture-pane`,
 ///   `display-message` — it resolves its target like a pane, and the bare
 ///   session anchor is answered with exit 0 and no output.
-///   → `docs/decisions.md`, "`display-message` takes the pane form"
+///   → `backlog decision`, "`display-message` takes the pane form"
 /// - session form (`=<name>`): `has-session`, `list-clients`, `kill-session`,
 ///   `attach-session`.
 ///
@@ -347,7 +347,7 @@ fn term_group(session: &str, raw: &str) -> Result<()> {
 /// only WHO ANSWERED, never that the session was gone, and `AlreadyGone` satisfies
 /// [`Killed::kill_is_settled`], so `drop_row` would then delete files on the strength of an
 /// ambiguous reply. Binding the kill was supposed to ADD evidence, not license a weaker reading of
-/// it than the path it replaces. → `docs/decisions.md`, "a bound kill still has to name its absence".
+/// it than the path it replaces. → `backlog decision`, "a bound kill still has to name its absence".
 pub(super) fn classify_bound_kill(
     ok: bool,
     stdout: &str,
@@ -372,7 +372,7 @@ pub(super) fn classify_bound_kill(
         // the name is a PREFIX, and any diagnostic merely mentioning `no current target` would have
         // counted — including in a SUCCESS response that never printed `KILLED`. Hence the `!ok`
         // requirement: these are failure diagnostics, so a success that did not kill is not one.
-        // → `docs/decisions.md`, "a bound kill still has to name its absence".
+        // → `backlog decision`, "a bound kill still has to name its absence".
         let whole_line = |want: &str| stderr.lines().any(|line| line.trim() == want);
         let names_this_session = whole_line(&format!("can't find session: {session}"));
         if !ok && (names_this_session || whole_line("no current target")) {
@@ -567,7 +567,7 @@ impl TmuxDriver {
     /// and a shell rc that rewrites `PATH` — zsh sources `~/.zshenv` on every invocation — is
     /// applied after this. So this answer is an upper bound on what a pane can find, which is the
     /// direction [`Self::pane_resolves`] needs.
-    /// → `docs/decisions.md`, "a pane's PATH is its shell's, not the server's".
+    /// → `backlog decision`, "a pane's PATH is its shell's, not the server's".
     fn server_path(&self) -> Option<String> {
         let out = self
             .base()
@@ -652,7 +652,7 @@ fn arm_parent_death(_c: &mut Command) {}
 /// EQUAL to itself and attests on a pid alone. Pid reuse is exactly what the start time is here to
 /// rule out. Found twice independently: by a mutation that deleted both filters and broke no test,
 /// and by `pmtui-codex` reading the same line.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 pub(super) fn parse_server_identity(text: &str) -> Option<String> {
     let id = text
         .lines()
@@ -702,7 +702,7 @@ impl Driver for TmuxDriver {
         // and between the two the address can be answered by a different process — which is the
         // whole defect this identity exists for. Measured on 3.6a: `-P -F` on `new-session` prints
         // the format for the session it just made, and `#{pid}`/`#{start_time}` there are the
-        // SERVER's. → `docs/decisions.md`, "a socket path is an address, not a server process".
+        // SERVER's. → `backlog decision`, "a socket path is an address, not a server process".
         let made = self
             .base()
             .arg("new-session")
@@ -978,7 +978,7 @@ impl Driver for TmuxDriver {
     ///
     /// A `has-session` fast path is deliberately ABSENT. A positive answer from it is not identity
     /// proof, and this probe exists to be the thing a destructive step may rely on.
-    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    /// → `backlog decision`, "a socket path is an address, not a server process".
     fn observe_server(&self, session: &str) -> Result<crate::tmux::ServerAnswer> {
         use crate::tmux::ServerAnswer;
         let out = self
@@ -1162,7 +1162,7 @@ impl Driver for TmuxDriver {
         // server answers `observe_server` with an identity and no rows. The claim is exactly the
         // `can't find session: <name>` arm's — a server answered and the target is not on it — and it
         // is NOT an identity claim; that comparison stays in broker policy.
-        // → `docs/decisions.md`, "a live but empty server is not a failed kill".
+        // → `backlog decision`, "a live but empty server is not a failed kill".
         match self.observe_server(session)? {
             crate::tmux::ServerAnswer::Answered { present: false, .. } => Ok(Killed::AlreadyGone),
             // Nothing answered the listing either, so nothing about this address settles a kill.
@@ -1185,7 +1185,7 @@ impl Driver for TmuxDriver {
     /// inside the condition. [`classify_bound_kill`] holds the measurements; this holds the
     /// invocation. The kill target is in session syntax (`=name`) and the identity is validated as
     /// two numbers, because both are interpolated into a string tmux itself parses.
-    /// → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+    /// → `backlog decision`, "a kill reaches the server the probe cleared".
     fn terminate_bound(&self, session: &str, expected: Option<&str>) -> Result<Killed> {
         let Some(expected) = expected else {
             return self.terminate(session);
@@ -1361,7 +1361,7 @@ impl Driver for TmuxDriver {
         // THE PROOF IS CODEX'S ALONE, measured: codex's first Enter only confirms the paste, so a
         // second is needed; claude 2.1.316 submits on ONE Enter (checked three ways through a real
         // pane). Do not add a claude recheck arm without a capture of claude stranding text in its
-        // box — see docs/decisions.md. `pane_refusal` still reads BOTH composers, because that is a
+        // box — see backlog decision. `pane_refusal` still reads BOTH composers, because that is a
         // different question: a retry must not paste onto codex's stranded text.
         let attempts = if codex { CODEX_SUBMIT_ATTEMPTS } else { 1 };
         for _ in 0..attempts {

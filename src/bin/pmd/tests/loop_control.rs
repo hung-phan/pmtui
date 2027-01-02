@@ -54,7 +54,7 @@ fn exit_messages_explain_why_the_daemon_stopped() {
 /// A SCHEDULED TASK OUTRANKS BOTH EXITS. Residency is decided from session rows, and an entry is not
 /// a row, so a fleet of scheduled tasks and nothing else exited at the idle boundary and never fired
 /// again. pmd is the only thing that fires an entry, so it has to stay.
-/// -> `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+/// -> `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
 #[test]
 fn a_scheduled_task_keeps_the_daemon_past_both_exits() {
     assert_eq!(

@@ -167,7 +167,7 @@ pub struct LaunchRecord {
     /// write (which records the socket, before the launch) and this one all leave it absent. A row
     /// in that window is NOT repaired by adopting whoever now holds the socket — that is the very
     /// case this field exists to catch, wearing a migration costume.
-    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    /// → `backlog decision`, "a socket path is an address, not a server process".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
 }
@@ -244,7 +244,7 @@ pub struct ProjectEntry {
     ///
     /// `Option` because a registry written before the field existed has none, and a writer that
     /// predates it DROPS it on save. It is filled by an explicit migration, never by a read.
-    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
 }
@@ -356,7 +356,7 @@ impl Registry {
     /// that then diverged in silence — measured by the Mac session on a 0.5.7 build, and on the
     /// build that first resolved the derived paths: the alias kept `enabled: false` and its target
     /// still said `true`. Resolving here writes the target, and the alias stays an alias.
-    /// → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+    /// → `backlog decision`, "a derived path is only as unique as the spelling it came from".
     pub fn save(&self, path: &Path) -> Result<()> {
         state::write_json_atomic(&crate::lease::canonical_registry(path), self)
     }
@@ -399,7 +399,7 @@ impl Registry {
 
     /// The same lease, TAKEN AND HELD, for a caller whose file work must be atomic with its write:
     /// a cleanup that deletes the files a row names must not have a session re-created at that id
-    /// underneath it. → `docs/decisions.md`, "the files a row names are deleted under its lease".
+    /// underneath it. → `backlog decision`, "the files a row names are deleted under its lease".
     pub fn lease(path: &Path) -> std::result::Result<WriteLease<'_>, UpdateError> {
         // The target's spelling, like the save itself: an alias and its target must serialise
         // against each other, not take a lock each.
@@ -441,7 +441,7 @@ impl WriteLease<'_> {
     /// created, and [`Registry::lease`] handed back an unlocked lease ON PURPOSE: an ordinary
     /// mutation proceeds, because a dashboard that cannot pause a session on a read-only mount is
     /// worse than one unserialised write.
-    /// → `docs/decisions.md`, "Every registry mutation takes a write lease".
+    /// → `backlog decision`, "Every registry mutation takes a write lease".
     ///
     /// THAT TRADE IS FOR A MUTATION, NOT FOR A DELETION. A caller whose leased scope DELETES files
     /// — a resume marker, a worktree, a state subtree — asks this and refuses, because the row it
@@ -469,7 +469,7 @@ impl WriteLease<'_> {
     /// RERUNNABLE BY DESIGN, and that is not only about crashes: a writer that predates the field
     /// DROPS it on save, so a machine can go from stamped back to unstamped. A later run mints a
     /// NEW token for such a row, which correctly refuses any confirmation captured before it.
-    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     pub fn migrate_instance_ids(self) -> std::result::Result<usize, UpdateError> {
         if !self.is_locked() {
             return Err(UpdateError::Unreadable(anyhow::anyhow!(

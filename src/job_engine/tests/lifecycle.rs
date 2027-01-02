@@ -374,7 +374,7 @@ fn ledger_save_failure_terminates_the_just_launched_session() {
 /// writes an END, so acting on a `Killed::Unconfirmed` would claim a stop that did not happen — the
 /// same class of lie as publishing `cancelled` for a live child. Both callers in `daemon::mod` treat
 /// the `Err` conservatively, so refusing strands nothing.
-/// → `docs/decisions.md`, "an abort that proved nothing records nothing".
+/// → `backlog decision`, "an abort that proved nothing records nothing".
 #[test]
 fn abort_refuses_when_nothing_proved_the_loop_session_was_killed() {
     let mut fx = setup(Tier::Standard, Engine::Claude, Some(300));

@@ -36,7 +36,7 @@ pub const SUPERVISOR_CODEX_MODEL_ENV: &str = "PM_SUPERVISOR_CODEX_MODEL";
 ///
 /// macOS ships no `timeout`, so naming it as the program made every consult there exit 127. Without
 /// it the harness's own reap deadline is the bound.
-/// → `docs/decisions.md`, "a consult starts on a machine with no `timeout`".
+/// → `backlog decision`, "a consult starts on a machine with no `timeout`".
 const BOUNDED_RUN: &str = "command -v timeout >/dev/null 2>&1 && exec timeout \"$@\"; \
      shift 3; exec \"$@\"";
 

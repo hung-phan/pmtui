@@ -527,7 +527,7 @@ fn discard(deps: &ForkDeps<'_>, fork: &StagedFork, launched: bool) -> Result<(),
         // broken by `Killed::Unconfirmed`, where nothing answered at that address and the child may
         // still be running. Acting on it deletes the row AND the reserved state directory, so the
         // live process is hidden exactly as the contract forbids.
-        // → `docs/decisions.md`, "a discard that proved nothing keeps the row".
+        // → `backlog decision`, "a discard that proved nothing keeps the row".
         match deps.driver.terminate(&fork.session) {
             Err(error) => {
                 return Err(format!(

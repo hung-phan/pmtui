@@ -464,7 +464,7 @@ fn inspect_marker(
 /// holding it 51 minutes. So warning a human that the hook is intermittent, and telling them to
 /// restart, describes a fault pmd has already decided not to act on and a remedy that cannot fix an
 /// engine-side notify. The caller held `expected_engine` and the ledger carries `engine`; this
-/// check simply never asked. → `docs/decisions.md`, "a shortfall is a ratio, not a count".
+/// check simply never asked. → `backlog decision`, "a shortfall is a ratio, not a count".
 fn inspect_turn_signal(
     index: usize,
     label: &str,
@@ -545,7 +545,7 @@ fn inspect_turn_signal(
 /// needing them. Measured on this machine: `start-up` carried `decider_latched: true` while a stream
 /// of `[escalation:Urgent] start-up: 1 decision needs you` went out, and the reason was three
 /// CORRECT refusals of three different questions.
-/// → `docs/decisions.md`, "three right refusals are not a broken decider".
+/// → `backlog decision`, "three right refusals are not a broken decider".
 fn inspect_decider_latch(
     index: usize,
     label: &str,

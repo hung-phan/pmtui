@@ -37,7 +37,7 @@ pub const TURN_SIGNAL_LAG_MAX: u64 = 5;
 /// persists. So a caller must not read `Partial` as "the hook is failing now" — `drive.rs` checks
 /// `turn_count_at_nudge` for that, and reports counts rather than a verdict. A windowed comparison
 /// is the better instrument and needs per-window state nobody records.
-/// → `docs/decisions.md`, "a shortfall is a ratio, not a count".
+/// → `backlog decision`, "a shortfall is a ratio, not a count".
 pub const TURN_SIGNAL_SHORTFALL_NUM: u64 = 1;
 pub const TURN_SIGNAL_SHORTFALL_DEN: u64 = 5;
 

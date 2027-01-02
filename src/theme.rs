@@ -160,7 +160,7 @@ pub fn surface_bg() -> Color {
 /// stands further off the page background AND still carries body text at 4.5:1.
 ///
 /// MEASURED across the 39 shipped themes, and here rather than at a render site because it is the
-/// ROLE being decided. Figures and the rejected alternatives: docs/decisions.md.
+/// ROLE being decided. Figures and the rejected alternatives: backlog decision.
 pub fn selection_bg() -> Color {
     let selection = color(opaline::names::tokens::BG_SELECTION);
     let active = color(opaline::names::tokens::BG_ACTIVE);
@@ -222,7 +222,7 @@ const CHIP_MIN: f32 = 3.0;
 /// glyphs showing through it with nothing to stand against. `muted` clears it on 12 and `dim` on 3
 /// — bottoming out at 1.00:1 on `nord` — so neither can ever be a chip, whatever a render site
 /// would like.
-/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+/// → `backlog decision`, "a chip is measured per theme, or it is not a chip".
 pub fn chip_field(hue: Color) -> Option<Style> {
     chip_field_against(hue, base_bg(), selection_bg())
 }
@@ -236,7 +236,7 @@ pub fn chip_field(hue: Color) -> Option<Style> {
 /// Measured: `gruvbox-dark` reported a field where its own figures (2.54 page, 2.11 band) refuse
 /// one, in a full run only. Splitting the rule out lets the sweep take each theme's colours ONCE and
 /// compare against a function that cannot read anything else.
-/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+/// → `backlog decision`, "a chip is measured per theme, or it is not a chip".
 pub fn chip_field_against(hue: Color, page: Color, band: Color) -> Option<Style> {
     let clears = contrast(hue, page) >= CHIP_MIN && contrast(hue, band) >= CHIP_MIN;
     clears.then(|| fill(hue))

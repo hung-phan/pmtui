@@ -515,7 +515,7 @@ impl Daemon {
             // deletes state that was never broken, which is the one outcome worth preventing here.
             // The error text already names the field and the fields this build expects, so it
             // identifies version skew on sight without the harness guessing.
-            // → `docs/decisions.md`, "a well-formed ledger is not corrupt state".
+            // → `backlog decision`, "a well-formed ledger is not corrupt state".
             Err(e) => {
                 r.boot_failures += 1;
                 if r.boot_failures >= POISON_THRESHOLD && !r.poisoned {

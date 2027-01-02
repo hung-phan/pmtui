@@ -630,7 +630,7 @@ impl JobScheduler {
             // states what is known and leaves the verdict to the reader. The old wording said "pmd
             // misses most turn ends … restart the session", which is false wherever the ratio first
             // fires (20 missing of 100 is not "most") and prescribes a restart that fixes nothing
-            // when the deficit is stale. → `docs/decisions.md`, "a shortfall is a ratio, not a
+            // when the deficit is stale. → `backlog decision`, "a shortfall is a ratio, not a
             // count".
             //
             // AND A SIGNAL SINCE THE NUDGE REFUTES THE CLAIM OUTRIGHT. `turn_count_at_nudge` is the
@@ -844,7 +844,7 @@ impl JobScheduler {
 ///
 /// The PLAIN capture stays the only thing fingerprinted: `pane_progress_recheck` compares that
 /// against later plain captures, and a spurious difference reads as progress and resets the stall
-/// clock. → `docs/decisions.md`, "an unsent draft is not an agent working".
+/// clock. → `backlog decision`, "an unsent draft is not an agent working".
 pub(super) fn styled_hold(driver: &dyn Driver, session: &str) -> (PaneActivity, HoldReason) {
     let styled = driver.capture_tail_styled(session, 40).ok();
     // A capture error still classifies Busy, exactly as the removed `styled_activity` did.

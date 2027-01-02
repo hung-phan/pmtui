@@ -193,7 +193,7 @@ pub(crate) struct PaneInner {
     /// caller's read and its write. `forget` probes the server between its instance guard and the
     /// registry write, and that gap is the only place a racing writer can reach — inside one
     /// process the guard and the write otherwise compare the same value and always agree.
-    /// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+    /// → `backlog decision`, "a row is forgotten without a claim about its child".
     #[allow(clippy::type_complexity)]
     on_observe: Option<Box<dyn Fn() + Send + Sync>>,
     alive: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -560,7 +560,7 @@ impl FakePane {
 
     /// This fake reporting NO socket of its own, which `Driver::socket` allows. A destructive path
     /// must still prove a recorded incarnation for such a driver: only the socket COMPARISON is
-    /// unavailable, not the identity. → `docs/decisions.md`, "a driver with no socket still has an
+    /// unavailable, not the identity. → `backlog decision`, "a driver with no socket still has an
     /// identity to prove".
     pub(crate) fn socket_unknown(self) -> Self {
         self.with(|inner| inner.socket_unknown = true)
@@ -1987,7 +1987,7 @@ fn the_default_driver_factory_pins_the_socket_it_is_asked_for() {
 /// `alpha: could not reach devbox (Text file busy (os error 26))` on a quiet machine. The library's
 /// `state::test_support::make_executable` is `#[cfg(test)]`-gated INSIDE the lib crate, so this
 /// separate binary crate cannot see it; this is the same function.
-/// → `docs/decisions.md`, "a stub nobody can exec yet is not a failure".
+/// → `backlog decision`, "a stub nobody can exec yet is not a failure".
 #[cfg(unix)]
 pub(crate) fn make_executable(path: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;

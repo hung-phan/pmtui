@@ -82,7 +82,7 @@ pub(crate) fn primary_status_label(v: &ProjectView) -> &'static str {
 /// (`src/view/summary.rs`), so `--json`, a remote listing and `Posture::from_label` all keep the
 /// spelling every shipped build knows — an older dashboard reading a newer host would otherwise fall
 /// back to `UNKNOWN_POSTURE`, which is `Running`, and draw a quiet far row as busy.
-/// → `docs/decisions.md`, "fresh draws as idle, and travels as fresh".
+/// → `backlog decision`, "fresh draws as idle, and travels as fresh".
 pub(crate) fn posture_word(posture: Posture) -> &'static str {
     match posture {
         Posture::Fresh => "idle",
@@ -185,7 +185,7 @@ pub(crate) fn status_category(v: &ProjectView) -> u8 {
         // one session would have read `●` on its own machine and `○` on the fleet dashboard, beside
         // a state line still counting down to its next check-in. A driven row keeps the posture
         // arms below, so both machines answer alike.
-        // → `docs/decisions.md`, "a far row's glyph follows its host's answer".
+        // → `backlog decision`, "a far row's glyph follows its host's answer".
         if v.agent_working == Some(true) { 1 } else { 2 }
     } else if v.tier == Some(Tier::Standard) {
         // A STANDARD agent-loop row is HUMAN-driven: pmd never nudges it, so it never advances

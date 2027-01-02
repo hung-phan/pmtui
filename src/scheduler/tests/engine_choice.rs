@@ -87,7 +87,7 @@ fn an_entry_that_names_neither_publishes_the_request_it_always_did() {
 /// A FILE WRITTEN BEFORE THESE FIELDS STILL READS. They are optional-with-default for the reason
 /// `at_sod` measured: serde fails a `Vec<ScheduleEntry>` as a unit, so a required field would make
 /// one old entry take a whole host's list down.
-/// → `docs/decisions.md`, "an old build refuses the whole list, and that is the safe failure".
+/// → `backlog decision`, "an old build refuses the whole list, and that is the safe failure".
 #[test]
 fn an_entry_written_before_these_fields_reads_as_no_choice() {
     let entry: ScheduleEntry = serde_json::from_str(

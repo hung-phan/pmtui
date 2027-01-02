@@ -12,7 +12,7 @@
 //! far-side cache could not prevent duplicates — a restart re-announces everything still queued —
 //! and it DID lose replies, because the outbox file is named for the token, so a second reply
 //! under one token overwrote the first and a token-keyed cache never announced the new contents.
-//! → `docs/decisions.md`, "the far side keeps no memory of what it announced".
+//! → `backlog decision`, "the far side keeps no memory of what it announced".
 //!
 //! IT DELIVERS NOTHING ITSELF. Typing into a pane happens on the SENDER's machine, through the same
 //! gate a human's `s` uses, because that is where the pane and its `input.lock` are. This side only

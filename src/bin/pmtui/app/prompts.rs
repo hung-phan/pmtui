@@ -40,7 +40,7 @@ fn resolve_answer(
         // refused a dialog whose last option was on screen under the cursor. Not reachable today —
         // every writer of a pane-dialog stop mints a fresh id and replaces the whole list, so one
         // id's options never shrink — but render and submit disagreeing is the defect this overlay
-        // was just fixed for. → `docs/decisions.md`.
+        // was just fixed for. → `backlog decision`.
         return match options.get(choice.min(options.len().saturating_sub(1))) {
             Some(option) if agent_manager::tmux::dialog_option_is_concrete(option) => {
                 AnswerResolution::Answer(option.clone())
@@ -211,13 +211,13 @@ impl App {
                     // `refresh` can move — and the stop id was the only thing keeping them on one
                     // machine. `src/job_engine/marker.rs` mints a stop id with no uuid, so two
                     // namesakes CAN collide there — though the id also carries `{now}`, so it
-                    // needs the same epoch SECOND as well. See `docs/decisions.md`.
+                    // needs the same epoch SECOND as well. See `backlog decision`.
                     // DISPATCHED, like every other far write. Nothing here reads the answer: the
                     // overlay is already closed (above), the resolution happened locally over the
                     // listing's options, and the far host's own words arrive through the drain. The
                     // inline twin also discarded `Unreached::after_spawn`, so a lost answer was
                     // reported as "could not reach" over a stop that may already have been written.
-                    // → `docs/decisions.md`, "the last inline write leaves the render thread".
+                    // → `backlog decision`, "the last inline write leaves the render thread".
                     //
                     // A REFUSAL WROTE NOTHING, so the prose comes back. `submit_answer` closes the
                     // overlay before the write goes out, and the per-session gate can refuse this
@@ -383,7 +383,7 @@ impl App {
         // row to `open_remote_goal` instead, so the guard was unreachable — a dead branch the
         // coverage gate counts and a future reader would trust. A THIRD CALLER MUST GATE ON
         // `host` ITSELF before calling this.
-        // → `docs/decisions.md`, "the goal is delegated like the dial".
+        // → `backlog decision`, "the goal is delegated like the dial".
         let Some(id) = self.selected_view().map(|v| v.id.clone()) else {
             self.status = format!("{what} (nothing is selected)");
             return None;

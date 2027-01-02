@@ -52,7 +52,7 @@ struct Inner {
     fail_terminate: std::collections::HashSet<String>,
     /// `terminate` answers `Killed::Unconfirmed` and LEAVES THE SESSION ALIVE: nothing answered at
     /// that address, so nothing was killed. Distinct from `fail_terminate`, which is an `Err` — the
-    /// whole point of `Killed` is that an `Ok` is not proof. → `docs/decisions.md`, "a kill nobody
+    /// whole point of `Killed` is that an `Ok` is not proof. → `backlog decision`, "a kill nobody
     /// answered is not a kill".
     unconfirmed_terminate: std::collections::HashSet<String>,
     /// Every `send_keys(session, text)` call, in order, for test assertions.

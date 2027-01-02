@@ -13,7 +13,7 @@ impl App {
     ///
     /// Also writes `config.autonomy = Standard`, so a resumed session does not restart its own
     /// driving — `m` is the only key that does. Neither switch alone is enough; see
-    /// docs/decisions.md, "`p` writes both switches".
+    /// backlog decision, "`p` writes both switches".
     pub(crate) fn pause_session(&mut self) {
         // A JOB IS NOT PAUSED, local or far: its host's `session --pause` refuses one, and a local
         // pause killed a running job and left it reading as finished. `d` cancels a job.
@@ -26,7 +26,7 @@ impl App {
         // human could then not perform at all. `session_ops::set_enabled` already answers
         // `Done::AlreadyThere` — a documented SUCCESS — so the far host is both authoritative and
         // never stale. One round trip is the price of a correct answer.
-        // → `docs/decisions.md`, "already paused is not a far write", and its reversal.
+        // → `backlog decision`, "already paused is not a far write", and its reversal.
         // A REMOTE row is paused by the host that owns it, through its own `pmtui session`.
         if self.dispatch_if_remote(&["--pause"]).is_remote() {
             return;
@@ -124,7 +124,7 @@ impl App {
     /// Standard row would drive every OTHER enabled project while doing nothing here, and leave a
     /// daemon where the project deliberately has none. `restart_agent` obeys the same rule three
     /// lines away (`cycle_daemon.then(..)`); folding this function on dropped it, because the gate
-    /// lived in the CALLER rather than in the helper. See `docs/decisions.md`.
+    /// lived in the CALLER rather than in the helper. See `backlog decision`.
     pub(crate) fn resume_session(&mut self, id: &str, root: &Path) {
         // The dial as it stands, from the session's own config — the same read `session_ops::resume`
         // makes, done here too because only the ANSWER to "may I start a pmd" belongs to the
@@ -167,7 +167,7 @@ impl App {
     /// their bodies with `unreachable!()` and watching 1371 tests still pass. The warning arm also
     /// performs a side effect (clearing the un-submitted first Message), so "covered by a test of
     /// `Resumed::outcome`" was not the same claim. `standard_start_status` is extracted for the
-    /// same reason. See `docs/decisions.md`.
+    /// same reason. See `backlog decision`.
     pub(crate) fn resume_status(
         &mut self,
         id: &str,
@@ -289,7 +289,7 @@ impl App {
         // DISPATCHED: a restart's answer only reports, and the per-session gate is what stops a
         // SECOND restart while one is out — which matters here more than for a reporting verb,
         // because a repeated `--restart` can stop the REPLACEMENT the first one started.
-        // → `docs/decisions.md`, "an inline verb must not overtake a dispatched one".
+        // → `backlog decision`, "an inline verb must not overtake a dispatched one".
         // `is_remote()` IS TRUE FOR A REFUSAL TOO, which is the whole reason it exists: a refused
         // remote row must not fall through to the local path, where `r` would find this registry's
         // namesake and restart THAT. A separate `Refused` arm here was dead code — a mutation proved
@@ -538,7 +538,7 @@ impl App {
     ///
     /// THIS MACHINE'S REGISTRY ONLY. One pmtui owns one registry, and a far host stamps its own
     /// when its own dashboard starts, or through the same operation run headless there.
-    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     pub(crate) fn stamp_row_identities(&mut self) {
         let stamped = Registry::lease(&self.registry_path)
             .map_err(|e| e.to_string())
@@ -578,7 +578,7 @@ impl App {
         // fresh tokenized `alpha` owning the address, the captured token absent, and the
         // REPLACEMENT removed with `remaining=0`. `remote_instance_id`'s doc already stated the
         // rule this now keeps: `None` is a real answer and never a reason to proceed unguarded.
-        // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+        // → `backlog decision`, "a guarded verb compares a row instance, not a row address".
         if instance.is_none() && (key.0.is_some() || self.row_carries_an_instance(key)) {
             self.status = format!(
                 "{} was opened without an instance id, so nothing was removed — reopen the \
@@ -598,7 +598,7 @@ impl App {
             // clear_draft_on_success` carries the decision to the drain, which retires the draft
             // only on the far host's own `applied: true`. A refusal, a contended lease or a lost
             // ssh all leave the session alive, and the prose a human typed for it with them.
-            // → `docs/decisions.md`, "a dispatched removal retires its draft in the drain, not at
+            // → `backlog decision`, "a dispatched removal retires its draft in the drain, not at
             // the call".
             crate::app::Delegation::Dispatched | crate::app::Delegation::Refused => {
                 self.mode = UiMode::Normal;
@@ -635,7 +635,7 @@ impl App {
         // `reach_for_removal` refuses a socket that is not the asking driver's — a rule about a
         // server ANOTHER pmtui owns, which this is not. Every guard below it still applies: the
         // kill is still bound to the identity the row recorded.
-        // → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done
+        // → `backlog decision`, "a proven process exit does NOT authorise cleanup, and the done
         // signal is not evidence".
         let own_server = found
             .as_ref()
@@ -680,7 +680,7 @@ impl App {
                 // mismatched token is no authority to throw away prose a human wrote. The far path
                 // already keeps it: a non-zero far exit returns `Refused`, whose arm above clears
                 // nothing.
-                // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row
+                // → `backlog decision`, "a guarded verb compares a row instance, not a row
                 // address".
                 if !why.is_stale() {
                     self.message_drafts.remove(key);

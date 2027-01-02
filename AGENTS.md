@@ -27,8 +27,7 @@ How to develop `pmtui`, and what will bite you. This is not a decision log.
 | `docs/INTERFACES.md` | the `spawn`, `message` and `session` command surfaces: commands, flags, exit codes and their rules |
 | `AGENTS.md` | how to develop this project, and the short list of what will bite you |
 
-BACKLOG OWNS TASKS, DECISIONS AND HISTORY. Run `backlog agent-instructions` first, and change a
-record only through the CLI, because the command also updates the links and the index.
+BACKLOG OWNS TASKS, DECISIONS AND HISTORY — see [Backlog.md](#backlogmd) for the entry points.
 
 - Rationale goes in a `backlog decision`. Not here, and not in long code comments.
 - When behaviour changes, in the same change: update `docs/SPEC.md`, record the decision with
@@ -40,11 +39,10 @@ record only through the CLI, because the command also updates the links and the 
   -l review-finding`. A finding you dispute is a decision that keeps the current behaviour, with
   the finding and the reason in `--alternatives`.
 - To change a decision, run `backlog decision supersede <old> --with <new>`. Never edit the old one.
-- `docs/decisions.md`, `docs/progress.md` and `docs/review-backlog.md` ARE CLOSED. Nothing is added
-  to them, and `scripts/migrate-journals-to-backlog.py` has already copied every entry into backlog
-  under its own title. They stay because 600+ source comments cite an entry there by TITLE; either
-  that file or `backlog decision search "<title>"` answers such a pointer. Read them as history, and
-  write the new record in backlog.
+- A POINTER NAMES A TITLE, NOT A FILE. About 700 comments read
+  `→ \`backlog decision\`, "<title>"`; resolve one with `backlog decision search "<title>"`. The
+  three `docs/*.md` journals those pointers used to name were migrated by
+  `scripts/migrate-journals-to-backlog.py` and deleted, so git history is the only other copy.
 - A code comment says the WHY a reader at that line needs, in a line or two, and names the decision
   it comes from. No measurement narratives in source.
 - Before you remove a guard, or re-add one that was removed, read its decision: several rules in
@@ -123,7 +121,7 @@ it hidden before you push anything touching the decider:
 PATH=/usr/bin:/bin:$HOME/.cargo/bin cargo test
 ```
 
-→ `docs/decisions.md`, "a test that needs the decider installed is not pinned".
+→ `backlog decision`, "a test that needs the decider installed is not pinned".
 
 AND `PATH=` ALONE DOES NOT HIDE AN ENGINE FROM A PANE. A fixture that puts a stub engine on `PATH`
 must ALSO pass `SHELL=/bin/sh` to whatever creates the tmux server. tmux runs a pane's command
@@ -143,7 +141,7 @@ Every fixture that writes a stub now sets `SHELL`, so the suite needs no special
 add one, set it too — and if your stub's effect is what the test asserts, assert on something only
 the stub produces, rather than trusting that the shadow took.
 
-→ `docs/decisions.md`, "a pane's PATH is its shell's, not the server's".
+→ `backlog decision`, "a pane's PATH is its shell's, not the server's".
 
 `tests/coverage_test.sh` runs the all-target suite serially, aggregates three real tmux profiles —
 `enter_routing`, the confirmed dashboard takeover, and the pmd-starts-a-drain end-to-end test — and
@@ -310,7 +308,7 @@ the tagged commit's CI run, the gate reads that cancellation as a non-success, a
 refuses to publish with nothing wrong in the tree. v0.3.11 failed exactly this way: two docs-only
 merges killed it, and the gate waited its full 1200s first. Recovery is to re-run the CI run for the
 tagged SHA and then re-run the release workflow; no re-tag is needed, because the tag's tree was
-never the problem. → `docs/decisions.md`, "a release tag's CI gate is cancelled by the next push to
+never the problem. → `backlog decision`, "a release tag's CI gate is cancelled by the next push to
 main".
 
 AND WHEN A RELEASE RUN FAILS, READ THE FAILING JOB RATHER THAN THE RUN. Two modes look alike in
@@ -319,7 +317,7 @@ NO step logs is GitHub never allocating a macOS runner, and a rerun is a lottery
 `release = failure` with an HTTP 5xx is GitHub's own API, and a rerun of that job alone is the whole
 remedy — measured on v0.5.12, where all four builds passed and the upload answered 500, leaving NO
 release object at all, so the rerun took the `create` path. Neither needs a re-tag.
-→ `docs/review-backlog.md`, "build darwin/arm64 is not allocated a runner".
+→ `backlog task`, "build darwin/arm64 is not allocated a runner".
 
 <!-- BACKLOG.MD GUIDELINES START -->
 <!-- backlog.md-instructions-version: 2.0.0 -->

@@ -1783,19 +1783,19 @@ child. A process that does not hold that role advances nothing, and says so one 
   names the outcome and how long ago the run was. A task that has never run says so, and is not
   drawn as a failure or as a blank. A machine that cannot answer keeps what it last reported, the
   same as its tasks do.
-  → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+  → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
 - **Every cell of the list MUST be readable, and the on or off state MUST carry its own shape.** The
   column header and the cells of a task that is off are text a person has to read, so they take the
   body ink: a column recedes by weight, never by a quieter colour. The state is a word with a glyph
   — `● on`, `○ off` — because no colour in the product's themes stays legible on all of them.
-  → `docs/decisions.md`, "a column a reader cannot find is not a column".
+  → `backlog decision`, "a column a reader cannot find is not a column".
 - **The state and the machine MUST be highlighted where the theme can show a highlight, and MUST
   stay legible where it cannot.** A task that is on, and every row's machine, are drawn as a
   coloured chip on a theme whose colour is strong enough against both the page and the selected row.
   On a theme where it is not, the same cell is drawn as the weighted label instead. The product
   MUST NOT show a chip a reader cannot see, and a task that is off is never a chip, because no
   colour in the product's themes can carry one.
-  → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+  → `backlog decision`, "a chip is measured per theme, or it is not a chip".
 - **A write to a task on another machine MUST happen on that machine.** The dashboard delegates it to
   that machine's own `pmtui schedule`, with the task as it was SHOWN, so the far machine refuses a
   write that no longer matches. The folder and the time are sent as typed, and the far machine
@@ -1823,7 +1823,7 @@ child. A process that does not hold that role advances nothing, and says so one 
   naming a file on another machine, and MUST NOT name a parent a scheduled job does not have.
   LIMIT: a job that succeeds is retired, which deletes its transcript with the rest of its state, so
   what a successful run achieved is read from its receipt and not from this.
-  → `docs/decisions.md`, "a far job's transcript is fetched when a human looks at it".
+  → `backlog decision`, "a far job's transcript is fetched when a human looks at it".
 - **A scheduled job runs on a terminal server that the dashboard owns, and that server stays up after
   its last job ends.** The server is named from the session list, so a second list is a second server.
   A job of a session runs on the server of the agent, where the terminal of the parent already keeps

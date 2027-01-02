@@ -128,7 +128,7 @@ fn a_refresh_is_silent_until_there_is_a_new_build_and_survives_a_failed_one() {
 /// which would break the runner. It rests on `identity`, measured with a really-replaced binary
 /// (`33:33669057` running against `33:33669062` on disk) and already pinned by
 /// `a_renamed_binary_is_a_different_file`.
-/// → `docs/decisions.md`, "a process that predates its file should say so".
+/// → `backlog decision`, "a process that predates its file should say so".
 #[test]
 fn an_intact_binary_is_not_reported_as_replaced() {
     assert!(
@@ -185,7 +185,7 @@ fn the_stale_code_hint_names_the_restart_only_when_the_code_is_stale() {
 /// THE MARKER THE KERNEL APPENDS, which is the half a test runner can never produce for itself.
 ///
 /// `std::env::current_exe()` does NOT strip it, and assuming it did made the whole check dead code.
-/// → `docs/decisions.md`, "a process that predates its file should say so".
+/// → `backlog decision`, "a process that predates its file should say so".
 #[test]
 fn only_the_kernels_deleted_marker_reads_as_an_unlinked_image() {
     use crate::selfexec::unlinked_image;

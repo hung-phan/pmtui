@@ -27,7 +27,7 @@ mod submit_proof;
 /// `FAKE_SERVER`, and `observe` now trusts a server only when the identity matches what the launch
 /// reported. A `None` here would make every observation unverifiable, which
 /// `an_unverifiable_identity_is_not_an_orphan` covers on purpose.
-/// → `docs/decisions.md`, "silence is not an orphan".
+/// → `backlog decision`, "silence is not an orphan".
 fn handle(dir: &Path, session: &str) -> StepHandle {
     StepHandle {
         session: session.to_string(),
@@ -449,7 +449,7 @@ const FIXTURE_CLAUDE_STYLED_AFTER_TURN: &str = concat!(
 /// The same pane with a person's unsent draft in the box: plain, not dim.
 ///
 /// `pub(crate)` so the `job_engine` nudge tests can assert what the FEED says about this pane
-/// without a second copy that drifts from this one. → `docs/decisions.md`, "an unsent draft is not
+/// without a second copy that drifts from this one. → `backlog decision`, "an unsent draft is not
 /// an agent working".
 pub(crate) const FIXTURE_CLAUDE_STYLED_DRAFT: &str = concat!(
     "\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mReply with just: ok\x1b[39m\n",

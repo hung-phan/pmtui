@@ -221,7 +221,7 @@ pub(super) fn ghost_words(terminal: &Terminal<TestBackend>) -> String {
 }
 
 /// NO OVERLAY DRAWS A WORD IN THE PAGE'S QUIET INK. A person met the Scheduler's form with every
-/// label invisible. → `docs/decisions.md`, "an overlay never draws with the page's dim ink".
+/// label invisible. → `backlog decision`, "an overlay never draws with the page's dim ink".
 #[test]
 fn no_overlay_draws_a_word_in_the_pages_quiet_ink() {
     let mut long = stop("s1", "ambiguity", RiskClass::Medium);

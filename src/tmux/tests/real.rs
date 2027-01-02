@@ -634,7 +634,7 @@ fn constructors_and_attach_command_build_expected_arguments() {
 /// option has to arrive on the same command sequence that creates it. Real tmux is the witness for
 /// the resulting server still answering — `an_empty_scheduler_server_still_attests_a_finished_job`
 /// in `tests/integration/scheduler_server.rs` — and this is the argv it sends.
-/// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal is
+/// → `backlog decision`, "a proven process exit does NOT authorise cleanup, and the done signal is
 /// not evidence".
 #[test]
 fn keeping_a_server_answering_starts_it_and_sets_exit_empty_off_in_one_call() {
@@ -1637,7 +1637,7 @@ fn a_kill_session_on_a_server_that_is_not_there_is_not_a_failure() {
 /// Two defences, both pinned here. Silence is classified FIRST, so a connection diagnostic can never
 /// fall through to the absence arm. And an absence must NAME THE TARGET — measured on 3.6a, a
 /// missing target with another session present answers `can't find session: <name>`.
-/// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+/// → `backlog decision`, "a kill nobody answered is not a kill".
 #[test]
 fn a_socket_pathname_cannot_turn_silence_into_a_settled_absence() {
     use crate::tmux::real::{server_never_answered, session_already_gone};
@@ -1698,7 +1698,7 @@ fn an_unreadable_capture_never_proves_a_codex_submit() {
 /// EQUAL to itself — which attests a server on its pid alone, and pid reuse is the thing the start
 /// time is here to rule out. Found twice independently: by a mutation that deleted both filters and
 /// broke no test, and by `pmtui-codex` reading the same line.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn a_server_identity_is_two_numbers_or_nothing() {
     use crate::tmux::real::parse_server_identity;
@@ -1747,7 +1747,7 @@ fn a_server_identity_is_two_numbers_or_nothing() {
 /// that decide what happens to a wording nobody predicted, and the destructive callers read exactly
 /// that. A kill that fails while the target is STILL LISTED cannot be staged on real tmux at all,
 /// because a kill of a present session succeeds.
-/// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+/// → `backlog decision`, "a kill nobody answered is not a kill".
 #[test]
 fn an_absence_that_names_no_target_is_unconfirmed_and_an_unknown_failure_is_an_error() {
     use crate::tmux::{Driver, Killed, TmuxDriver};

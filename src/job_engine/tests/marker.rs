@@ -2026,7 +2026,7 @@ fn the_same_question_against_a_different_context_is_a_new_decision() {
 /// THE GROUP TEST WAS BLIND TO A SECOND QUESTION. `DecisionRecord.summary` holds only the FIRST
 /// escalated question, so a report re-asking the SECOND one matched nothing and was escalated again,
 /// which is the "same context, asked twice" the human reported. `questions` now pairs with
-/// `stop_ids` by index. → `docs/decisions.md`, "a repeat is recognised per question, not per group".
+/// `stop_ids` by index. → `backlog decision`, "a repeat is recognised per question, not per group".
 #[test]
 fn a_re_asked_second_question_is_recognised_as_the_repeat_it_is() {
     const A: &str = "Widen the instance-type cap for the packing T2?";

@@ -32,7 +32,7 @@ fn run_discovery_probe(path: &Path, expectation: &str) {
     // writes its own failure summary to stdout, so an ordinary child assertion would have left
     // something there — a signal or an abort would not. `status` renders `signal: 9` or
     // `exit status: 101`, which separates those. The backlog row asked for stderr; stderr was never
-    // the gap. → `docs/review-backlog.md`.
+    // the gap. → `backlog task`.
     assert!(
         output.status.success(),
         "probe failed ({})\nstdout:\n{}\nstderr:\n{}",

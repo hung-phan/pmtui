@@ -114,7 +114,7 @@ fn a_scheduled_request_starts_a_job_with_no_parent_in_its_folder() {
 /// `ThisLaunchIsGone` and the finished row cannot be retired. `exit-empty off` is what keeps the
 /// witness alive, it is SERVER-WIDE (so it cannot be set on the server a human attaches to), and the
 /// ORDER matters: a job that exits before the option is in force takes the server with it.
-/// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal is
+/// → `backlog decision`, "a proven process exit does NOT authorise cleanup, and the done signal is
 /// not evidence".
 #[test]
 fn a_scheduled_job_lands_on_the_scheduler_server_kept_answering_before_the_launch() {
@@ -593,7 +593,7 @@ fn a_scheduled_row_staged_as_a_chat_does_not_launch() {
 /// field in it, and `{error}` had dropped serde's own sentence. The file here is valid JSON whose
 /// shape is wrong, which is exactly that case and which `{error}` alone cannot distinguish from a
 /// truncated write.
-/// → `docs/decisions.md`, "a refusal that hides its reason is a refusal nobody can act on".
+/// → `backlog decision`, "a refusal that hides its reason is a refusal nobody can act on".
 #[test]
 fn an_unreadable_schedule_list_says_what_was_wrong_with_it() {
     changed_after_staging(
@@ -618,7 +618,7 @@ fn an_unreadable_schedule_list_says_what_was_wrong_with_it() {
 ///
 /// The binary swap itself cannot be reached from a test runner that would have to replace itself,
 /// so this covers the part that is cheap: the resumption, parameterised exactly as codex suggested.
-/// → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+/// → `backlog decision`, "a draining broker becomes the new build at a frame boundary".
 fn a_successor_resumes_and_launches_once(steps_before_the_swap: usize, expected: ReceiptState) {
     let mut b = broker();
     let folder = folder();

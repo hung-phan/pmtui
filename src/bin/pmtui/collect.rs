@@ -33,7 +33,7 @@ pub(crate) fn invite_dir(state_dir: &Path) -> PathBuf {
 ///
 /// IT ENUMERATES AND COMPARES; it never joins a token onto a path. The tokens it is asked about
 /// come from a FAR HOST's outbox, and joining one would be the arbitrary-path bug this repo already
-/// shipped once on the ack path — see `docs/decisions.md`, "a reply token's id is one path
+/// shipped once on the ack path — see `backlog decision`, "a reply token's id is one path
 /// component". Reading the directory once per collection is also cheaper than one open per reply.
 pub(crate) fn load_invites(state_dir: &Path) -> BTreeMap<String, ReplyInvite> {
     let mut found = BTreeMap::new();
@@ -134,7 +134,7 @@ pub(crate) fn plan(
         // <peer>@<host>` accepts either spelling, so comparing against the label dropped — and
         // acked away — a genuine reply to a message addressed by ssh target. And a label is not
         // unique: two entries may share one, which would let host B answer an invitation issued to
-        // host A. → `docs/decisions.md`, "a collected reply is authenticated by its invitation".
+        // host A. → `backlog decision`, "a collected reply is authenticated by its invitation".
         if invite.host != host {
             plan.push(Collected::Drop {
                 token,
@@ -188,7 +188,7 @@ pub(crate) fn plan(
 /// `(host, token, at, text)` AND NOT THE TOKEN ALONE. The far outbox names its file after the
 /// token, so a peer that replies twice under one token OVERWRITES the first file — keying on the
 /// token would make the second reply look already-delivered and silently lose it. That is the exact
-/// defect the far side's own cache had; see `docs/decisions.md`, "the far side keeps no memory of
+/// defect the far side's own cache had; see `backlog decision`, "the far side keeps no memory of
 /// what it announced". The host is included because a token is only unique per invitation.
 pub(crate) fn delivery_key(host: &str, reply: &OutboxReply) -> String {
     format!(

@@ -3,7 +3,7 @@
 //! A scheduled task belongs to a FOLDER and lives in `<registry>.schedules.json`, which one pmtui
 //! writes. The `3` tab is the only other way to manage one, so this is how a dashboard on another
 //! machine changes a schedule there: the owning host performs the write, under its own lease.
-//! → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
+//! → `backlog decision`, "a scheduled task's host is its registry, not a field on the task".
 //!
 //! THE VERSION-SKEW CONTRACT is `session`'s: every `--json` document carries
 //! `"command": "schedule"`, on EVERY exit including a usage error. An older pmtui answers
@@ -114,7 +114,7 @@ impl Verb {
 /// HOW `--op-id` IS RECORDED: the entry id IS `sched-` plus the operation id, so the schedules
 /// file is itself the record and needs no second one. A retry after a lost reply therefore finds
 /// the entry its own first attempt wrote. The dashboard's own form mints `sched-<nanos>` for the
-/// same shape. → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the
+/// same shape. → `backlog decision`, "a scheduled task's host is its registry, not a field on the
 /// task".
 fn created_id(op_id: &str) -> String {
     format!("sched-{op_id}")
@@ -166,7 +166,7 @@ pub(crate) struct Output {
     ///
     /// A task with no run has NO KEY here rather than a null, and an older host sends no map at
     /// all; both read as "nothing to report", which is what a reader draws for them anyway.
-    /// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+    /// → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_runs: Option<std::collections::BTreeMap<String, scheduler::LastRun>>,
     /// THIS HOST'S CURRENT UTC OFFSET, seconds east, on every document.
@@ -178,7 +178,7 @@ pub(crate) struct Output {
     ///
     /// Absent from an older host, where a bare time stays unconvertible and the tab says so rather
     /// than guessing that this machine's zone is that one's.
-    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    /// → `backlog decision`, "a scheduled time names the zone it is a time in".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) tz_offset_secs: Option<i64>,
 }
@@ -369,7 +369,7 @@ pub(crate) fn parse(argv: &[String]) -> Result<Option<Args>, Output> {
             // THE ZONE `--at` IS A TIME IN, in seconds east of UTC. A DASHBOARD passes it, because
             // the person typed the time in THEIR zone and this host may keep another; a person
             // using this command here passes nothing and means here.
-            // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+            // → `backlog decision`, "a scheduled time names the zone it is a time in".
             "--tz-offset" => {
                 let raw = value("seconds east of UTC")?;
                 let secs: i64 = raw
@@ -643,7 +643,7 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             // The friction is deliberate and lands on a CLI caller recycling an `--op-id` as a
             // NAME: the dashboard mints a fresh one when the form opens, so a human recreating a
             // deleted task is never refused. A loud refusal beats a task returning silently.
-            // → `docs/decisions.md`, "a deleted task stays deleted, because an entry cannot be its
+            // → `backlog decision`, "a deleted task stays deleted, because an entry cannot be its
             // own replay record".
             if schedules.deleted.contains(&id) {
                 return Applied::Refused(format!(
@@ -738,7 +738,7 @@ fn apply(verb: &Verb, schedules: &mut Schedules, folder: Option<&Path>) -> Appli
             //
             // A coincidence — somebody else making exactly this change — reports the same, and that
             // is right: nothing is clobbered, because nothing is written.
-            // → `docs/decisions.md`, "a write whose reply was lost is answered by its own outcome".
+            // → `backlog decision`, "a write whose reply was lost is answered by its own outcome".
             if *entry == next {
                 return Applied::Already;
             }

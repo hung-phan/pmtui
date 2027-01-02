@@ -82,7 +82,7 @@ impl App {
             // and turned an unreadable one into `Unknown`, and `Unknown` serializes as an EMPTY
             // SOCKET that `write_receipt` would put over the only record of where a legacy child
             // runs. `pmtui-codex` traced it. The phase is retained, exactly as an unreadable registry
-            // is retained above. → `docs/decisions.md`, "a failed lookup must not erase the endpoint
+            // is retained above. → `backlog decision`, "a failed lookup must not erase the endpoint
             // it could not read".
             let endpoint = match self.try_launch_endpoint(&reg, &row) {
                 Ok(endpoint) => endpoint,
@@ -453,7 +453,7 @@ impl App {
             // `Started` write, so the server the launch actually ran on is recorded without a
             // second query — which would be a second observation, able to answer about a different
             // server than the one that hosted this launch.
-            // → `docs/decisions.md`, "a socket path is an address, not a server process".
+            // → `backlog decision`, "a socket path is an address, not a server process".
             Ok(handle) => Ok((LaunchOutcome::Started, handle.server)),
             Err(error) => Err(agent_manager::tmux::LaunchError::NewSessionFailed(format!(
                 "{error:#}"
@@ -597,7 +597,7 @@ impl App {
         // pane would otherwise be the only thing on that server, which then exits with it and leaves
         // nothing to attest the launch is gone. Set `exit-empty off` HERE, before the launch, or a
         // job that exits first takes the server with it and the row is unprunable again.
-        // → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done
+        // → `backlog decision`, "a proven process exit does NOT authorise cleanup, and the done
         // signal is not evidence"; [`scheduler::job_socket`] for why it is a server of its own.
         let endpoint = if job.parent.is_empty() {
             scheduler::job_socket(&self.registry_path)
@@ -751,14 +751,14 @@ impl App {
                     // dashboard died in, or before this one took the lease — so the server it ran
                     // on is unknown here and STAYS unknown. Asking who holds the socket now would
                     // answer with whoever is there, which is the very substitution the identity
-                    // exists to detect. → `docs/decisions.md`, "a socket path is an address, not a
+                    // exists to detect. → `backlog decision`, "a socket path is an address, not a
                     // server process".
                     return self.promote(job, child, &row, None);
                 }
                 // "ITS TERMINAL IS GONE" IS ONLY TRUE IF WE KNEW WHERE TO LOOK, AND A RECORDED
                 // SOCKET IS NOT KNOWING. The parent reads this, and `outcome_unknown` on its own
                 // reads as "it is over" — so a socket nothing answered at says that at the point of
-                // use, exactly as a row that names no socket already did. → `docs/decisions.md`,
+                // use, exactly as a row that names no socket already did. → `backlog decision`,
                 // "a named socket nobody answered is not an empty one", and "an endpoint nothing
                 // names is not an endpoint known to be empty".
                 let message = match (child.endpoint.socket(), place) {
@@ -831,7 +831,7 @@ impl App {
                 // BEFORE the launch, so a dashboard that dies between the two leaves a row whose
                 // address is known and whose server is not — which is the "identity unknown" window,
                 // and it stays unknown. It is not repaired by asking who holds the socket now.
-                // → `docs/decisions.md`, "a socket path is an address, not a server process".
+                // → `backlog decision`, "a socket path is an address, not a server process".
                 // ONLY EVER SET, never cleared: a later promotion that knows nothing must not
                 // erase what the launching frame recorded.
                 if server.is_some() {
@@ -1001,7 +1001,7 @@ impl App {
     /// answers `Ok(false)` for an unreachable socket exactly as it does for a session that ended.
     /// Only the zero exit of that one invocation is an answer about absence. `pane_dead` runs ONLY
     /// after that server placed the session, so it answers a different question rather than
-    /// overturning this one. → `docs/decisions.md`, "a named socket nobody answered is not an empty
+    /// overturning this one. → `backlog decision`, "a named socket nobody answered is not an empty
     /// one", and "silence is not an orphan".
     fn child_terminal_place(&self, child: &SpawnChild) -> ChildPlace {
         let Some(socket) = child.endpoint.socket() else {
@@ -1259,7 +1259,7 @@ impl App {
     /// absence: a session is named from the row's id and root alone, so a same-named pane on this
     /// server makes the guessed command SUCCEED, in the wrong terminal. Raised by `pmtui-codex`,
     /// against an earlier version of this that printed ours and called it "a command to try".
-    /// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+    /// → `backlog decision`, "an endpoint nothing names is not an endpoint known to be empty".
     fn attach_action(&self, endpoint: &Endpoint, session: &str) -> Option<NextAction> {
         let socket = endpoint.socket()?;
         let path = std::env::var_os("PATH");

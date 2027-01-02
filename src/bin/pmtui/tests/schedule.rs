@@ -19,7 +19,7 @@ fn scheduler_app() -> (tempfile::TempDir, App) {
 /// compared a stored folder against a bare `dir.path()` failed on EVERY macOS run and passed
 /// everywhere else — the expectation was wrong, not the product. A no-op wherever the temp root is
 /// already canonical.
-/// → `docs/review-backlog.md`, "two Scheduler tests fail on every macOS run".
+/// → `backlog task`, "two Scheduler tests fail on every macOS run".
 fn folder_of(dir: &tempfile::TempDir) -> String {
     std::fs::canonicalize(dir.path())
         .expect("a temp directory resolves")
@@ -713,7 +713,7 @@ fn the_form_draws_the_ghost_the_candidates_and_the_focused_time_hint() {
 /// got nothing at all that day: the daemon was ensured at startup only. Measured on a scratch socket
 /// before this, where the chain worked solely because the schedules file already existed when the
 /// dashboard opened.
-/// -> `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+/// -> `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
 #[test]
 fn saving_a_task_ensures_the_daemon_and_an_all_off_list_does_not() {
     let (dir, mut app) = scheduler_app();
@@ -758,7 +758,7 @@ fn saving_a_task_ensures_the_daemon_and_an_all_off_list_does_not() {
 /// time-only save restored the ORIGINAL task." The write lease serialises the writes, so nothing is
 /// torn, but an edit assigned all three fields from a form that was opened before A's change. The
 /// lease cannot fix that: it is a lost update, not a race.
-/// -> `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+/// -> `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
 #[test]
 fn a_time_only_edit_keeps_another_dashboards_new_task_text() {
     let (dir, mut b) = scheduler_app();
@@ -824,7 +824,7 @@ fn a_lock_that_cannot_be_opened_refuses_the_write() {
 // The defect these pin was measured from the far side: a dashboard pointed at a host that HELD one
 // scheduled entry showed `@devbox (11) · 1 need you` on tab 1 and `no scheduled tasks` on tab 3,
 // with no host named anywhere — one screen mixing a fleet-wide count with a single-machine list.
-// → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
+// → `backlog decision`, "a scheduled task's host is its registry, not a field on the task".
 
 use agent_manager::remote::{RemoteHost, RemoteSchedules, fleet::RemoteFleet};
 
@@ -862,7 +862,7 @@ fn stub_host(dir: &Path, list_doc: &str, write_doc: &str, code: i32) -> RemoteHo
     // `an_older_far_pmtui_and_an_unreachable_one_are_both_reported_and_neither_is_a_success`: it
     // failed only in full runs, never alone, because only a full run is slow enough for the
     // listing thread to still be in flight at the swap.
-    // → `docs/progress.md`, "one stub script, two stubs, one live reader".
+    // → `backlog task`, "one stub script, two stubs, one live reader".
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = dir.join(format!("ssh-schedule-{n}"));
@@ -1895,7 +1895,7 @@ fn a_distant_occurrence_keeps_the_next_column_inside_its_budget() {
 /// REGRESSION, measured by `pmtui-codex`: it held a successful edit, typed more into the same open
 /// form, and let the answer arrive. The draft read `base first UNSENT`, the field closed, and the
 /// disk held `base first`. The message composer has required a tag AND a text match since
-/// `docs/decisions.md`, "a remote send leaves the render thread"; this form did not.
+/// `backlog decision`, "a remote send leaves the render thread"; this form did not.
 #[test]
 fn a_form_typed_into_after_its_dispatch_stays_open() {
     let (dir, mut app) = scheduler_app();
@@ -2010,7 +2010,7 @@ fn cells_of(app: &App, task: &str, width: u16) -> (Style, Style, String) {
 /// Three separate claims, none of which a text assertion can check: the state cell carries its OWN
 /// style, the task keeps the row's ordinary ink, and the schedule columns — the part that no longer
 /// applies — are the only thing dimmed.
-/// → `docs/decisions.md`, "a disabled task is a label, not faded text".
+/// → `backlog decision`, "a disabled task is a label, not faded text".
 #[test]
 fn a_disabled_task_keeps_its_text_readable_and_labels_its_state() {
     let (dir, mut app) = scheduler_app();
@@ -2063,7 +2063,7 @@ fn a_disabled_task_keeps_its_text_readable_and_labels_its_state() {
 /// So the rule is no longer "never" but "where it measures", and that is what this now pins: the
 /// chip on a theme that carries it, and the FALLBACK on one that does not. Asserting only the chip
 /// would pass on `catppuccin-mocha` and ship an invisible state cell to nine light themes.
-/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+/// → `backlog decision`, "a chip is measured per theme, or it is not a chip".
 #[test]
 fn an_enabled_task_is_a_chip_where_the_theme_carries_one_and_a_label_where_it_does_not() {
     let (dir, mut app) = scheduler_app();
@@ -2128,7 +2128,7 @@ fn an_enabled_task_is_a_chip_where_the_theme_carries_one_and_a_label_where_it_do
 /// Two claims, neither of which a text assertion can see. The header carries weight on the ordinary
 /// ink. A disabled row's rule is that SAME ink with less weight — quieter than the row's task, and
 /// never a quieter colour.
-/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+/// → `backlog decision`, "a column a reader cannot find is not a column".
 #[test]
 fn the_header_and_a_disabled_rule_stay_on_the_one_ink_that_measures() {
     let (dir, mut app) = scheduler_app();
@@ -2192,7 +2192,7 @@ fn the_header_and_a_disabled_rule_stay_on_the_one_ink_that_measures() {
 /// Three claims a text assertion cannot see: the `HOST` header is there and weighted, a far row's
 /// chip carries its own field, and the padding AROUND that chip does not, so a short machine's
 /// field is not stretched to the width of the longest one.
-/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+/// → `backlog decision`, "a chip is measured per theme, or it is not a chip".
 #[test]
 fn the_host_column_is_labelled_and_each_machine_is_a_chip_that_hugs_its_name() {
     let (dir, mut app) = scheduler_app();
@@ -2252,7 +2252,7 @@ fn the_host_column_is_labelled_and_each_machine_is_a_chip_that_hugs_its_name() {
 /// THROUGH THE REAL READ PATH, not a test seam: the receipt is written at the id
 /// `scheduler::occurrence_id_for` derives, which is the same derivation the supervisor publishes
 /// under. A seam would have proved the column draws a struct and nothing about finding one.
-/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+/// → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
 #[test]
 fn the_last_column_says_what_each_task_last_did_and_nothing_for_one_that_never_ran() {
     use agent_manager::scheduler;
@@ -2303,7 +2303,7 @@ fn the_last_column_says_what_each_task_last_did_and_nothing_for_one_that_never_r
     // the WHOLE SCREEN as one string and a per-row assertion written against it is satisfied by any
     // other row. The first version of this test did exactly that: its em-dash check passed on the
     // em dash belonging to a DIFFERENT cell.
-    // → `docs/decisions.md`, "a completion nobody can see is not a completion".
+    // → `backlog decision`, "a completion nobody can see is not a completion".
     let (w, h) = (130u16, 20u16);
     let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
     terminal.draw(|f| render(f, &app)).unwrap();
@@ -2356,7 +2356,7 @@ fn the_last_column_says_what_each_task_last_did_and_nothing_for_one_that_never_r
 /// so `lines()` yields the whole screen as one string, and an assertion written against it is
 /// satisfied by the candidate list while the ghost is absent. My first version of this test did
 /// exactly that and passed with the fix reverted.
-/// → `docs/decisions.md`, "a completion nobody can see is not a completion".
+/// → `backlog decision`, "a completion nobody can see is not a completion".
 #[test]
 fn a_deep_folder_still_gets_its_completion_drawn_on_the_folder_row() {
     let (dir, mut app) = scheduler_app();

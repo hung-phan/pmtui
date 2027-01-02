@@ -21,7 +21,7 @@ pub(crate) const HELP_W: u16 = 96;
 /// key column. `width` is the overlay's INNER width; a description too long for it continues on
 /// rows of its own under the description column, so every row still fits and one line stays one
 /// screen row (the scroll maths count lines). At 80 columns truncating cut the part that mattered.
-/// → `docs/decisions.md`, "the help overlay wraps a description instead of cutting it".
+/// → `backlog decision`, "the help overlay wraps a description instead of cutting it".
 ///
 /// This is the single source of truth for "what keys exist": the adaptive keybar reads
 /// the same table, so it can hide a chip without hiding the knowledge.

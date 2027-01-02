@@ -197,7 +197,7 @@ fn a_symlinked_registry_shares_the_broker_lease_with_its_target() {
 /// holds. A sibling path has no such cost: it lands in the registry's own directory, so under a
 /// symlinked directory both spellings already name one inode. The price is that a FILE alias still
 /// gets a singleton per spelling — two dashboards, which a person can see, rather than a silent
-/// split. → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+/// split. → `backlog decision`, "a derived path is only as unique as the spelling it came from".
 #[test]
 fn a_hashed_lock_name_is_not_resolved_so_an_upgrade_keeps_seeing_it() {
     let dir = tempfile::tempdir().unwrap();

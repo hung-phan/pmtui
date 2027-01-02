@@ -111,7 +111,7 @@ impl crate::app::App {
         // registry holds only THIS machine's rows, so there is no namesake to confuse — and the
         // invitation's `from` was written by this machine when it sent the message. A `ProjectEntry`
         // has no host field to test, which is the same reason `view.host.is_none()` is spelt out at
-        // the view-level sites. → `docs/decisions.md`, "a row is named by `(host, id)`".
+        // the view-level sites. → `backlog decision`, "a row is named by `(host, id)`".
         let Some(entry) = reg.projects.iter().find(|p| p.id == to && !p.is_job()) else {
             // The session that asked is gone. Ack it, or the far host offers it for ever.
             self.remote.queue_ack(ssh, token);

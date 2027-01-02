@@ -73,7 +73,7 @@ fn version_is_a_top_level_action() {
 /// The help states the exit contract for the WHOLE binary, not for Doctor alone. That wording was
 /// Doctor-scoped while the main parser exited 1 for a missing flag value and 2 for an unknown
 /// argument; the parser now answers 2 for both, so the sentence has to cover it.
-/// → `docs/decisions.md`, "one parser, one usage-error exit code"
+/// → `backlog decision`, "one parser, one usage-error exit code"
 #[test]
 fn help_documents_doctor_version_json_and_exit_statuses() {
     for text in [

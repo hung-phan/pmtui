@@ -31,7 +31,7 @@ pub struct StepHandle {
     /// it rather than by a query afterwards — a later query is a second observation and can answer
     /// about a different server than the one that hosted the launch. `None` when tmux did not
     /// report it, which is UNVERIFIABLE and never compares equal. See [`ServerAnswer`].
-    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    /// → `backlog decision`, "a socket path is an address, not a server process".
     pub server: Option<String>,
 }
 
@@ -54,7 +54,7 @@ pub enum Observation {
     /// The caller must RETRY within its existing deadline: consume nothing, move no deadline, count
     /// no failure. A deadline that expires still escalates, because that check runs before `observe`
     /// and independently of it.
-    /// → `docs/decisions.md`, "silence is not an orphan".
+    /// → `backlog decision`, "silence is not an orphan".
     CannotObserveYet,
 }
 
@@ -73,7 +73,7 @@ pub enum Observation {
 /// fixes SUBSTITUTION — two fixes, on `pmtui-codex`'s explicit instruction. The second one landed as
 /// [`Driver::terminate_bound`], which returns THIS type: an unbindable or mismatched kill reads
 /// `Unconfirmed`, so a caller's existing guard catches it with no new vocabulary.
-/// → `docs/decisions.md`, "a server that did not answer has not said no".
+/// → `backlog decision`, "a server that did not answer has not said no".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Killed {
     /// Exit 0: an addressed server executed the kill.
@@ -105,7 +105,7 @@ impl Killed {
     /// SO READ WHERE THE VALUE CAME FROM. From [`Driver::terminate_bound`] with an expectation, both
     /// halves are already in it — the kill could not have landed anywhere else. From
     /// [`Driver::terminate`], this is still the address-level half alone.
-    /// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+    /// → `backlog decision`, "a kill nobody answered is not a kill".
     pub fn kill_is_settled(&self) -> bool {
         !matches!(self, Killed::Unconfirmed { .. })
     }
@@ -129,7 +129,7 @@ impl Killed {
 /// expected server died; it is not a launch identity; and it does not prove a session of the same
 /// name was never recreated on the same server. `pmtui-codex` named all three after watching me
 /// slide towards the first.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerAnswer {
     /// A server answered. `identity` is absent when it could not be read at all — an older tmux
@@ -163,7 +163,7 @@ pub trait Driver: Send + Sync {
     /// FINALIZE something on the answer wants [`Driver::observe_server`] instead, which names the
     /// server that answered. A two-valued probe cannot, and an earlier three-valued one could not
     /// either: `Liveness` separated the two silences but not the two SERVERS, so it was superseded
-    /// and then removed. → `docs/decisions.md`, "a socket path is an address, not a server process".
+    /// and then removed. → `backlog decision`, "a socket path is an address, not a server process".
     fn is_alive(&self, session: &str) -> Result<bool>;
 
     /// WHO ANSWERED AND WHETHER THE TARGET IS THERE, in ONE observation.
@@ -172,7 +172,7 @@ pub trait Driver: Send + Sync {
     /// expectation and the comparison live in broker policy rather than here, so a driver that
     /// claims nothing needs no change. The default claims nothing — `Unasked` — because a driver
     /// that cannot name the server it reached must not be read as having attested anything.
-    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    /// → `backlog decision`, "a socket path is an address, not a server process".
     fn observe_server(&self, _session: &str) -> Result<ServerAnswer> {
         Ok(ServerAnswer::Unasked)
     }
@@ -187,7 +187,7 @@ pub trait Driver: Send + Sync {
     /// ONE CALL PER SERVER, never one per row: `list-sessions` answers for every session at once,
     /// and a per-row probe twice a second is what this avoids. The default is EMPTY, so a fake
     /// driver needs no change and a caller must treat absence as "no answer" rather than "no
-    /// activity". → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the
+    /// activity". → `backlog decision`, "a row's age comes from the pane, and the ledger is the
     /// fallback".
     fn session_activity(&self) -> std::collections::HashMap<String, crate::clock::Epoch> {
         std::collections::HashMap::new()
@@ -202,7 +202,7 @@ pub trait Driver: Send + Sync {
     ///
     /// SERVER-WIDE, so it is only ever called on a server its caller OWNS — never on one a human
     /// attaches to. Defaulted to a no-op: a fake has no server, and a caller must opt in per server.
-    /// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal
+    /// → `backlog decision`, "a proven process exit does NOT authorise cleanup, and the done signal
     /// is not evidence".
     fn keep_server_answering(&self) -> Result<()> {
         Ok(())
@@ -245,7 +245,7 @@ pub trait Driver: Send + Sync {
     /// `settled_kill` do; the decider-consult reaps only LOG an unconfirmed kill (deliberately —
     /// they leak a short-lived pane rather than destroying work), and the stray-worker and
     /// ledger-rollback kills in `job_engine` discard it. Those are recorded in
-    /// `docs/review-backlog.md` rather than described here as if they were already fixed.
+    /// `backlog task` rather than described here as if they were already fixed.
     ///
     /// NOR DOES IT SAY WHICH SERVER ANSWERED, which a destructive caller needs as well:
     /// [`Driver::terminate_bound`] is that, and this one stays the unbound call every ordinary
@@ -261,7 +261,7 @@ pub trait Driver: Send + Sync {
     ///
     /// The default REFUSES an expectation instead of delegating: a driver that cannot bind a kill
     /// has not proved one, and `Unconfirmed` is what a destructive caller must see then.
-    /// → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+    /// → `backlog decision`, "a kill reaches the server the probe cleared".
     fn terminate_bound(&self, session: &str, expected: Option<&str>) -> Result<Killed> {
         match expected {
             None => self.terminate(session),
@@ -532,7 +532,7 @@ pub fn observe(driver: &dyn Driver, handle: &StepHandle) -> Result<Observation> 
     //
     // A done-FILE I/O fault still propagates as `Err` and is NOT folded in here: the caller tells
     // those apart, reporting an unreadable signal rather than retrying.
-    // → `docs/decisions.md`, "silence is not an orphan".
+    // → `backlog decision`, "silence is not an orphan".
     let present = match driver.observe_server(&handle.session) {
         Ok(ServerAnswer::Answered {
             identity: Some(answered),

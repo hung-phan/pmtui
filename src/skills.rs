@@ -1,6 +1,6 @@
 //! Skill bodies shipped with pmtui, embedded at build time so tests can pin their text and the
 //! consult can carry the decider. `skills/` is the published source: users install it with
-//! [`INSTALL_COMMAND`], and pmtui writes no skill files. See docs/decisions.md, "the skills are
+//! [`INSTALL_COMMAND`], and pmtui writes no skill files. See backlog decision, "the skills are
 //! published through `npx skills`".
 
 use std::path::{Path, PathBuf};

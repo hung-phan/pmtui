@@ -8,7 +8,7 @@
 //! exit including a usage error. An older pmtui answers with its dashboard parser (exit 2,
 //! `unknown argument "session"`) and cannot produce that field. A new build's own usage error is
 //! also exit 2, so the code alone cannot tell them apart — and matching on error WORDING is the
-//! mistake `install.sh --check` already paid for. See `docs/decisions.md`.
+//! mistake `install.sh --check` already paid for. See `backlog decision`.
 
 use std::path::{Path, PathBuf};
 
@@ -73,7 +73,7 @@ pub(crate) enum Verb {
     /// draw a far session's children. THE OPPOSITE OF EVERY OTHER VERB HERE, which refuses a job
     /// row (`--audit` deliberately): listing jobs is this verb's whole point. Not a flag on
     /// `message --list`, whose job filter is load-bearing — `--to` a job must fail.
-    /// → `docs/decisions.md`, "a far host's child jobs are read through `session --jobs`".
+    /// → `backlog decision`, "a far host's child jobs are read through `session --jobs`".
     Jobs,
     /// A READ VERB: the RENDERED transcript tail of a JOB child's own `job.log`, so a dashboard on
     /// another machine can show what a finished far job produced — its pane is gone by then, so a
@@ -158,17 +158,17 @@ pub(crate) struct Args {
     pub(crate) json: bool,
     /// `--start-pmd`: start this host's pmd if none runs, for the three verbs whose outcome
     /// waits on one. A DASHBOARD passes it, on a human's keypress; without it this surface only
-    /// probes. → `docs/decisions.md`, "a dashboard may ask a far host to start its pmd".
+    /// probes. → `backlog decision`, "a dashboard may ask a far host to start its pmd".
     pub(crate) start_pmd: bool,
     /// `--launched-on`: the tmux server a PERSON says a row ran on, for `--remove` alone. It
     /// answers the silence left by a row whose own records name no server — the row nothing could
     /// clear — and is never read for a row that records one.
-    /// → `docs/decisions.md`, "a person may name the server a record never did".
+    /// → `backlog decision`, "a person may name the server a record never did".
     pub(crate) launched_on: Option<String>,
     /// `--expect-instance`: the row-instance token the asking confirmation was opened against, for
     /// `--remove` and `--message`. Giving it IS asking for the guard, so an invocation with no
     /// confirmation behind it keeps the behaviour this surface always had.
-    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     pub(crate) expect_instance: Option<String>,
     /// `--lines`: how deep a `--job-log` tail to render, already defaulted and clamped by
     /// [`parse`], so the arm has one number and no policy.
@@ -836,7 +836,7 @@ pub(crate) fn run(args: &Args, deps: &SessionDeps<'_>) -> Output {
         // the launch Message), the delegating composer cannot show the far goal, and an empty save
         // deliberately sends no `--goal`. Terminal, not retryable: another attempt changes nothing
         // until a goal is written. Found by review AFTER the first cut of the delegated goal
-        // claimed to close this. → `docs/decisions.md`, "the goal is delegated like the dial".
+        // claimed to close this. → `backlog decision`, "the goal is delegated like the dial".
         (Verb::SetTier(Tier::Autopilot), Some(root)) if goal_is_empty(root, &args.id) => {
             Err(session_ops::Refusal::Terminal(format!(
                 "{}: autopilot needs a goal to steer by — send --goal first",

@@ -127,7 +127,7 @@ fn the_version_probe_reads_stdout_and_gives_up_on_failure_or_a_hang() {
     // twice: TWO cases used it, and the absent-binary case never consumes a bound at all, because
     // `spawn().ok()?` fails immediately with no child to wait for. A wrong note about which bound
     // applies is what sent this test's own backlog row looking at the wrong assertion.
-    // → `docs/decisions.md`, "a timeout bound follows from what a timeout would mean".
+    // → `backlog decision`, "a timeout bound follows from what a timeout would mean".
     let (no_timeout, timeout_is_the_answer) =
         (Duration::from_secs(120), Duration::from_millis(300));
     assert_eq!(

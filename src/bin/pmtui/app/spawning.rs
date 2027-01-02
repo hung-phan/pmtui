@@ -65,7 +65,7 @@ pub(crate) const CANCEL_GRACE_MS: u128 = 5_000;
 /// the phase is untouched, so the seat is a reservation the release will use. It is wrong for a long
 /// one — a hold ends only when a person upgrades pmtui or restores the receipt, and sixteen held
 /// jobs stopped spawning for every project on the host with nothing to release them.
-/// → `docs/decisions.md`, "a held seat goes back to the admission gate".
+/// → `backlog decision`, "a held seat goes back to the admission gate".
 pub(crate) const HELD_SEAT_GRACE_MS: u128 = 60_000;
 
 /// How often the orphan-receipt sweep reads every receipt.
@@ -97,7 +97,7 @@ pub(crate) struct SpawnBroker {
     /// A SHARED lock on the waiters file, held while this dashboard wants the broker lease and
     /// another process has it. Dropping it is how this dashboard stops waiting, and a crash drops
     /// it too — which a marker file could not do.
-    /// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+    /// → `backlog decision`, "a waiter proves itself by holding a lock, not by describing itself".
     pub(crate) waiting: Option<lease::ProjectLease>,
     /// Job terminals already sent SIGTERM for a cancel, each with the monotonic millisecond the ask
     /// went out. A frame that finds one still alive past [`CANCEL_GRACE_MS`] kills it, which is how
@@ -200,7 +200,7 @@ pub(crate) enum SpawnPhase {
 /// identity all mean "do not delete", and each deserves to be said differently — so they are separate
 /// variants rather than one `false`. None of them compares EQUAL: in particular a missing expectation
 /// must never match a missing observation. `pmtui-codex` specified exactly this split.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Attested {
     /// The server that answered is the one this launch ran on, and the session is not there. The
@@ -231,7 +231,7 @@ impl Attested {
     /// child held before it emitted anything, a replacement server's absence published
     /// `ended_without_result` — a final answer — while the original pane and its viewer were still
     /// alive. Everything else may publish only on the wrapper's independent completion.
-    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    /// → `backlog decision`, "a socket path is an address, not a server process".
     pub(super) fn may_finalize_alone(&self) -> bool {
         matches!(self, Attested::ThisLaunchIsGone)
     }
@@ -283,7 +283,7 @@ pub(super) enum CancelStep {
     AlreadyGone,
     /// Nothing answered, but the job's wrapper recorded its exit: the outcome is known and the
     /// endpoint is not. Enough to publish the real answer, never enough to prune.
-    /// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+    /// → `backlog decision`, "publishing an outcome and pruning its files are two authorities".
     FinishedUnseen,
     /// tmux could not be asked. Carries which step it was, for the log line.
     Failed(&'static str, String),
@@ -304,7 +304,7 @@ pub(super) enum ChildTerminal {
 ///
 /// `is_alive` runs `has-session` and answers `Ok(false)` for an unreachable socket exactly as it does
 /// for a session that ended, so a named socket nothing answered at reads as a confirmed absence.
-/// → `docs/decisions.md`, "a named socket nobody answered is not an empty one".
+/// → `backlog decision`, "a named socket nobody answered is not an empty one".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChildPlace {
     /// A server answered at that socket and holds the session, with a pane that is not dead.
@@ -609,7 +609,7 @@ impl App {
         // already running" for a request that nothing is running. A held request takes neither a
         // queue slot nor the `deferred` count, so before this it appeared NOWHERE on screen — only
         // in a `note_once` line that never repeats.
-        // → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+        // → `backlog decision`, "a receipt a reader cannot interpret is not an absent one".
         // ON CHANGE, NOT EVERY FRAME, and the count is remembered so a hold announces itself once.
         // `record_status` de-dupes only against the LAST line it logged, so writing both strings in
         // one pass made each look new to the other and appended BOTH, every refresh — measured at 4
@@ -717,7 +717,7 @@ impl App {
                     // is not abandonment and not an answer: the row, the request and the receipt
                     // are untouched, discovery lists the request again — reporting it in the held
                     // count — and re-queues it UNDER the ceiling once a reader can interpret it.
-                    // → `docs/decisions.md`, "a held seat goes back to the admission gate".
+                    // → `backlog decision`, "a held seat goes back to the admission gate".
                     let now = (self.spawn.now_ms)();
                     let since = *job.held_since_ms.get_or_insert(now);
                     if now.saturating_sub(since) >= HELD_SEAT_GRACE_MS {
@@ -973,7 +973,7 @@ pub(super) fn schedule_refusal(
         // …/registry.json.schedules.json)` and NOTHING else, against a file that was valid JSON —
         // the real reason was a field the reading process was too old to know, and the receipt could
         // not say so. The hint names that case, which is why the two shipped together.
-        // → `docs/decisions.md`, "a refusal that hides its reason is a refusal nobody can act on".
+        // → `backlog decision`, "a refusal that hides its reason is a refusal nobody can act on".
         Err(error) => {
             return Some(format!(
                 "the schedule list could not be read ({error:#}).{}",
@@ -1024,7 +1024,7 @@ pub(super) fn plan_child(
                 })?,
         ),
     };
-    // NO DEPTH RULE and no breadth cap; see docs/decisions.md, "No per-parent child cap".
+    // NO DEPTH RULE and no breadth cap; see backlog decision, "No per-parent child cap".
     // A scheduled task's folder is its OWN confinement root, because it has no parent row to sit
     // inside. So the folder has to be authorised somewhere else, and the request cannot authorise
     // itself: without the check, one dropped file would start an agent in any directory on disk.
@@ -1352,7 +1352,7 @@ impl Endpoint {
 /// launch. A receipt answers only when the row has no endpoint, and only when it attests a LAUNCH
 /// about THIS child. Anything else is `Unknown`, which is NOT proof of anything and must never be
 /// replaced by the asking process's own socket.
-/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+/// → `backlog decision`, "an endpoint nothing names is not an endpoint known to be empty".
 /// The endpoint from ONE read, with that read's own FAILURE preserved rather than erased.
 ///
 /// `pmtui-codex` found the two-read version of this: a destructive caller asked "did the read fail?"
@@ -1360,7 +1360,7 @@ impl Endpoint {
 /// on read 2 answered "the read was fine" and then "nothing names a server" — which is exactly the
 /// pair that admits a local vouch over a record naming somewhere else. One read answers one
 /// question, so the pair cannot disagree.
-/// → `docs/decisions.md`, "a receipt nobody could read names no server".
+/// → `backlog decision`, "a receipt nobody could read names no server".
 pub(crate) fn try_endpoint_of(
     row: &ProjectEntry,
     requests_dir: Option<PathBuf>,
@@ -1393,7 +1393,7 @@ pub(crate) fn try_endpoint_of(
 /// record of where a legacy child runs. That wrapper is now deleted; every caller passes the
 /// registry it already holds. A caller that would write or delete on the answer uses [`try_endpoint_of`] (or
 /// `try_launch_endpoint`) and holds on the error.
-/// → `docs/decisions.md`, "a failed lookup must not erase the endpoint it could not read".
+/// → `backlog decision`, "a failed lookup must not erase the endpoint it could not read".
 pub(crate) fn endpoint_of(row: &ProjectEntry, requests_dir: Option<PathBuf>) -> Endpoint {
     try_endpoint_of(row, requests_dir).unwrap_or(Endpoint::Unknown)
 }

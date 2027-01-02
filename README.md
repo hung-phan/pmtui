@@ -91,8 +91,9 @@ Read this before you install. It is the list we would want.
 - **A far host's child job is visible, not integrable.** You can see a job another machine started.
   You cannot adopt it as a row of your own.
 
-The open defects we know about are in [`docs/review-backlog.md`](docs/review-backlog.md), with what
-was measured and what is still a guess. Nothing in it is hidden from you.
+The open defects we know about are on the project's own board — `backlog task list -l
+review-finding` — with what was measured and what is still a guess. Nothing there is hidden from
+you.
 
 ## Install
 

@@ -400,7 +400,7 @@ impl RemoteFleet {
     ///
     /// ONE RESOLVER, because the first cut of this guard fixed one of the five callers while its
     /// decision entry claimed the verb was safe — which is worse than the bug, since the next
-    /// reader trusts the entry. Found by review. → `docs/decisions.md`.
+    /// reader trusts the entry. Found by review. → `backlog decision`.
     pub fn host_by_label(&self, label: &str) -> Option<&RemoteHost> {
         let mut matching = self.hosts.iter().filter(|h| h.display() == label);
         let first = matching.next()?;
@@ -500,7 +500,7 @@ impl RemoteFleet {
         }
     }
 
-    /// Did this pane's last capture run past the size bound? → `docs/decisions.md`, "a pane too
+    /// Did this pane's last capture run past the size bound? → `backlog decision`, "a pane too
     /// large to read says so".
     pub fn preview_too_large(&self, host: &RemoteHost, session: &str) -> bool {
         let key = format!("{}\0{session}", host.ssh);
@@ -527,7 +527,7 @@ impl RemoteFleet {
         // pane STARTED since it was taken, which is every resume, restart and fork; while this
         // row's capture is the stale one just after a poll contradicts it. The assignment site
         // says the caution belongs in the reader, and this is the reader `App::refresh` is not.
-        // → `docs/decisions.md`, "an absent pane outranks the capture that was kept for a failed
+        // → `backlog decision`, "an absent pane outranks the capture that was kept for a failed
         // read".
         let key = format!("{}\0{session}", host.ssh);
         // `answered_at`, NEVER `at`: `at` is the retry clock and advances on an UNREACHABLE
@@ -905,7 +905,7 @@ impl Answer {
     ///
     /// It is answerable now, so one definition answers it. A caller that frames its own version of
     /// this sentence is how the two drift apart again.
-    /// → `docs/decisions.md`, "a dropped ssh is not an old build, and a write it cut may well have
+    /// → `backlog decision`, "a dropped ssh is not an old build, and a write it cut may well have
     /// landed".
     pub fn no_document_reason(&self) -> &'static str {
         no_document_reason(self.code)
@@ -932,7 +932,7 @@ pub fn run_delegated(argv: &[String]) -> Result<Answer, String> {
 /// human a send failed when the far command already ran invites a second copy of their prose.
 /// Everything past `spawn` — an oversize answer, an IO error on the read, a failed `wait` — happens
 /// with the far command ALREADY RUNNING.
-/// → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends it".
+/// → `backlog decision`, "a remote send is dispatched, and only its own answer spends it".
 #[derive(Debug, Clone)]
 pub struct Unreached {
     pub why: String,
@@ -1149,7 +1149,7 @@ pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
     // the CLI. Without this, N planted files became N megabytes parsed per poll AND N sequential
     // ssh acks on this thread. The bound is on the READ (`run_bounded`) and not on the answer: it
     // used to be a length test AFTER `output()` had the whole document on this heap, which bounded
-    // the parse and nothing else. → `docs/decisions.md`, "an outbox is attacker-writable".
+    // the parse and nothing else. → `backlog decision`, "an outbox is attacker-writable".
     let Ok(out) = run_bounded(&argv, OUTBOX_ANSWER_MAX, Stderr::Discard) else {
         return Vec::new();
     };
@@ -1169,7 +1169,7 @@ pub fn fetch_outbox(host: &RemoteHost) -> Vec<crate::message::OutboxReply> {
     // `DROP_TOO_LONG`, empty dropped silently. Filtering them here strands the far file instead,
     // and silences the one drop a human sees.
     // `--outbox` still LISTS every parseable file, which `docs/INTERFACES.md` pins.
-    // → `docs/decisions.md`, "an outbox is attacker-writable".
+    // → `backlog decision`, "an outbox is attacker-writable".
     replies.retain(|r| crate::message::ReplyToken::parse(&r.token).is_some());
     replies.truncate(OUTBOX_COLLECT_MAX);
     replies
@@ -1248,7 +1248,7 @@ pub(super) fn evict_previews(
 /// of them, invisibly, since stderr is discarded. The discriminator is the one `pane_gone`
 /// already uses: a greeting means it speaks this protocol; otherwise 255 or a signal is ssh
 /// failing to get there (ask again) and any other code is the far side REFUSING (do not).
-/// → `docs/decisions.md`, "a host that cannot serve is asked once per invitation".
+/// → `backlog decision`, "a host that cannot serve is asked once per invitation".
 #[must_use]
 pub(crate) fn serve_channel(
     host: &RemoteHost,
@@ -1651,7 +1651,7 @@ pub const SCHEDULES_ANSWER_MAX: usize = SCHEDULES_MAX * 8 * 1024;
 /// [`Self::Listed`] carries entries, so no failure can be read as "that host has no tasks". A
 /// caller keeps the rows it last saw by leaving its cache alone on every other variant — there is
 /// nothing else it could put there.
-/// → `docs/DESIGN.md`, "Silence is not death"; `docs/decisions.md`, "a scheduled task's host is
+/// → `docs/DESIGN.md`, "Silence is not death"; `backlog decision`, "a scheduled task's host is
 /// its registry, not a field on the task".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteSchedules {
@@ -1667,7 +1667,7 @@ pub enum RemoteSchedules {
         /// `at_sod` with no `tz_offset_secs` of its own means over there. `None` from a host that
         /// predates the field, where such a time stays unconvertible rather than being read as if
         /// it were this machine's.
-        /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+        /// → `backlog decision`, "a scheduled time names the zone it is a time in".
         tz_offset_secs: Option<i64>,
         /// What each task's LAST run came to, keyed by entry id. Empty from a host that predates
         /// the field, which reads as "nothing to report" — the same as a task that never fired.
@@ -1758,7 +1758,7 @@ pub fn parse_schedules(code: Option<i32>, stdout: &str) -> RemoteSchedules {
 /// that at [`SCHEDULES_MAX`]. And a summary is AGENT-AUTHORED TEXT FROM ANOTHER MACHINE, drawn in a
 /// column on this terminal, so it is clamped and stripped of every control byte, bidi and
 /// zero-width character exactly as a far job's transcript is.
-/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+/// → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
 fn bound_last_runs(
     runs: BTreeMap<String, crate::scheduler::LastRun>,
     entries: &[ScheduleEntry],
@@ -1822,7 +1822,7 @@ pub fn parse_document(stdout: &str) -> Option<(Option<String>, Vec<SessionSummar
     // BOTH FIELDS ARE REQUIRED, because together they IDENTIFY a listing. With either defaulted,
     // ANY json object parsed as "that host has zero sessions" — so a host that answered some other
     // document had every row dropped, which is the one thing this module must never do. See
-    // `docs/decisions.md`. `message --list --json` always prints both.
+    // `backlog decision`. `message --list --json` always prints both.
     #[derive(serde::Deserialize)]
     struct Listing {
         registry: String,

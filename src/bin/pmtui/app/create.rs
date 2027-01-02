@@ -22,7 +22,7 @@ impl App {
         // row's id comes from its own host's registry — so a local namesake seeded this form's
         // engine, worker model and DIRECTORY. Visible before submit, unlike the writes in this
         // family, but still the wrong machine answering "what is the session you are copying
-        // from?". See `docs/decisions.md`.
+        // from?". See `backlog decision`.
         let selected = self
             .selected_view()
             .filter(|view| view.host.is_none())
@@ -267,7 +267,7 @@ impl App {
             None => format!("created {name} ({})", tier_name(tier)),
         };
         // Only Autopilot starts a daemon, and the daemon clause leads: `keybar_line` truncates
-        // the status tail. See docs/decisions.md, "A create landing on Autopilot ensures a daemon".
+        // the status tail. See backlog decision, "A create landing on Autopilot ensures a daemon".
         self.status = if pmd_drives(mode) && tier == Tier::Autopilot {
             format!("{}; {created}", self.ensure_daemon())
         } else {

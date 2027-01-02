@@ -4,7 +4,7 @@
 //! NO I/O AND NO CLOCK HERE, for the reason the parent module gives: pmd fires and the dashboard
 //! renders, and both must answer "when does this run?" identically. The calendar is written out
 //! longhand because this crate has no date dependency and will not grow one for five fields.
-//! → `docs/decisions.md`, "a schedule is intent, and the day it fired is runtime state".
+//! → `backlog decision`, "a schedule is intent, and the day it fired is runtime state".
 
 use crate::clock::{Epoch, local_day_index, local_seconds_of_day};
 use std::fmt;
@@ -190,7 +190,7 @@ impl Cron {
     /// spelling a plain daily time can carry both fields and stay legible to a build that knows
     /// only the old one. Anything else has no honest `at_sod`, and such a build must refuse the
     /// entry rather than fire it at a time nobody asked for.
-    /// → `docs/decisions.md`, "a refused write leaves the file exactly as it found it".
+    /// → `backlog decision`, "a refused write leaves the file exactly as it found it".
     pub fn daily_sod(&self) -> Option<u32> {
         let every_day =
             self.dom == full(1, 31) && self.month == full(1, 12) && self.dow == full(0, 6);

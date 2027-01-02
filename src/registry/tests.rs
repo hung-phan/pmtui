@@ -452,7 +452,7 @@ fn stamping_refuses_a_lease_that_does_not_actually_hold_its_lock() {
 /// A SAVE WRITES THROUGH AN ALIAS, NOT OVER IT. `write_json_atomic` renames a temporary file into
 /// place and a rename REPLACES a symlink with a regular file, so saving through an alias used to
 /// split one fleet into two registries that then diverged in silence.
-/// → `docs/decisions.md`, "a derived path is only as unique as the spelling it came from".
+/// → `backlog decision`, "a derived path is only as unique as the spelling it came from".
 #[test]
 fn saving_through_an_alias_writes_the_target_and_keeps_the_link() {
     let dir = tempfile::tempdir().unwrap();

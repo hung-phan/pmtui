@@ -165,7 +165,7 @@ impl App {
             // ASKED OF THE SERVER THIS ROW IS ON. A scheduled job's terminal is on the server pmtui
             // owns for jobs, where `agent_tmux` reports every session absent — and this key reads
             // that absence as permission to START an interactive agent in the job's own checkout.
-            // → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done
+            // → `backlog decision`, "a proven process exit does NOT authorise cleanup, and the done
             // signal is not evidence".
             let own_server = self.scheduled_job_server(e);
             let loop_alive = own_server

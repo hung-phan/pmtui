@@ -505,7 +505,7 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         // THE CAPTURED INSTANCE TRAVELS WITH THE KEY. This forwarded only the key and the session,
         // which is how `y` came to act on whatever answered to that id: `remove` resolves the row
         // when it runs, and nothing carried what the human had actually confirmed.
-        // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+        // → `backlog decision`, "a guarded verb compares a row instance, not a row address".
         let (key, session, what) = ((host.clone(), id.clone()), session.clone(), *what);
         let instance = instance.clone();
         let id = key.1.clone();
@@ -713,7 +713,7 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         // dashboard outright: the reader takes the line for a question and answers "no" with the
         // key that drops them out of the TUI. One rule covers every such line, and `q` still exits
         // in one press, so nobody loses a fast quit. Same shape as `q` closing the help overlay.
-        // → `docs/decisions.md`, "Esc dismisses a refusal before it quits".
+        // → `backlog decision`, "Esc dismisses a refusal before it quits".
         //
         // shortcut: a status the frame never DREW leaves the first Esc doing nothing visible —
         // reproduced at 80x7, where the pane carries only the too-small notice, and again by the
@@ -956,7 +956,7 @@ pub(crate) fn handle_create_key(app: &mut App, code: KeyCode, mods: KeyModifiers
     // recalled, so every other key would edit a submission that is gone — and `Enter` would send a
     // SECOND one. Esc dismisses: the answer still arrives, and the drain finds no form of its tag to
     // act on. BEFORE Ctrl+E, which would otherwise open $EDITOR on a form nobody can change.
-    // → `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+    // → `backlog decision`, "a far create holds its form read-only, under a submission tag".
     if let UiMode::Creating(form) = &app.mode
         && form.locked()
     {

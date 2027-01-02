@@ -26,7 +26,7 @@ use crate::probe::{
 /// The owning run's pid is IN the socket name, so a dead owner is PROVABLE rather than guessed. A
 /// reused pid reads as alive and its socket is left alone, which leaks one more run — the failure
 /// this cannot have is killing a server that is still somebody's.
-/// → `docs/decisions.md`, "a killed test run cannot clean up after itself".
+/// → `backlog decision`, "a killed test run cannot clean up after itself".
 fn reap_abandoned_servers() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(reap_abandoned_servers_once);
@@ -432,7 +432,7 @@ impl EnterFixture {
 ///
 /// The PREVIEW's title names the selected row, which is the only on-screen statement of the
 /// selection that does not depend on where the `▸` happens to be drawn.
-/// → `docs/review-backlog.md`, "the dial test trusts a sort order it does not set".
+/// → `backlog task`, "the dial test trusts a sort order it does not set".
 pub(crate) fn select_row(fx: &EnterFixture, sock: &str, sess: &str, label: &str) -> bool {
     let title = format!("\u{250c} {label} ");
     let selected = || {

@@ -46,7 +46,7 @@ pub(crate) struct Settings {
     ///
     /// It changes what a time MEANS when you type one and how one is DRAWN. It does not change when
     /// anything fires: each entry carries the offset it was written with.
-    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    /// → `backlog decision`, "a scheduled time names the zone it is a time in".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) tz_offset_secs: Option<i64>,
 }
@@ -110,7 +110,7 @@ pub(crate) enum SettingKind {
     /// mean", and a dashboard driving a devbox kept on UTC is the case that makes it a question at
     /// all. Offering 38 UTC offsets would be a timezone picker nobody asked for; an unusual zone is
     /// an explicit number in `pmtui.json`, exactly as `hosts` is a hand-edited list.
-    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    /// → `backlog decision`, "a scheduled time names the zone it is a time in".
     Timezone,
 }
 
@@ -176,7 +176,7 @@ impl SettingKind {
 ///
 /// Its own function because the Settings row and any status line that names a zone must spell it
 /// the same way; two spellings of one offset read as two zones.
-/// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+/// → `backlog decision`, "a scheduled time names the zone it is a time in".
 pub(crate) fn fmt_utc_offset(secs: i64) -> String {
     let sign = if secs < 0 { '-' } else { '+' };
     let abs = secs.abs();

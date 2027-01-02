@@ -603,7 +603,7 @@ fn wake_report_rejects_unknown_fields() {
 /// schedule_fired_day". `pmtui-codex` measured exactly that against the compiled library on the
 /// commit before this one, with the real stamp 20816. Removing a behaviour still has to read the
 /// files the behaviour wrote.
-/// -> `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+/// -> `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
 #[test]
 fn a_ledger_written_by_the_session_scheduler_still_loads() {
     // THIS BUILD'S OWN SHAPE PLUS THE ONE FIELD v0.4.12 ADDED, which is exactly what that build
