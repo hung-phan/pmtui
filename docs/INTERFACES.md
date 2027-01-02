@@ -8,7 +8,7 @@ rules.
 |---|---|
 | The product's guarantees | [`SPEC.md`](SPEC.md) |
 | The design rules these surfaces keep | [`DESIGN.md`](DESIGN.md) |
-| Why a rule exists, and its evidence | [`decisions.md`](decisions.md) |
+| Why a rule exists, and its evidence | `backlog decision` |
 
 ---
 
@@ -75,7 +75,7 @@ fails to deserialize the whole file. The dispatch replay, `--cancel` and `--wait
 the id is spoken for, and the child it speaks for may be running. Exit 1 and not 3 because asking
 again reads the same bytes — the receipt has to become readable, through a newer pmtui or a restored
 file. The one exception is a receipt carrying `unclaimed`, which is read as absence on purpose so a
-forged one cannot burn a request id for ever. → `docs/decisions.md`, "a receipt a reader cannot
+forged one cannot burn a request id for ever. → `backlog decision`, "a receipt a reader cannot
 interpret is not an absent one".
 
 `--status`: always 0 whenever it could read its own directory, because a listing is not an outcome.
@@ -156,7 +156,7 @@ pmtui message --ack <token> [--json] [--registry <path>] # drop one collected re
 The five forms are EXCLUSIVE and each refusal names the argument to drop, not all five forms.
 `--reply`, `--outbox` and `--ack` are the cross-host reply leg: see [`DESIGN.md`, "Children and
 messaging"](DESIGN.md#3-children-and-messaging) for why a cross-host reply is PULLED, and
-`docs/decisions.md` for the two defects that leg has already shipped.
+`backlog decision` for the two defects that leg has already shipped.
 
 - A REPLY TOKEN'S ID IS ONE PATH COMPONENT (`ReplyToken::parse`), and `--ack` COMPARES the token
   inside each file rather than joining the argument onto a path. Checking only the nonce left the
@@ -173,7 +173,7 @@ messaging"](DESIGN.md#3-children-and-messaging) for why a cross-host reply is PU
   invitation is. A reply is typed into a pane only against an OPEN invitation naming that token AND
   that host; anything else is ACKED WITHOUT DELIVERY so the far side stops offering it. The replier
   is named from the invitation's `peer`, never from the reply's self-declared `from`.
-  → `docs/decisions.md`, "an outbox is attacker-writable".
+  → `backlog decision`, "an outbox is attacker-writable".
 - THE ACK COMES AFTER THE PANE. The far side re-offers until acked, so a refused gate or a failed
   send keeps the reply; acking first would lose it. The delivered-set is keyed on
   `(host, token, at, body)`, NEVER the token alone: the far outbox names its file after the token,
@@ -276,7 +276,7 @@ pmtui session --job-log --id <job-id> [--lines N] [--json] [--registry <path>]
   where the row records none, `--remove --yes --launched-on <this socket>` is the vouch that closes
   it. A bare "use `--remove`" would send a person round a circle, because that verb refuses the same
   two rows and recommends this one.
-  → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+  → `backlog decision`, "a row is forgotten without a claim about its child".
 - `--expect-instance <token>` is a MODIFIER, accepted only with `--remove`, `--forget` and
   `--message` (any
   other verb is exit 2 — a guard that is silently not there is worse than no guard). It is the
@@ -302,7 +302,7 @@ pmtui session --job-log --id <job-id> [--lines N] [--json] [--registry <path>]
   person taking responsibility for that, and the refusal names every loss before they do.
   THE DASHBOARD NEVER SENDS IT. `d` is a confirmation that the human wants the row gone, not a
   claim about where its child is, so `remove_project` passes none and the refusal names this
-  command instead. → `docs/decisions.md`, "a person may name the server a record never did".
+  command instead. → `backlog decision`, "a person may name the server a record never did".
 - `--start-pmd` is a MODIFIER, accepted only with `--create`, `--tier autopilot` and `--restart`
   (any other verb is exit 2). It starts this host's pmd — the sibling of the running pmtui,
   detached, logging to `pmd.log` beside the registry — through `daemonctl::ensure_pmd_with`, the
@@ -371,7 +371,7 @@ pmtui session --job-log --id <job-id> [--lines N] [--json] [--registry <path>]
 - The document ALWAYS carries `"command": "session"`, on every exit including 2. That is the
   version-skew discriminator: an older pmtui answers `unknown argument "session"` with exit 2 and
   a new build's own usage error does too, so never tell them apart by error wording. See
-  `docs/decisions.md`.
+  `backlog decision`.
 - `src/bin/pmtui/session_ops.rs` is the shared core and owns the WORDING, so a status line and a
   JSON `detail` cannot drift. Add a verb there, not in both surfaces.
 - `--restart` IS here (`session_ops::restart`): a driven row's pane is ended and pmd is WOKEN
@@ -421,7 +421,7 @@ pmtui session --job-log --id <job-id> [--lines N] [--json] [--registry <path>]
 A fourth surface, for the scheduled tasks one host holds. A scheduled task belongs to a FOLDER and
 lives in `<registry>.schedules.json`, which one pmtui writes. The host of a task is simply where
 that file lives, so this command is how a dashboard on another machine manages a task there. The
-`3` tab is the only other way. → `docs/decisions.md`, "a scheduled task's host is its registry, not
+`3` tab is the only other way. → `backlog decision`, "a scheduled task's host is its registry, not
 a field on the task".
 
 ```bash
@@ -474,7 +474,7 @@ pmtui schedule --enable <entry-id> | --disable <entry-id>
   WHITESPACE PICKS WHICH REFUSAL YOU GET, since a rule always has five fields with gaps and a time
   never has any — so `9am` hears "is not a time; write it as HH:MM" and `0 9 * *` hears which field
   is missing.
-  → `docs/decisions.md`, "a scheduled occurrence is keyed by its instant, not by its day".
+  → `backlog decision`, "a scheduled occurrence is keyed by its instant, not by its day".
 - `--tz-offset <secs>` SAYS WHOSE CLOCK THE RULE IS ON, in seconds east of UTC (`25200` for
   `+07:00`, `0` for UTC). A rule means nothing on its own once two machines are involved, so
   the entry records the zone it is a rule in and this host fires it at that moment: a
@@ -490,7 +490,7 @@ pmtui schedule --enable <entry-id> | --disable <entry-id>
   believe they set a zone that nothing applied. `--list` publishes each entry's
   `tz_offset_secs` and, beside them, the host's OWN `tz_offset_secs`, which is the only way a reader
   can tell what a bare time on that machine means.
-  → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+  → `backlog decision`, "a scheduled time names the zone it is a time in".
 - `--create` IS IDEMPOTENT ON `--op-id`. The entry id is `sched-` plus the operation id, so the
   schedules file is itself the record of the operation. An ssh reply can be lost, and the retry
   then finds the entry its own first attempt wrote and answers 0 with `changed: false`. An
@@ -549,7 +549,7 @@ pmtui schedule --enable <entry-id> | --disable <entry-id>
   LIMIT, STATED: a job that SUCCEEDS is retired and its transcript deleted, so this outcome is all
   that survives a successful run — the transcript itself is only readable while the product keeps
   the job (`session --job-log`).
-  → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+  → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
 - `--registry` precedence is `--registry`, then an ABSOLUTE `PMTUI_REGISTRY`, then the default,
   the same as `session` and `message`.
 - The document ALWAYS carries `"command": "schedule"`, on every exit including 2. That is the

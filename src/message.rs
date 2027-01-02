@@ -24,7 +24,7 @@ pub const HOP_WINDOW_S: i64 = 600;
 ///
 /// `id@host` names a peer in ANOTHER fleet; a bare `id` means this one. An id is unique within ONE
 /// registry only, so the pair is the address for the same reason `RowKey` is in the dashboard —
-/// see `docs/decisions.md`.
+/// see `backlog decision`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Address {
     pub id: String,
@@ -86,7 +86,7 @@ pub enum Reply<'a> {
 /// THE REPLY LINE IS THE PART THAT MUST BE RUNNABLE AS WRITTEN. A bare id resolves in the
 /// RECIPIENT's own registry, so on a machine holding a session of the sender's name a `--to`
 /// reply would go to the wrong session with no error — the `(host, id)` collision, in the
-/// messaging layer. See `docs/decisions.md`.
+/// messaging layer. See `backlog decision`.
 pub fn envelope(from: &str, reply: Reply<'_>, hop: u32, text: &str) -> String {
     let line = match reply {
         Reply::ToPeer(id) => format!("reply with: pmtui message --to {id} --message \"...\""),
@@ -107,7 +107,7 @@ pub fn envelope(from: &str, reply: Reply<'_>, hop: u32, text: &str) -> String {
 /// outbox entry nobody collects. `<id>.<nonce>` where `id` is the SENDER's session: the id routes
 /// the reply to the right local pane, and the nonce means only a reply to a message that was
 /// actually sent is accepted — without it any host could drop a file naming a session and have
-/// text typed into that pane. See `docs/decisions.md`.
+/// text typed into that pane. See `backlog decision`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyToken {
     /// The sender's session id — which local pane the reply belongs to.
@@ -141,7 +141,7 @@ impl ReplyToken {
     /// parsed — arbitrary write through `--reply` (`write_atomic` does `create_dir_all`) and
     /// arbitrary delete through `--ack`. The test that was supposed to cover this passed for the
     /// wrong reason: every input it tried was refused by the NONCE check.
-    /// → `docs/decisions.md`, "a reply token's id is one path component".
+    /// → `backlog decision`, "a reply token's id is one path component".
     pub fn parse(s: &str) -> Option<Self> {
         let (id, nonce) = s.rsplit_once('.')?;
         // A nonce is hex and fixed-width; anything else is a typo or a forgery attempt, and
@@ -193,7 +193,7 @@ pub struct ReplyInvite {
     /// NEVER THE LABEL, though `--to <peer>@<host>` accepts either spelling. The collector knows
     /// only its own machine's config, so recording what the agent typed left it comparing a label
     /// against an ssh target and ACKING AWAY a genuine reply. An ssh target is also the unique
-    /// one: two configured entries may share a label. → `docs/decisions.md`, "a collected reply is
+    /// one: two configured entries may share a label. → `backlog decision`, "a collected reply is
     /// authenticated by its invitation".
     pub host: String,
     /// The peer's session id on that host, so a collected reply can name who answered.

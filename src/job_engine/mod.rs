@@ -221,7 +221,7 @@ pub struct JobScheduler {
     /// decider installed, and fail in CI, which has none. `PATH` interposition is refused here
     /// because `env::set_var` is process-global and this suite runs in parallel, so the override is
     /// explicit state instead. Only [`JobScheduler::set_decider_binary_available`] sets it; nothing
-    /// in production does. → `docs/decisions.md`, "a test that needs the decider installed is not
+    /// in production does. → `backlog decision`, "a test that needs the decider installed is not
     /// pinned".
     pub(super) advise_binary_pinned: Option<bool>,
     /// The supervisor's latch + streaks (see [`AdviseHealth`]).
@@ -458,8 +458,8 @@ impl JobScheduler {
             // path back. Measured on this machine: `start-up` carried `decider_latched: true` with
             // every later decision escalating unreviewed and no way to undo it. `pmd doctor` now at
             // least REPORTS it. A reset verb is a product decision, recorded in
-            // `docs/review-backlog.md`.
-            // → `docs/decisions.md`, "three right refusals are not a broken decider".
+            // `backlog task`.
+            // → `backlog decision`, "three right refusals are not a broken decider".
             self.advise_health.latched = l.decider_latched;
             // A LEGACY LATCH ARRIVES WITH `None` and is backfilled on the first tick that knows the
             // time — see `AdviseHealth::adopt_legacy_latch`. It cannot be done here: this runs with
@@ -857,8 +857,8 @@ impl JobScheduler {
     ///
     /// Deliberately NOT applied to the decider-consult reaps in `supervisor.rs` and `fallback.rs`:
     /// those leak a short-lived pane rather than destroying work or answering a parent, which is a
-    /// different cost and wants its own evidence. → `docs/review-backlog.md`.
-    /// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+    /// different cost and wants its own evidence. → `backlog task`.
+    /// → `backlog decision`, "a kill nobody answered is not a kill".
     fn settled_kill(driver: &dyn Driver, session: &str) -> Result<()> {
         if driver.terminate(session)?.kill_is_settled() {
             return Ok(());

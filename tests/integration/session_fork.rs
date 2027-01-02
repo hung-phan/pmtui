@@ -227,7 +227,7 @@ fn run(socket: &str, registry: &Path, bin: &Path, verb: &str, claude_home: &Path
         // sources `~/.zshenv` on EVERY invocation — so a developer rc that prepends to `PATH`
         // puts the real engine in front of the stub this test just wrote, whatever `PATH` says
         // here. `env_clear` drops the outer `SHELL`, so tmux would fall back to the passwd
-        // shell. `/bin/sh` sources nothing. → `docs/decisions.md`, "a pane's PATH is its
+        // shell. `/bin/sh` sources nothing. → `backlog decision`, "a pane's PATH is its
         // shell's, not the server's".
         .env("SHELL", "/bin/sh")
         .env("HOME", std::env::var("HOME").unwrap_or_default())

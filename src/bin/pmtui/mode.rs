@@ -83,7 +83,7 @@ pub(crate) struct SwitchItem {
     pub(crate) label: String,
     /// WHICH MACHINE. Part of the commit key with `id`, because an id is unique within ONE registry
     /// and a remote row brings its own — matching the id alone switched to the FIRST row of that
-    /// name, which on a collision is the local one. See `docs/decisions.md`.
+    /// name, which on a collision is the local one. See `backlog decision`.
     pub(crate) host: Option<String>,
     pub(crate) root: String,
 }
@@ -148,7 +148,7 @@ pub(crate) enum UiMode {
         /// local-vs-remote from the LIVE selection, and `refresh` runs while the field is open and
         /// CLAMPS the selection onto a neighbour when the kept row leaves the listing — the local
         /// namesake sorts immediately before it. The write then landed on this machine. The same
-        /// capture-then-act shape `Confirming` carries a host for. See `docs/decisions.md`.
+        /// capture-then-act shape `Confirming` carries a host for. See `backlog decision`.
         host: Option<String>,
         id: String,
         current: Option<String>,
@@ -304,14 +304,14 @@ pub(crate) enum UiMode {
     Confirming {
         /// WHICH MACHINE the confirmed row is on. `confirm_target` knew it and this dropped it, so
         /// the action re-derived it from the id ALONE and found the local namesake — see
-        /// `docs/decisions.md`. `SendTarget` carries a host for exactly this reason.
+        /// `backlog decision`. `SendTarget` carries a host for exactly this reason.
         host: Option<String>,
         id: String,
         session: String,
         /// THE ROW INSTANCE THE CONFIRMATION WAS OPENED AGAINST — captured here, never re-read when
         /// the human answers, because the whole window this guards is the one between `d` and `y`.
         /// `None` for a row no migration has stamped, and for a far host that publishes none.
-        /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+        /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
         instance: Option<String>,
         what: Confirmable,
     },

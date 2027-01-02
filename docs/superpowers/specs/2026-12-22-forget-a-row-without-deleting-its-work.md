@@ -66,7 +66,7 @@ neighbour rather than a name match.
 
 ## The defect
 
-Two `docs/review-backlog.md` rows are both blocked on one missing verb.
+Two `backlog task` rows are both blocked on one missing verb.
 
 1. **A row that nothing can clear.** `remove` refuses a row whose launch got past `pending` when no
    record names its server, so a row written by a build before `LaunchRecord.socket` existed can be
@@ -269,7 +269,7 @@ Each of these must keep the worktree, the branch and the log:
   deleted row cannot be counted by a function that counts rows" — reads as sanctioning the opposite.
   It does not. The filter counts `session_live` views; the row is the CARRIER of that fact, not the
   unit being counted. Nothing here changes `DESIGN.md:122`, and an implementer must not read it as
-  licence to count rows. A change to that rule would need its own `docs/decisions.md` entry, which
+  licence to count rows. A change to that rule would need its own `backlog decision` entry, which
   this is not.
 
 - **WHAT MARKING DISSOLVES.** Two hazards in the reader table exist only because the row vanishes,
@@ -316,7 +316,7 @@ Each of these must keep the worktree, the branch and the log:
 - It does not fix row 2 by itself. Refusing an unsafe removal is a separate change that becomes
   defensible once this exists.
 - `ReceiptState` gains a value, so an OLDER reader fails to parse a forgotten receipt entirely. That
-  is the writer rollout boundary `docs/decisions.md`'s "a receipt a reader cannot interpret is not an
+  is the writer rollout boundary `backlog decision`'s "a receipt a reader cannot interpret is not an
   absent one" names and does not close — but a reader that received THAT change now HOLDS on it
   rather than re-dispatching, which is the behaviour this one depends on. Shipping forget before that
   reached users would have meant a forgotten receipt re-dispatching on an old parent.

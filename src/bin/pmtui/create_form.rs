@@ -23,7 +23,7 @@ pub(crate) struct CreateForm {
     ///
     /// The tag is what the drain matches on, so a late answer to submission A cannot close,
     /// navigate or select on behalf of a form the human opened afterwards.
-    /// → `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+    /// → `backlog decision`, "a far create holds its form read-only, under a submission tag".
     pub(crate) submitted: Option<u64>,
     // Engine, worker model, directory, name, autonomy, intent, cadence, decider,
     // and decider model. Named indices below keep navigation and rendering aligned.
@@ -126,7 +126,7 @@ impl CreateForm {
     ///
     /// Checked at each of the four ways text reaches a form — keys, paste, the `$EDITOR`
     /// write-back and a pointer — because any one of them left open would edit a submission that
-    /// has already gone. → `docs/decisions.md`, "a far create holds its form read-only, under a
+    /// has already gone. → `backlog decision`, "a far create holds its form read-only, under a
     /// submission tag".
     pub(crate) fn locked(&self) -> bool {
         self.submitted.is_some()

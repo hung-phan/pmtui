@@ -23,7 +23,7 @@ pub(crate) const KEYBAR_STATUS_FLOOR: usize = 16;
 /// Has this status stood for [`STATUS_FRESH`]? Measured from the first overlay frame that drew its
 /// text since the last non-typing key (`keys::handle_key` restarts the clock), so every write site
 /// stays a plain assignment and a refusal that key raised is never cut — the reason the label-first
-/// attempt was reverted (`docs/decisions.md`). Errs late: an older status counts as fresh again.
+/// attempt was reverted (`backlog decision`). Errs late: an older status counts as fresh again.
 pub(crate) fn status_is_stale(app: &App) -> bool {
     let now = std::time::Instant::now();
     let mut seen = app.status_seen.borrow_mut();

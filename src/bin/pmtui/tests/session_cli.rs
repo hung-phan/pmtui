@@ -282,7 +282,7 @@ fn rename_and_tier_and_cadence_run() {
 /// remote row: the prompt is local and the write is delegated here.
 ///
 /// Reported by a human: turning autopilot on for a remote row armed the dial and then gave no way
-/// to enter the goal, because `m` delegated `--tier` and `g` refused. See `docs/decisions.md`.
+/// to enter the goal, because `m` delegated `--tier` and `g` refused. See `backlog decision`.
 #[test]
 fn goal_writes_the_brief_and_reports_already_there_the_second_time() {
     let (_d, reg) = fixture();
@@ -2208,7 +2208,7 @@ fn the_job_logs_depth_defaults_and_clamps() {
 ///
 /// The pane is ABSENT here, which is the case the verb is for. A live one is refused by
 /// `forget_refuses_while_the_terminal_is_running_because_the_next_pmd_would_end_it`.
-/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+/// → `backlog decision`, "a row is forgotten without a claim about its child".
 #[test]
 fn forget_drops_the_row_and_names_what_it_kept() {
     let (_d, reg) = fixture();
@@ -2238,7 +2238,7 @@ fn forget_drops_the_row_and_names_what_it_kept() {
 /// with real panes by the `pmtui` session: a forgotten job row and a forgotten chat row both kept
 /// running, then pmd logged "startup swept 2 orphan project terminal(s)" and both were gone, while
 /// the control rows without a forget survived the same start.
-/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+/// → `backlog decision`, "a row is forgotten without a claim about its child".
 #[test]
 fn forget_refuses_while_the_terminal_is_running_because_the_next_pmd_would_end_it() {
     let (_d, reg) = fixture();

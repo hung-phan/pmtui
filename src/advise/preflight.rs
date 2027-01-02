@@ -158,7 +158,7 @@ fn is_invisible(c: char) -> bool {
 /// IT IS OTHERWISE ASCII-ONLY and the marker list is ASCII English, so a non-ASCII capital glues a
 /// token (`ÖPassword` stays whole) and a homoglyph spelling (Cyrillic `раssword`, full-width
 /// `ＰＡＳＳＷＯＲＤ`) can never match. That is a property of matching an ASCII list, not a bug to fix
-/// here: see `docs/review-backlog.md`.
+/// here: see `backlog task`.
 ///
 /// Lives beside its one caller, [`hard_floor_hit`]. It used to sit in a `verify` module built for
 /// the retired per-wake job model, which was deleted once nothing else in the tree referenced any of

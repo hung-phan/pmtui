@@ -198,7 +198,7 @@ jobs:
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           # Only this name ships, as of v0.6.0. `install.sh` still ASKS for both, so a current
           # script can install a tag from before the rename.
-          # → `docs/decisions.md`, "the legacy asset name stops being published".
+          # → `backlog decision`, "the legacy asset name stops being published".
       # THE TARBALL, not the build tree. Every matrix entry builds natively, so what ships can be run
       # where it was made: extract it exactly as a human would and ask both binaries to speak. A
       # release whose archive is missing a binary, or holds one that cannot start, or whose `pmd`
@@ -218,7 +218,7 @@ jobs:
       # all. Inputs checked against this exact SHA before bumping, not assumed: `name`, `path` and
       # `if-no-files-found` all survive v5-v7, and `archive` defaults to true so the zip round-trip
       # with `download-artifact` is unchanged.
-      # → `docs/decisions.md`, "the actions that publish a release are pinned to Node 24".
+      # → `backlog decision`, "the actions that publish a release are pinned to Node 24".
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.asset_os }}-${{ matrix.asset_arch }}

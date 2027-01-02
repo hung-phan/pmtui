@@ -170,7 +170,7 @@ fn every_optional_probe_defaults_fail_safe() {
     );
     // A DRIVER THAT OWNS NO SERVER KEEPS NOTHING ANSWERING, quietly. The caller launches either
     // way, and a launch nothing attests leaves its row and its files alone — so the quiet default is
-    // the conservative one. → `docs/decisions.md`, "a proven process exit does NOT authorise
+    // the conservative one. → `backlog decision`, "a proven process exit does NOT authorise
     // cleanup, and the done signal is not evidence".
     d.keep_server_answering()
         .expect("no server of its own ⇒ nothing to keep, and nothing to report");
@@ -229,7 +229,7 @@ fn every_optional_probe_defaults_fail_safe() {
     // `Driver::liveness`, by `the_default_liveness_never_claims_an_absence_it_cannot_prove`, and
     // that method was superseded and removed — so deleting its test would have left the property
     // untested on the API that replaced it.
-    // → `docs/decisions.md`, "a socket path is an address, not a server process".
+    // → `backlog decision`, "a socket path is an address, not a server process".
     assert_eq!(
         d.observe_server("s").unwrap(),
         crate::tmux::ServerAnswer::Unasked,
@@ -242,7 +242,7 @@ fn every_optional_probe_defaults_fail_safe() {
 /// `pmtui-codex`, 2026-12-23. `is_alive` ran `tmux has-session` and answered `Ok(false)` for an
 /// unreachable socket exactly as for a finished session, so `observe` called both `Orphaned`. For a
 /// decider consult that abandoned a still-valid run before its deadline and counted toward the three
-/// failures that latch the decider off. → `docs/decisions.md`, "silence is not an orphan".
+/// failures that latch the decider off. → `backlog decision`, "silence is not an orphan".
 #[test]
 fn a_replacement_server_saying_absent_is_not_an_orphan() {
     let dir = tempdir().unwrap();
@@ -317,7 +317,7 @@ fn an_exit_written_during_a_replacement_observation_still_completes() {
 /// clock must answer with an EMPTY map, and a caller must read that as "no answer" rather than as
 /// "no activity". The distinction is what keeps a row whose server is gone from losing the age its
 /// ledger still holds.
-/// → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the fallback".
+/// → `backlog decision`, "a row's age comes from the pane, and the ledger is the fallback".
 #[test]
 fn a_driver_that_names_no_activity_answers_with_an_empty_map() {
     let d = FakeDriver::new();

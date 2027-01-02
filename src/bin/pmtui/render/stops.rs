@@ -150,7 +150,7 @@ pub(crate) fn wrap_clamped(s: &str, width: usize, max_lines: usize) -> Vec<Strin
         // because a cluster is what the buffer draws as a unit (`⚠` + U+FE0F is two cells as a
         // cluster and one as separate chars). The break is still the last whitespace that fits,
         // else a hard cut for a single word longer than the row.
-        // → `docs/decisions.md`, "a row budget is columns".
+        // → `backlog decision`, "a row budget is columns".
         let mut fits_whole = true;
         let mut used = 0usize;
         // Byte offset of the cut, and of the last whitespace cluster that still fits.

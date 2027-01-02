@@ -868,7 +868,7 @@ fn a_question_too_far_above_the_options_is_not_a_dialog() {
 /// the decider. `floor_text` takes the UNION of both joins because the floor is a one-way gate that
 /// must over-read; `authority_text` is deliberately NOT changed, because the consult reads it and
 /// has to stay a sentence.
-/// → `docs/decisions.md`, "a mid-word wrap closes the floor too".
+/// → `backlog decision`, "a mid-word wrap closes the floor too".
 #[test]
 fn a_mid_word_wrap_still_reaches_the_floor() {
     let capture = concat!(

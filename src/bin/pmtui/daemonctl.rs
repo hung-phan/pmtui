@@ -148,7 +148,7 @@ pub(crate) fn ensure_pmd_with(
             // `ensure_daemon` answer "belongs to another registry" and start NO daemon, so
             // autopilot silently did nothing. `pmd` already retries on this exact path
             // (`bin/pmd.rs:441`); pmtui did not, and that asymmetry was the whole bug.
-            // → `docs/decisions.md`, "a stub nobody can exec yet is not a failure" for the
+            // → `backlog decision`, "a stub nobody can exec yet is not a failure" for the
             // inherited-descriptor mechanism, and `src/lease.rs:215` for the residual race.
             match lease::acquire_with_retry(owner, OWNER_TRIES, OWNER_RETRY) {
                 Ok(Some(owner_probe)) => {

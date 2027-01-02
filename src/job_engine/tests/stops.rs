@@ -1278,7 +1278,7 @@ fn human_answer_resets_the_marker_less_counter_in_on_blocked() {
 /// accept it. `stops.rs` already minted with a uuid; this is the path that did not.
 ///
 /// Driven through the real disposer twice with the clock PINNED, so the test fails if the uuid is
-/// removed rather than asserting a format string. See `docs/decisions.md`.
+/// removed rather than asserting a format string. See `backlog decision`.
 #[test]
 fn two_same_named_sessions_blocking_in_one_second_mint_different_stop_ids() {
     let mut ids = Vec::new();

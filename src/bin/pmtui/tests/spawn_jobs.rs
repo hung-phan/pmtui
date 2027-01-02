@@ -63,7 +63,7 @@ pub(crate) fn fixture(
             // AND THE SERVER PROCESS IT RAN ON, which the launch itself reports and the `Started`
             // write records. A row recording none is the LEGACY case — a row from before this
             // field, or one promoted by a dashboard that did not launch it — and it has its own
-            // tests. → `docs/decisions.md`, "a socket path is an address, not a server process".
+            // tests. → `backlog decision`, "a socket path is an address, not a server process".
             server: Some(crate::tests::FAKE_SERVER.into()),
             request_id: REQUEST.into(),
             args_hash: "h".into(),
@@ -260,7 +260,7 @@ fn done_fixture_with_records(socket: &str, on_the_row: bool) -> Fixture {
 /// three tests about what happens when NOTHING is known about a job were quietly testing a job that
 /// had recorded its own exit, and two of them passed for a reason other than their name. A fixture
 /// for "an ordinary launched row" must not assert an outcome; a test that needs one writes it.
-/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+/// → `backlog decision`, "publishing an outcome and pruning its files are two authorities".
 fn fixture_with_records(kind: LaunchKind, socket: &str, on_the_row: bool) -> Fixture {
     records_of(fixture(kind, "", None, None), kind, socket, on_the_row)
 }
@@ -653,7 +653,7 @@ fn a_cancel_whose_kill_fails_answers_nothing() {
 /// covers a kill that ERRORS; this covers the arm where `terminate` returns `Ok` and nothing was
 /// killed, which is the state `pmtui-codex` reproduced by moving a live child's socket pathname. The
 /// child is deliberately still ALIVE, so publishing `cancelled` here would be the reproduced defect
-/// on the cancel path. → `docs/decisions.md`, "a kill nobody answered is not a kill".
+/// on the cancel path. → `backlog decision`, "a kill nobody answered is not a kill".
 #[test]
 fn a_cancel_whose_kill_nobody_answered_answers_nothing() {
     let fx = fixture(LaunchKind::Job, "", None, None);
@@ -696,7 +696,7 @@ fn a_cancel_whose_kill_nobody_answered_answers_nothing() {
 ///
 /// Both mutations refuse here, nothing is signalled or killed, and the child this dashboard can no
 /// longer reach is left alone rather than answered `cancelled`.
-/// → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+/// → `backlog decision`, "a kill reaches the server the probe cleared".
 #[test]
 fn a_cancel_signals_and_kills_only_the_server_its_probe_cleared() {
     let fx = fixture(LaunchKind::Job, "", None, None);
@@ -1521,7 +1521,7 @@ fn a_cancel_marker_does_not_touch_a_chat_child() {
 /// ran, and that guard read a FAILED list as "nobody is attached" — which is how `pmtui-codex`
 /// retired a job out from under a real attached client. The guard is gone; what protects a watched
 /// pane is that a live session is never harvested at all.
-/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+/// → `backlog decision`, "publishing an outcome and pruning its files are two authorities".
 #[test]
 fn retirement_waits_for_an_attached_human() {
     let fx = fixture(
@@ -1549,7 +1549,7 @@ fn retirement_waits_for_an_attached_human() {
 /// still showed a viewer attached to the original pane. The broker published `Done`, removed the row
 /// and deleted the worktree with the pane alive and the checkout gone. Both servers answered
 /// honestly about themselves; a socket path could not tell them apart, and only the recorded
-/// incarnation can. → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// incarnation can. → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn a_replacement_server_at_the_same_address_cannot_retire_this_launch() {
     let fx = done_fixture_with_records("am-other", true);
@@ -1587,7 +1587,7 @@ fn a_replacement_server_at_the_same_address_cannot_retire_this_launch() {
 /// running. The cause was asking twice: a legacy `liveness` decided whether the wrapper's exit was
 /// required, and the identity decided only whether to prune. One classification now decides both, so
 /// only a matching absence may finalize alone.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn a_replacement_server_cannot_finalize_a_job_that_left_no_proof() {
     // No result and no done-signal: nothing the child left says it finished.
@@ -1609,7 +1609,7 @@ fn a_replacement_server_cannot_finalize_a_job_that_left_no_proof() {
 /// BUT A NAMESAKE ON A STRANGER'S SERVER DOES NOT BLOCK A GENUINE RESULT. The tmux name comes from
 /// the row's id and root alone, so every server can hold one; a namesake is not this launch, and the
 /// wrapper's own exit is independent of whoever answers at an address.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn a_namesake_on_another_server_does_not_block_a_wrapper_proven_answer() {
     let fx = done_fixture_with_records("am-other", true);
@@ -1635,7 +1635,7 @@ fn a_namesake_on_another_server_does_not_block_a_wrapper_proven_answer() {
 
 /// A SERVER THAT CANNOT NAME ITSELF HAS NOT ATTESTED EITHER, which is what an older tmux leaves when
 /// the format renders empty. It is not a mismatch and it must not compare equal to the row's own
-/// missing identity. → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// missing identity. → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn a_server_that_does_not_say_which_it_is_cannot_retire_a_launch() {
     let fx = done_fixture_with_records("am-other", true);
@@ -1658,7 +1658,7 @@ fn a_server_that_does_not_say_which_it_is_cannot_retire_a_launch() {
 /// AND A ROW FROM BEFORE THE FIELD KEEPS ITS FILES, rather than being matched against whoever holds
 /// the socket now. A legacy row and a nameless server are BOTH unknown, and two unknowns are not a
 /// match — a backfill from the current occupant is the replacement case wearing a migration costume.
-/// `pmtui-codex` was explicit about this one. → `docs/decisions.md`, "a socket path is an address,
+/// `pmtui-codex` was explicit about this one. → `backlog decision`, "a socket path is an address,
 /// not a server process".
 #[test]
 fn a_row_that_records_no_server_is_never_matched_against_the_current_occupant() {
@@ -1697,7 +1697,7 @@ fn a_row_that_records_no_server_is_never_matched_against_the_current_occupant() 
 /// retire exactly the rows with the least evidence behind them, on exactly the hosts that can supply
 /// the least. `pmtui-codex` named this rule before I wrote the comparison, and my own mutation run
 /// proved nothing was holding it: making the two compare equal broke no test until this one.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn a_launch_with_no_server_does_not_match_a_server_with_no_name() {
     let fx = done_fixture_with_records("am-other", true);
@@ -1731,7 +1731,7 @@ fn a_launch_with_no_server_does_not_match_a_server_with_no_name() {
 /// the row and DELETE the checkout while the pane and its client were still there. Querying the same
 /// server at its relocated socket still showed the client. The answer is published, because the
 /// wrapper's exit is authority for the OUTCOME; nothing is pruned, because no server has spoken about
-/// the endpoint. → `docs/decisions.md`, "publishing an outcome and pruning its files are two
+/// the endpoint. → `backlog decision`, "publishing an outcome and pruning its files are two
 /// authorities".
 #[test]
 fn an_unreachable_endpoint_publishes_the_answer_and_keeps_the_files() {
@@ -2020,7 +2020,7 @@ fn a_job_whose_parent_is_gone_finishes_without_a_receipt() {
 /// stayed listed by design, and the dashboard still said "retired · done" and then "finished
 /// clearing" about a row on screen, having already thrown away its drafts. The answer is durable
 /// either way, and saying so is the difference between a recoverable state and a lie.
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 #[test]
 fn a_retirement_that_kept_the_row_says_so_and_keeps_its_draft() {
     let fx = done_fixture_with_records("pm-test", true);
@@ -2153,7 +2153,7 @@ fn a_result_is_kept_when_the_session_list_cannot_be_read() {
 /// ordinary registry write lease across a completion: the answer was published, `job.log` was gone,
 /// and the row could not be dropped — then every later sweep short-circuited on "already answered"
 /// and left the row enabled for ever, under a status line that had said "retired".
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 #[test]
 fn an_answered_job_whose_row_survived_is_cleared_on_a_later_sweep() {
     let fx = done_fixture_with_records("pm-test", true);
@@ -2200,7 +2200,7 @@ fn an_answered_job_whose_row_survived_is_cleared_on_a_later_sweep() {
 /// the worktree, which are the only copies of what the job did, were all deleted by the retirement
 /// that followed. Nothing was recoverable, and a later sweep could not help: the row it needed was
 /// gone. The row is the retry.
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 #[test]
 fn a_result_that_cannot_be_recorded_keeps_its_row_for_the_retry() {
     let fx = fixture(
@@ -2399,7 +2399,7 @@ fn orphan_sweep(app: &mut App, fx: &Fixture) {
 /// `ended_without_result` is final, and `has-session` exits non-zero both for a session a live
 /// server does not have and for a socket no server is on — so without the distinction, a socket
 /// this process simply cannot reach reads as proof the child is over.
-/// → `docs/decisions.md`, "a server that did not answer has not said no".
+/// → `backlog decision`, "a server that did not answer has not said no".
 #[test]
 fn a_rowless_receipt_whose_server_is_silent_is_left_unanswered() {
     let fx = orphan(3_600);
@@ -2426,7 +2426,7 @@ fn a_rowless_receipt_whose_server_is_silent_is_left_unanswered() {
 /// nothing, nobody knows what that child did, and this sweep must not decide. Reading an empty
 /// socket as "this one" made the OLDEST receipts, the only ones that carry no socket, the easiest
 /// to finalize from a server that never ran them. Traced by `pmtui-codex`.
-/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+/// → `backlog decision`, "an endpoint nothing names is not an endpoint known to be empty".
 #[test]
 fn a_rowless_receipt_naming_no_server_is_left_unanswered() {
     let fx = orphan(3_600);
@@ -2664,7 +2664,7 @@ fn retiring_drops_a_landed_branch_and_keeps_an_unlanded_one() {
 /// THE RETIREMENT ARM TOO, not only the cancel arm. The cancel arm resolves its own endpoint, so a
 /// test that publishes a cancel proves nothing about retirement — a mutation that made retirement
 /// fall back to this dashboard's own socket passed the cancel version of this test.
-/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+/// → `backlog decision`, "an endpoint nothing names is not an endpoint known to be empty".
 #[test]
 fn a_job_no_record_can_place_is_not_retired_either() {
     let fx = fixture_with_records(LaunchKind::Job, "", false);
@@ -2695,7 +2695,7 @@ fn a_job_no_record_can_place_is_not_retired_either() {
 /// attached to that pane — a `remain-on-exit` corpse outlives the command, and a user's own
 /// `~/.tmux.conf` is enough to create one. The receipt is durable, so the frame that finally gets a
 /// `Gone` finishes the cleanup through `job_terminal_answer`.
-/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+/// → `backlog decision`, "publishing an outcome and pruning its files are two authorities".
 #[test]
 fn a_job_that_reported_itself_is_answered_even_if_no_server_answers() {
     let fx = done_fixture_with_records("am-other", true);
@@ -2722,7 +2722,7 @@ fn a_job_that_reported_itself_is_answered_even_if_no_server_answers() {
 /// AND THE FRAME THAT FINALLY GETS AN ANSWER FINISHES THE CLEANUP. The receipt is the durable
 /// record, so a row answered while its endpoint was silent is retired by the next sweep that reaches
 /// a server — the same resume a contended registry lease already relies on.
-/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+/// → `backlog decision`, "publishing an outcome and pruning its files are two authorities".
 #[test]
 fn a_later_gone_finishes_the_cleanup_the_silent_frame_left() {
     let fx = done_fixture_with_records("am-other", true);
@@ -2753,7 +2753,7 @@ fn a_later_gone_finishes_the_cleanup_the_silent_frame_left() {
 /// completion check that demanded a parseable integer deferred that row on EVERY frame for ever,
 /// with its parent stuck at `ready` and the orphan sweep unable to reach it because the row is
 /// still listed. Found by a review subagent, from the wrapper's own comment.
-/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+/// → `backlog decision`, "publishing an outcome and pruning its files are two authorities".
 #[test]
 fn an_empty_done_signal_is_still_an_exit() {
     let fx = fixture_on_socket(LaunchKind::Job, "am-other");
@@ -2782,7 +2782,7 @@ fn an_empty_done_signal_is_still_an_exit() {
 /// cancel's completion arm had one path finish the very case the other stalled on for ever: marker
 /// never cleared, row retained, receipt stuck at `ready`. Found by a review subagent, which read the
 /// claim that an unanswered endpoint has one meaning for both paths and checked it.
-/// → `docs/decisions.md`, "publishing an outcome and pruning its files are two authorities".
+/// → `backlog decision`, "publishing an outcome and pruning its files are two authorities".
 #[test]
 fn a_cancel_is_settled_by_the_wrappers_exit_when_tmux_cannot_be_run() {
     let fx = fixture_on_socket(LaunchKind::Job, "am-other");
@@ -2820,7 +2820,7 @@ fn a_cancel_is_settled_by_the_wrappers_exit_when_tmux_cannot_be_run() {
 /// result and deliberately stayed alive with no done-signal. Reachable, the row was correctly kept.
 /// With only the recorded socket pathname made unavailable, the earlier rule answered `done`, removed
 /// the row and DELETED the checkout while the pane was still alive.
-/// → `docs/decisions.md`, "a server that did not answer has not said no".
+/// → `backlog decision`, "a server that did not answer has not said no".
 #[test]
 fn a_result_streamed_without_a_wrapper_exit_does_not_retire_a_silent_row() {
     let fx = records_of(
@@ -2912,7 +2912,7 @@ fn a_cancel_defers_while_no_server_answers() {
 /// server exited with its last pane. Deferring on that silence left the row `ready` with the cancel
 /// marker pending and its checkout retained, on every frame from then on. The wrapper's exit is the
 /// same completion proof the ordinary harvest uses.
-/// → `docs/decisions.md`, "a server that did not answer has not said no".
+/// → `backlog decision`, "a server that did not answer has not said no".
 #[test]
 fn a_cancel_is_settled_by_the_wrappers_exit_when_no_server_answers() {
     let fx = fixture_on_socket(LaunchKind::Job, "am-other");
@@ -2951,7 +2951,7 @@ fn a_cancel_is_settled_by_the_wrappers_exit_when_no_server_answers() {
 /// a session that merely shares the name — every server can hold one, because the name comes from
 /// the row's id and root alone — and a raw `Gone` from it became `AlreadyGone` with the prune
 /// licensed, on a mismatch already known.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn a_cancel_does_not_signal_a_namesake_on_another_server() {
     let fx = fixture_on_socket(LaunchKind::Job, "am-other");
@@ -2980,7 +2980,7 @@ fn a_cancel_does_not_signal_a_namesake_on_another_server() {
 
 /// AND A STRANGER'S `Gone` DOES NOT LICENSE THE PRUNE, even though the job really did finish: the
 /// wrapper's exit answers the parent, and nothing else follows from a server that is not this
-/// launch's. → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// launch's. → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn a_cancel_on_a_stranger_publishes_the_outcome_and_keeps_the_files() {
     let fx = fixture_on_socket(LaunchKind::Job, "am-other");
@@ -3022,7 +3022,7 @@ fn a_cancel_on_a_stranger_publishes_the_outcome_and_keeps_the_files() {
 /// wanted. The result-wins arm clears first on purpose: the job's own result is durable evidence and
 /// the ordinary harvest republishes it. `pmtui-codex` tested that arm and corrected the broader claim
 /// I had made about it.
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 #[test]
 fn a_cancel_on_a_stranger_keeps_its_intent_when_the_answer_cannot_be_written() {
     let fx = fixture_on_socket(LaunchKind::Job, "am-other");
@@ -3078,7 +3078,7 @@ fn a_cancel_on_a_stranger_keeps_its_intent_when_the_answer_cannot_be_written() {
 /// of the eleven that DELETES. The byte-identical assertion is what separates "did not retire" from
 /// "did not write": an implementation that keeps the row and rewrites the file anyway still
 /// destroys the answer.
-/// → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+/// → `backlog decision`, "a receipt a reader cannot interpret is not an absent one".
 #[test]
 fn a_finished_job_leaves_a_receipt_it_cannot_read_and_keeps_its_row() {
     let fx = done_fixture_with_records("am-other", true);
@@ -3183,7 +3183,7 @@ fn restoring_a_readable_receipt_lets_the_same_dashboard_finish_the_held_job() {
 /// it proves the write-order rule and nothing about the read. Here the write would succeed, which is
 /// the whole point. The bytes must be identical afterwards, because a hold that refuses to publish
 /// and rewrites the file anyway is the failure mode this cannot distinguish otherwise.
-/// → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+/// → `backlog decision`, "a receipt a reader cannot interpret is not an absent one".
 #[test]
 fn a_cancel_leaves_a_receipt_it_cannot_read_exactly_as_it_found_it() {
     let fx = fixture_on_socket(LaunchKind::Job, "am-other");
@@ -3450,7 +3450,7 @@ fn a_receipt_about_another_child_does_not_place_this_row() {
 /// through the HUMAN's removal path, which kills `session_name(id, root)` on whatever server this
 /// dashboard is on. With a legacy row, where the refusal read the row alone and so saw nothing to
 /// refuse, that killed an unrelated pane of the same name here while reporting success.
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 #[test]
 fn finishing_a_job_elsewhere_kills_nothing_on_this_server() {
     let fx = done_fixture_with_records("am-other", false);
@@ -3594,7 +3594,7 @@ fn a_cancelled_job_dead_on_its_recorded_socket_is_answered_as_usual() {
 /// leads — a dashboard whose own server has an unrelated session of the same name, or none, answers
 /// for a child it never launched, and the answer is final. A row nobody can place is left on screen
 /// with a line saying so; `d` is the human's way out.
-/// → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+/// → `backlog decision`, "an endpoint nothing names is not an endpoint known to be empty".
 #[test]
 fn a_job_no_record_can_place_is_left_alone_and_said_so() {
     let fx = fixture_with_records(LaunchKind::Job, "", false);
@@ -3713,7 +3713,7 @@ fn a_failed_probe_of_the_recorded_socket_counts_as_alive() {
 /// finishes — before then the broker still holds the destination in memory and a replaced store
 /// receives the answer. Both timings are pinned under real tmux in
 /// `tests/integration/scheduler_server.rs`; this one pins the decision itself.
-/// → `docs/decisions.md`, "a parentless job with no destination is kept, not retired".
+/// → `backlog decision`, "a parentless job with no destination is kept, not retired".
 #[test]
 fn a_parentless_job_with_no_destination_is_kept_and_says_why() {
     let fx = fixture(

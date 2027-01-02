@@ -132,7 +132,7 @@ success. `session_ops::remove` now refuses a row that names another server befor
 killed or written; routing the kill to the right server is still group 3's move.
 
 `Endpoint::Unknown` reaches the receipt as an EMPTY field and stops every destructive step.
-→ `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be empty".
+→ `backlog decision`, "an endpoint nothing names is not an endpoint known to be empty".
 
 `is_alive` maps EVERY non-zero exit to `Ok(false)` and discards stderr, so `unwrap_or(true)` guards
 only a failure to execute tmux at all. An endpoint that cannot be inspected is not an endpoint known

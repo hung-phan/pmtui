@@ -81,7 +81,7 @@ impl serde::Serialize for StatusState {
 /// realistic case (~40-byte paths) by 16×, and the document's dominant term is untouched anyway:
 /// 256 × `SUMMARY_MAX` is about 1 MiB of summaries either way. This bounds an ADDITION to the
 /// document, not the document.
-/// → `docs/decisions.md`, "the child listing carries what the child produced".
+/// → `backlog decision`, "the child listing carries what the child produced".
 const STATUS_TOUCHED_MAX: usize = 16;
 
 /// A child's work, as the LISTING reports it: every field always present, and `touched` bounded for
@@ -142,7 +142,7 @@ pub(crate) fn run_status(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Chi
     //
     // A request this session did not write is NOT one of its children, so the owner check is the
     // same `load_request_entry` the broker uses.
-    // → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    // → `backlog decision`, "an unclaimed request is reported, not omitted".
     let mut children: Vec<ChildStatus> = spawn::list_requests(&dir)
         .into_iter()
         .filter_map(|listed| match listed {

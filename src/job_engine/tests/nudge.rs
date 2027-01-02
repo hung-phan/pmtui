@@ -1501,7 +1501,7 @@ fn an_out_of_range_human_cadence_is_clamped_rather_than_pinned_as_given() {
 /// GATE, which must not type over a draft — and the autopilot feed rendered that through
 /// `HoldReason::Busy`, whose label is "agent working". So a session doing nothing, holding text its
 /// human never sent, was reported to that human as busy.
-/// → `docs/decisions.md`, "an unsent draft is not an agent working".
+/// → `backlog decision`, "an unsent draft is not an agent working".
 #[test]
 fn an_unsent_draft_is_held_as_a_draft_not_as_a_working_agent() {
     let mut fx = setup(Tier::Standard, Engine::Claude, Some(300));
@@ -1536,7 +1536,7 @@ fn an_unsent_draft_is_held_as_a_draft_not_as_a_working_agent() {
 /// `pmtui-codex` raised the moment the first cut landed: a draft predicate alone also matches a
 /// pane that is plainly executing, so the fix could have started calling a busy agent "your unsent
 /// draft". `styled_hold` requires NOT executing, and this fixture is what fails if that goes.
-/// -> `docs/decisions.md`, "an unsent draft is not an agent working".
+/// -> `backlog decision`, "an unsent draft is not an agent working".
 #[test]
 fn a_draft_above_a_streaming_transcript_is_still_held_as_work() {
     // Same shape as `tmux::tests::send_gate::a_draft_above_a_streaming_transcript_is_still_work`:
@@ -1581,7 +1581,7 @@ fn a_draft_above_a_streaming_transcript_is_still_held_as_work() {
 /// scheduler-level test asserted a hold that never existed. The hazard is on the paths with no
 /// parking arm ahead of them - the final nudge recheck, and `stops` retrying an answer - so the
 /// function is where the guard has to be proved.
-/// -> `docs/decisions.md`, "an unsent draft is not an agent working".
+/// -> `backlog decision`, "an unsent draft is not an agent working".
 #[test]
 fn styled_hold_never_calls_a_dialog_an_unsent_draft() {
     // `the_styled_verdict_is_busy_on_a_dialog_even_inside_a_box`'s frame with the dim SGR 2 REMOVED,

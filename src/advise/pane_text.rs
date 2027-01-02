@@ -45,7 +45,7 @@ pub fn sanitize_control_bytes(s: &str) -> String {
 ///
 /// [`sanitize_control_bytes`] collapses every whitespace run, which is right for pane text and
 /// wrong for a buffer a human just saved: a NO-OP save of `check "a  b"` came back as
-/// `check "a b"` though the editor changed no byte. → `docs/decisions.md`, "composing a scheduled
+/// `check "a b"` though the editor changed no byte. → `backlog decision`, "composing a scheduled
 /// task must not rewrite the task".
 pub fn flatten_to_one_line(s: &str) -> String {
     // `lines()` runs on the ORIGINAL, because `swap_control_bytes` turns `\n` into a space and

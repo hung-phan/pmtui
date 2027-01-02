@@ -43,8 +43,8 @@ pub(super) const SUPERVISOR_DEAD_AFTER: usize = 3;
 /// AND EVEN A PERFECT KEY LEAVES THE REAL OVER-REACH: a third proper decline of ONE decision still
 /// disables the decider for every unrelated decision afterwards. Suppressing that DECISION rather
 /// than the feature is the better shape and is not built — it needs its own evidence, and the
-/// recovery gap (nothing clears `latched`) is tracked in `docs/review-backlog.md`.
-/// → `docs/decisions.md`, "three right refusals are not a broken decider".
+/// recovery gap (nothing clears `latched`) is tracked in `backlog task`.
+/// → `backlog decision`, "three right refusals are not a broken decider".
 pub(super) const SUPERVISOR_MAX_REFUSALS: u32 = 3;
 
 /// How long a latched decider waits before it earns ONE probe consult.
@@ -62,7 +62,7 @@ pub(super) const SUPERVISOR_MAX_REFUSALS: u32 = 3;
 /// `a_nonzero_exit_escalates_and_the_latch_never_falls_back_to_blanket_approval`, correctly: a
 /// restarted daemon that forgot the latch could auto-approve on a transport already proved unusable.
 /// A time-gated probe is not that — it re-earns the verdict rather than assuming it.
-/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+/// → `backlog decision`, "a latched decider earns one probe, not a reprieve".
 pub(super) const SUPERVISOR_LATCH_COOLDOWN_S: i64 = 3600;
 
 /// Delivery health of this session's supervisor — the latch that stops retrying a broken
@@ -133,7 +133,7 @@ impl AdviseHealth {
     /// (`now - now == 0`) and the first probe falls due one cooldown later; `pmtui-codex` measured
     /// that. The latch itself stays ON, and an already open human stop stays human-owned. I rejected
     /// this at first, wrongly, believing it handed every pre-existing latch an immediate probe.
-    /// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+    /// → `backlog decision`, "a latched decider earns one probe, not a reprieve".
     pub(super) fn adopt_legacy_latch(&mut self, now: Epoch) {
         if self.latched && self.latched_at.is_none() {
             self.latched_at = Some(now);
@@ -301,7 +301,7 @@ impl JobScheduler {
         // colliding with a dialog key. A verbatim re-ask with unchanged context and options after a
         // human says "keep going" is the case that must still accumulate, which is why this is not
         // keyed on `stop_ids`.
-        // → `docs/decisions.md`, "three right refusals are not a broken decider".
+        // → `backlog decision`, "three right refusals are not a broken decider".
         let scoped = matches!(refusal, Refusal::SupervisorRefused { .. });
         let decision = match &inflight.target {
             AdviceTarget::Marker {

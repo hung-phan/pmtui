@@ -48,7 +48,7 @@ impl Drains {
     /// `spawn::RETENTION_SECS`, seven days, so a daily task would leave this starting a drain every
     /// backoff window for a week after each run. The subagent that built this launcher found that
     /// from the retention constant while the brief said "any request file".
-    /// → `docs/decisions.md`, "pmd starts a drain broker from the request directory".
+    /// → `backlog decision`, "pmd starts a drain broker from the request directory".
     pub(crate) fn reconcile(
         &mut self,
         registry: &Path,

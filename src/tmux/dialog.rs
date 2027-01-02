@@ -95,7 +95,7 @@ impl PaneDialog {
     ///
     /// Only the floor gets this. The decider's consult still reads `authority_text`, which has to
     /// stay a sentence someone can act on.
-    /// → `docs/decisions.md`, "a mid-word wrap closes the floor too".
+    /// → `backlog decision`, "a mid-word wrap closes the floor too".
     pub fn floor_text(&self) -> String {
         if self.wrapped_from.is_empty() {
             return self.question.clone();
@@ -528,7 +528,7 @@ fn classify_claude_trust_dialog(window: &[&str]) -> Option<PaneDialog> {
             continue;
         }
         // The rows between question and options READ AS ONE TEXT: newer Claude ends a sentence with
-        // the link, and a narrow pane can wrap it mid-phrase. → `docs/decisions.md`, "Claude's
+        // the link, and a narrow pane can wrap it mid-phrase. → `backlog decision`, "Claude's
         // trust dialog is recognised in its "adds skills" layout".
         let between = window[q + 1..options.start]
             .iter()

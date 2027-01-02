@@ -531,7 +531,7 @@ fn autopilot_off_stops_the_nudges_without_killing_the_session() {
     // newest active first — and the label only breaks a tie below THAT. Two same-rank rows are
     // therefore ordered by activity, and this test failed once in CI with `m` landing on `z-ctl`,
     // whose two seconds beat `a-loop`'s nineteen. The product was right and the comment was wrong.
-    // → `docs/review-backlog.md`, "the dial test trusts a sort order it does not set".
+    // → `backlog task`, "the dial test trusts a sort order it does not set".
     const CADENCE_S: u64 = 5;
     seed_standard_loop_session_at(&fx.reg_path, &fx.proj, "a-loop", CADENCE_S);
     seed_standard_loop_session_at(&fx.reg_path, &fx.proj, "z-ctl", CADENCE_S);

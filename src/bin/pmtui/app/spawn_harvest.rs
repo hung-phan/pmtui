@@ -27,7 +27,7 @@ use crate::*;
 /// means is how a hand-edited or third-party `state.json` gets a different verdict from each. It
 /// fails closed either way — `parse_server_identity` can never return an empty identity, so an empty
 /// expectation could only ever mismatch — but "fails closed by luck" is not a rule. Found by an
-/// independent review. → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// independent review. → `backlog decision`, "a socket path is an address, not a server process".
 fn recorded_server(row: &ProjectEntry) -> Option<String> {
     row.launch
         .as_ref()
@@ -155,7 +155,7 @@ impl App {
             // So: a server's `Gone` retires the row, and so does silence WITH launch-bound proof of
             // completion. Silence with no such proof defers, because then neither the endpoint nor
             // the outcome is known. Retirement kills no terminal, so neither path can destroy a pane.
-            // → `docs/decisions.md`, "a server that did not answer has not said no".
+            // → `backlog decision`, "a server that did not answer has not said no".
             let recorded = recorded_server(&row);
             let verdict = probe
                 .observe_server(&session)
@@ -171,7 +171,7 @@ impl App {
             // a FINAL answer — `pmtui-codex` held a child before it emitted anything, moved its
             // socket, and watched `ended_without_result` published while the original pane and its
             // viewer were still alive. A stable mismatch needs no race between two calls; it only
-            // needs two questions. → `docs/decisions.md`, "a socket path is an address, not a server
+            // needs two questions. → `backlog decision`, "a socket path is an address, not a server
             // process".
             if !verdict.may_finalize_alone() && !self.job_wrapper_finished(&row) {
                 let name = self.shown_name(None, &row.id);
@@ -194,7 +194,7 @@ impl App {
             // to `unwrap_or(true)`, which is what every other caller does, strands the ordinary
             // completion instead: a server that exited with its last pane cannot answer either.
             // What separates the two is not a second probe. It is WHAT MAY BE DONE with the answer.
-            // → `docs/decisions.md`, "publishing an outcome and pruning its files are two
+            // → `backlog decision`, "publishing an outcome and pruning its files are two
             // authorities".
             //
             // AND "WHICH SERVER SAID SO" IS PART OF THE ANSWER. A socket path is an address, so a
@@ -202,7 +202,7 @@ impl App {
             // truthfully while the original still holds its pane — measured by `pmtui-codex`, which
             // deleted a live job's checkout that way with a viewer attached. The row records the
             // server its launch ran on; only that server's absence is this launch's absence.
-            // → `docs/decisions.md`, "a socket path is an address, not a server process".
+            // → `backlog decision`, "a socket path is an address, not a server process".
             if !verdict.may_prune() {
                 self.note_server_doubt(&row, &verdict, "its row and checkout were kept");
             }
@@ -218,7 +218,7 @@ impl App {
     /// The receipt is kept: it is the durable answer. It is answered only when nothing can still
     /// be running it — no row, no in-flight broker job, unchanged for [`ORPHAN_GRACE_SECS`], and its
     /// recorded tmux session is not alive here and has no client. `is_alive` failing counts as
-    /// alive. → `docs/decisions.md`, "a ready receipt whose row is gone is answered".
+    /// alive. → `backlog decision`, "a ready receipt whose row is gone is answered".
     pub(crate) fn answer_orphan_receipts(&mut self, reg: &Registry) {
         let now_ms = (self.spawn.now_ms)();
         if self
@@ -247,7 +247,7 @@ impl App {
                 // that carry no socket, the easiest to finalize from a server that never ran them.
                 // A rowless receipt has no `LaunchRecord` to fall back to: the receipt is the only
                 // record there is, and when it says nothing, nobody knows.
-                // → `docs/decisions.md`, "an endpoint nothing names is not an endpoint known to be
+                // → `backlog decision`, "an endpoint nothing names is not an endpoint known to be
                 // empty".
                 let endpoint = Endpoint::from_recorded(&session.socket);
                 let Some(socket) = endpoint.socket() else {
@@ -267,7 +267,7 @@ impl App {
                 // `Unasked` — nothing answered on that socket — must not reach it: the server may
                 // have exited with the child, or this process may not be able to reach the socket
                 // at all, and the two are indistinguishable from here.
-                // → `docs/decisions.md`, "a server that did not answer has not said no".
+                // → `backlog decision`, "a server that did not answer has not said no".
                 // THE CHEAP GUARDS FIRST, and they are also the ones that make the note below
                 // TRUE: probing ahead of them spent a tmux call per receipt per sweep and could
                 // log "whose row is gone" about a row that is plainly still listed. Caught by
@@ -284,7 +284,7 @@ impl App {
                 // FINAL `ended_without_result` for a child still running on the original — the same
                 // substitution the harvest above now refuses, in the one reader that has no row to
                 // fall back on. `pmtui-codex` named this reader specifically.
-                // → `docs/decisions.md`, "a socket path is an address, not a server process".
+                // → `backlog decision`, "a socket path is an address, not a server process".
                 let expected = (!session.server.is_empty()).then_some(session.server.as_str());
                 let verdict = probe
                     .observe_server(&session.tmux_session)
@@ -321,7 +321,7 @@ impl App {
                         );
                     } else if !verdict.may_finalize_alone() {
                         // AND THE REST GET THE SAME SPLIT THE HARVEST GIVES THEM, which is what
-                        // `docs/decisions.md` promises and what this reader was not doing.
+                        // `backlog decision` promises and what this reader was not doing.
                         let detail = match &verdict {
                             Attested::AnotherServer { answered } => format!(
                                 "the server answering at its address is {answered}, not the one it \
@@ -426,7 +426,7 @@ impl App {
         // Measured by `pmtui-codex` against a replacement that had been stable for seconds, so no
         // race between calls is needed. On a wrong or unknown answer this publishes a documented
         // wrapper outcome and nothing else, and with no completion it leaves the request PENDING.
-        // → `docs/decisions.md`, "a socket path is an address, not a server process".
+        // → `backlog decision`, "a socket path is an address, not a server process".
         let verdict = {
             let foreign = self.foreign_driver(socket);
             let probe = foreign.as_deref().unwrap_or(self.agent_tmux.as_ref());
@@ -460,7 +460,7 @@ impl App {
         // `Err` AND SILENCE MEAN THE SAME THING, as the harvest's `unwrap_or(Unasked)` does: a tmux
         // that cannot be run told us nothing, exactly like a server that was not there. A wrapper
         // exit is what lets either finish a cancel that lost its race, rather than stalling for ever.
-        // → `docs/decisions.md`, "a socket path is an address, not a server process".
+        // → `backlog decision`, "a socket path is an address, not a server process".
         let acted = match &verdict {
             Attested::ThisLaunchIsGone => CancelStep::AlreadyGone,
             Attested::StillRunning => {
@@ -472,13 +472,13 @@ impl App {
                     // answered at that address, so publishing `cancelled` and retiring the row would
                     // be the reproduced defect on the cancel path instead of the removal path.
                     // Treated as a failure, which keeps the marker and retries on a later frame.
-                    // → `docs/decisions.md`, "a kill nobody answered is not a kill".
+                    // → `backlog decision`, "a kill nobody answered is not a kill".
                     // BOUND TO THE SERVER THIS VERDICT CAME FROM. `StillRunning` is only reachable
                     // with a recorded identity — `attest(None, _)` is `Unverifiable` — so the kill
                     // and the signal both bind, and a server replaced since the observation answers
                     // the mismatch marker instead of being killed. The `None` arms keep the unbound
                     // calls so a driver with nothing to compare still behaves as it did.
-                    // → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+                    // → `backlog decision`, "a kill reaches the server the probe cleared".
                     Some(_) => match probe.terminate_bound(session, recorded.as_deref()) {
                         // MATCHED ON THE VARIANT, not on the predicate, so a NEW `Killed` variant
                         // is a compile error here rather than silently defaulting to publishing
@@ -514,7 +514,7 @@ impl App {
             // cancel was wanted. The result-wins arm clears first on purpose — the job's own result
             // is durable evidence that outlives the failure, and the ordinary harvest republishes it
             // — and `pmtui-codex` corrected a broader claim of mine after testing that arm.
-            // → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+            // → `backlog decision`, "retirement proves an exit, removal ends one".
             _ if wrapper_finished => CancelStep::FinishedUnseen,
             _ => CancelStep::Waiting,
         };
@@ -554,7 +554,7 @@ impl App {
         }
         // THE ANSWER BEFORE THE MARKER. Clearing the marker first and then failing to write the
         // receipt left the cancel neither recorded nor pending, so nothing would ever ask again —
-        // and the kill had already happened. → `docs/decisions.md`, "retirement proves an exit".
+        // and the kill had already happened. → `backlog decision`, "retirement proves an exit".
         if !self.write_cancel_receipt(row, &format!("{} was cancelled by its parent", row.id)) {
             return;
         }
@@ -574,7 +574,7 @@ impl App {
         // RETIRED, NOT REMOVED: the kill above already happened at the attested endpoint, and
         // the answer is already written. Asking `remove` to do it again would aim a second kill at
         // a NAME — on whichever server this dashboard happens to be — and then refuse, leaving a
-        // finished row enabled for ever. → `docs/decisions.md`, "retirement proves an exit".
+        // finished row enabled for ever. → `backlog decision`, "retirement proves an exit".
         // AND THE STATUS REPORTS WHAT HAPPENED. Saying "retired" after a cleanup that failed is
         // how a row came to sit enabled under a line claiming it was gone.
         let Some(launch) = row.launch.as_ref() else {
@@ -599,7 +599,7 @@ impl App {
     /// SAY WHICH DOUBT IT WAS. The three negative verdicts share one cleanup decision and nothing
     /// else, so a person reading a kept row learns whether nobody answered, whether the answer came
     /// from a different server, or whether no identity could be compared at all.
-    /// → `docs/decisions.md`, "a socket path is an address, not a server process".
+    /// → `backlog decision`, "a socket path is an address, not a server process".
     fn note_server_doubt(&mut self, row: &ProjectEntry, verdict: &Attested, kept: &str) {
         let name = self.shown_name(None, &row.id);
         let (key, detail) = match verdict {
@@ -662,7 +662,7 @@ impl App {
     ///
     /// PER-LAUNCH because `spawn_step` removes the signal before it starts the wrapper — the same
     /// file, and the same guarantee, the `Gone` path already reads the exit code from.
-    /// → `docs/decisions.md`, "only the wrapper's exit is a completion, and both paths read the
+    /// → `backlog decision`, "only the wrapper's exit is a completion, and both paths read the
     /// same one".
     fn job_wrapper_finished(&self, row: &ProjectEntry) -> bool {
         matches!(
@@ -824,7 +824,7 @@ impl App {
         // from the row and the files alone — and then neither exists. `pmtui-codex` reproduced
         // both timings twice each, and the discriminator is `launch.outcome`: `None` loses nothing,
         // `Ready` loses the row, its log and its checkout.
-        // → `docs/decisions.md`, "a parentless job with no destination is kept, not retired".
+        // → `backlog decision`, "a parentless job with no destination is kept, not retired".
         if parent.is_none() && row.spawned_by.is_none() {
             let name = self.shown_name(None, &row.id);
             self.note_once(
@@ -860,7 +860,7 @@ impl App {
                 // conditional: measured by laying the line out at 80, where the longer wording was
                 // cut at "cannot be re" and lost the only words that said what was wrong. Same
                 // shape as `kept-unattested` below, which sits in this position for the same
-                // reason. → `docs/decisions.md`, "the kept row, seen in a real dashboard".
+                // reason. → `backlog decision`, "the kept row, seen in a real dashboard".
                 self.status = format!(
                     "{name} \u{b7} finished, its files kept until its receipt can be read \
                      \u{2014} {reason}"
@@ -875,7 +875,7 @@ impl App {
             // answer is never rewritten, but the cleanup is idempotent and MUST be resumable, or
             // the row stays enabled for ever under a status line that said it was retired.
             // Measured by `pmtui-codex`, by holding the write lease across a completion.
-            // → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+            // → `backlog decision`, "retirement proves an exit, removal ends one".
             if answer_retires_the_row(answered) && attested && !self.job_left_uncommitted_work(row)
             {
                 self.resume_retirement(row, launch);
@@ -1102,7 +1102,7 @@ impl App {
 
     /// Write a spawned child's `cancelled` receipt, `reason` naming who stopped it. Shared by the
     /// human's `d` and the parent's cancel marker. ANY spawned child, job or session — see
-    /// docs/decisions.md, "`d` writes the cancel receipt for a session too".
+    /// backlog decision, "`d` writes the cancel receipt for a session too".
     /// `true` when the parent now has this answer, or has no way to be told at all.
     fn write_cancel_receipt(&mut self, row: &ProjectEntry, reason: &str) -> bool {
         // DELEGATED, so `d`, the parent's cancel marker and `pmtui session --remove` all leave
@@ -1160,7 +1160,7 @@ impl App {
     ///
     /// The row class is [`scheduled_job_socket`]'s; a row staged before this existed names the
     /// agent server, where [`Self::foreign_driver`] answers `None` and nothing changes for it.
-    /// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal
+    /// → `backlog decision`, "a proven process exit does NOT authorise cleanup, and the done signal
     /// is not evidence".
     pub(crate) fn scheduled_job_server(
         &self,
@@ -1193,7 +1193,7 @@ impl App {
     /// `Unknown` serializes as an EMPTY SOCKET (`receipt_session`), and `write_receipt` replaces the
     /// file — so a caller that writes a receipt on a failed lookup erases the only record of where a
     /// legacy child runs. `pmtui-codex` traced exactly that through spawn recovery. A writer holds
-    /// instead. → `docs/decisions.md`, "a failed lookup must not erase the endpoint it could not
+    /// instead. → `backlog decision`, "a failed lookup must not erase the endpoint it could not
     /// read".
     pub(crate) fn try_launch_endpoint(
         &self,
@@ -1221,7 +1221,7 @@ impl App {
     /// unreadable session list or scheduler directory — which is not `Ok(None)`, "there is no
     /// parent to answer". Collapsing the two let a retirement delete the only copy of a result on
     /// the grounds that nobody was waiting for it, when nobody had been looked up.
-    /// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+    /// → `backlog decision`, "retirement proves an exit, removal ends one".
     fn parent_to_answer(
         &self,
         row: &ProjectEntry,

@@ -158,7 +158,7 @@ fn concrete_reapers_terminate_only_the_sessions_they_own() {
 /// answered at that address. The shutdown line then said "reaped N owned session(s)" for sessions it
 /// never killed. `pmtui-codex` on 2026-12-23: listing moments earlier proves only that the pane
 /// existed THEN, so a later silence is not evidence the kill landed.
-/// → `docs/decisions.md`, "a reaped count means a kill this process made".
+/// → `backlog decision`, "a reaped count means a kill this process made".
 #[test]
 fn a_kill_that_proved_nothing_is_not_counted_as_reaped() {
     let dir = tempfile::tempdir().unwrap();

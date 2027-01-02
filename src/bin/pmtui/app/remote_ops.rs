@@ -97,7 +97,7 @@ impl App {
     /// A fresh read, deliberately: the question is about the row as it stands now, and anything
     /// cached is the stale answer this guard exists to catch. An unreadable registry answers
     /// `false`, which refuses — the safe direction for a send about to type into a pane.
-    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     pub(crate) fn row_still_carries(&self, id: &str, expected: &str) -> bool {
         Registry::load(&self.registry_path)
             .ok()
@@ -112,7 +112,7 @@ impl App {
     /// that HAS a token is stale and wants reopening, while a row with no token at all is waiting
     /// on the migration and says so. Collapsing them would teach the first person to meet the
     /// harmless case to ignore the dangerous one.
-    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     pub(crate) fn row_carries_an_instance(&self, key: &RowKey) -> bool {
         match key.0.as_deref() {
             Some(host) => self.remote_instance_id(host, &key.1).is_some(),
@@ -129,7 +129,7 @@ impl App {
     /// `None` IS A REAL ANSWER and never a reason to proceed unguarded: a host that predates the
     /// field publishes none, and so does a row no migration has stamped. The guarded verb refuses
     /// in both cases rather than acting on a row it cannot identify.
-    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     pub(crate) fn remote_instance_id(&self, host_label: &str, id: &str) -> Option<String> {
         let host = self.remote.host_by_label(host_label)?.clone();
         self.remote
@@ -196,7 +196,7 @@ impl App {
 /// vanished remote row purged the LOCAL namesake. Collapsing `Sent` and `Refused` instead is the
 /// NEXT bug of the same shape: `remove_project`'s delegated branch clears the row's unsent
 /// composer draft, which is correct after a real removal and destroys human-typed prose after a
-/// refusal. See `docs/decisions.md`.
+/// refusal. See `backlog decision`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Delegation {
     /// Not a remote row. The caller's own local path is the one that must run.
@@ -304,7 +304,7 @@ fn tier_outcome(
             // fail, so a non-zero exit can still have moved it — `pmtui-codex` held the registry
             // lock and got exit 3 `changed:false` with `config.json` already saying autopilot and
             // the row still `enabled:false`. The exit code cannot support the stronger claim.
-            // → `docs/review-backlog.md`, the partial tier write.
+            // → `backlog task`, the partial tier write.
             detail: format!(
                 "{label}: goal {goal_half} on {host_label}, but the autopilot change did not \
                  complete — could not reach it again ({e}); read the row"
@@ -369,7 +369,7 @@ fn tier_outcome(
 /// unknown transport outcome: a retry there could repeat a verb that already applied.
 ///
 /// ONE DEFINITION, because this is a compatibility rule, and two copies of one of those is how six
-/// wordings of "no document" came to disagree. → `docs/decisions.md`.
+/// wordings of "no document" came to disagree. → `backlog decision`.
 fn run_verb_with_start_pmd_fallback(
     host: &agent_manager::remote::RemoteHost,
     registry: &str,
@@ -415,7 +415,7 @@ impl App {
             // key's capture from the keypress that acts on it — so a far session closed on its own
             // host, or one `--list` poll that omits it, sent `d` down the LOCAL path with the
             // REMOTE id, where `session_ops::remove` found the namesake in this registry and purged
-            // it. Reproduced on the first draft of that fix. See `docs/decisions.md`.
+            // it. Reproduced on the first draft of that fix. See `backlog decision`.
             if let Some(host) = host_key {
                 self.status = format!("{id} is gone from {host}'s list");
                 return Target::Refused;
@@ -475,7 +475,7 @@ impl App {
     /// THE SELECTION IS RESOLVED NOW, not when the answer lands. `refresh` moves it, so the row this
     /// reads is the row the keypress was aimed at — the same capture rule `delegate_for_id`'s doc
     /// states, and the reason that function takes a key at all.
-    /// → `docs/decisions.md`, "a delegated verb that only reports leaves the render thread".
+    /// → `backlog decision`, "a delegated verb that only reports leaves the render thread".
     pub(crate) fn dispatch_if_remote(&mut self, verb: &[&str]) -> Delegation {
         let Some(key) = self
             .selected_view()
@@ -496,7 +496,7 @@ impl App {
     /// ARRIVALS and not keypresses, so two writes from one read can commit the first intent and
     /// refuse the second as stale — and an absolute verb is worse, since an old enable arriving after
     /// a new disable turns the row back on.
-    /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+    /// → `backlog decision`, "a delegated write runs off the render thread, under a key".
     ///
     /// `clear_draft` names the row whose draft an APPLIED answer retires, which only `--remove`
     /// asks for. Every other verb passes `None`: its change does not make a draft meaningless.
@@ -649,7 +649,7 @@ impl App {
     /// AND THE GOAL IS REPORTED SAVED EVEN WHEN THE DIAL IS NOT SET. The inline version had
     /// `if tier == Sent { report }` with no else, so a refused dial reported only its own refusal and
     /// the human never learned the goal WAS written. Found while reading it for this change.
-    /// → `docs/decisions.md`, "a goal and the dial it arms are one operation".
+    /// → `backlog decision`, "a goal and the dial it arms are one operation".
     #[allow(clippy::too_many_arguments)]
     fn dispatch_goal_then_tier(
         &mut self,
@@ -801,7 +801,7 @@ impl App {
     /// EACH HELPER TOUCHES ONE MAP. `std::sync::Mutex` is not reentrant and a gate already holds
     /// its own map's lock, so a combined "is it busy" that locked both would deadlock the moment
     /// it was called from inside either gate.
-    /// → `docs/decisions.md`, "one far session serializes across both registries".
+    /// → `backlog decision`, "one far session serializes across both registries".
     pub(crate) fn message_in_flight(&self, ssh: &str, registry: &str, id: &str) -> bool {
         self.sending_messages
             .lock()
@@ -859,7 +859,7 @@ impl App {
     /// The caller learns `Dispatched` and must treat the row as another machine's — but NOT as
     /// acted on. One verb still uses `delegate_for_id`: `--answer`/`--stop` READS THE FAR REPLY
     /// BACK, so converting it means moving that read into the drain, not just the call.
-    /// → `docs/review-backlog.md`.
+    /// → `backlog task`.
     pub(crate) fn dispatch_for_id(&mut self, key: &RowKey, verb: &[&str]) -> Delegation {
         let (host, registry, id, label) = match self.remote_target(key) {
             Target::Local => return Delegation::Local,
@@ -1326,7 +1326,7 @@ impl App {
         let row = self.sentence_name(Some(&host_label), &t.id);
         // THE COMPOSER'S OWN TOKEN TRAVELS WITH THE TEXT, so the far host compares it against the
         // row it is about to type into rather than against the one that answered when the field
-        // opened. → `docs/decisions.md`, "a guarded verb compares a row instance, not a row
+        // opened. → `backlog decision`, "a guarded verb compares a row instance, not a row
         // address".
         let mut verb: Vec<&str> = vec!["--message", text];
         if let Some(token) = t.instance.as_deref() {
@@ -1352,7 +1352,7 @@ impl App {
             // looks right — but if the FIRST fails, delivering the second is a choice this side
             // cannot make for a human who has not seen that failure. And even after a success the
             // conversation, the pane or the intent may have moved. `pmtui-codex` named both.
-            // → `docs/decisions.md`, "a remote send is dispatched, and only its own answer spends
+            // → `backlog decision`, "a remote send is dispatched, and only its own answer spends
             // it".
             if map.contains_key(&key) || verb_out {
                 // SAYS WHAT HAPPENED TO THIS MESSAGE, and nothing about the far pane: nothing has
@@ -1448,7 +1448,7 @@ pub(crate) enum ConfirmTarget {
         session: String,
         /// THE ROW INSTANCE AS IT STOOD WHEN THE CONFIRMATION OPENED, so `y` acts on the row the
         /// human was looking at and not on whatever now answers to that id. `None` for a row no
-        /// migration has stamped yet. → `docs/decisions.md`, "a guarded verb compares a row
+        /// migration has stamped yet. → `backlog decision`, "a guarded verb compares a row
         /// instance, not a row address".
         instance: Option<String>,
     },
@@ -1547,7 +1547,7 @@ impl App {
     /// `Esc`, or replaced by a second form — the answer is REPORTED and nothing else: no close, no
     /// `select_when_listed`, no destination change. That is why `id` arms the selection inside the
     /// gate rather than beside it.
-    /// → `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+    /// → `backlog decision`, "a far create holds its form read-only, under a submission tag".
     pub(crate) fn finish_remote_create(
         &mut self,
         tag: u64,
@@ -1622,19 +1622,19 @@ impl App {
         // A struct of strings, numbers and enums: serialising it cannot fail.
         let json = serde_json::to_string(&spec).expect("a CreateSpec always serialises");
         // AN AUTOPILOT ROW ASKS THAT HOST TO START ITS PMD: nothing drives the row until one runs,
-        // and this keypress is the human's. → `docs/decisions.md`, "a dashboard may ask a far host
+        // and this keypress is the human's. → `backlog decision`, "a dashboard may ask a far host
         // to start its pmd".
         let start_pmd = spec.tier == Tier::Autopilot;
         // A WRITE, so the answer-loss distinction matters: `run_delegated` maps `Unreached` to its
         // message and DISCARDS `after_spawn`, which reported a lost answer as "could not reach" and
         // invited a human to create a SECOND session over one that had already been made. A create
         // is the least idempotent verb there is — `create_core` reserves a fresh id per call.
-        // → `docs/decisions.md`, "a create that may have happened is not a create that failed".
+        // → `backlog decision`, "a create that may have happened is not a create that failed".
         // ONE CREATE IN FLIGHT PER (SSH TARGET, REGISTRY). The id is FIXED, not the host label:
         // a label is presentation and two configured hosts can share one, which would split a
         // single far registry's gate in two. A create cannot be made idempotent — the far side
         // mints the id — so the gate refusing the second press is the whole of the protection.
-        // → `docs/decisions.md`, "a far create holds its form read-only, under a submission tag".
+        // → `backlog decision`, "a far create holds its form read-only, under a submission tag".
         let key = crate::app::schedule::WriteKey {
             ssh: host.ssh.clone(),
             registry: registry.clone(),
@@ -1705,7 +1705,7 @@ impl App {
                 // a worktree, and `create_core` reserves a fresh id per call so nothing can
                 // recognise it as a retry. 255 is not proof the write failed, so it is handled as
                 // the post-spawn loss it may be.
-                // → `docs/decisions.md`, "a create that may have happened is not a create that
+                // → `backlog decision`, "a create that may have happened is not a create that
                 // failed", and its correction.
                 Ok(out) if out.ssh_itself_failed() => crate::app::schedule::WriteDone::Created {
                     detail: format!(

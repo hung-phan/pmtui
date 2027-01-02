@@ -67,7 +67,7 @@ pub(crate) fn render_schedule(f: &mut Frame, app: &App, area: Rect) {
     let rows = app.schedule_rows();
     // THE TITLE SAYS WHOSE DAY THIS IS. The tallies in the bar above cover the whole fleet, so a
     // list that covered one machine read as a statement about all of them — which is the defect
-    // this view was rebuilt for. → `docs/decisions.md`, "a scheduled task's host is its registry,
+    // this view was rebuilt for. → `backlog decision`, "a scheduled task's host is its registry,
     // not a field on the task".
     let block = Block::bordered()
         .border_style(attention::rule())
@@ -231,7 +231,7 @@ fn render_empty(f: &mut Frame, app: &App, area: Rect) {
 /// in a column, and the in-flight states all mean the same thing to a reader here — that this run
 /// has not finished. A task that has never run gets an em dash, exactly as `NEXT` does for a rule
 /// that will never fire.
-/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+/// → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
 fn last_cell(run: Option<&agent_manager::scheduler::LastRun>, now: Epoch) -> String {
     use agent_manager::spawn::ReceiptState as R;
     let Some(run) = run else {
@@ -342,7 +342,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
     let task_w = space - folder_w;
     // THREE PIECES, BECAUSE THE MIDDLE ONE CARRIES ITS OWN STYLE. The ON cell is a state LABEL and
     // has to be drawn in its own span; the widths either side are unchanged, so nothing shifts.
-    // → `docs/decisions.md`, "a disabled task is a label, not faded text".
+    // → `backlog decision`, "a disabled task is a label, not faded text".
     let before_on = |next: &str, when: &str| {
         format!(
             "{}  {}",
@@ -424,7 +424,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
             // FIVE SPANS, BECAUSE THREE CELLS CARRY THEIR OWN STYLE. The state and the host are
             // CHIPS where the theme can field one, so each needs its own span — and the GAP between
             // them must be its own unstyled span, or a chip's field bleeds across it.
-            // → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+            // → `backlog decision`, "a chip is measured per theme, or it is not a chip".
             ListItem::new(Line::from(vec![
                 Span::styled(before_on(&next, &row.entry.cron), when_style),
                 // BY COLUMNS, NOT BY CHARACTERS: the glyph is outside ASCII, so a `{:<7}` pad would
@@ -470,7 +470,7 @@ fn render_list(f: &mut Frame, app: &App, rows: &[ScheduleRow], area: Rect) {
 /// reads as this morning rather than tonight's run. `?` when there is nothing to answer with — an
 /// unknown zone from a host that publishes none, or a rule this build cannot read — where inventing
 /// a clock face would be worse than admitting there is none.
-/// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+/// → `backlog decision`, "a scheduled time names the zone it is a time in".
 fn row_next(row: &ScheduleRow, viewer: i64, now: Epoch) -> String {
     let Some(next) = row.zone.and_then(|zone| {
         agent_manager::schedule::cron::parse(&row.entry.cron)
@@ -526,7 +526,7 @@ fn form_row(
     // only in the candidate list and never as the inline ghost the Folder row promises.
     //
     // CAPPED AT HALF THE FIELD, so a long suggestion cannot squeeze out the text a human is typing.
-    // → `docs/decisions.md`, "a completion nobody can see is not a completion".
+    // → `backlog decision`, "a completion nobody can see is not a completion".
     let reserved = ghost.map_or(0, |g| text_cols(g).min(cols / 2));
     let view = field.caret_view(cols.saturating_sub(reserved));
     let room = cols.saturating_sub(text_cols(&view.left));

@@ -163,7 +163,7 @@ pub fn text_dim() -> Style {
 /// hunt for, and on a list it erases the column rather than subordinating it. Every hue role
 /// measured worse as text than the ink ([`state_off`] carries the figures), so a quieter column can
 /// only be the SAME ink with less weight.
-/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+/// → `backlog decision`, "a column a reader cannot find is not a column".
 pub fn text_quiet() -> Style {
     Style::default()
         .fg(crate::theme::text())
@@ -172,7 +172,7 @@ pub fn text_quiet() -> Style {
 
 /// Secondary text ON AN OVERLAY. NOT [`text_dim`], whose theme token is picked against the page: on
 /// the raised [`surface`] it is 1.0:1 in `tokyo-night-moon`, so it vanishes.
-/// → `docs/decisions.md`, "an overlay never draws with the page's dim ink".
+/// → `backlog decision`, "an overlay never draws with the page's dim ink".
 pub fn overlay_dim() -> Style {
     text_quiet()
 }
@@ -182,7 +182,7 @@ pub fn overlay_dim() -> Style {
 /// Headers drawn in [`text_dim`] were unreadable on a real terminal, which costs the whole list its
 /// structure — a reader who cannot find `WHEN` cannot tell which cell is the rule. Weight separates
 /// the header from the rows beneath it; no hue can (see [`state_off`]).
-/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+/// → `backlog decision`, "a column a reader cannot find is not a column".
 pub fn column_head() -> Style {
     Style::default()
         .fg(crate::theme::text())
@@ -215,7 +215,7 @@ pub fn chip_brand() -> Style {
 /// claim the product was not making anyway.
 ///
 /// There is no `state_on` beside this: an enabled task is the resting case and adds nothing.
-/// → `docs/decisions.md`, "a disabled task is a label, not faded text".
+/// → `backlog decision`, "a disabled task is a label, not faded text".
 pub fn state_off() -> Style {
     Style::default()
         .fg(crate::theme::text())
@@ -234,7 +234,7 @@ pub fn state_off() -> Style {
 /// ONLY `on` IS EVER A CHIP. No hue carries `off`: `muted` clears the bar on 12 themes of 39 and
 /// `dim` on 3, bottoming out at 1.00:1 on `nord`. `off` is the hollow ring and the weight, which is
 /// contrast enough BESIDE a filled green chip and needs no colour of its own.
-/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+/// → `backlog decision`, "a chip is measured per theme, or it is not a chip".
 pub fn state_style(enabled: bool) -> Style {
     match enabled {
         true => crate::theme::chip_field(crate::theme::live()).unwrap_or_else(state_off),
@@ -258,7 +258,7 @@ pub fn host_style() -> Style {
 /// cells of the same ink, and weight alone is not a difference a reader finds by glancing. Shape is
 /// the one axis left once no hue survives the palette ([`state_off`]) — a filled ring against a
 /// hollow one reads at any contrast, and it is the vocabulary [`bucket_glyph`] already uses.
-/// → `docs/decisions.md`, "a column a reader cannot find is not a column".
+/// → `backlog decision`, "a column a reader cannot find is not a column".
 /// PADDED TO ONE WIDTH, and the padding is INSIDE the label: both strings are 7 columns, so the two
 /// chips draw as equal blocks in one column instead of a ragged edge. A caller that padded them
 /// outside would extend one field by a column and not the other.

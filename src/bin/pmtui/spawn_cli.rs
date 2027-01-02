@@ -479,7 +479,7 @@ pub(crate) fn run_spawn(
     // `hold_reason`, not a match on the variants: it is the one place that decides which
     // dispositions STOP a caller from acting, and `Illegal` deliberately is not one of them — a
     // forged `unclaimed` must not burn a request id for ever.
-    // → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    // → `backlog decision`, "an unclaimed request is reported, not omitted".
     let disposition = spawn::read_receipt_disposition(&dir, &request_id);
     if let Some(detail) = disposition.hold_reason() {
         return receipt_unreadable(&request_id, detail);
@@ -552,7 +552,7 @@ fn run_cancel(dir: &Path, request_id: &str) -> CliOutput {
         // history, made without ever attempting the read that would have produced the honest code.
         // `ErrorKind` is the discriminator the receipt side already relies on: `NotFound` is the only
         // absence, and everything else means the reader could not look.
-        // → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+        // → `backlog decision`, "a receipt a reader cannot interpret is not an absent one".
         match std::fs::symlink_metadata(spawn::request_path(dir, request_id)) {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

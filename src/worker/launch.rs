@@ -512,7 +512,7 @@ pub(crate) fn claude_turn_hook_settings(turn_signal: &Path, interrupt: bool) -> 
 
 /// Every claude event that ends a turn. `Stop` does not fire after an interrupt (`Interrupt`) or
 /// an API error (`StopFailure`), so without them those turns never counted as ended.
-/// → docs/decisions.md, "claude's Interrupt and StopFailure are turn ends".
+/// → backlog decision, "claude's Interrupt and StopFailure are turn ends".
 fn claude_turn_end_hooks(
     turn_signal: &Path,
     interrupt: bool,
@@ -644,7 +644,7 @@ fn session_id_hook_shell(identity_sink: &Path) -> String {
 /// run the title landed SECOND, so its foreign id overwrote a good one and stayed.
 ///
 /// shortcut: matches a codex prompt string, so re-check it when codex changes that prompt.
-/// → `docs/decisions.md`, "codex names a session on its own thread".
+/// → `backlog decision`, "codex names a session on its own thread".
 const TITLE_TURN_PROMPT: &str = "Generate a concise, single-line task title";
 
 /// The delimiter codex puts between its title instructions and the user's own prompt, used as the

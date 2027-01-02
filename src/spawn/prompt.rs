@@ -29,7 +29,7 @@ You are a job worker in a managed session. Do the task below, then stop.
 /// [`integrate`](crate::worktree::integrate) applies `base..HEAD`. The child LANDS its own work on
 /// the branch it started from. It must not rewrite its commit: a rebased commit drags a sibling's
 /// commits into `base..HEAD`, which the receipt then reports as this child's files.
-/// See docs/decisions.md, "a child lands its own commit".
+/// See backlog decision, "a child lands its own commit".
 const WORKTREE: &str = "\
 5. You are on branch %BRANCH%, in a git worktree of your own. The person works in %ROOT%.
    Commit your work on your branch; work you do not commit is lost when this directory is removed.

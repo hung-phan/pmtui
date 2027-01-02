@@ -1286,7 +1286,7 @@ fn resuming_a_live_standard_row_never_reports_an_autopilot_resume() {
 /// `unreachable!()` and watching all 1371 tests pass. `a_resume_outcome_names_the_family_of_every_arm`
 /// pins `Resumed::outcome`, which is a DIFFERENT function and asserts neither the wording nor the
 /// clearing of the un-submitted first Message. That gap was the honest content of my claim that the
-/// warning arm had been "pinned separately"; it had not. See `docs/decisions.md`.
+/// warning arm had been "pinned separately"; it had not. See `backlog decision`.
 #[test]
 fn every_resume_status_arm_is_worded_and_clears_the_first_message_when_it_started() {
     use crate::app::StandardStart;

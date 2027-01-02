@@ -222,7 +222,7 @@ fn disabled_project_is_not_driven_then_enabling_drives() {
 /// perfectly well-formed. Measured on this machine with `human_held_for`: the escalation read
 /// "paused after 3 consecutive tick errors (corrupt state?)", and a human acting on that repairs or
 /// deletes state that was never broken.
-/// → `docs/decisions.md`, "a well-formed ledger is not corrupt state".
+/// → `backlog decision`, "a well-formed ledger is not corrupt state".
 #[test]
 fn a_ledger_from_a_newer_build_is_not_called_corrupt() {
     let dir = tempfile::tempdir().unwrap();

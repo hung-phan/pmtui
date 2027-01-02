@@ -5,7 +5,7 @@
 //! `d` read the socket difference as "another pmtui owns that server" and refused, and Enter read a
 //! live pane as absent — which that key treats as permission to START an interactive agent in the
 //! job's own checkout.
-//! → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal is
+//! → `backlog decision`, "a proven process exit does NOT authorise cleanup, and the done signal is
 //! not evidence".
 
 use super::session::RecordingHandoff;

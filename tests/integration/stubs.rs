@@ -70,7 +70,7 @@ pub(crate) const REPLY_WITH_ESCAPE: &str = r##"printf '{"nonce":"%s","action":"s
 /// because tmux runs the PANE's command through `$SHELL -c` and zsh sources `~/.zshenv` on
 /// every invocation. A developer rc that prepends to `PATH` therefore lands AFTER the
 /// injection and puts the real engine back in front of the stub. `/bin/sh` sources nothing.
-/// → `docs/decisions.md`, "a pane's PATH is its shell's, not the server's".
+/// → `backlog decision`, "a pane's PATH is its shell's, not the server's".
 pub(crate) fn write_stubs(
     dir: &Path,
     typed: &Path,

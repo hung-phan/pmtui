@@ -35,7 +35,7 @@ impl LedgerSituation {
     /// `marker_already_disposed` compares this against the RAW `report.status`, so the two forms
     /// must not both be live: that reader is only reached with no `last_marker_revision`, which
     /// `dispose_report` always sets before writing a situation.
-    /// → `docs/decisions.md`, "the ledger's two prose lines are capped"
+    /// → `backlog decision`, "the ledger's two prose lines are capped"
     pub fn from_report(report: &WakeReport, open_stops: &[String], now: Epoch) -> Self {
         Self {
             state: report.state,

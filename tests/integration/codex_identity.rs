@@ -182,7 +182,7 @@ fn a_real_codex_turn_writes_its_conversation_id() {
     //
     // Wait for the COMPOSER, never a clock: a fixed sleep typed into whatever was on screen, and on
     // a fresh directory that was codex's trust dialog, which ate the letters while the blind Enter
-    // answered it. → docs/decisions.md, "the real-codex gate waits for the composer".
+    // answered it. → backlog decision, "the real-codex gate waits for the composer".
     let ready = wait_for(READY, |pane| pane.contains(COMPOSER));
     assert!(
         ready.is_some(),
@@ -253,7 +253,7 @@ fn a_real_codex_turn_writes_its_conversation_id() {
     // whose title arm was delayed 60s left its own marker behind — the title really fired — and this
     // gate still PASSED in 50.67s. What proves the pattern rejects codex's real title payload is the
     // unit test that fires those CAPTURED BYTES. This assertion is the regression net around it.
-    // → `docs/review-backlog.md`, the row on instrumenting both notifications.
+    // → `backlog task`, the row on instrumenting both notifications.
     assert_eq!(
         turns,
         Some(1),

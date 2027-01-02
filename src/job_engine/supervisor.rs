@@ -23,7 +23,7 @@ use super::{JobScheduler, JobTick};
 /// Each already holds its own evidence — a passed deadline, an `Orphaned` observation, an
 /// unreadable done-signal, or an exit code read from the signal — and terminates as cleanup AFTER
 /// it. So `Killed::Unconfirmed` cannot make a recorded outcome false, the way it could where the
-/// kill IS the claim (`docs/decisions.md`: "a kill on a stranger is not a kill", "a discard that
+/// kill IS the claim (`backlog decision`: "a kill on a stranger is not a kill", "a discard that
 /// proved nothing keeps the row"). A genuine `Err` still gates all four, and a REPLACEMENT NAMESAKE
 /// can still be killed by any of them — that is substitution, which `Killed` does not rule out.
 ///
@@ -37,7 +37,7 @@ use super::{JobScheduler, JobTick};
 /// REACHABLE socket and promise nothing about an unreachable one, so this line is the breadcrumb.
 /// It stays TERSE on purpose: logging precedes persistence, and a dialog input-lock retry can
 /// re-park and log the same session again, so the line must not describe what the tick recorded.
-/// → `docs/decisions.md`, "a consult's reap is cleanup, not evidence".
+/// → `backlog decision`, "a consult's reap is cleanup, not evidence".
 fn reap_consult(driver: &dyn Driver, session: &str) -> Result<()> {
     if let tmux::Killed::Unconfirmed { detail } = driver.terminate(session)? {
         eprintln!("pmd: consult session {session} may be leaked — kill unconfirmed ({detail})");
@@ -119,7 +119,7 @@ pub(super) enum AdviceTarget {
         /// know whether a second refusal is about the SAME decision and the draft is gone by then.
         /// Not `stop_ids`: those change on every report, so a verbatim re-ask after "keep going"
         /// would read as a new decision and never accumulate — which is the one case the refusal cap
-        /// exists for. → `docs/decisions.md`, "three right refusals are not a broken decider".
+        /// exists for. → `backlog decision`, "three right refusals are not a broken decider".
         decision_fingerprint: u64,
     },
     Dialog {
@@ -322,7 +322,7 @@ impl JobScheduler {
         // — same grant, floor and nonce checks — and a failure re-latches with a fresh clock, so a
         // permanently broken transport costs one consult an hour rather than one per decision. Only
         // a usable verdict turns the decider back on, through `note_success`.
-        // → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+        // → `backlog decision`, "a latched decider earns one probe, not a reprieve".
         self.advise_health.adopt_legacy_latch(now);
         let probing = self.advise_health.latched && self.advise_health.probe_is_due(now);
         if !self.advise_enabled || (self.advise_health.latched && !probing) {
@@ -438,7 +438,7 @@ impl JobScheduler {
         // AFTER consultability and the binary check, because stamping before them spent the hour on
         // a consult that never launched: an oversized marker advanced the durable stamp with ZERO
         // spawns, so a valid sibling lost its probe. Also measured.
-        // → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+        // → `backlog decision`, "a latched decider earns one probe, not a reprieve".
         if probing {
             self.advise_health.latched_at = Some(now);
         }
@@ -643,7 +643,7 @@ impl JobScheduler {
     /// fresh PATH check answering `true` while the same scheduler still answered `false`. A probe
     /// that cannot see the repair just re-latches every hour without trying it, which defeats the
     /// whole recovery. A fresh check costs one `PATH` walk, once an hour at most.
-    /// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+    /// → `backlog decision`, "a latched decider earns one probe, not a reprieve".
     pub(super) fn supervisor_binary_present(&mut self, bin: &str, fresh: bool) -> bool {
         // THE PIN REPLACES THE PATH WALK, NOT THE CACHING. See `advise_binary_pinned`. Placing it
         // ahead of both branches instead made the cache path dead whenever a fixture pinned, which
@@ -757,7 +757,7 @@ impl JobScheduler {
             // the normal timeout escalation — an `Ok(Unconfirmed)` cannot. A replacement NAMESAKE
             // can also be targeted at expiry by that same unverified `terminate`. Both predate this
             // change; it only stops an unreachable socket being read as an exit.
-            // → `docs/decisions.md`, "silence is not an orphan".
+            // → `backlog decision`, "silence is not an orphan".
             Ok(tmux::Observation::Running | tmux::Observation::CannotObserveYet) => {
                 // Still thinking. Come back soon and consume NOTHING (no nudge, no wake,
                 // no `pending_context`, no answer) — byte-for-byte the Busy re-park's

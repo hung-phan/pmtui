@@ -37,7 +37,7 @@ impl JobScheduler {
         // new spawns, so such a session could never recover. The DIALOG SAFETY CHECKS BELOW STAY
         // AHEAD OF THE RESERVATION — class, a selected index and the authority floor are all
         // evaluated before `spawn_consult` spends anything.
-        // → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+        // → `backlog decision`, "a latched decider earns one probe, not a reprieve".
         self.advise_health.adopt_legacy_latch(now);
         let latched_and_not_due =
             self.advise_health.latched && !self.advise_health.probe_is_due(now);

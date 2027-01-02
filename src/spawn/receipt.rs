@@ -20,7 +20,7 @@ use crate::registry::{Engine, LaunchState};
 /// dashboard is closed nothing takes the broker lease, requests sit staged, and the listing
 /// answered `children: []` while they did. It lives in this enum rather than in a second document
 /// key so that a parent still branches on ONE `state` vocabulary.
-/// → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+/// → `backlog decision`, "an unclaimed request is reported, not omitted".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReceiptState {
@@ -189,7 +189,7 @@ pub struct ReceiptSession {
     /// its OWN socket about a child still running on the previous one. `has-session` there exits
     /// non-zero rather than erroring, so a running child read as dead and its row was retired or
     /// answered `cancelled`.
-    /// → `docs/decisions.md`, "a receipt records the socket its child runs on".
+    /// → `backlog decision`, "a receipt records the socket its child runs on".
     ///
     /// EMPTY for a receipt an older build wrote, which the reader treats as "this socket" — the
     /// behaviour before the field existed.
@@ -199,7 +199,7 @@ pub struct ReceiptSession {
     /// row left to ask. The socket above is an ADDRESS, and the process behind an address can
     /// change — a receipt is the ONLY record an orphan sweep has, so without this it finalizes a
     /// FINAL answer on a stranger's word. Empty when unknown, which is unverifiable and never
-    /// compares equal. → `docs/decisions.md`, "a socket path is an address, not a server process".
+    /// compares equal. → `backlog decision`, "a socket path is an address, not a server process".
     #[serde(default)]
     pub server: String,
     pub state_dir: PathBuf,

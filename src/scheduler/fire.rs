@@ -1,7 +1,7 @@
 //! The supervisor's half: decide which entries are due, spend the day, publish one job request.
 //!
 //! pmd never claims or launches what it publishes. A broker does that, exactly as it does for a
-//! request an agent wrote. → `docs/decisions.md`, "pmd publishes a scheduled run as a spawn request".
+//! request an agent wrote. → `backlog decision`, "pmd publishes a scheduled run as a spawn request".
 
 use std::path::Path;
 
@@ -27,7 +27,7 @@ pub struct Fired {
     /// (`daemon::row::entry_needs_pmd`), and an entry is not a row, so a fleet of scheduled tasks
     /// and nothing else exited at the idle boundary and never fired again. Measured by
     /// `pmtui-codex` across three real pmd instances through the 300s boundary.
-    /// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+    /// → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
     pub watching: usize,
 }
 
@@ -54,7 +54,7 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
     // under the schedules file's own write lock and not this one. `pmtui-codex` measured the window
     // by saving new text between this read and the lock, and got one publication of the old text.
     // What IS live is the folder: the broker re-checks that an enabled entry names it.
-    // → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+    // → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
     let schedules: Schedules =
         match crate::state::read_json_opt::<Schedules>(&schedules_path(registry)) {
             Ok(Some(schedules)) => schedules,
@@ -85,7 +85,7 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
     // returns `Idle`. The lock is keyed by the state file's path alone, and `state_path` resolves
     // the registry's real spelling, which is what makes "every spelling names one lock" true — this
     // comment asserted it while the derivation still used the literal path.
-    // → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no
+    // → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no
     // session", and "a derived path is only as unique as the spelling it came from".
     let state_file = state_path(registry);
     let _lease = match crate::lease::acquire_with_retry(
@@ -122,7 +122,7 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
         // field existed — which is what such an entry has always meant. Per entry rather than once
         // above the loop, because the zone decides which day-of-week and day-of-month an instant
         // falls on, so two entries seven hours apart can match different date fields at one instant.
-        // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+        // → `backlog decision`, "a scheduled time names the zone it is a time in".
         let zone = entry.tz_offset_secs.unwrap_or(offset_secs);
         // AN UNREADABLE EXPRESSION IS SKIPPED IN SILENCE, deliberately. Every write path calls
         // `scheduler::cron_refusal`, so one can only arrive here by a hand-edit of the file — and
@@ -202,7 +202,7 @@ pub fn keep_schedules(registry: &Path, now: Epoch, offset_secs: i64) -> Fired {
 /// KEYED ON THE INSTANT, NOT THE DAY. A day was sufficient only while an entry fired once a day; on
 /// `*/10 * * * *` it is wrong 143 times in 144, because all six of an hour's requests hash alike and
 /// the broker's claim folds them into one child — so the entry would fire once a day, in silence.
-/// → `docs/decisions.md`, "a scheduled occurrence is keyed by its instant, not by its day".
+/// → `backlog decision`, "a scheduled occurrence is keyed by its instant, not by its day".
 pub(super) fn occurrence_id(entry_id: &str, occurrence: Epoch) -> String {
     let digest = Sha256::digest(format!("schedule\0{entry_id}\0{occurrence}"));
     let mut bytes = [0u8; 16];

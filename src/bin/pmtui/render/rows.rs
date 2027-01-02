@@ -41,7 +41,7 @@ pub(crate) const ROW_INDENT_W: usize = 2;
 /// list answer "what is wrong" and nothing else. With a fleet the first question became "whose
 /// box is this", a session's STATE is already on its own second line in its own colour, and the
 /// four sections scattered one machine's sessions across all of them. State is now carried by the
-/// row; the section carries the machine. See `docs/decisions.md`.
+/// row; the section carries the machine. See `backlog decision`.
 pub(crate) fn row_group(v: &ProjectView) -> Option<&str> {
     v.host.as_deref()
 }
@@ -73,7 +73,7 @@ pub(crate) fn row_groups(views: &[ProjectView]) -> Vec<Option<String>> {
 /// was monitoring and mid-turn. `App::refresh` now overwrites it with what that host's OWN tmux
 /// listed, asked in the same round trip as the listing, and a host that could not be asked yields
 /// `true` — not known means present. So a remote row reads offline only when its host SAID the pane
-/// is gone. See `docs/decisions.md`.
+/// is gone. See `backlog decision`.
 pub(crate) fn terminal_known_gone(v: &ProjectView) -> bool {
     !v.session_live
 }
@@ -87,7 +87,7 @@ pub(crate) fn terminal_known_gone(v: &ProjectView) -> bool {
 /// fleet after the machine grouping landed: a paused session with a frozen needs-you posture sorted
 /// to the TOP of its machine and was counted on its header, above a live session that had moved
 /// more recently. The row still says `paused`, so the unanswered question stays visible where it
-/// belongs. See `docs/decisions.md`.
+/// belongs. See `backlog decision`.
 pub(crate) fn row_wants_you(v: &ProjectView) -> bool {
     v.enabled && v.posture.needs_attention()
 }
@@ -193,7 +193,7 @@ pub(crate) fn arrange_lineage(views: &mut Vec<ProjectView>) {
 /// many of them want a human.
 ///
 /// THE NEEDY COUNT IS WHY THIS IS NOT JUST A NAME. Dropping the `NEEDS YOU` section removed the
-/// only place needy sessions were NAMED (`docs/decisions.md`, "No VERDICT row", whose consequence
+/// only place needy sessions were NAMED (`backlog decision`, "No VERDICT row", whose consequence
 /// was that the group ordering carried discoverability), so the count moves here, in the attention
 /// colour, and the row keeps its own word and hue.
 ///
@@ -202,7 +202,7 @@ pub(crate) fn arrange_lineage(views: &mut Vec<ProjectView>) {
 /// that ignored the budget entirely, so at `MIN_W` (24) the count was clipped away by ratatui on
 /// the one section every user has. And the host arm leaned on [`host_chip`], which returns EMPTY
 /// below its floor, so a narrow remote section was headed `" (3)"` and named no machine at all.
-/// Found by review; see `docs/decisions.md`.
+/// Found by review; see `backlog decision`.
 pub(crate) fn group_header(group: Option<&str>, n: usize, needy: usize, w: u16) -> Line<'static> {
     let tail = (needy > 0).then(|| format!(" \u{b7} {needy} need you"));
     // What the NAME itself gets: the line, minus the count's tail, minus the ` ({n})` below.
@@ -276,7 +276,7 @@ fn group_style(group: Option<&str>) -> Style {
 /// that has never existed in code: with twelve sessions and the needy one least recently active,
 /// it sorted LAST in its section and left the screen with nothing naming it. Sorting it first is
 /// the cheap structural answer; an offset nudge against the viewport would be a second scroll
-/// authority fighting `ls.select`. See `docs/decisions.md`.
+/// authority fighting `ls.select`. See `backlog decision`.
 ///
 /// Then PAUSED LAST, then activity. The other keys fall out of the standard orderings, which is
 /// why they are spelled this way:
@@ -293,7 +293,7 @@ pub(crate) fn row_order(a: &ProjectView, b: &ProjectView) -> std::cmp::Ordering 
         // because it is a second deviation from "order by last active". THE TIERS DESCRIBE ROOTS:
         // `push_descendants` emits a root's children straight after it, so this places a row's root
         // and the subtree follows — a needy child of a paused parent is drawn LAST. Pinned, not
-        // fixed; see `docs/decisions.md`. `row_wants_you` here would duplicate key 1, so pause
+        // fixed; see `backlog decision`. `row_wants_you` here would duplicate key 1, so pause
         // authority over a frozen question comes from THAT key's `enabled`, never from this one.
         .then_with(|| b.enabled.cmp(&a.enabled))
         .then_with(|| std::cmp::Reverse(a.last_activity).cmp(&std::cmp::Reverse(b.last_activity)))
@@ -389,7 +389,7 @@ const HOST_CHIP_MIN: usize = 8;
 ///
 /// The last rung keeps the TAIL ([`truncate_left`]): every box in a fleet shares its prefix
 /// (`dev-dsk-me-…`) and differs in the final segment, so cutting the end names the one thing
-/// they have in common. See `docs/decisions.md`.
+/// they have in common. See `backlog decision`.
 pub(crate) fn host_chip(host: &str, w: usize) -> String {
     let without_user = host_without_user(host);
     let shortest = host_name(host);
@@ -476,7 +476,7 @@ pub(crate) fn project_row_detail(
     // cadence or the engine — seen on the real fleet, which is why it went. The host is named in
     // three places that do not overlap: the section header, the preview head of the selected row
     // (for when a long section is scrolled past its own header), and any overlay that acts on the
-    // session. See `docs/decisions.md`.
+    // session. See `backlog decision`.
     // From here everything is ADMITTED against the room left, in priority order. A live chat REPL
     // PARKS pmd's poll (`chat_lock::is_active`), so it is the reason nothing is advancing.
     if v.human_attached && left >= ROW_CHAT_W {
@@ -514,7 +514,7 @@ pub(crate) fn project_row_detail(
     // is `ProjectView::last_activity`: the NEWER of the terminal's own `#{session_activity}` and
     // the ledger's `updated_at`. This comment used to name a driver `observed_at` fallback that did
     // not exist, and the ledger alone left a session pmd never drove with no age at all.
-    // → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the fallback".
+    // → `backlog decision`, "a row's age comes from the pane, and the ledger is the fallback".
     if left >= ROW_AGE_COL_W {
         spans.push(Span::raw(" ".repeat(usize::from(left - ROW_AGE_COL_W))));
         spans.push(Span::styled(

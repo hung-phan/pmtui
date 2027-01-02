@@ -239,7 +239,7 @@ fn contrast_is_the_wcag_ratio() {
 /// 1.00:1 on `nord`, which is why `off` is never a chip whatever a render site would prefer. The
 /// failures are almost entirely LIGHT themes, where a pale field leaves the glyphs showing through
 /// it nothing to stand against.
-/// → `docs/decisions.md`, "a chip is measured per theme, or it is not a chip".
+/// → `backlog decision`, "a chip is measured per theme, or it is not a chip".
 #[test]
 fn every_theme_fields_a_chip_only_where_the_hue_measures() {
     use opaline::names::tokens;

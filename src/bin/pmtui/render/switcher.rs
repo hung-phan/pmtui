@@ -119,7 +119,7 @@ pub(crate) fn render_switcher(
         // filled the row the budget saturated to zero and ratatui clipped the END — which is the
         // chip, the one field that tells two machines' namesakes apart. `overlay_title` states
         // the same order for every overlay: truncate the id, THEN append the chip.
-        // → `docs/decisions.md`, "a row's host chip is a ladder".
+        // → `backlog decision`, "a row's host chip is a ladder".
         let chip_cols = text_cols(&chip);
         let separator = if item.root.is_empty() { 0 } else { 3 };
         let identity = truncate(

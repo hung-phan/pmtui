@@ -6,7 +6,7 @@
 //!
 //! `PPID == 1` is the one guess here: a deliberately orphaned attach (`nohup`, `setsid`) reads
 //! the same. Every other unknown fails safe — an unreadable ppid counts as a human.
-//! See `docs/decisions.md` for the measurements.
+//! See `backlog decision` for the measurements.
 
 use std::process::Command;
 

@@ -230,7 +230,7 @@ pub struct AgentLoopState {
     /// RESET WHEN THE DEBT RE-OPENS, because `nudged_at` is re-stamped at every nudge: a
     /// lifetime-cumulative credit grew with every attach a long-lived pmd ever saw and made the
     /// ceiling unreachable — disabling the backstop rather than pausing it.
-    /// → `docs/decisions.md`, "the report-debt clock pauses while a human holds the pane".
+    /// → `backlog decision`, "the report-debt clock pauses while a human holds the pane".
     #[serde(default)]
     pub human_held_for: Epoch,
     /// The `nudged_at` the credit above belongs to. A different one means a new debt episode.
@@ -290,7 +290,7 @@ pub struct AgentLoopState {
     /// PERSISTED, because the cooldown must not restart with the process. Without it a pmd that
     /// restarts often probes on every start, which is the "forget the latch on restart" behaviour
     /// that `a_nonzero_exit_escalates_and_the_latch_never_falls_back_to_blanket_approval` refuses.
-    /// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+    /// → `backlog decision`, "a latched decider earns one probe, not a reprieve".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decider_latched_at: Option<Epoch>,
     /// Bounded, structured audit history for read-only decider consults. Operational behavior never
@@ -354,7 +354,7 @@ pub struct AgentLoopState {
     /// with "unknown field schedule_fired_day" — measured against the compiled library by
     /// `pmtui-codex`. `skip_serializing` means it leaves the file on the first rewrite, so the
     /// tombstone is self-clearing and can be dropped once no v0.4.12 ledger can remain.
-    /// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+    /// → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
     #[serde(default, skip_serializing, rename = "schedule_fired_day")]
     pub schedule_fired_day_v0_4_12: Option<i64>,
     pub updated_at: Epoch,
@@ -384,7 +384,7 @@ pub enum HoldReason {
     /// The pane is IDLE and holds the human's own unsent text. Reported separately because
     /// `send_gate` maps a drafted idle pane to `Busy` — correct for the send gate, which must not
     /// type over a draft, and a lie in the feed, where it read as "agent working" for a session
-    /// doing nothing. → `docs/decisions.md`, "an unsent draft is not an agent working".
+    /// doing nothing. → `backlog decision`, "an unsent draft is not an agent working".
     Draft,
     /// A nudge is outstanding: the agent has not reported since we last spoke.
     AwaitingReport,

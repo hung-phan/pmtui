@@ -129,7 +129,7 @@ pub fn classify_pane_styled(styled: &str) -> PaneActivity {
 /// so the render path can degrade, and `classify_with` answers `Busy` for a capture with no content
 /// so an unreadable pane is never called idle — each right for its own reader, and together a false
 /// green on a pane that has gone.
-/// → `docs/decisions.md`, "a blank capture is no evidence of work".
+/// → `backlog decision`, "a blank capture is no evidence of work".
 pub fn pane_is_executing(styled: &str) -> bool {
     if styled.trim().is_empty() {
         return false;

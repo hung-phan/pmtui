@@ -56,7 +56,7 @@ pub(crate) struct PreviewCapture {
     /// WHICH MACHINE, because an id is unique within ONE registry and a remote row brings its
     /// own. Two rows sharing an id shared this entry, so a local pane's text could be served as a
     /// remote row's preview — and unlike the other collisions of this family, that one needs NO
-    /// local registry entry at all. See `docs/decisions.md`.
+    /// local registry entry at all. See `backlog decision`.
     pub(crate) host: Option<String>,
     pub(crate) id: String,
     pub(crate) depth: usize,
@@ -224,14 +224,14 @@ pub(crate) fn render_preview(f: &mut Frame, app: &App, area: Rect) {
                     // was not running.
                     //
                     // GONE OUTRANKS THE KEPT TEXT: the keeping is for a FAILED READ, and an
-                    // absent pane is an answer. → `docs/decisions.md`, "an absent pane outranks
+                    // absent pane is an answer. → `backlog decision`, "an absent pane outranks
                     // the capture that was kept for a failed read".
                     // A FINISHED FAR JOB HAS A TRANSCRIPT, AND IT IS ON ITS OWN HOST. This used to
                     // say "its result is on its parent's receipt" and draw nothing — which sends a
                     // human to a file on another machine, and names a parent a SCHEDULED job does
                     // not have at all. Its host is asked for the same rendered transcript the local
                     // `Job` arm draws, once, and only because someone is looking at this row.
-                    // → `docs/decisions.md`, "a far job's transcript is fetched when a human looks
+                    // → `backlog decision`, "a far job's transcript is fetched when a human looks
                     // at it".
                     _ if gone && v.job => match remote_job_log(app, v) {
                         JobLog::Text(text) => PreviewLog::RemoteJob(text),

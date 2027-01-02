@@ -46,7 +46,7 @@ pub(crate) fn newly_needy(
         .collect();
     // BY `(host, id)`. Keyed on the id alone, a local row already recorded as needy swallowed the
     // devbox row of the same name crossing into `needs you` — zero escalations for a session that
-    // genuinely wanted a human. Measured. See `docs/decisions.md`.
+    // genuinely wanted a human. Measured. See `backlog decision`.
     let now: HashSet<crate::app::RowKey> = needy
         .iter()
         .map(|v| (v.host.clone(), v.id.clone()))

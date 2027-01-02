@@ -7,7 +7,7 @@
 //! The first design made a schedule an attribute of a session instead. The owner tested it and
 //! rejected it: the tab became a roster of every session with an empty time column, and nothing
 //! could be scheduled in a folder that had no session on Autopilot.
-//! → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+//! → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -51,7 +51,7 @@ pub struct ScheduleEntry {
     /// a wall-clock time the zone skips or repeats. Upgrade to an IANA zone name, resolved per day,
     /// if a task ever matters to the minute across a transition — and the first thing that upgrade
     /// gains is a refusal at the write for a time the zone does not have.
-    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    /// → `backlog decision`, "a scheduled time names the zone it is a time in".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tz_offset_secs: Option<i64>,
     /// The job's prompt.
@@ -62,7 +62,7 @@ pub struct ScheduleEntry {
     /// OPTIONAL-WITH-DEFAULT, NOT REQUIRED, like every field added to this struct since: serde
     /// fails a `Vec<ScheduleEntry>` as a unit, so a field an older build must have makes one
     /// entry take the whole host's list down with it, while an unknown field is ignored.
-    /// → `docs/decisions.md`, "an old build refuses the whole list, and that is the safe failure".
+    /// → `backlog decision`, "an old build refuses the whole list, and that is the safe failure".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::registry::Engine>,
     /// The child's model. `None` means the default; see [`ScheduleEntry::agent`] for the serde rule.
@@ -93,7 +93,7 @@ impl ScheduleEntry {
     /// tasks." An unreadable answer reported as unknown is the SAFE failure and the one already
     /// specified; a short list presented as complete is a lie about the fleet. There is no third
     /// option, because a pre-cron reader cannot be told "there are two and you may read one".
-    /// → `docs/decisions.md`, "an old build refuses the whole list, and that is the safe failure".
+    /// → `backlog decision`, "an old build refuses the whole list, and that is the safe failure".
     pub fn legacy_at_sod(&self) -> Option<u32> {
         crate::schedule::cron::parse(&self.cron)
             .ok()
@@ -225,7 +225,7 @@ pub const MAX_TASK_BYTES: usize = 4 * 1024;
 /// task saved happily, pmd latched the day as spent, and only then did the broker refuse the
 /// request file for being over `spawn::MAX_REQUEST_BYTES` — so the occurrence was gone and the
 /// human had no refusal to read.
-/// → `docs/decisions.md`, "composing a scheduled task must not rewrite the task".
+/// → `backlog decision`, "composing a scheduled task must not rewrite the task".
 pub fn task_refusal(task: &str) -> Option<String> {
     let len = task.len();
     (len > MAX_TASK_BYTES)
@@ -253,7 +253,7 @@ pub struct Schedules {
     /// create by finding its own first attempt, which works only while that attempt EXISTS: after a
     /// delete, a delayed duplicate took the `None` arm and recreated a task the human had removed,
     /// and it then FIRED. Reproduced by `pmtui-codex`.
-    /// → `docs/decisions.md`, "a deleted task stays deleted, because an entry cannot be its own
+    /// → `backlog decision`, "a deleted task stays deleted, because an entry cannot be its own
     /// replay record".
     #[serde(default)]
     pub deleted: Vec<String>,
@@ -285,7 +285,7 @@ pub struct SchedulerState {
     /// say "today is done"; it cannot say "09:00 is done and 09:20 is not", so every expression
     /// firing more than once a day collapsed to one firing — silently, because `occurrence_id`
     /// hashed the day and the broker's claim then deduped the rest away.
-    /// → `docs/decisions.md`, "a scheduled occurrence is keyed by its instant, not by its day".
+    /// → `backlog decision`, "a scheduled occurrence is keyed by its instant, not by its day".
     #[serde(default)]
     pub fired_at: BTreeMap<String, Epoch>,
     /// Entry id -> the local day index it last processed, which is what a build before `fired_at`
@@ -376,7 +376,7 @@ pub fn request_root(registry: &Path) -> PathBuf {
 /// answer is `exit-empty off` ([`crate::tmux::Driver::keep_server_answering`]), which is a
 /// SERVER-WIDE option: setting it on the agent server would silently change the lifetime of a server
 /// a human attaches panes to. So the jobs get a server of their own.
-/// → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal is
+/// → `backlog decision`, "a proven process exit does NOT authorise cleanup, and the done signal is
 /// not evidence".
 ///
 /// Keyed by the registry path, like [`request_root`] and
@@ -413,7 +413,7 @@ fn sibling(registry: &Path, suffix: &str) -> PathBuf {
 /// no registry row to be counted by. The broker does NOT use this: a scheduled request is checked
 /// against the ONE entry that asked for it, by id, in `app/spawning.rs`'s `schedule_refusal`. A
 /// union of folders let a request borrow the folder of a different enabled entry.
-/// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+/// → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
 pub fn allowed_folders(registry: &Path) -> Vec<PathBuf> {
     crate::state::read_json_opt::<Schedules>(&schedules_path(registry))
         .ok()
@@ -437,7 +437,7 @@ pub fn allowed_folders(registry: &Path) -> Vec<PathBuf> {
 /// deleted (`docs/SPEC.md`'s outcome table), so for the commonest case — a nightly task that works
 /// — the receipt is the one thing that outlives the run. Without this the Scheduler tab could say
 /// when a task runs NEXT and never whether it has ever worked.
-/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+/// → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastRun {
     /// The receipt's own state. A TERMINAL one (`done`, `needs_human`, `failed`,
@@ -498,7 +498,7 @@ mod tests;
 /// live fleet — five scheduled firings failed against a valid file, and the message named only the
 /// path, so the cause took an hour to find. Asked only WHERE A READ ALREADY FAILED, which is rare,
 /// so this is never a poll and never decides anything.
-/// → `docs/decisions.md`, "a process that predates its file should say so".
+/// → `backlog decision`, "a process that predates its file should say so".
 pub fn stale_code_hint() -> &'static str {
     hint_for(crate::selfexec::running_a_replaced_binary())
 }

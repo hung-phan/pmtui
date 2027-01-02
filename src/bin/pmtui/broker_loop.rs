@@ -30,7 +30,7 @@ const FAILED_REFRESH_BACKOFF_MS: u128 = 60_000;
 ///
 /// Split out because it is the only part of this a test can reach: whether the exec FAILED depends
 /// on this process's own binary being replaced, which a test runner cannot do to itself.
-/// → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+/// → `backlog decision`, "a draining broker becomes the new build at a frame boundary".
 pub(crate) fn next_refresh_attempt_after(now: u128, exec_failed: bool) -> u128 {
     match exec_failed {
         true => now + FAILED_REFRESH_BACKOFF_MS,
@@ -63,7 +63,7 @@ pub(crate) enum Stopped {
 ///
 /// This said "a broker must not self-exec and drop its lease", and that was reasoning rather than
 /// evidence. The decision it leaned on rejects a holder EXITING mid-phase — see
-/// `docs/decisions.md`, "a process that predates its file should say so", alternative (3) — which is
+/// `backlog decision`, "a process that predates its file should say so", alternative (3) — which is
 /// a different act from exec'ing at a boundary. `pmtui-codex` measured the real thing: a `--drain`
 /// with one waiting scheduled job, its binary atomically replaced at `Ready`, kept its PID, mapped
 /// the new inode, ran the engine job's argv exactly ONCE, wrote `Done`, and exited normally.
@@ -82,7 +82,7 @@ pub(crate) enum Stopped {
 /// takes it straight back; in a controlled gap another process took it and the new image then found
 /// it held, which is the ordinary `Contended` exit. A replacement that cannot be exec'd returns an
 /// error with the OLD image still holding the lease and still working.
-/// → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+/// → `backlog decision`, "a draining broker becomes the new build at a frame boundary".
 pub(crate) fn run(
     app: &mut App,
     now_ms: &dyn Fn() -> u128,
@@ -107,7 +107,7 @@ pub(crate) fn run(
             // THE SAME INODE IS RETRIED after the backoff, deliberately: a replacement that arrived
             // without its exec bit becomes runnable the moment somebody fixes it, and refusing to
             // look again would make that repair invisible.
-            // → `docs/decisions.md`, "a draining broker becomes the new build at a frame boundary".
+            // → `backlog decision`, "a draining broker becomes the new build at a frame boundary".
             let exec_failed = agent_manager::selfexec::replaced(&exe, build);
             if exec_failed {
                 agent_manager::selfexec::refresh_or_log(&exe, build, "broker");

@@ -150,7 +150,7 @@ impl App {
         // ledger's `updated_at`, which only pmd writes, so a session pmd has never driven had NO
         // age and the column read `—` beside a terminal that moved seconds ago. Measured on a real
         // fleet: six rows, two of them enabled with live tmux sessions.
-        // → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the fallback".
+        // → `backlog decision`, "a row's age comes from the pane, and the ledger is the fallback".
         let pane_activity = self.agent_tmux.session_activity();
         let mut views: Vec<ProjectView> = reg
             .projects
@@ -580,7 +580,7 @@ impl App {
         // rows of the SAME name, and comparing ids alone called that "unchanged" — so
         // `reset_selection_context` did not run and the previous row's scroll offset, its `detail_max`
         // and an auto-open armed on it all carried onto the other machine's row. `refresh` has
-        // always compared the pair; this did not. See `docs/decisions.md`.
+        // always compared the pair; this did not. See `backlog decision`.
         let key = |view: &ProjectView| (view.host.clone(), view.id.clone());
         let changed = self.selected_view().map(key) != self.projects.get(next).map(key);
         self.selected = next;
@@ -600,7 +600,7 @@ impl App {
     /// lookup, because the alternative was measured: the renderer drew `stops.first()` while the
     /// other two targeted the captured id, so a tick that retired the captured stop put a SIBLING's
     /// question over the old draft and the reply typed against it was refused and thrown away. Any
-    /// new reader goes through here too. → `docs/decisions.md`.
+    /// new reader goes through here too. → `backlog decision`.
     ///
     /// The `None` arm is unreachable in production — every path into `UiMode::Answering` sets the
     /// id — and exists only for the test sites that build the mode by hand. → [`App`]'s field.
@@ -650,7 +650,7 @@ pub(crate) fn session_work_summary(entry: &ProjectEntry, paths: &ProjectPaths) -
 ///
 /// EVERY OTHER POSTURE IS LEFT ALONE. `Running` and `Monitoring` exist only on a row pmd drives,
 /// which the first test excludes, and `Working` is already the answer.
-/// → `docs/decisions.md`, "the word follows the pane the glyph follows".
+/// → `backlog decision`, "the word follows the pane the glyph follows".
 fn live_work_outranks_the_record(v: &ProjectView) -> bool {
     !agent_manager::daemon::pmd_drives_row(v.mode, v.tier)
         && (v.posture.needs_attention() || v.posture == Posture::Fresh)

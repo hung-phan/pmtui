@@ -7,7 +7,7 @@
 //! WHY NOT "THE DIRECTORY HAS A REQUEST": a request file outlives its answer by
 //! [`RETENTION_SECS`], seven days. A daily task would therefore leave pmd starting a drain every
 //! backoff window for a week after each run.
-//! → `docs/decisions.md`, "a headless broker drains, and absence has to be proven".
+//! → `backlog decision`, "a headless broker drains, and absence has to be proven".
 
 use std::path::{Path, PathBuf};
 

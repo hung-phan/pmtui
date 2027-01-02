@@ -11,7 +11,7 @@
 //! ([`scheduler::job_socket`]) and keeps it answering with `exit-empty off`. Real tmux is the only
 //! witness for both halves — that an empty live server still names itself and still reports the
 //! session absent, and that a server nothing can reach reports NOTHING, however clean the exit.
-//! → `docs/decisions.md`, "a proven process exit does NOT authorise cleanup, and the done signal is
+//! → `backlog decision`, "a proven process exit does NOT authorise cleanup, and the done signal is
 //! not evidence".
 //!
 //! `pmtui broker` is the whole product path under test: the real headless broker claims the real
@@ -172,7 +172,7 @@ impl Fleet {
             .env("PATH", &self.path)
             // A PANE'S PATH IS ITS SHELL'S: zsh rewrites it from `~/.zshenv`, which would put a
             // REAL engine in front of this fixture's stub and make the assertion a live
-            // model's verdict. → `docs/decisions.md`, "a pane's PATH is its shell's, not the
+            // model's verdict. → `backlog decision`, "a pane's PATH is its shell's, not the
             // server's".
             .env("SHELL", "/bin/sh")
             .stdout(std::process::Stdio::null())
@@ -578,7 +578,7 @@ fn make_due(registry: &Path, folder: &Path) {
 /// and the drain's stopping rule separately; only this one proves pmd and the broker it starts
 /// agree — `pmtui_bin_for_current_process` resolving pmd's sibling included, which no unit test
 /// can exercise because it reads the running executable's own path.
-/// → `docs/decisions.md`, "a headless broker drains, and absence has to be proven".
+/// → `backlog decision`, "a headless broker drains, and absence has to be proven".
 #[test]
 #[ignore]
 fn a_due_task_runs_with_no_dashboard_because_pmd_starts_a_draining_broker() {
@@ -681,7 +681,7 @@ fn raw_names(dir: &Path) -> Vec<String> {
 /// evidence. Neither file present used to read as "nobody is waiting", which retires an attested
 /// clean row. `pmtui-codex` measured the loss twice: the replacement held nothing, the moved-aside
 /// receipt still said `ready`, and the state directory and checkout were both gone.
-/// → `docs/decisions.md`, "a parentless job with no destination is kept, not retired".
+/// → `backlog decision`, "a parentless job with no destination is kept, not retired".
 #[test]
 #[ignore]
 fn a_store_replaced_after_readiness_keeps_the_row_until_it_is_restored() {

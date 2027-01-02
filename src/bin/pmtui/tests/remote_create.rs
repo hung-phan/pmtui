@@ -440,7 +440,7 @@ fn an_older_far_host_gets_the_create_again_without_start_pmd() {
 ///
 /// Nothing is selected, because no id was read: `select_when_listed` would otherwise match whatever
 /// the next poll lists under that label.
-/// → `docs/decisions.md`, "a create that may have happened is not a create that failed".
+/// → `backlog decision`, "a create that may have happened is not a create that failed".
 #[test]
 fn a_create_that_exits_zero_without_a_document_is_not_offered_again() {
     let (mut app, dir) = remote_app();
@@ -519,7 +519,7 @@ fn a_create_whose_link_died_warns_that_it_may_have_landed() {
 /// second try makes a SECOND session: `create_core` reserves a fresh id per call, so there is no id
 /// to recognise the first by. The only thing that can settle it is the far list, which is what the
 /// human is told to read.
-/// → `docs/decisions.md`, "a create that may have happened is not a create that failed".
+/// → `backlog decision`, "a create that may have happened is not a create that failed".
 #[test]
 fn a_create_whose_answer_was_lost_after_it_ran_does_not_come_back_for_another_try() {
     let (mut app, dir) = remote_app();

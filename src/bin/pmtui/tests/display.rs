@@ -72,7 +72,7 @@ fn status_partition_tracks_pause_attention_activity_and_idle() {
 
 /// The bar and the row must agree about a dead pane. `row_offline` and `status_category` read the
 /// same liveness, so an autopilot row on a `Running` posture its ledger froze cannot draw `offline`
-/// while being counted under `running` — seen on the UI gallery's own fleet. See `docs/decisions.md`.
+/// while being counted under `running` — seen on the UI gallery's own fleet. See `backlog decision`.
 #[test]
 fn an_offline_row_is_never_counted_as_running() {
     for posture in [Posture::Running, Posture::Working, Posture::Monitoring] {

@@ -221,7 +221,7 @@ fn a_contended_lease_is_retryable_and_writes_nothing() {
 /// A REMOVAL WHOSE WRITE LOCK CANNOT BE CREATED KILLS NOTHING AND DELETES NOTHING.
 ///
 /// `Registry::lease` hands back an UNLOCKED lease in that case, deliberately, so an ordinary
-/// mutation still works on a read-only mount (`docs/decisions.md`, "Every registry mutation takes a
+/// mutation still works on a read-only mount (`backlog decision`, "Every registry mutation takes a
 /// write lease"). A removal is not an ordinary mutation: its scope deletes a resume marker, a
 /// worktree and a state subtree, and the launch re-check in the final write is a belt for the ROW
 /// alone. A directory at the lock path is how this forces the open to fail — `try_acquire` opens it
@@ -376,7 +376,7 @@ fn remove_ends_the_terminal_and_drops_only_its_own_row() {
 /// unrelated namesake on B, `session --remove --yes` on B returned 0 "removed", killed B's
 /// namesake, dropped the row and answered the parent `cancelled`, while the intended child kept
 /// running on A. Nothing about that is recoverable, so the refusal comes first.
-/// → `docs/decisions.md`, "a removal that cannot reach the child must refuse, not guess".
+/// → `backlog decision`, "a removal that cannot reach the child must refuse, not guess".
 #[test]
 fn remove_refuses_a_row_whose_launch_names_another_server() {
     let (_d, reg, root) = fixture();
@@ -433,7 +433,7 @@ fn remove_refuses_a_row_whose_launch_names_another_server() {
 /// removal is NOT a row-only operation, so it published `cancelled` naming this server, pruned the
 /// running child's checkout and purged its output, while both panes survived. A row nobody can
 /// remove is recoverable. A deleted checkout is not.
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 #[test]
 fn remove_refuses_a_launched_row_that_records_no_server() {
     let (_d, reg, root) = fixture();
@@ -540,7 +540,7 @@ fn unplaceable(
 /// product may not guess one — but a person can read their own tmux servers, and `--launched-on`
 /// is them saying which. The removal that follows is the ORDINARY one: it runs against the server
 /// they named, which is the server the kill goes to and the server the receipt records.
-/// → `docs/decisions.md`, "a person may name the server a record never did".
+/// → `backlog decision`, "a person may name the server a record never did".
 #[test]
 fn a_person_who_names_the_server_can_clear_a_row_nothing_could_place() {
     let (_d, reg, root) = unplaceable(None);
@@ -650,7 +650,7 @@ fn a_vouch_never_overrules_the_server_a_row_records() {
 /// `attest`: a row that recorded WHICH SERVER PROCESS it launched on, and whose socket is absent,
 /// gets the named socket probed and the answer compared, so a replacement server at that address
 /// is refused exactly as a recorded one would be.
-/// → `docs/decisions.md`, "a kill on a stranger is not a kill".
+/// → `backlog decision`, "a kill on a stranger is not a kill".
 #[test]
 fn a_vouched_socket_answered_by_a_stranger_is_still_refused() {
     let (_d, reg, root) = unplaceable(None);
@@ -700,7 +700,7 @@ fn remove_proceeds_for_a_row_that_was_never_launched_by_a_broker() {
 /// RETIREMENT KILLS NOTHING. The harvest proved the exit at the row's own endpoint and wrote the
 /// answer already; a second kill from here would be aimed at a name on whatever server this process
 /// happens to be, and a refusal would leave the finished row enabled for ever.
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 #[test]
 fn retire_drops_the_row_without_touching_any_terminal() {
     let (_d, reg, root) = fixture();
@@ -741,7 +741,7 @@ fn retire_drops_the_row_without_touching_any_terminal() {
 /// be read" must stop it rather than wave it through — the first version returned "unchanged" for
 /// an unreadable list AND for a row that had already left, sat after the resume marker and the chat
 /// lock were deleted, and then still sat after the manual path's `cancelled` receipt.
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 #[test]
 fn a_cleanup_whose_launch_no_longer_matches_writes_and_deletes_nothing() {
     let (_d, reg, root) = with_child(LaunchKind::Job);
@@ -812,7 +812,7 @@ fn a_cleanup_whose_launch_no_longer_matches_writes_and_deletes_nothing() {
 /// until the new launch is on disk. Before the fix the recheck and the deletions needed no lease, so
 /// the purge ran here — inside the 150ms below — and cleared the state of the session that now holds
 /// the id, with only the final `retain` ever waiting.
-/// → `docs/decisions.md`, "the files a row names are deleted under its lease".
+/// → `backlog decision`, "the files a row names are deleted under its lease".
 #[test]
 fn a_cleanup_cannot_clear_a_session_re_created_while_it_ran() {
     let (_d, reg, root) = with_child(LaunchKind::Job);
@@ -854,7 +854,7 @@ fn a_cleanup_cannot_clear_a_session_re_created_while_it_ran() {
 /// measured the half I had missed: `drop_row` returned `Ok` for the kept row, the caller read every
 /// `Ok` as a removal, and the dashboard logged "retired · done" and "finished clearing" about a row
 /// still on screen — and threw away its drafts. `row_kept` is how the caller can tell.
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 #[test]
 fn an_automatic_retirement_that_cannot_prune_keeps_the_row_and_reports_it() {
     let (_d, reg, root) = with_child(LaunchKind::Job);
@@ -939,7 +939,7 @@ fn remove_reaps_a_terminal_whose_row_has_already_left() {
 /// published a final `cancelled` to its parent, purged the state subtree and pruned a clean
 /// checkout. Idempotence is not at risk here, because `session_already_gone` keeps every "nothing
 /// was there" wording on the `Ok` side; only a real failure reaches the refusal.
-/// → `docs/review-backlog.md`, "a kill that never reached a server reports success".
+/// → `backlog task`, "a kill that never reached a server reports success".
 #[test]
 fn remove_refuses_when_the_terminal_cannot_be_stopped() {
     let (_d, reg, root) = fixture();
@@ -983,7 +983,7 @@ fn remove_refuses_when_the_terminal_cannot_be_stopped() {
 ///
 /// SO THE REFUSAL KEYS ON WHAT WAS PROVED, not on whether an error came back. The pane here is left
 /// ALIVE on purpose; that is the whole point of the reproduction.
-/// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+/// → `backlog decision`, "a kill nobody answered is not a kill".
 #[test]
 fn remove_refuses_when_no_server_answered_the_kill() {
     let (_d, reg, root) = fixture();
@@ -1150,7 +1150,7 @@ fn requests_dir(root: &std::path::Path) -> std::path::PathBuf {
 /// not an identity proof, which needs a record. One of the two must happen before anything is
 /// killed. A chat child records no identity by design, which is why this is not unconditional: its
 /// removal still compares addresses, because the real CLI always knows its own socket.
-/// → `docs/decisions.md`, "a driver with no socket still has an identity to prove".
+/// → `backlog decision`, "a driver with no socket still has an identity to prove".
 #[test]
 fn a_named_endpoint_with_no_comparison_and_no_identity_is_refused() {
     let (_d, reg, root) = unplaceable(Some("pm-test"));
@@ -1191,7 +1191,7 @@ fn a_named_endpoint_with_no_comparison_and_no_identity_is_refused() {
 /// hole — a valid foreign receipt on read one, an I/O error on read two, and the local vouch was
 /// admitted over a record naming somewhere else. One read cannot produce that pair, and this pins
 /// the outcome it was producing wrongly.
-/// → `docs/decisions.md`, "a receipt nobody could read names no server".
+/// → `backlog decision`, "a receipt nobody could read names no server".
 #[test]
 fn a_readable_receipt_naming_another_server_beats_a_vouch() {
     let (_d, reg, root) = with_child(LaunchKind::Job);
@@ -1541,7 +1541,7 @@ fn a_contended_lease_is_retryable_for_rename_and_remove_too() {
     // Retryable, so the next attempt reaps the pane; the rule the old order protected — a MISSING
     // row still has its terminal reaped rather than returning early — is untouched, because that
     // kill happens under the lease too.
-    // → `docs/decisions.md`, "a removal's fence is the registry write lease, not the broker lock".
+    // → `backlog decision`, "a removal's fence is the registry write lease, not the broker lock".
     assert!(pane.terminated().is_empty(), "{:?}", pane.terminated());
 
     drop(held);
@@ -1690,7 +1690,7 @@ fn an_unreadable_ledger_is_reported_not_read_as_empty() {
 
 // ---- pause writes BOTH switches and ends the agent ------------------------------------
 
-/// NEITHER SWITCH ALONE IS ENOUGH (`docs/decisions.md`, "`p` writes both switches"). A delegated
+/// NEITHER SWITCH ALONE IS ENOUGH (`backlog decision`, "`p` writes both switches"). A delegated
 /// pause that wrote only `registry.enabled` left the far agent running with autopilot still
 /// armed, and reported the same word the local one does — so a remote row read "paused" while its
 /// agent kept working and the next resume would restart the driving.
@@ -2089,7 +2089,7 @@ fn pause_reports_a_dial_it_could_not_turn_off() {
 /// nothing would ever start it. Reported by the human on a remote row: "it doesn't display
 /// anything, and render the color red on status. i have to go to the host to press enter into
 /// pmtui to fix it." `Enter` on a LOCAL paused row always started the agent; only the delegated
-/// verb did not. See `docs/decisions.md`.
+/// verb did not. See `backlog decision`.
 #[test]
 fn resume_starts_a_standard_rows_agent_and_does_not_only_flip_the_switch() {
     let (_d, reg, root) = fixture();
@@ -2376,7 +2376,7 @@ fn launched_on(server: &str) -> (tempfile::TempDir, std::path::PathBuf, std::pat
 /// socket name has no same-named pane, so the kill it would receive answers `AlreadyGone` and
 /// `kill_is_settled` is satisfied — `pmtui-codex` took a live job's checkout exactly that way. The
 /// identity has to decide before anything is killed, and NOTHING may be killed on a stranger.
-/// → `docs/decisions.md`, "a kill on a stranger is not a kill".
+/// → `backlog decision`, "a kill on a stranger is not a kill".
 #[test]
 fn remove_refuses_when_another_server_answers_the_launchs_socket() {
     let (_d, reg, root) = launched_on("fake:1");
@@ -2457,7 +2457,7 @@ fn remove_proceeds_when_the_launchs_own_server_answers() {
 /// one command earlier. Issuing a kill anyway could only reach a session that took this name on that
 /// same incarnation in between, which is the residual `pmtui-codex` raised. The row is still
 /// removed; it is the speculative kill that goes.
-/// → `docs/decisions.md`, "a proved absence is not killed again".
+/// → `backlog decision`, "a proved absence is not killed again".
 #[test]
 fn a_launch_its_own_server_calls_gone_is_removed_without_a_second_kill() {
     let (_d, reg, root) = launched_on(crate::tests::FAKE_SERVER);
@@ -2484,7 +2484,7 @@ fn a_launch_its_own_server_calls_gone_is_removed_without_a_second_kill() {
 /// `pmtui-codex` called it a driver-contract hole because today's CLI always passes a socket — which
 /// is exactly the kind of claim that rots. Comparing sockets needs `ours`; proving an incarnation
 /// does not, so only the comparison is skipped.
-/// → `docs/decisions.md`, "a driver with no socket still has an identity to prove".
+/// → `backlog decision`, "a driver with no socket still has an identity to prove".
 #[test]
 fn a_driver_without_a_socket_still_binds_the_kill_to_the_recorded_identity() {
     let (_d, reg, root) = launched_on(crate::tests::FAKE_SERVER);
@@ -2516,7 +2516,7 @@ fn a_driver_without_a_socket_still_binds_the_kill_to_the_recorded_identity() {
 /// wrong incarnation exits **0** with the target still alive, so the exit code is no defence either.
 ///
 /// Here the identity check passes and the replacement is in place by the time the kill lands, so the
-/// bound kill must refuse and the files must stay. → `docs/decisions.md`, "a kill reaches the server
+/// bound kill must refuse and the files must stay. → `backlog decision`, "a kill reaches the server
 /// the probe cleared".
 #[test]
 fn remove_refuses_when_the_server_changed_between_the_probe_and_the_kill() {
@@ -2546,7 +2546,7 @@ fn remove_refuses_when_the_server_changed_between_the_probe_and_the_kill() {
 /// A CHAT CHILD RECORDS NO IDENTITY BY DESIGN, so the guard must not touch it. `pmtui-codex` warned
 /// that an unconditional rule would strand every NEW chat row and not merely a legacy job, and
 /// recording identity at `launch_interactive` was already designed, reviewed and REFUSED.
-/// → `docs/decisions.md`, "a chat child records no server incarnation, and that is correct".
+/// → `backlog decision`, "a chat child records no server incarnation, and that is correct".
 ///
 /// IT MUST BE A REAL LAUNCHED ROW. A row with no `launch` at all takes `Endpoint::Unknown` and never
 /// reaches the guarded arm, so a fixture row would pass this test without testing it — caught by
@@ -2599,7 +2599,7 @@ fn hold_the_broker_lock(reg: &std::path::Path) -> agent_manager::lease::ProjectL
 /// where it is how a remote row is closed — reached this function without it, while the broker was
 /// free to be mid-harvest on the same child. `pmtui broker` then made a second brokering process a
 /// routine thing to have running. Measured by `pmtui-codex`.
-/// → `docs/decisions.md`, "a job is removed under the broker lease, whoever asked".
+/// → `backlog decision`, "a job is removed under the broker lease, whoever asked".
 #[test]
 fn a_job_is_refused_while_another_process_brokers() {
     let (_d, reg, _root) = with_child(LaunchKind::Job);
@@ -2613,7 +2613,7 @@ fn a_job_is_refused_while_another_process_brokers() {
     // BEFORE its own debt, so a draining holder hands over on its next frame and retrying is exactly
     // what helps. Measured on a live fleet, where `Stop it, then remove again` sent a human to kill
     // a broker that was willing to hand over for 2h30m.
-    // → `docs/decisions.md`, "a refusal that says stop a process must have tried asking it first".
+    // → `backlog decision`, "a refusal that says stop a process must have tried asking it first".
     assert!(
         why.is_retryable(),
         "a held lease is answered by running it again: {}",
@@ -2627,7 +2627,7 @@ fn a_job_is_refused_while_another_process_brokers() {
     // AND IT IS NO LONGER WAITING. The claim is a HELD shared lock, so it ends with the attempt:
     // nothing is left for an unrelated later broker to stand aside for, and nothing had to be
     // deleted to achieve that — which is what a `SIGKILL` used to skip.
-    // → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+    // → `backlog decision`, "a waiter proves itself by holding a lock, not by describing itself".
     crate::tests::wait_until_free(&agent_manager::lease::broker_waiters_path(&reg));
     assert_eq!(
         agent_manager::lease::is_held(&agent_manager::lease::broker_waiters_path(&reg)).unwrap(),
@@ -2919,7 +2919,7 @@ fn arming_a_paused_row_that_is_already_autopilot_still_resumes_it() {
 ///
 /// Here the waiters file is held exclusively for the whole attempt, which is that race made
 /// permanent, so the refusal must name what actually happened.
-/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+/// → `backlog decision`, "a waiter proves itself by holding a lock, not by describing itself".
 #[test]
 fn a_removal_that_can_never_join_the_waiters_says_so_rather_than_claiming_a_wait() {
     let (_d, reg, _root) = with_child(LaunchKind::Job);
@@ -2978,7 +2978,7 @@ fn a_waiters_path_that_cannot_be_opened_is_reported_with_its_cause() {
 /// a mutation that replaced the retry with a `break` left that test green. Here the waiters file
 /// frees mid-attempt, so only a retrying join reaches it, and the refusal must then be the one
 /// about the WAIT rather than the one about registering.
-/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+/// → `backlog decision`, "a waiter proves itself by holding a lock, not by describing itself".
 #[test]
 fn a_join_contended_at_first_still_registers_once_the_file_frees() {
     let (_d, reg, _root) = with_child(LaunchKind::Job);
@@ -3014,7 +3014,7 @@ fn a_join_contended_at_first_still_registers_once_the_file_frees() {
 ///
 /// The waiters file frees part-way through, so this registers late and then waits \u2014 exactly the
 /// path that doubled. The assertion is on the TOTAL, which is what a caller experiences.
-/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+/// → `backlog decision`, "a waiter proves itself by holding a lock, not by describing itself".
 #[test]
 fn a_late_registration_does_not_restart_the_wait_budget() {
     let (_d, reg, _root) = with_child(LaunchKind::Job);
@@ -3093,7 +3093,7 @@ fn a_broker_lock_that_cannot_be_opened_mid_wait_names_the_lock() {
 /// user hit on their own fleet: the recorded server had died, its socket was answered by a later
 /// process, and every route refused. Forget drops the row and leaves the namesake, the state and
 /// the parent's answer alone.
-/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+/// → `backlog decision`, "a row is forgotten without a claim about its child".
 #[test]
 fn forget_drops_the_row_that_another_server_refuses_and_kills_nothing() {
     let (_d, reg, root) = fixture();
@@ -3167,7 +3167,7 @@ fn forget_drops_the_row_that_another_server_refuses_and_kills_nothing() {
 /// row's REAL instance token refused, the request id dropped the row, and a chat row with no launch
 /// could never match at all. So the row below carries both, set to different values, and the guard
 /// must accept the instance and refuse the request id.
-/// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+/// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
 #[test]
 fn forget_refuses_a_row_that_is_not_the_instance_the_confirmation_named() {
     let (_d, reg, root) = fixture();
@@ -3252,7 +3252,7 @@ fn forget_refuses_an_id_no_row_has() {
 ///
 /// `sweep_orphan_loops` kills BY NAME on its own socket, so the gate asks exactly that and nothing
 /// about identity bears on it.
-/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+/// → `backlog decision`, "a row is forgotten without a claim about its child".
 #[test]
 fn forget_refuses_while_a_pane_of_that_name_is_running_whatever_the_row_records() {
     let session_of = |reg: &std::path::Path, root: &std::path::Path| {
@@ -3318,7 +3318,7 @@ fn forget_refuses_while_a_pane_of_that_name_is_running_whatever_the_row_records(
 /// same-server arm and was told to use `--remove` — which refuses on exactly that identity mismatch
 /// and recommends `--forget`. The third circle between these two verbs, found by the `pmtui`
 /// session the same way as the first two.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn forget_does_not_recommend_remove_when_the_recorded_server_was_replaced() {
     let (_d, reg, root) = fixture();
@@ -3364,7 +3364,7 @@ fn forget_does_not_recommend_remove_when_the_recorded_server_was_replaced() {
 /// The reachable half of the promise: a token the row does not carry refuses, a matching one drops
 /// it. The UNREACHABLE half — a row that changes identity between the guard and the write — is
 /// `forget_refuses_when_the_row_moves_between_the_guard_and_the_write`.
-/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+/// → `backlog decision`, "a row is forgotten without a claim about its child".
 #[test]
 fn forget_refuses_rather_than_claiming_a_row_it_did_not_drop() {
     let (_d, reg, root) = fixture();

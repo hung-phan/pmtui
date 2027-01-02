@@ -2,7 +2,7 @@
 //! the reading of one response. The invocation itself cannot be proved here — only
 //! `terminate_binds_the_kill_to_the_server_that_answered` (`tests/integration/driver.rs`) runs real
 //! tmux — so every string below is VERBATIM from that measurement rather than invented.
-//! → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+//! → `backlog decision`, "a kill reaches the server the probe cleared".
 
 use crate::tmux::real::{classify_bound_kill, only_on_server, plain_name};
 use crate::tmux::{Driver, Killed};

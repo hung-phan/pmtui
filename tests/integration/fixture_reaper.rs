@@ -1,7 +1,7 @@
 //! The fixture's start-time sweep of servers an earlier, KILLED run abandoned.
 //!
 //! Real tmux, because what is being asserted is that a server is gone — and only tmux can answer
-//! that. → `docs/decisions.md`, "a killed test run cannot clean up after itself".
+//! that. → `backlog decision`, "a killed test run cannot clean up after itself".
 
 use std::process::Command;
 

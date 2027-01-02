@@ -39,7 +39,7 @@ fn laptop_ui_gallery_renders_real_main_interaction_states() {
         // gate below is satisfied by the frame already on screen — so the dashboard is never quiet
         // for 500ms again after the first load. Seeding first baked `session_live: false` into the
         // view for the whole run: all five launched rows drew `offline` in every frame of the
-        // matrix. Measured both ways; see `docs/decisions.md`.
+        // matrix. Measured both ways; see `backlog decision`.
         launch_gallery_panes(&fx);
         seed_gallery(&fx);
         let g = Gallery {

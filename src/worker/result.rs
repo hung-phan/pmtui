@@ -174,7 +174,7 @@ impl StopDraft {
     /// [`crate::job::DECISIONS_SLICE_MAX`] entries, so the full text there would bypass the history
     /// detail cap, and truncating it would merge decisions that differ only in a long suffix. JSON
     /// rather than a delimiter, so no field value can imitate a boundary.
-    /// → `docs/decisions.md`, "a repeat is recognised per decision".
+    /// → `backlog decision`, "a repeat is recognised per decision".
     pub fn decision_fingerprint(&self) -> u64 {
         let identity = serde_json::json!({
             "question": self.question,

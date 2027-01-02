@@ -4,7 +4,7 @@
 //! (`app/spawning.rs`), so a broker that never exits blocks a later dashboard's `d`. Stopping is
 //! only safe once nothing is outstanding, and a claim precedes every side effect — so an exit
 //! between the claim and the launch loses the run.
-//! → `docs/decisions.md`, "a headless broker drains, and absence has to be proven".
+//! → `backlog decision`, "a headless broker drains, and absence has to be proven".
 
 use agent_manager::lease::{self, ProjectLease};
 
@@ -65,7 +65,7 @@ impl App {
 /// attempt landed in. THE CALLER MUST RETRY IT, inside whatever deadline it is already keeping —
 /// this said "every caller is already in a retry loop" and the first one was not, which turned a
 /// lost race into a refusal claiming a wait that never happened.
-/// → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by describing itself".
+/// → `backlog decision`, "a waiter proves itself by holding a lock, not by describing itself".
 pub(crate) fn join_the_waiters(
     registry: &std::path::Path,
 ) -> std::io::Result<Option<ProjectLease>> {

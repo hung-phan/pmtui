@@ -227,7 +227,7 @@ fn next(argv: &[String], index: &mut usize) -> Option<String> {
 
 /// One usage-error family for the whole parser: a missing or unparseable value exits 2 like an
 /// unknown argument, rather than 1 through `Result`.
-/// → `docs/decisions.md`, "one parser, one usage-error exit code"
+/// → `backlog decision`, "one parser, one usage-error exit code"
 fn usage(message: impl std::fmt::Display) -> CliAction {
     CliAction::UsageError(format!("pmd: {message}"))
 }
@@ -303,7 +303,7 @@ fn main() -> Result<ExitCode> {
 /// nothing else reached the idle boundary and exited — then never fired again, because pmd is the
 /// only thing that fires an entry. `pmtui-codex` measured this across three real pmd instances
 /// through the unchanged 300s boundary.
-/// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+/// → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
 fn choose_loop_action(report: &agent_manager::daemon::SweepReport, scheduled: bool) -> LoopAction {
     if scheduled {
         LoopAction::Continue

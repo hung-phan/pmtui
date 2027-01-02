@@ -266,7 +266,7 @@ pub(crate) fn render(f: &mut Frame, app: &App) {
     // THAT GROUP IS GONE and the reasoning is thinner for it: a needy row is now FIRST inside its
     // machine's section with the count on that header, which is an accounting rather than the
     // sorted list of names the group was. Re-adding the row still needs a measurement of a human
-    // missing a session, not this comment's absence of one. See `docs/decisions.md`.
+    // missing a session, not this comment's absence of one. See `backlog decision`.
     let areas = dashboard_areas(area);
 
     render_status_bar(f, app, areas.status);
@@ -570,7 +570,7 @@ pub(crate) const OVERLAY_HOST_COLS: usize = 20;
 /// the result against its own hand-counted budget (18–28 columns), which put the host at the TAIL —
 /// so it was mangled for an ordinary id (`pmtui-9a2adb90 @d…`) and dropped entirely for a long one,
 /// which is the bug the naming exists to prevent. Found by review, not by a test: every fixture
-/// used a five-column id. See `docs/decisions.md`.
+/// used a five-column id. See `backlog decision`.
 pub(crate) fn overlay_title(id: &str, host: Option<&str>, id_cols: usize) -> String {
     match host {
         Some(host) => format!(

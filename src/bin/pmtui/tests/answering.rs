@@ -519,7 +519,7 @@ fn a_contended_answers_inbox_reopens_the_overlay_with_the_text_kept() {
 /// and options over the first stop's draft. Those two `screen.contains` checks are the only
 /// assertions here that bind the renderer: the rest of the sequence passes either way, and the
 /// submit-side refusal was already pinned by
-/// `answer_overlay_never_retargets_input_to_a_replacement_stop`. → `docs/decisions.md`.
+/// `answer_overlay_never_retargets_input_to_a_replacement_stop`. → `backlog decision`.
 #[test]
 fn both_stops_of_a_batch_are_answerable_from_the_dashboard_in_turn() {
     let dir = tempfile::tempdir().unwrap();

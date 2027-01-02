@@ -661,7 +661,7 @@ fn reap_owned_sessions_kills_only_transient_consults_and_preserves_the_project_t
 /// test of `display-message` proves nothing about it: they are DIFFERENT invocations, and only this
 /// one runs at the moment the launch happens. An independent review pointed out that nothing covered
 /// it. The two values must agree, because the whole comparison is one against the other.
-/// → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn a_launch_reports_the_same_server_a_later_observation_names() {
     if !tmux_available() {
@@ -717,7 +717,7 @@ fn a_launch_reports_the_same_server_a_later_observation_names() {
 /// Measured rather than asserted from the source: that `#{start_time}` is the SERVER'S and not a
 /// session's, that both facts come back from ONE connection, and that the identity survives a live
 /// but EMPTY server — which is the case `list-sessions` alone cannot carry, because there it exits 0
-/// with zero lines. → `docs/decisions.md`, "a socket path is an address, not a server process".
+/// with zero lines. → `backlog decision`, "a socket path is an address, not a server process".
 #[test]
 fn observe_server_names_the_process_behind_the_socket() {
     if !tmux_available() {
@@ -741,7 +741,7 @@ fn observe_server_names_the_process_behind_the_socket() {
     // THIS CONTRAST MOVED HERE FROM `liveness_separates_a_servers_no_from_no_server_at_all`, which
     // was deleted with `Driver::liveness`. The code that carried the measurement went; the
     // measurement is the reason the identity-bearing probe exists, so it did not.
-    // → `docs/decisions.md`, "a server that did not answer has not said no".
+    // → `backlog decision`, "a server that did not answer has not said no".
     assert!(
         !agent.is_alive("here").unwrap(),
         "and `is_alive` reports it as not alive, exactly as it does for a server that looked"
@@ -854,7 +854,7 @@ fn observe_server_names_the_process_behind_the_socket() {
 /// THE THREE `Killed` VARIANTS AGAINST REAL TMUX STDERR, which is the only place the
 /// mapping is decided: `terminate` classifies by matching the text tmux prints, and a
 /// unit test can only assert the predicates it feeds itself. Measured here instead.
-/// → `docs/decisions.md`, "a kill nobody answered is not a kill".
+/// → `backlog decision`, "a kill nobody answered is not a kill".
 #[test]
 fn terminate_separates_a_kill_from_an_absence_from_a_silence() {
     if !tmux_available() {
@@ -916,7 +916,7 @@ fn terminate_separates_a_kill_from_an_absence_from_a_silence() {
 /// WHAT MAKES THIS A TEST AND NOT A DEMONSTRATION: a wrong `start_time` exits **0**, so a bound kill
 /// that trusted the exit code would report a confirmed kill of a pane it never touched. The target is
 /// asserted ALIVE after that refusal. Measured on 3.6a here and independently by `pmtui-codex`.
-/// → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+/// → `backlog decision`, "a kill reaches the server the probe cleared".
 #[test]
 fn terminate_bound_kills_only_the_server_it_identified() {
     use agent_manager::tmux::ServerAnswer;
@@ -1046,7 +1046,7 @@ fn terminate_bound_kills_only_the_server_it_identified() {
 /// Real tmux is the only witness for this: the wording, the exit code, and the fact that the SAME
 /// empty server still answers `display-message -p` while `list-sessions` exits 0 with zero lines, are
 /// all tmux's behaviour. A fake can assert none of them.
-/// → `docs/decisions.md`, "a live but empty server is not a failed kill".
+/// → `backlog decision`, "a live but empty server is not a failed kill".
 #[test]
 fn a_live_but_empty_server_is_not_a_failed_kill() {
     use agent_manager::tmux::ServerAnswer;
@@ -1114,7 +1114,7 @@ fn a_live_but_empty_server_is_not_a_failed_kill() {
 /// A row's age is the newer of this and the ledger. The ledger alone left a session pmd had never
 /// driven with no age at all, beside a terminal that had moved seconds ago. A fake can prove the
 /// wiring; only a real server proves the format string and the parse.
-/// → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the fallback".
+/// → `backlog decision`, "a row's age comes from the pane, and the ledger is the fallback".
 #[test]
 #[ignore]
 fn real_tmux_reports_when_each_session_last_moved() {

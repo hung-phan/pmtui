@@ -147,7 +147,7 @@ fn an_explicit_supervisor_refusal_hands_the_real_question_to_the_human() {
 /// THE THIRD REFUSAL OF **ONE** DECISION latches. Priming `refused_decision` with this consult's own
 /// question is what makes it a streak rather than three unrelated refusals — see its sibling
 /// `three_refusals_of_different_decisions_do_not_latch_the_session`, and
-/// `docs/decisions.md`, "three right refusals are not a broken decider".
+/// `backlog decision`, "three right refusals are not a broken decider".
 #[test]
 fn the_third_supervisor_refusal_latches_the_session() {
     let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
@@ -203,7 +203,7 @@ fn the_third_supervisor_refusal_latches_the_session() {
 /// life — across every restart, because the flag is persisted. Measured on a real fleet: a session
 /// carried `decider_latched` while every later decision escalated unreviewed, and the only way out
 /// was editing `state.json` by hand.
-/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+/// → `backlog decision`, "a latched decider earns one probe, not a reprieve".
 #[test]
 fn a_latched_decider_earns_one_probe_after_the_cooldown_and_recovers_on_a_verdict() {
     let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
@@ -300,7 +300,7 @@ fn a_latched_decider_earns_one_probe_after_the_cooldown_and_recovers_on_a_verdic
 ///
 /// Checked through the method rather than by moving `PATH`: `env::set_var` is process-global and
 /// this suite runs in parallel, which is why PATH interposition was refused elsewhere too.
-/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+/// → `backlog decision`, "a latched decider earns one probe, not a reprieve".
 #[test]
 fn a_probe_rechecks_the_decider_binary_instead_of_trusting_a_cached_no() {
     let (mut fx, _sess) = marker_fx(Tier::Autopilot, |_| {});
@@ -330,7 +330,7 @@ fn a_probe_rechecks_the_decider_binary_instead_of_trusting_a_cached_no() {
 /// stamping in `spawn_advice`: an oversized marker when the probe was due produced ZERO spawns and
 /// still advanced the durable stamp, so a valid sibling lost its probe. The reservation now sits in
 /// `spawn_consult`, after the binary and consultability checks.
-/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+/// → `backlog decision`, "a latched decider earns one probe, not a reprieve".
 #[test]
 fn an_unconsultable_decision_does_not_spend_the_probe() {
     let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
@@ -372,7 +372,7 @@ fn an_unconsultable_decision_does_not_spend_the_probe() {
 /// `decider_latched_at` existed arrives as `None`; stamping `now` means `now - now == 0`, so the
 /// probe falls due one cooldown LATER and not at the moment of upgrade. That is what makes
 /// backfilling safe, and I had rejected it believing the opposite.
-/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+/// → `backlog decision`, "a latched decider earns one probe, not a reprieve".
 #[test]
 fn a_latch_from_an_older_build_gets_a_clock_without_an_immediate_probe() {
     let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
@@ -415,7 +415,7 @@ fn a_latch_from_an_older_build_gets_a_clock_without_an_immediate_probe() {
 /// the clock were only re-stamped on a re-latch, every later tick would probe again, spending a
 /// consult per tick for ever. `spawn_advice` stamps when the probe is GRANTED, so the bound holds
 /// whatever comes back.
-/// → `docs/decisions.md`, "a latched decider earns one probe, not a reprieve".
+/// → `backlog decision`, "a latched decider earns one probe, not a reprieve".
 #[test]
 fn a_probe_refused_about_a_different_decision_still_spends_its_cooldown() {
     let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
@@ -463,7 +463,7 @@ fn a_probe_refused_about_a_different_decision_still_spends_its_cooldown() {
 /// is right for a VALID decline and wrong for unusable output: `pmtui-codex` measured the first cut
 /// of that scoping making three consults that all exited 0 with NO JSON count 1,1,1 and never latch,
 /// where the old code latched on the third. Unusable output is unusable whatever the question was.
-/// → `docs/decisions.md`, "three right refusals are not a broken decider".
+/// → `backlog decision`, "three right refusals are not a broken decider".
 #[test]
 fn three_unusable_replies_still_latch_even_on_three_different_decisions() {
     let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});
@@ -535,7 +535,7 @@ fn three_unusable_replies_still_latch_even_on_three_different_decisions() {
 /// milestone pick, and an operator-role question the decider declined because "it must be answered
 /// by the human, not auto-approved". Every decision after that escalated with no verdict, and the
 /// only trace was one unrepeated stderr line.
-/// → `docs/decisions.md`, "three right refusals are not a broken decider".
+/// → `backlog decision`, "three right refusals are not a broken decider".
 #[test]
 fn three_refusals_of_different_decisions_do_not_latch_the_session() {
     let (mut fx, sess) = marker_fx(Tier::Autopilot, |_| {});

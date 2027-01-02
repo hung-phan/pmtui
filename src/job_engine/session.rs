@@ -167,7 +167,7 @@ impl JobScheduler {
     ///
     /// Reached ONLY when the tmux session is NOT alive (`AlreadyUp` early-returns before this),
     /// which is what makes "cid present AND `resume_unconfirmed`" prove the prior resume died.
-    /// See docs/decisions.md, "Conversation anchoring resolves ledger id, adopted seed, or a
+    /// See backlog decision, "Conversation anchoring resolves ledger id, adopted seed, or a
     /// fresh mint".
     fn resolve_conversation_id(&mut self, next: &mut AgentLoopState) -> Resume {
         if let Some(id) = next.conversation_id.clone() {

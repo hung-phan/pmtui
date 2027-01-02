@@ -254,7 +254,7 @@ pub enum ReceiptRead {
     /// Parsed, and every value in it is one this build knows.
     Understood(Box<SpawnReceipt>),
     /// A value this build KNOWS, and knows no receipt may carry. Read as absence on purpose, which
-    /// is the behaviour `docs/decisions.md`'s "an unclaimed request is reported, not omitted"
+    /// is the behaviour `backlog decision`'s "an unclaimed request is reported, not omitted"
     /// measured and chose: a forged `unclaimed` would otherwise burn a request id for ever.
     /// Distinct from [`ReceiptRead::Unsupported`] because this build understands what it says.
     Illegal { detail: String },
@@ -284,7 +284,7 @@ impl ReceiptRead {
     /// `Missing` and `Understood` are not holds, and neither is `Illegal`: that one reads as
     /// absence BY A MEASURED DECISION, because a forged `unclaimed` would otherwise burn a request
     /// id for ever. Returning a reason for it would silently reverse that.
-    /// → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    /// → `backlog decision`, "an unclaimed request is reported, not omitted".
     pub fn hold_reason(&self) -> Option<&str> {
         match self {
             ReceiptRead::Unsupported { detail } | ReceiptRead::Unreadable { detail } => {
@@ -369,7 +369,7 @@ fn classify_unreadable(dir: &Path, id: &str, detail: &str) -> ReceiptRead {
         };
     }
     // ILLEGAL, NOT UNKNOWN: this build knows exactly what `unclaimed` means and that no receipt may
-    // carry it. → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    // carry it. → `backlog decision`, "an unclaimed request is reported, not omitted".
     if raw_state.as_deref() == Some("unclaimed") {
         return ReceiptRead::Illegal {
             detail: detail.to_string(),
@@ -437,7 +437,7 @@ pub fn read_receipt(dir: &Path, id: &str) -> Result<Option<SpawnReceipt>> {
     // a row was already staged, so a receipt saying "nothing picked this up" made the broker refuse
     // the request permanently. Refused as unreadable, which is what this file was before the state
     // existed, so the broker claims and launches exactly as it did then.
-    // → `docs/decisions.md`, "an unclaimed request is reported, not omitted".
+    // → `backlog decision`, "an unclaimed request is reported, not omitted".
     ensure!(
         receipt.state != ReceiptState::Unclaimed,
         "{} carries state \"unclaimed\", which no receipt may hold",
@@ -456,13 +456,13 @@ pub fn read_receipt(dir: &Path, id: &str) -> Result<Option<SpawnReceipt>> {
 /// and the broker dispatched the same Message as a NEW child. That is exactly the tombstone
 /// guarantee this module states — "a cleaned-up request can never be answered with a second child" —
 /// broken by its own size cap. Found by a repo-wide review.
-/// → `docs/decisions.md`, "a receipt is bounded by its reader".
+/// → `backlog decision`, "a receipt is bounded by its reader".
 ///
 /// THE READER'S HALF LANDED SINCE: `read_receipt_disposition` answers `Unreadable` for a file over
 /// the cap and every reader holds on it, so the re-dispatch above is closed from the other side too.
 /// This bound stays load-bearing all the same — a hold is a stall a person has to notice, and
 /// writing a receipt its own reader accepts is what makes the stall unnecessary.
-/// → `docs/decisions.md`, "a receipt a reader cannot interpret is not an absent one".
+/// → `backlog decision`, "a receipt a reader cannot interpret is not an absent one".
 pub fn write_receipt(dir: &Path, receipt: &SpawnReceipt) -> Result<()> {
     ensure_valid_id(&receipt.request_id)?;
     ensure_real_dir(dir)?;
@@ -481,7 +481,7 @@ pub const TOUCHED_MAX: usize = 256;
 /// `git diff --name-only` output with no per-entry clamp. It serializes the way `write_json_atomic`
 /// does (`to_vec_pretty` plus a newline), because a cap checked against a different encoding is not
 /// a cap, and sheds by halving rather than one entry at a time.
-/// → `docs/decisions.md`, "a receipt is bounded by its reader".
+/// → `backlog decision`, "a receipt is bounded by its reader".
 pub fn fit_receipt(receipt: &SpawnReceipt) -> SpawnReceipt {
     let mut out = receipt.clone();
     let total = out.work.as_ref().map_or(0, |w| w.touched.len());

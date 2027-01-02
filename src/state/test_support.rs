@@ -8,7 +8,7 @@
 //! Measured: `cargo test --lib` failed this way in 3 of 4 runs across four different
 //! `remote::tests::fleet` tests, and once in the binary crate's `remote_gates`. Every one of them
 //! already used its own temporary directory and its own file name — which is why a unique name was
-//! not the answer: the race is per-INODE. → `docs/decisions.md`, "a stub nobody can exec yet is not
+//! not the answer: the race is per-INODE. → `backlog decision`, "a stub nobody can exec yet is not
 //! a failure".
 //!
 //! The `pmtui` binary is a separate crate and cannot see this `#[cfg(test)]` module, so its tests

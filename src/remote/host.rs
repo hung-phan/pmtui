@@ -144,7 +144,7 @@ pub(crate) fn multiplex(dir: &std::path::Path) -> Vec<String> {
             // multiplexed SLAVE has no ssh transport of its own, so the option does nothing on
             // one. Whichever form connects first becomes the master and governs every later
             // call, which is why it cannot sit on any subset of the forms.
-            // → `docs/decisions.md`, "the keepalive is the master's, so it goes where the master
+            // → `backlog decision`, "the keepalive is the master's, so it goes where the master
             // options go".
             "-o".to_string(),
             format!("ServerAliveInterval={SERVER_ALIVE_INTERVAL_S}"),
@@ -205,7 +205,7 @@ impl RemoteHost {
     /// NO `--registry`, for `list_argv`'s reason: the far side resolves its own and names it in the
     /// document. NO `--socket` either, because this reads only `entries` and `registry` — the
     /// document's `pmd_ready` is the one field that depends on it.
-    /// → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
+    /// → `backlog decision`, "a scheduled task's host is its registry, not a field on the task".
     pub fn schedules_argv(&self) -> Vec<String> {
         self.batch(&[&self.bin, "schedule", "--list", "--json"])
     }
@@ -254,7 +254,7 @@ impl RemoteHost {
     /// It carries NO `--registry`: like `list_argv`, the far side resolves its own. The consequence
     /// is SILENCE rather than an error — over ssh `PMTUI_REGISTRY` is unset, so a host whose
     /// dashboard uses a non-default registry announces nothing and says nothing about why.
-    /// → `docs/decisions.md`, "the cross-host reply channel is stdio over the held-open ssh".
+    /// → `backlog decision`, "the cross-host reply channel is stdio over the held-open ssh".
     pub fn serve_argv(&self) -> Vec<String> {
         self.batch(&[
             "env",
@@ -277,7 +277,7 @@ impl RemoteHost {
     /// `pmtui` exited 0 and its `command not found` was thrown away; and a marker sharing stdout
     /// put a protocol separator beside agent-authored session names. A second invocation over the
     /// SAME held ssh master costs about 0.10s against a 2s poll — the handshake is the expensive
-    /// part and `multiplex` already paid it. See `docs/decisions.md`.
+    /// part and `multiplex` already paid it. See `backlog decision`.
     pub fn panes_argv(&self) -> Vec<String> {
         self.batch(&[
             "tmux",
@@ -439,7 +439,7 @@ impl RemoteHost {
             // writes ONE UNDERSCORE PER COLUMN of every non-ACS glyph — a width-2 glyph arrives
             // as `__`. Measured on a devbox whose `locale charmap` is ANSI_X3.4-1968 and whose
             // sshd has no `AcceptEnv`, so the client's `SendEnv LANG` is a no-op. A tmux GLOBAL
-            // flag: it MUST precede the subcommand. See `docs/decisions.md`.
+            // flag: it MUST precede the subcommand. See `backlog decision`.
             "-u",
             "attach-session",
             "-t",

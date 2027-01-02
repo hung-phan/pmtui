@@ -813,7 +813,7 @@ fn start_pmd_here_leaves_a_running_pmd_alone() {
 /// pmd is the only thing that fires an entry, and an entry has no row to be counted by, so a fleet
 /// of scheduled tasks and nothing else used to open on `pmd DOWN` and stay silent for ever. Found by
 /// the agent that rebuilt the Scheduler tab.
-/// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+/// → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
 #[test]
 fn a_scheduled_task_alone_starts_the_daemon() {
     let dir = tempfile::tempdir().unwrap();

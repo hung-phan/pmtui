@@ -46,7 +46,7 @@ APP="pmtui"
 # `release.yml` keeps publishing it, so an old script reaches a new release and a new script
 # reaches an old one. The directories move forward instead: `adopt_legacy_state` carries the
 # version marker over so `--check` keeps answering across the move.
-# → `docs/decisions.md`, "the installed name becomes the project name, in two releases".
+# → `backlog decision`, "the installed name becomes the project name, in two releases".
 LEGACY_APP="agent-manager"
 BINS="pmd pmtui"
 
@@ -423,7 +423,7 @@ install_prebuilt() { # install_prebuilt <tag>
 # release — and comparing bytes cannot help either: in that test the working copy and the updated
 # release were byte-identical 0.5.0 binaries, so nothing in the files says which install owns them.
 # A no-op `--check` or `--update --if-newer` installs nothing and so touches no backup.
-# → docs/decisions.md, "an install invalidates a displaced backup, because only the installer knows".
+# → backlog decision, "an install invalidates a displaced backup, because only the installer knows".
 drop_displaced_backups() {
   local b
   for b in $BINS; do

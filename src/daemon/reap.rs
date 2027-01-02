@@ -47,7 +47,7 @@ pub(super) fn orphan_loops<'a>(sessions: &'a [String], expected: &HashSet<String
 /// listing moments earlier proves only that the pane existed THEN.
 ///
 /// This filter cannot prevent a kill landing on a SUBSTITUTED server — that is the separate
-/// identity-binding work. → `docs/decisions.md`, "a kill nobody answered is not a kill".
+/// identity-binding work. → `backlog decision`, "a kill nobody answered is not a kill".
 fn confirmed_kill(driver: &TmuxDriver, session: &str) -> bool {
     matches!(
         driver.terminate(session),

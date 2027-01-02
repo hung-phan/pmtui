@@ -4,7 +4,7 @@
 //! a retried create minting two tasks, a toggle that is not safe to retry, a write that overwrites
 //! a change the caller never saw, a time or a folder interpreted on the wrong machine, a saved
 //! task reported as a running one, and a write that proceeds with no lock.
-//! → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
+//! → `backlog decision`, "a scheduled task's host is its registry, not a field on the task".
 
 use std::path::{Path, PathBuf};
 
@@ -1365,7 +1365,7 @@ fn a_written_daily_rule_stays_readable_by_the_old_field() {
 /// `--edit --expect <entry JSON>` compares it VERBATIM against what the far host holds, so a field
 /// added to it would refuse every optimistic edit against an older host — and would be written into
 /// the schedules file as well. The assertion below pins the separation, not just the content.
-/// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+/// → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
 #[test]
 fn a_list_reports_each_tasks_last_run_beside_the_entries_not_inside_them() {
     use agent_manager::spawn::{JobOutcome, JobResult, ReceiptState, SpawnReceipt};
@@ -1491,7 +1491,7 @@ fn an_engine_and_a_model_are_created_and_then_edited() {
 }
 
 /// A TASK THAT NAMES NEITHER SAVES NEITHER, so an existing file keeps its shape and an older
-/// reader sees no new key. → `docs/decisions.md`, "an old build refuses the whole list".
+/// reader sees no new key. → `backlog decision`, "an old build refuses the whole list".
 #[test]
 fn a_create_with_no_engine_saves_no_engine() {
     let (_d, reg, folder) = fixture();

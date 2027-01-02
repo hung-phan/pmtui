@@ -6,7 +6,7 @@
 //! refusal. Nothing caught it, because prose has no compiler. Each test below reads an example OUT
 //! of the shipped text and asserts the behaviour the text claims for it, so an example that goes
 //! stale fails here rather than in somebody's crontab.
-//! → `docs/decisions.md`, "the cron date pair ANDs when either field is star-led, and Display
+//! → `backlog decision`, "the cron date pair ANDs when either field is star-led, and Display
 //! returns its own text".
 
 use crate::schedule::cron::parse;

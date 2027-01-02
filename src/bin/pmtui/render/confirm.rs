@@ -18,7 +18,7 @@ const CONFIRM_ID_COLS: usize = 24;
 /// for every row, offline ones included, having never been told. Its doc here even said it was only
 /// shown for a live session. A far host read the opposite pair — a row drawn `offline` whose `d`
 /// said live — and the row half of that is fixed separately.
-/// → `docs/decisions.md`, "a confirmation states what this row's action does, not what the common
+/// → `backlog decision`, "a confirmation states what this row's action does, not what the common
 /// case does".
 pub(crate) fn render_confirm(
     f: &mut Frame,

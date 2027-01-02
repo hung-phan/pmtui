@@ -87,7 +87,7 @@ impl App {
         // that fires an entry, so a human whose fleet is scheduled tasks and nothing else got
         // `pmd DOWN` and silence: no row was on Autopilot, so nothing here started a daemon. Found
         // by the agent that rebuilt the tab, before the owner could hit it a second time.
-        // → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no
+        // → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no
         // session".
         let scheduled = agent_manager::scheduler::allowed_folders(&self.registry_path).len();
         let label = match (on_autopilot.as_slice(), scheduled) {

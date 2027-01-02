@@ -695,7 +695,7 @@ fn the_list_is_sectioned_by_machine_with_one_header_each() {
 /// So this holds what the code really gives: the needy row is FIRST inside its machine (which is
 /// what `row_order`'s attention key is for, and the reason it beats the activity key), and it is
 /// accounted for at every width by the status bar and by its machine's header. See
-/// `docs/decisions.md`.
+/// `backlog decision`.
 #[test]
 fn a_needy_row_is_first_in_its_machine_and_always_accounted_for() {
     let mut app = live_sectioned_app();
@@ -785,7 +785,7 @@ fn a_rows_section_is_the_machine_it_lives_on() {
 }
 
 /// THE HEADER CARRIES THE NEEDY COUNT, which is what replaces the retired `NEEDS YOU` section as
-/// the place needy sessions are accounted for (`docs/decisions.md`, "No VERDICT row").
+/// the place needy sessions are accounted for (`backlog decision`, "No VERDICT row").
 #[test]
 fn a_machines_header_says_how_many_of_its_sessions_want_a_human() {
     let mut needy = view("waiting", Posture::NeedsYou, vec![]);
@@ -1920,7 +1920,7 @@ fn a_paused_row_sorts_below_the_live_ones_in_its_machine() {
     // AND NOT LIFTED BACK UP BY A FROZEN QUESTION. This guards KEY 1's own `enabled` conjunct, not
     // the choice of key 2: change key 1 to a raw `posture.needs_attention()` and `paused-asking`
     // goes first. The first version of this comment credited key 2, which cannot be it —
-    // `row_wants_you` there would duplicate key 1. See `docs/decisions.md`.
+    // `row_wants_you` there would duplicate key 1. See `backlog decision`.
     let mut paused_asking = view("paused-asking", Posture::NeedsYou, vec![]);
     paused_asking.enabled = false;
     paused_asking.last_activity = Some(9_000);
@@ -1959,7 +1959,7 @@ fn a_paused_row_sorts_below_the_live_ones_in_its_machine() {
 /// it places that row's ROOT, and the subtree follows.
 ///
 /// Measured both ways in this repo. With the key, a needy child of a paused parent is drawn LAST in
-/// its machine; without it, second. `docs/decisions.md` calls the attention key "the whole
+/// its machine; without it, second. `backlog decision` calls the attention key "the whole
 /// implementation" of "a row a human must act on is never one they must go looking for", and a
 /// pause on the parent defeats it — reachable today by pausing a coordinator whose children still
 /// run, because a pause does not cascade.
@@ -2021,7 +2021,7 @@ fn a_paused_parent_drags_its_needy_child_to_the_bottom() {
 /// so a row with no `state.json` had none at all and the column read `—` beside a terminal that
 /// moved seconds ago. Measured on a real fleet: six rows, two of them enabled with live tmux
 /// sessions. tmux has known this all along as `#{session_activity}`.
-/// → `docs/decisions.md`, "a row's age comes from the pane, and the ledger is the fallback".
+/// → `backlog decision`, "a row's age comes from the pane, and the ledger is the fallback".
 #[test]
 fn a_row_with_no_ledger_takes_its_age_from_the_terminal() {
     let dir = tempfile::tempdir().unwrap();

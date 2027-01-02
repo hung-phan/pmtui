@@ -516,7 +516,7 @@ fn a_pane_is_not_gone_until_the_far_tmux_has_refused_it() {
 
 /// THE POLL THREAD ITSELF, on its SUCCESS path, which nothing used to test on purpose: 18 dashboard
 /// fixtures each spawned one and covered this arm by accident, so moving them to `idle_for_test`
-/// dropped this file under the per-file coverage gate. See `docs/decisions.md` for the numbers.
+/// dropped this file under the per-file coverage gate. See `backlog decision` for the numbers.
 ///
 /// THE WAIT IS SOUND BECAUSE `probed` AND THE ARM SHARE ONE CRITICAL SECTION: `poll` sets
 /// `slot.probed` and applies the match under the same `snapshots.lock()`, and `snapshot()` takes
@@ -538,7 +538,7 @@ fn a_spawned_poll_fills_its_hosts_snapshot() {
     // alongside real tmux can lose that race through no fault of the code. A deadline that is too
     // long costs only the time a GENUINELY broken poll takes to be reported; one that is too short
     // costs a red build on working code, which is dearer — it taught me to re-run rather than to
-    // read. → `docs/decisions.md`, "a liveness test gets a generous deadline".
+    // read. → `backlog decision`, "a liveness test gets a generous deadline".
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !snap.probed && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -572,7 +572,7 @@ fn a_spawned_poll_fills_its_hosts_snapshot() {
 /// (`RemoteFleet::idle_for_test`): a spawned fleet assigns `panes` from real ssh at a moment the
 /// test does not control, and that answer then decides this one.
 /// `a_remote_row_says_loading_until_its_capture_answers` passed locally and failed on a loaded CI
-/// runner for exactly that reason. See `docs/decisions.md`.
+/// runner for exactly that reason. See `backlog decision`.
 #[test]
 fn a_later_pane_set_overrides_an_earlier_capture() {
     let fleet = RemoteFleet::idle_for_test(Vec::new());
@@ -1033,7 +1033,7 @@ fn an_outbox_offering_more_than_the_cap_is_truncated() {
 /// the caller (who re-offers either way) and the wrong one for a test. On a CI box running the
 /// whole suite under coverage beside real tmux, a transient local spawn failure read as a refusal
 /// and turned a green build red; the far side here is a shell script that cannot refuse.
-/// → `docs/decisions.md`, "a liveness test gets a generous deadline".
+/// → `backlog decision`, "a liveness test gets a generous deadline".
 #[test]
 fn an_ack_reports_only_what_the_far_side_confirmed() {
     let d = tempfile::tempdir().unwrap();

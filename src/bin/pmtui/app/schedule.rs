@@ -4,7 +4,7 @@
 //! THE HOST IS WHERE THE FILE LIVES. Every machine owns its own `<registry>.schedules.json` and
 //! its own pmd fires its own entries, so this view READS a far host's tasks over ssh and
 //! DELEGATES every far write to that host's own `pmtui schedule`.
-//! → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task".
+//! → `backlog decision`, "a scheduled task's host is its registry, not a field on the task".
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -20,7 +20,7 @@ use agent_manager::scheduler::{self, ScheduleEntry, Schedules, schedules_path};
 /// hosts sharing a label. The registry travels with it because every delegated write passes it as
 /// `--registry`: that is what makes the write land in the file the person was reading, rather than
 /// in whatever that host would resolve now.
-/// → `docs/decisions.md`, "a scheduled task's host is its registry, not a field on the task"; the
+/// → `backlog decision`, "a scheduled task's host is its registry, not a field on the task"; the
 /// same rule as `RowKey = (host, id)` in `docs/DESIGN.md`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Owner {
@@ -43,7 +43,7 @@ pub(crate) struct FarSchedules {
     /// That host's own UTC offset from the same listing, for the one case an entry cannot answer:
     /// a time with no `tz_offset_secs` of its own means that machine's zone, and only that machine
     /// can say what that is. `None` from a host that does not publish it.
-    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    /// → `backlog decision`, "a scheduled time names the zone it is a time in".
     pub(crate) host_zone: Option<i64>,
     /// What each far task's LAST run came to, keyed by entry id. EMPTY rather than absent from a
     /// host that predates the field, which reads the same as a task that has never fired — both
@@ -67,12 +67,12 @@ pub(crate) struct ScheduleRow {
     /// offset, else the owning machine's. `None` only for a bare time on a host that does not
     /// publish its zone — the tab then draws the time unconverted and marks it, rather than reading
     /// it as if it were this machine's.
-    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    /// → `backlog decision`, "a scheduled time names the zone it is a time in".
     pub(crate) zone: Option<i64>,
     /// What this task's LAST run came to, where it has run. `None` is "nothing to report", which
     /// covers a task that never fired, a receipt cleaned up behind a retired job, and a far host
     /// too old to send one — the column draws all three alike.
-    /// → `docs/decisions.md`, "a scheduled task's last run is read from the receipt it left".
+    /// → `backlog decision`, "a scheduled task's last run is read from the receipt it left".
     pub(crate) last_run: Option<agent_manager::scheduler::LastRun>,
 }
 
@@ -90,7 +90,7 @@ pub(crate) struct ScheduleForm {
     /// dashboard changing the time put the OLD task text back over the first one's change. Measured
     /// by `pmtui-codex` across two real `App` instances on one schedule file: "A saved a new task;
     /// B's time-only save restored the ORIGINAL task."
-    /// → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no session".
+    /// → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no session".
     ///
     /// It is also what a DELEGATED edit sends as `--expect`, so the far host compares it under its
     /// own lease.
@@ -110,7 +110,7 @@ pub(crate) struct ScheduleForm {
     /// matched the tag, closed the form and discarded words that had never been sent.
     /// `pmtui-codex` measured it: the draft read "base first UNSENT", the field closed, and the disk
     /// held "base first".
-    /// → `docs/decisions.md`, "a remote send leaves the render thread".
+    /// → `backlog decision`, "a remote send leaves the render thread".
     sent_text: Option<(String, String, String, String, String)>,
     /// The engine the fired job runs on, or `None` for the `(default)` row.
     ///
@@ -259,7 +259,7 @@ pub(crate) struct ScheduleView {
     ///
     /// Measured before this existed: with ssh stalled 40 s, `Esc` took effect 40.2 s after `Enter`,
     /// because the write ran inline on the render thread.
-    /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+    /// → `backlog decision`, "a delegated write runs off the render thread, under a key".
     /// The next submission's tag. Render-thread only, so a plain counter is enough.
     ///
     /// WHY A TAG AT ALL: the write outlives the form that started it. Without one, a reply arriving
@@ -300,7 +300,7 @@ pub(crate) struct WriteSlot {
     /// session alive — so clearing at dispatch would delete the prose under a status line reporting
     /// that nothing happened. Inline removal could decide at the call site because the answer was
     /// already in hand; a dispatched one cannot, so the decision travels here.
-    /// → `docs/review-backlog.md`, the row for the verbs that branch on their answer.
+    /// → `backlog task`, the row for the verbs that branch on their answer.
     pub(crate) clear_draft_on_success: Option<(crate::app::RowKey, String)>,
     /// WHAT IS STILL OUT, for the quit-time report, when the key cannot say it.
     ///
@@ -329,7 +329,7 @@ pub(crate) enum WriteDone {
     /// `id` is `Some` only when the far document named one — the single thing that may arm
     /// `select_when_listed`. `form_returns` is false for every outcome that may already have made a
     /// session, because `create_core` reserves a fresh id per call and a second try would make a
-    /// second one. → `docs/decisions.md`, "a create that may have happened is not a create that
+    /// second one. → `backlog decision`, "a create that may have happened is not a create that
     /// failed".
     Created {
         detail: String,
@@ -416,7 +416,7 @@ pub(crate) fn update_schedules(
     // a refused `--edit` still rewrote the file in whatever shape THIS build serializes — which
     // migrated an `at_sod` file to `cron` and made the installed pre-cron CLI answer exit 1 on its
     // own registry, for a write it had just been told did not happen. Measured by `pmtui-codex`.
-    // → `docs/decisions.md`, "a refused write leaves the file exactly as it found it".
+    // → `backlog decision`, "a refused write leaves the file exactly as it found it".
     if !f(&mut schedules) {
         return Ok(());
     }
@@ -655,7 +655,7 @@ impl App {
         // walks away gets nothing at all today. Silent: `ensure_daemon` is idempotent, and the
         // header already reports `pmd UP` or `pmd DOWN`, so a status line here would only compete
         // with the caller's own. A far host does the same for itself, on `--start-pmd`.
-        // → `docs/decisions.md`, "a scheduled task belongs to a folder, and firing one makes no
+        // → `backlog decision`, "a scheduled task belongs to a folder, and firing one makes no
         // session".
         if written.is_ok() && self.schedule.entries.iter().any(|entry| entry.enabled) {
             let _ = self.ensure_daemon();
@@ -675,7 +675,7 @@ impl App {
     /// row on the same machine. A second submit for the same key is REFUSED rather than queued,
     /// because the far lease orders ARRIVALS and not keypresses, so two writes from one read can
     /// commit the first intent and refuse the second as stale.
-    /// → `docs/decisions.md`, "a delegated write runs off the render thread, under a key".
+    /// → `backlog decision`, "a delegated write runs off the render thread, under a key".
     ///
     /// WHATEVER IT ANSWERS, THE HOST IS ASKED TO LIST AGAIN — in the drain, not here. A lost reply
     /// leaves this side unable to say whether the write landed, and reading is the only answer that
@@ -867,7 +867,7 @@ impl App {
                 // Re-reading here to force a redraw was tried and REVERTED on that path: it made
                 // every row from that host vanish for seconds, which reads as a session that ended.
                 // A session verb's change is on the FAR host anyway, so a local read cannot show it;
-                // the fleet poll is what does. → `docs/decisions.md`.
+                // the fleet poll is what does. → `backlog decision`.
                 self.record_status();
                 continue;
             }
@@ -930,7 +930,7 @@ impl App {
     ///
     /// ONE READER for the setting and the system fallback, so the form cannot stamp one zone while
     /// the tab draws another — which would show a person a time they did not type.
-    /// → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+    /// → `backlog decision`, "a scheduled time names the zone it is a time in".
     pub(crate) fn viewer_utc_offset_secs(&self) -> i64 {
         self.settings
             .tz_offset_secs
@@ -1110,7 +1110,7 @@ impl App {
                         // THE ZONE THE PERSON TYPED IN, which is this dashboard's, not the destination
                         // machine's. A time typed here means a time here; the far machine fires it at
                         // that instant and the tab renders it back.
-                        // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+                        // → `backlog decision`, "a scheduled time names the zone it is a time in".
                         tz_offset_secs: Some(zone),
                         task,
                         agent,
@@ -1192,7 +1192,7 @@ impl App {
         } = save;
         // THE ZONE THE PERSON TYPED IN TRAVELS WITH THE RULE. Without it the far host stamps its
         // own, which is the whole bug: a rule typed here for a UTC box would mean 09:00 there.
-        // → `docs/decisions.md`, "a scheduled time names the zone it is a time in".
+        // → `backlog decision`, "a scheduled time names the zone it is a time in".
         let zone = self.viewer_utc_offset_secs().to_string();
         let applied = match &base {
             // A CREATE CARRIES ITS OPERATION ID, so a retry after a lost reply finds its own first

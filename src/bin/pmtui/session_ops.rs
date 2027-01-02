@@ -72,7 +72,7 @@ pub(crate) enum Refusal {
     /// tell it apart from "this row is already gone": the second means the human's typed draft has
     /// no session left to belong to, the first means their draft is for a session that still
     /// exists and the removal simply did not happen.
-    /// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    /// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     Stale(String),
 }
 
@@ -288,7 +288,7 @@ pub(crate) struct Paused {
 }
 
 /// PAUSE WRITES BOTH SWITCHES AND ENDS THE AGENT. Neither switch alone is enough — see
-/// `docs/decisions.md`, "`p` writes both switches" — and a delegated pause that wrote only
+/// `backlog decision`, "`p` writes both switches" — and a delegated pause that wrote only
 /// `registry.enabled` left the far agent running with autopilot still armed while reporting the
 /// same word the local one does.
 ///
@@ -345,7 +345,7 @@ impl Resumed {
     /// `--resume` used to be `set_enabled(true)` ALONE, so a paused remote row came back enabled
     /// with a dead pane — red status, empty preview — and on Standard nothing would ever start it.
     /// Reported as done, fixed only by walking to the host and pressing Enter there. See
-    /// `docs/decisions.md`.
+    /// `backlog decision`.
     pub(crate) fn outcome(&self) -> Result<Done, Refusal> {
         if let Err(why) = &self.woken {
             return Err(Refusal::Terminal(why.clone()));
@@ -807,7 +807,7 @@ pub(crate) fn set_tier(
     //
     // ONLY the Autopilot direction has a half before it; turning the dial to Standard writes this
     // and nothing else, so its ordering is unchanged.
-    // → `docs/decisions.md`, "a refused tier write must not leave the dial moved".
+    // → `backlog decision`, "a refused tier write must not leave the dial moved".
     if dial_moves {
         cfg.autonomy = tier;
         state::write_json_atomic(&config, &cfg).map_err(|e| {
@@ -834,7 +834,7 @@ pub(crate) fn set_tier(
 /// keeps a concurrent nudge from reading half a mandate is not duplicated here. An EMPTY text is a
 /// usage error at the CLI boundary rather than a silent keep: over ssh there is nobody to mean
 /// "leave it alone", and the dashboard's own empty-save rule never reaches this far.
-/// -> `docs/decisions.md`, "the goal is delegated like the dial".
+/// -> `backlog decision`, "the goal is delegated like the dial".
 pub(crate) fn set_goal(root: &Path, id: &str, text: &str) -> Result<Done, Refusal> {
     let brief = ProjectPaths::for_session(root, id).brief();
     match crate::edit::apply_goal_edit(&brief, text) {
@@ -991,7 +991,7 @@ enum Reach {
     /// `bound` is the server INCARNATION the kill must be bound to — the identity this verdict was
     /// reached on. `None` where there is none to bind to (a chat child records none by design, and a
     /// row with no launch is a person's own session), which keeps those rows' behaviour exactly as it
-    /// was. → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+    /// was. → `backlog decision`, "a kill reaches the server the probe cleared".
     EndIt { bound: Option<String> },
     /// The launch's OWN server already said the pane is gone, so there is nothing to kill.
     ///
@@ -1000,7 +1000,7 @@ enum Reach {
     /// nothing either way, because the absence was already proved on the server that owns this
     /// launch, one command earlier and by the identity-aware listing rather than by a diagnostic. So
     /// the speculative kill is not a safety net; it is the only way this path can destroy something.
-    /// → `docs/decisions.md`, "a proved absence is not killed again".
+    /// → `backlog decision`, "a proved absence is not killed again".
     AlreadyEnded,
     /// Nothing here may touch it. Either another server owns it, or nothing records which server
     /// does and no person has said — and a removal is not a row-only operation, so "leave the
@@ -1015,7 +1015,7 @@ enum Reach {
 /// How far this process may go in removing `row`, read through the SAME row-then-receipt identity
 /// rule the harvest uses. An earlier version read the row alone, so it let the legacy case through
 /// and killed a namesake on the wrong server with no human asking for anything.
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 fn reach_for_removal(
     reg_path: &Path,
     row: &agent_manager::registry::ProjectEntry,
@@ -1034,7 +1034,7 @@ fn reach_for_removal(
     // builds the driver `with_socket`. That is true today and is exactly the kind of claim that
     // rots: the guard would vanish silently the first time a destructive path met a driver without
     // one. Comparing sockets and proving an incarnation are different questions, and only the first
-    // needs `ours`. → `docs/decisions.md`, "a driver with no socket still has an identity to prove".
+    // needs `ours`. → `backlog decision`, "a driver with no socket still has an identity to prove".
     let ours = driver.socket();
     let launched_something = row.launch.as_ref().is_some_and(|launch| {
         !matches!(
@@ -1047,7 +1047,7 @@ fn reach_for_removal(
     // everywhere else, so it can neither overrule a record nor stand in for the asking process's
     // own socket, which `endpoint_of` forbids. The named socket then goes through the SAME mismatch
     // and server-identity checks a recorded one does, so a person on the wrong pmtui is still
-    // refused by name. → `docs/decisions.md`, "a person may name the server a record never did".
+    // refused by name. → `backlog decision`, "a person may name the server a record never did".
     //
     // AND A LOOKUP THAT FAILED IS NOT A LOOKUP THAT FOUND NOTHING. `pmtui-codex` found that
     // `endpoint_of` erases a receipt READ ERROR with `.ok().flatten()`, so an unreadable receipt is
@@ -1056,7 +1056,7 @@ fn reach_for_removal(
     // the server". If the receipt would have named a DIFFERENT server, admitting the vouch removes
     // against the person's own while the real child keeps running, which is the exact loss the
     // gating exists to prevent. So a failed read refuses, and says so rather than inviting a vouch
-    // it would not honour. → `docs/decisions.md`, "a receipt nobody could read names no server".
+    // it would not honour. → `backlog decision`, "a receipt nobody could read names no server".
     //
     // ONE READ, because two disagreed. The first version asked `receipt_lookup_failed` and then let
     // `endpoint_of` read the receipt AGAIN: `pmtui-codex` found that a valid FOREIGN receipt on read
@@ -1107,7 +1107,7 @@ fn reach_for_removal(
         // would refuse every NEW chat row and not merely a legacy job. `launch.server` IS that scope,
         // which is why this needs no new concept. `attest` is reused rather than reimplemented so one
         // place decides what an identity match means.
-        // → `docs/decisions.md`, "a kill on a stranger is not a kill".
+        // → `backlog decision`, "a kill on a stranger is not a kill".
         Endpoint::At(_) => match row.launch.as_ref().and_then(|l| l.server.as_deref()) {
             // NOTHING TO BIND TO, so the kill stays unbound and this row keeps its old path — but
             // ONLY WHERE THE ADDRESS WAS STILL COMPARED. `pmtui-codex` found the gap this leaves
@@ -1178,7 +1178,7 @@ fn reach_for_removal(
         // takes the socket they name and runs the ordinary removal against it, so the refusal is
         // answerable rather than terminal. Forgetting a row while its child keeps running is still
         // a verb this product does not have, and still needs a receipt state that says "abandoned,
-        // whereabouts unknown" rather than "stopped". → `docs/review-backlog.md`.
+        // whereabouts unknown" rather than "stopped". → `backlog task`.
         // NAMES ALL THREE LOSSES, AND LEADS WITH THE ID. An independent audit of the previous
         // wording found it overclaimed one loss and omitted two: `prune` REFUSES a dirty worktree
         // (`worktree.rs`) and then `state_kept` skips the purge, so "would delete a checkout" is
@@ -1210,7 +1210,7 @@ fn reach_for_removal(
 /// either killing a namesake on the wrong server, or — once that was refused — leaving a finished
 /// row enabled for ever, because the already-final receipt stops any later attempt from completing.
 /// Measured both ways by `pmtui-codex` over two real servers.
-/// → `docs/decisions.md`, "retirement proves an exit, removal ends one".
+/// → `backlog decision`, "retirement proves an exit, removal ends one".
 pub(crate) fn retire(reg_path: &Path, id: &str, request_id: &str) -> Result<Removed, Refusal> {
     let reg = read(reg_path)?;
     let Some(row) = reg.projects.iter().find(|p| p.id == id).cloned() else {
@@ -1269,7 +1269,7 @@ fn a_job_the_hint_missed(
 /// `Registry::lease` hands back an unlocked lease when the lock file cannot be created, and for an
 /// ordinary mutation that is the measured choice — a dashboard that cannot pause a session on a
 /// read-only mount is worse than one unserialised write
-/// (`docs/decisions.md`, "Every registry mutation takes a write lease").
+/// (`backlog decision`, "Every registry mutation takes a write lease").
 ///
 /// A removal is not an ordinary mutation. Its scope deletes a resume marker, a worktree and a state
 /// subtree, and the launch re-check inside the final write is a belt for the ROW only: nothing can
@@ -1323,7 +1323,7 @@ pub(crate) struct Forgotten {
 /// job's checkout and publish `cancelled` for it. This kills nothing, writes no receipt, prunes no
 /// worktree and purges no state, so it needs no proof about the server at all — there is nothing
 /// for a wrong guess to destroy. What it costs is that the files stay, which the caller reports.
-/// → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+/// → `backlog decision`, "a row is forgotten without a claim about its child".
 ///
 /// AN UNLOCKED WRITE LEASE IS ACCEPTED HERE, unlike in [`remove`]. `refuse_an_unlocked_deletion`
 /// exists because a removal deletes a resume marker, a worktree and a state subtree while nothing
@@ -1341,7 +1341,7 @@ pub(crate) fn forget(
 ) -> Result<Forgotten, Refusal> {
     // The broker lease first and the registry lease second, never the other way round: a broker
     // mid-harvest holds the broker lease and reaches for the registry.
-    // → `docs/decisions.md`, "a job is removed under the broker lease, whoever asked".
+    // → `backlog decision`, "a job is removed under the broker lease, whoever asked".
     let hint = read(reg_path)?;
     let hinted = hint.projects.iter().find(|p| p.id == id).cloned();
     let _broker_lease = match hinted.as_ref() {
@@ -1372,7 +1372,7 @@ pub(crate) fn forget(
     // refusing a person their only way out. `--expect-instance` is a different promise: it says the
     // row did not change under the confirmation, and nothing can say that while another writer is
     // unrestrained. So the guarded form alone refuses, and RETRYABLY, because the next attempt
-    // opens the lock again. → `docs/decisions.md`, "a guarded verb compares a row instance, not a
+    // opens the lock again. → `backlog decision`, "a guarded verb compares a row instance, not a
     // row address".
     if expect_instance.is_some() && !lease.is_locked() {
         return Err(Refusal::Retryable(format!(
@@ -1392,7 +1392,7 @@ pub(crate) fn forget(
     // launch's request id. This compared the request id first: with a row's real instance token it
     // REFUSED, with the request id it dropped the row, and a chat row with no launch could never
     // match at all. Measured on macOS by the `pmtui` session.
-    // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    // → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     let expected = expect_instance.map(str::to_string);
     if let Some(want) = expected.as_deref()
         && let Some(refusal) = a_row_that_is_not_the_one_confirmed(want, Some(&row), id)
@@ -1422,7 +1422,7 @@ pub(crate) fn forget(
     // there is exactly the condition and nothing about identity bears on it. A dead or silent
     // server answers nothing and still passes, which is the dead end this verb exists for, and a
     // live child on ANOTHER server is outside that sweep's reach as well as this probe's.
-    // → `docs/decisions.md`, "a row is forgotten without a claim about its child".
+    // → `backlog decision`, "a row is forgotten without a claim about its child".
     let answer = driver.observe_server(session);
     if let Ok(agent_manager::tmux::ServerAnswer::Answered {
         present: true,
@@ -1440,7 +1440,7 @@ pub(crate) fn forget(
         // recording THIS socket name, whose server process has since been replaced, took the
         // same-server arm below and was told to use `--remove` — which refuses on the identity
         // mismatch and recommends `--forget`. A third circle, found the same way as the first two.
-        // → `docs/decisions.md`, "a socket path is an address, not a server process".
+        // → `backlog decision`, "a socket path is an address, not a server process".
         let replaced = matches!(
             (row.launch.as_ref().and_then(|l| l.server.as_deref()), identity),
             (Some(recorded), Some(answered)) if recorded != answered
@@ -1547,7 +1547,7 @@ pub(crate) fn remove(
     // this gate alone, so `pmtui session --remove` reached this function without it, and `pmtui
     // broker` turned a second brokering process into a routine thing to have running. The gate
     // belongs at the shared boundary, under the lease, and not at one key's handler.
-    // → `docs/decisions.md`, "a job is removed under the broker lease, whoever asked".
+    // → `backlog decision`, "a job is removed under the broker lease, whoever asked".
     let broker_lease = match hinted.as_ref() {
         Some(row) if row.is_job() && broker == Broker::Take => {
             let path = agent_manager::lease::spawn_broker_lock_path(reg_path);
@@ -1564,7 +1564,7 @@ pub(crate) fn remove(
                 // reach a final receipt because its job's tmux server was gone, so it held the
                 // lease for 2h30m, and the message sent a human to kill it. It was willing to hand
                 // over the whole time.
-                // → `docs/decisions.md`, "a refusal that says stop a process must have tried
+                // → `backlog decision`, "a refusal that says stop a process must have tried
                 // asking it first".
                 // ASK, THEN WAIT FOR THE ANSWER. Asking alone was not enough and telling the
                 // caller to run it again was not either: `pmtui-codex` measured four real removals
@@ -1578,7 +1578,7 @@ pub(crate) fn remove(
                 // the refresh that finishes a harvest, never mid-harvest, so the wait spans frames
                 // rather than instants. On expiry this is still exit 3 — running it again IS the
                 // documented answer and the next attempt asks afresh.
-                // → `docs/decisions.md`, "the asker waits, rather than the holder guessing who
+                // → `backlog decision`, "the asker waits, rather than the holder guessing who
                 // asked".
                 Ok(None) => {
                     // ONE LOOP, ONE BUDGET. Each pass tries the thing actually wanted — the broker
@@ -1597,7 +1597,7 @@ pub(crate) fn remove(
                     // error on either lock returns with its cause, because codex measured a broker
                     // path turned into a directory being reported as "the holder had not handed
                     // over within the wait" while the lock could not be opened at all.
-                    // → `docs/decisions.md`, "a waiter proves itself by holding a lock, not by
+                    // → `backlog decision`, "a waiter proves itself by holding a lock, not by
                     // describing itself".
                     let mut joined = None;
                     let mut came_free = None;
@@ -1670,7 +1670,7 @@ pub(crate) fn remove(
     // fails, the read above finds NO ROW — and a row that is gone legitimately falls through to the
     // kill — then B stages and launches a job at this id and root, and the kill lands on B's fresh
     // child. Winning the broker lock was never the dangerous case.
-    // → `docs/decisions.md`, "a removal's fence is the registry write lease, not the broker lock".
+    // → `backlog decision`, "a removal's fence is the registry write lease, not the broker lock".
     let lease = Registry::lease(reg_path).map_err(refuse)?;
     refuse_an_unlocked_deletion(&lease, id)?;
     // AND THE DECISIVE READ IS THE LEASED ONE. The hint above is already stale by this line.
@@ -1726,7 +1726,7 @@ pub(crate) fn remove(
     // a new session takes that id and folder first, the removal MUST change nothing, and it MUST
     // report that the session is no longer the one it was deciding about." The lease recheck below
     // cannot stand in for this, because it revalidates the NEW launch.
-    // → `docs/decisions.md`, "the row we cleared is the row we kill".
+    // → `backlog decision`, "the row we cleared is the row we kill".
     if let Some(row) = row.as_ref() {
         let derived = agent_manager::tmux::session_name(&row.id, &row.root);
         if derived != session {
@@ -1753,12 +1753,12 @@ pub(crate) fn remove(
     // to a wrong incarnation exits 0 with the target alive, so the exit code cannot say which server
     // answered. `terminate_bound` tests the identity and kills in ONE connection; a row with nothing
     // recorded passes `None` and keeps the unbound path.
-    // → `docs/decisions.md`, "a kill reaches the server the probe cleared".
+    // → `backlog decision`, "a kill reaches the server the probe cleared".
     //
     // AND A PROVED ABSENCE IS NOT KILLED AGAIN. `kill` is `None` only when the launch's OWN server
     // answered the identity-aware listing saying the pane is gone, which is strictly better evidence
     // than a kill's own diagnostic — so issuing one could only hit a session that took this name on
-    // that incarnation in between. → `docs/decisions.md`, "a proved absence is not killed again".
+    // that incarnation in between. → `backlog decision`, "a proved absence is not killed again".
     match kill.map_or(Ok(agent_manager::tmux::Killed::AlreadyGone), |bound| {
         driver.terminate_bound(session, bound.as_deref())
     }) {
@@ -1847,7 +1847,7 @@ fn drop_row(
     // before this function took the lease, so a row read as absent before the kill could be staged
     // and launched as a job in that gap and have its fresh child killed. `pmtui-codex` reproduced
     // that interleaving with a scratch flock harness.
-    // → `docs/decisions.md`, "the files a row names are deleted under its lease" and "a removal's
+    // → `backlog decision`, "the files a row names are deleted under its lease" and "a removal's
     // fence is the registry write lease, not the broker lock".
     lease: WriteLease<'_>,
 ) -> Result<Removed, Refusal> {
@@ -2041,7 +2041,7 @@ pub(crate) fn send_message(
     // MEASURED by `pmtui-codex` with scratch far-side controls: with `alpha` recreated under a
     // DIFFERENT root, `session --message` reported `Changed` against the REPLACEMENT, whose new
     // pane was the only one live, while the composer still held the old root.
-    // → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+    // → `backlog decision`, "a guarded verb compares a row instance, not a row address".
     if let Some(expected) = expect_instance
         && let Some(refusal) = a_row_that_is_not_the_one_confirmed(expected, Some(row), id)
     {
@@ -2248,7 +2248,7 @@ impl CreatedSession {
 /// TERMINAL, never retryable: the answer to a stale confirmation is a new confirmation, and asking
 /// again under the same arguments gives the same answer. Each message states that this action
 /// removed nothing, because the row the human is looking at did NOT change.
-/// → `docs/decisions.md`, "a guarded verb compares a row instance, not a row address".
+/// → `backlog decision`, "a guarded verb compares a row instance, not a row address".
 fn a_row_that_is_not_the_one_confirmed(
     expected: &str,
     row: Option<&agent_manager::registry::ProjectEntry>,
