@@ -10,6 +10,21 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-02 — v0.5.12, and a release that failed on GitHub's API
+
+Published with nine assets after ONE rerun of the `release` job. Carries #330: an undriven row's
+state word now reads the pane its glyph reads, and a supervisor park no longer outlives the drive
+that made it.
+
+THE FAILURE WAS NOT THE ALLOCATOR THIS TIME. All four builds succeeded, `darwin/arm64` included, and
+`release` failed on `HTTP 500` from the assets upload. The release object was GONE afterwards — 404
+by its own id — so the rerun took the `create` path and published cleanly. No re-tag and no CI
+re-run were needed, because the gate had already passed.
+
+Recorded in `docs/review-backlog.md` beside the allocator row, with the signature that tells the two
+apart: `build darwin/arm64 = cancelled, steps=0` is the allocator, `release = failure` with an HTTP
+5xx is the API.
+
 ## 2027-01-02 — the state word reads the pane its glyph reads
 
 Two reports from the human on v0.5.11: a session taken off Autopilot still read `monitoring`, and a

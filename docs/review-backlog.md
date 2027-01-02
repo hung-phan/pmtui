@@ -365,6 +365,17 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     `release` itself failed with an Internal server error rather than skipping. Recovery for the
     SKIP case is already written down — re-run CI for the tagged SHA, then re-run the release
     workflow (`AGENTS.md`, "AFTER TAGGING A RELEASE").
+    THIS SECOND MODE IS NOW MEASURED, on v0.5.12, and it looks NOTHING like the allocator one. All
+    four builds SUCCEEDED, `darwin/arm64` included, and the `release` job failed on
+    `HTTP 500 (https://api.github.com/repos/hung-phan/pmtui/releases/507446277)`. The id in that URL
+    means `gh release view` had found a release, so the 500 came from the UPLOAD — and the release
+    was GONE afterwards, 404 by id and absent from `gh release list`. So a 500 here can leave no
+    object at all rather than a partial one, and `gh run rerun --failed` then takes the `create`
+    path and publishes. One rerun of the job alone was enough; no re-tag, and no CI re-run either,
+    because the gate had already passed.
+    READ THE FAILING JOB, NOT THE RUN. `build darwin/arm64 = cancelled` with `steps=0` is the
+    allocator. `release = failure` with an HTTP 5xx is GitHub's API, and a rerun of the job is the
+    whole remedy.
   - **THE OWNER ANSWERED, 2027-01-01: LEAVE IT AS IT IS.** Asked whether to cross-compile
     `aarch64-apple-darwin` on the Intel leg and give up the only artifact check, the answer was
     "leave it as it is for now; raise it again if a release needs more than three attempts". So the

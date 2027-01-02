@@ -311,3 +311,11 @@ merges killed it, and the gate waited its full 1200s first. Recovery is to re-ru
 tagged SHA and then re-run the release workflow; no re-tag is needed, because the tag's tree was
 never the problem. → `docs/decisions.md`, "a release tag's CI gate is cancelled by the next push to
 main".
+
+AND WHEN A RELEASE RUN FAILS, READ THE FAILING JOB RATHER THAN THE RUN. Two modes look alike in
+`gh run list` and need different remedies. `build darwin/arm64 = cancelled` after exactly 15:00 with
+NO step logs is GitHub never allocating a macOS runner, and a rerun is a lottery against capacity.
+`release = failure` with an HTTP 5xx is GitHub's own API, and a rerun of that job alone is the whole
+remedy — measured on v0.5.12, where all four builds passed and the upload answered 500, leaving NO
+release object at all, so the rerun took the `create` path. Neither needs a re-tag.
+→ `docs/review-backlog.md`, "build darwin/arm64 is not allocated a runner".
