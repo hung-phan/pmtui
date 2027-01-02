@@ -7,7 +7,7 @@
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20WSL-1a1b26?style=for-the-badge)
 ![Rust](https://img.shields.io/badge/Rust-edition%202024-1a1b26?style=for-the-badge&logo=rust)
 ![Runs on](https://img.shields.io/badge/runs%20on-tmux-1a1b26?style=for-the-badge&logo=tmux)
-![Status](https://img.shields.io/badge/status-beta-1a1b26?style=for-the-badge)
+![Status](https://img.shields.io/badge/status-active-1a1b26?style=for-the-badge)
 
 [Install](#install) · [Get started](#get-started) · [Guide](docs/GUIDE.md) · [Spec](docs/SPEC.md)
 
@@ -60,6 +60,11 @@ This also crosses machines. One dashboard lists the sessions on every host in yo
 change a far row, the dashboard runs that host's own `pmtui session` over ssh and writes nothing
 locally. To collect a reply from an agent over there, it reads that machine's outbox.
 
+**Sharing is an ssh target, not an account.** Two people work on the same fleet by naming each
+other's hosts in `pmtui.json`. There is nothing to sign up for, nothing to invite anybody to, and no
+server in the middle holding your sessions. If you can already ssh to the machine, you can already
+see and steer what runs on it.
+
 None of it hides the agent from you. Each session is a real tmux terminal. Press Enter and you are
 typing in it. The terminal stays when you close the dashboard, and stopping `pmd` never kills it.
 
@@ -67,11 +72,12 @@ typing in it. The terminal stays when you close the dashboard, and stopping `pmd
 
 Read this before you install. It is the list we would want.
 
-- **It is beta, and it is one person's fleet.** There are no teams, no accounts and no shared state.
-  pmtui supervises the sessions on the machines you can already ssh into, under your own agent
-  subscriptions.
+- **Access is ssh's, and it is per machine.** Anybody who can reach a host can see and steer every
+  session on it. There are no per-session permissions, no roles and no audit of who answered what
+  from where. Share a host with somebody you would already give a shell to.
 - **It needs tmux.** Linux, macOS and WSL. There is no GUI and no web page.
-- **Two engines: `claude` and `codex`.** Nothing else is wired.
+- **Two engines, and the subscription is yours.** `claude` and `codex`, and nothing else is wired.
+  pmtui runs them as you, on your machines, and brings no quota of its own.
 - **The decider is advice, not a safety net.** It is a second agent reading a question, and it can be
   wrong. It never reviews a question that needs your authority, and it cannot write to your project.
   Read `v` and judge for yourself.
