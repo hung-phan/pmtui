@@ -1,8 +1,10 @@
 ---
+superseded_by: decision-328
+updated_date: '2027-01-02T11:35:29Z'
 id: decision-322
 title: a refusal that says stop a process must have tried asking it first
 date: '2027-01-02T11:00:19Z'
-status: accepted
+status: superseded
 ---
 ## Context
 

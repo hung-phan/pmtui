@@ -1,5 +1,5 @@
 ---
-id: TASK-3
+id: DRAFT-2
 title: >-
   A local permission dialog hides an open Publish stop from the header and the
   Task board
@@ -13,6 +13,9 @@ ordinal: 3000
 workflow_history:
   - at: '2027-01-02T10:53:55Z'
     status: To Do
+  - at: '2027-01-02T11:37:10Z'
+    from: To Do
+    status: Draft
 ---
 
 ## Description

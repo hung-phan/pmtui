@@ -1,5 +1,5 @@
 ---
-id: TASK-305
+id: DRAFT-6
 title: >-
   A far host's child job is visible but NOT integrable. The seeing half is FIXED
   by #147
@@ -13,6 +13,9 @@ ordinal: 305000
 workflow_history:
   - at: '2027-01-02T11:06:07Z'
     status: To Do
+  - at: '2027-01-02T11:38:11Z'
+    from: To Do
+    status: Draft
 ---
 
 ## Description

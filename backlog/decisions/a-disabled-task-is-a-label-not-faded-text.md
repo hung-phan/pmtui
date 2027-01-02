@@ -1,8 +1,10 @@
 ---
+superseded_by: decision-332
+updated_date: '2027-01-02T11:35:26Z'
 id: decision-320
 title: a disabled task is a label, not faded text
 date: '2027-01-02T11:00:16Z'
-status: accepted
+status: superseded
 ---
 ## Context
 
