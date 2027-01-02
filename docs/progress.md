@@ -10,6 +10,26 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-02 — the state word reads the pane its glyph reads
+
+Two reports from the human on v0.5.11: a session taken off Autopilot still read `monitoring`, and a
+working session read `idle` beside a CORRECT glyph. One cause — `status_category` buckets an undriven
+row on the pane and the word came from the frozen ledger.
+
+`refresh`'s override now uses the same reading the glyph does, where `None` means "live, not yet
+confirmed idle". `view::agent_loop` reconciles a ledger park against the agent's marker: absent means
+stale, `monitoring` survives, `working` does not, and an UNREADABLE marker keeps the posture.
+
+A FIRST ATTEMPT WAS REVERTED, not patched. `pmtui-codex` measured three regressions in it against
+private-tmux probes: it shared one pane predicate with the session listing, where `None` means the
+opposite and a quiet row with an open Publish stop crossed as `working, needs_you: false`; it read
+`!session_live` as death, which `AGENTS.md` forbids; and it demoted on any `parse_report` error,
+including malformed JSON. Three copies of a rule turned out not to be one rule.
+
+Nine tests, both halves mutation-checked. Verified on the real fleet: the two rows with no marker
+moved to `idle`, and the two whose markers say monitoring kept it.
+→ `docs/decisions.md`, "the word follows the pane the glyph follows".
+
 ## 2027-01-02 — v0.5.11
 
 Published with nine assets, and `darwin/arm64` allocated on its FIRST attempt in about five minutes —
