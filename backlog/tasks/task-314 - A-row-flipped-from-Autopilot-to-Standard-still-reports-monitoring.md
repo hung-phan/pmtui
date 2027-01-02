@@ -1,9 +1,14 @@
 ---
 id: TASK-314
 title: A row flipped from Autopilot to Standard still reports monitoring
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2027-01-02T12:04:20Z'
+updated_date: '2027-01-02T12:05:43Z'
+field_updated_at:
+  status: '2027-01-02T12:05:43.958Z'
+  assignee: '2027-01-02T12:05:43.958Z'
 labels: []
 dependencies: []
 priority: high
@@ -12,6 +17,9 @@ ordinal: 13000
 workflow_history:
   - at: '2027-01-02T12:04:21Z'
     status: To Do
+  - at: '2027-01-02T12:05:43Z'
+    from: To Do
+    status: In Progress
 ---
 
 ## Description

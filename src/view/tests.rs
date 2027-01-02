@@ -625,11 +625,11 @@ mod standard_marker {
         assert_eq!(v.posture, Posture::Fresh);
     }
 
-    /// THE AGENT'S OWN `monitoring` SURVIVES, which
-    /// `the_preview_hides_the_schedule_when_nothing_drives_the_row` has pinned since the
-    /// Standard-row countdown was removed: the worker wrote it and the worker still runs.
+    /// A PARK IS VOID ON AN UNDRIVEN ROW even when the agent wrote it itself, because the wake it
+    /// asks for is the harness's to deliver and `pmd_drives_row` is false.
+    /// → `backlog decision`, "A park is not a state on a row nobody drives".
     #[test]
-    fn the_agents_own_monitoring_report_survives() {
+    fn the_agents_own_monitoring_report_does_not_survive_the_flip() {
         let dir = tempfile::tempdir().unwrap();
         let sp = parked(dir.path());
         std::fs::write(
@@ -638,7 +638,11 @@ mod standard_marker {
         )
         .unwrap();
         let v = ProjectView::read_agent_loop("bot", &sp, true, 2000);
-        assert_eq!(v.posture, Posture::Monitoring);
+        assert_eq!(
+            v.posture,
+            Posture::Fresh,
+            "nothing wakes a Standard row, so its park never ends"
+        );
     }
 
     /// AN UNREADABLE MARKER KEEPS THE POSTURE. `parse_report` answers `Err` for malformed,

@@ -80,31 +80,10 @@ impl ProjectView {
                 Ok(report) if report.state == job::WakeState::Blocked => {
                     posture = Posture::NeedsYou;
                 }
-                // A PARK WITH NO MARKER AT ALL IS A STALE FILE. pmd parks a row in `Monitoring`,
-                // the tier goes to Standard, and `pmd_drives_row` is false from then on — so
-                // nothing ever moves the ledger and the word outlived its meaning for as long as
-                // the session lived. The human, on their own fleet: *"i have session on
-                // pmtui-claude, that is not in autopilot any more but the state still do
-                // monitoring"*.
-                //
-                // ABSENT, NOT UNREADABLE. `parse_report` also answers `Err` for a malformed,
-                // oversized or unreadable marker, and a read failure must not report idle: the
-                // agent may be monitoring and the file merely half-written. `pmtui-codex` measured
-                // a first attempt that demoted on any `Err` — malformed JSON over a `Monitoring`
-                // ledger turned `monitoring` into `fresh`. So this asks the FILESYSTEM whether
-                // there is a marker at all, and keeps the posture whenever there is one it could
-                // not read.
-                //
-                // THE AGENT'S OWN `monitoring` SURVIVES for the same reason, and that is already
-                // pinned by `the_preview_hides_the_schedule_when_nothing_drives_the_row`: the
-                // worker wrote that marker and the worker still runs, so it is a current account of
-                // itself rather than a stale park.
-                // → `docs/decisions.md`, "the word follows the pane the glyph follows".
-                // The agent's own `monitoring` KEEPS the posture.
-                Ok(report) if report.state == job::WakeState::Monitoring => {}
-                // A `working` report says the agent made progress on its LAST wake, which is not a
-                // claim about now — the pane answers that, in `app::refresh`. So a park with one is
-                // still only a stale file.
+                // A park asks the HARNESS for a wake, and `pmd_drives_row` is false here, so
+                // nothing will deliver one however recently the marker was written. The preview's
+                // `current` line still shows its `status` text.
+                // → `backlog decision`, "A park is not a state on a row nobody drives".
                 Ok(_) => {
                     if matches!(posture, Posture::Monitoring | Posture::Running) {
                         posture = Posture::Fresh;
@@ -256,7 +235,7 @@ fn agent_loop_working(l: &AgentLoopState, paths: &ProjectPaths) -> Option<bool> 
 /// `symlink_metadata` DOES NOT FOLLOW THE LINK, so the broken symlink above answers `Ok` and the
 /// posture is kept. Only `NotFound` establishes absence; every other error keeps it too, which is
 /// the same fail-safe direction the rest of this reconciliation takes.
-/// → `docs/decisions.md`, "the word follows the pane the glyph follows".
+/// → `backlog decision`, "Absence is proven by a positive answer, never by silence".
 fn marker_is_absent(path: &std::path::Path) -> bool {
     matches!(
         std::fs::symlink_metadata(path),
