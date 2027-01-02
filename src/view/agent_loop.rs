@@ -71,16 +71,57 @@ impl ProjectView {
         // Gated on NO open stops: a real one already drives the posture. `stops` stays EMPTY on
         // purpose, so nothing becomes ANSWERABLE — folding a marker into open stops is pmd's job,
         // and with autopilot off pmd would never deliver the answer.
-        if tier == Some(Tier::Standard)
-            && stops.is_empty()
+        if tier == Some(Tier::Standard) && stops.is_empty() {
             // THROUGH THE GUARDED READER (`job_engine::parse_report`): this runs in the
             // dashboard's refresh for every STANDARD row — the row a human owns — and a plain
             // read of a FIFO at `needs-you.json` blocks in the open, hanging the frame.
-            && let Ok(report) =
-                crate::job_engine::parse_report(&session_paths.needs_you())
-            && report.state == job::WakeState::Blocked
-        {
-            posture = Posture::NeedsYou;
+            let marker = session_paths.needs_you();
+            match crate::job_engine::parse_report(&marker) {
+                Ok(report) if report.state == job::WakeState::Blocked => {
+                    posture = Posture::NeedsYou;
+                }
+                // A PARK WITH NO MARKER AT ALL IS A STALE FILE. pmd parks a row in `Monitoring`,
+                // the tier goes to Standard, and `pmd_drives_row` is false from then on — so
+                // nothing ever moves the ledger and the word outlived its meaning for as long as
+                // the session lived. The human, on their own fleet: *"i have session on
+                // pmtui-claude, that is not in autopilot any more but the state still do
+                // monitoring"*.
+                //
+                // ABSENT, NOT UNREADABLE. `parse_report` also answers `Err` for a malformed,
+                // oversized or unreadable marker, and a read failure must not report idle: the
+                // agent may be monitoring and the file merely half-written. `pmtui-codex` measured
+                // a first attempt that demoted on any `Err` — malformed JSON over a `Monitoring`
+                // ledger turned `monitoring` into `fresh`. So this asks the FILESYSTEM whether
+                // there is a marker at all, and keeps the posture whenever there is one it could
+                // not read.
+                //
+                // THE AGENT'S OWN `monitoring` SURVIVES for the same reason, and that is already
+                // pinned by `the_preview_hides_the_schedule_when_nothing_drives_the_row`: the
+                // worker wrote that marker and the worker still runs, so it is a current account of
+                // itself rather than a stale park.
+                // → `docs/decisions.md`, "the word follows the pane the glyph follows".
+                // The agent's own `monitoring` KEEPS the posture.
+                Ok(report) if report.state == job::WakeState::Monitoring => {}
+                // A `working` report says the agent made progress on its LAST wake, which is not a
+                // claim about now — the pane answers that, in `app::refresh`. So a park with one is
+                // still only a stale file.
+                Ok(_) => {
+                    if matches!(posture, Posture::Monitoring | Posture::Running) {
+                        posture = Posture::Fresh;
+                    }
+                }
+                // AN UNREADABLE MARKER KEEPS THE POSTURE, and only a marker that is genuinely
+                // ABSENT demotes. `parse_report` answers `Err` for malformed, oversized and
+                // unreadable alike, and a read failure is not evidence the agent stopped
+                // monitoring.
+                Err(_) => {
+                    if marker_is_absent(&marker)
+                        && matches!(posture, Posture::Monitoring | Posture::Running)
+                    {
+                        posture = Posture::Fresh;
+                    }
+                }
+            }
         }
 
         let (
@@ -204,6 +245,23 @@ fn agent_loop_working(l: &AgentLoopState, paths: &ProjectPaths) -> Option<bool> 
         .map(|m| m.len())
         .ok()?;
     Some(size <= baseline)
+}
+
+/// Whether there is no marker at the path AT ALL, as opposed to one this process could not read.
+///
+/// `Path::exists()` IS NOT THIS QUESTION. It answers `false` for any metadata error, so an entry
+/// that is genuinely there reads as absent whenever `stat` fails — `pmtui-codex` exercised a
+/// self-referential `needs-you.json`, where `stat` returns `ELOOP` and `exists()` said no.
+///
+/// `symlink_metadata` DOES NOT FOLLOW THE LINK, so the broken symlink above answers `Ok` and the
+/// posture is kept. Only `NotFound` establishes absence; every other error keeps it too, which is
+/// the same fail-safe direction the rest of this reconciliation takes.
+/// → `docs/decisions.md`, "the word follows the pane the glyph follows".
+fn marker_is_absent(path: &std::path::Path) -> bool {
+    matches!(
+        std::fs::symlink_metadata(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// Glanceable posture for an agent-loop session from its ledger `run`. A `Blocked`

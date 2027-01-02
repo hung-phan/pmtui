@@ -155,7 +155,7 @@ and the time since the last activity.
 | `working` | The agent is busy in the terminal, on a session pmd does not drive. |
 | `reviewing` | The decider is reading a question for you. Autopilot only. |
 | `review pending` | A question is queued for the decider. Autopilot only. |
-| `monitoring` | The agent handed work to the background and asked to be woken later. |
+| `monitoring` | The agent handed work to the background and asked to be woken later. On a Standard row this shows only while the agent's own report still says so. |
 | `idle` | **Nothing is in flight.** No turn, no nap, no open decision. |
 | `starting…` | The broker is launching a job you asked for. |
 | `paused` | Nothing will move it until you resume it. |
@@ -173,6 +173,12 @@ between your turns. On **Autopilot** the word comes from the ledger instead: `ru
 This word used to read `fresh`, which said "new" and meant no such thing. **`--json` still prints
 `"state": "fresh"`**, and so does a remote listing, because another build parses that field and an
 older dashboard must keep reading it. Branch on `needs_you`, never on the word.
+
+**A Standard row's word comes from its terminal and its own report, never from the record.** pmd
+stops touching a session the moment you take it off Autopilot, so whatever the record said then would
+sit there for ever. The dashboard reads the terminal instead — the same thing its glyph reads, so the
+two agree — and it reads the agent's last report to tell a live `monitoring` from a leftover one. A
+report it cannot read leaves the word alone, because a half-written file is not news.
 
 The list indents a session below the session that asked for it:
 

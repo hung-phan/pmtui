@@ -116,6 +116,9 @@ mod live_work {
         let mut v = crate::tests::view("row", posture, Vec::new());
         v.mode = Mode::AgentLoop;
         v.tier = Some(tier);
+        // A LIVE TERMINAL, which the local reading requires: a pane that is gone cannot be working,
+        // whatever `agent_working` last said.
+        v.session_live = true;
         v.agent_working = working;
         v
     }
@@ -130,14 +133,47 @@ mod live_work {
         }
     }
 
+    /// A CONFIRMED IDLE PANE, AND A DEAD ONE, LEAVE THE RECORD ALONE.
     #[test]
-    fn an_idle_pane_leaves_the_record_alone() {
-        for working in [Some(false), None] {
-            assert!(
-                !live_work_outranks_the_record(&row(Posture::Fresh, Tier::Standard, working)),
-                "{working:?} is not evidence of work"
-            );
-        }
+    fn a_quiet_pane_leaves_the_record_alone() {
+        assert!(
+            !live_work_outranks_the_record(&row(Posture::Fresh, Tier::Standard, Some(false))),
+            "the stability gate confirmed it idle"
+        );
+        let mut dead = row(Posture::Fresh, Tier::Standard, None);
+        dead.session_live = false;
+        assert!(
+            !live_work_outranks_the_record(&dead),
+            "a terminal that is gone cannot be working"
+        );
+    }
+
+    /// BUT A LIVE PANE THE GATE HAS NOT CLASSIFIED YET IS WORKING, which is the report this fixes:
+    /// the human saw `idle` beside a CORRECT filled glyph, because `status_category` counts such a
+    /// pane as running and the word demanded `Some(true)`.
+    #[test]
+    fn an_unclassified_live_pane_reads_working_as_the_glyph_does() {
+        let v = row(Posture::Fresh, Tier::Standard, None);
+        assert!(live_work_outranks_the_record(&v));
+        assert_eq!(
+            crate::display::status_category(&v),
+            1,
+            "and the glyph says the same thing"
+        );
+    }
+
+    /// A FAR ROW IS ITS HOST'S TO SEE, so not-known is NOT working there — `refresh` blanks a stale
+    /// host's rows to `None`, and reading that as work would call every stale row busy.
+    #[test]
+    fn a_far_row_needs_its_hosts_word_for_it() {
+        let mut v = row(Posture::Fresh, Tier::Standard, None);
+        v.host = Some("devbox".into());
+        assert!(
+            !live_work_outranks_the_record(&v),
+            "a blanked far row is not evidence of work"
+        );
+        v.agent_working = Some(true);
+        assert!(live_work_outranks_the_record(&v), "its host said so");
     }
 
     /// ON A DRIVEN ROW THE RECORD IS LIVE, so it is never overridden: pmd advances the ledger there,

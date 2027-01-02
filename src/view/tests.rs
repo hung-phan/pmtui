@@ -586,3 +586,131 @@ fn a_standard_row_shows_no_pmd_cadence_hint_and_no_working_substate() {
         "blocked · decision"
     );
 }
+
+/// The Standard row's marker reconciliation, which is what tells a LIVE self-report from a STALE
+/// park. `pmtui-codex` broke a first attempt here by replacing a valid marker with malformed JSON.
+mod standard_marker {
+    use super::*;
+
+    fn parked(dir: &std::path::Path) -> ProjectPaths {
+        let sp = ProjectPaths::for_session(dir, "bot");
+        let mut l = AgentLoopState::fresh(Engine::Claude, Some(300), 1000);
+        l.run = JobRun::Monitoring { until: 9_000 };
+        job::save(&sp, &l).unwrap();
+        state::write_json_atomic(
+            &sp.config(),
+            &Config {
+                autonomy: Tier::Standard,
+                step_timeout_s: 100,
+                max_failures: 3,
+                stuck_threshold: 3,
+                coordinator_lease_s: 1860,
+                decider_engine: Engine::Claude,
+                decider_model: None,
+            },
+        )
+        .unwrap();
+        sp
+    }
+
+    /// NO MARKER AT ALL: the park is a stale file. pmd parked this row, the tier went to Standard,
+    /// and nothing has moved the ledger since. The human: *"that is not in autopilot any more but
+    /// the state still do monitoring"*.
+    #[test]
+    fn a_park_with_no_marker_reads_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let sp = parked(dir.path());
+        let v = ProjectView::read_agent_loop("bot", &sp, true, 2000);
+        assert_eq!(v.tier, Some(Tier::Standard), "precondition: undriven");
+        assert_eq!(v.posture, Posture::Fresh);
+    }
+
+    /// THE AGENT'S OWN `monitoring` SURVIVES, which
+    /// `the_preview_hides_the_schedule_when_nothing_drives_the_row` has pinned since the
+    /// Standard-row countdown was removed: the worker wrote it and the worker still runs.
+    #[test]
+    fn the_agents_own_monitoring_report_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let sp = parked(dir.path());
+        std::fs::write(
+            sp.needs_you(),
+            r#"{"state":"monitoring","seq":7,"next_check_s":3600,"status":"napping"}"#,
+        )
+        .unwrap();
+        let v = ProjectView::read_agent_loop("bot", &sp, true, 2000);
+        assert_eq!(v.posture, Posture::Monitoring);
+    }
+
+    /// AN UNREADABLE MARKER KEEPS THE POSTURE. `parse_report` answers `Err` for malformed,
+    /// oversized and unreadable alike, and a read failure is not evidence that the agent stopped
+    /// monitoring — the file may be half-written. Measured by `pmtui-codex` against a first attempt
+    /// that demoted on any `Err`: malformed JSON over a `Monitoring` ledger read `fresh`.
+    #[test]
+    fn an_unreadable_marker_keeps_the_posture() {
+        let dir = tempfile::tempdir().unwrap();
+        let sp = parked(dir.path());
+        std::fs::write(sp.needs_you(), "{ this is not json").unwrap();
+        let v = ProjectView::read_agent_loop("bot", &sp, true, 2000);
+        assert_eq!(
+            v.posture,
+            Posture::Monitoring,
+            "a file we could not read is not a file that says idle"
+        );
+    }
+
+    /// AN ENTRY THAT EXISTS BUT CANNOT BE STATTED KEEPS THE POSTURE TOO. `Path::exists()` answers
+    /// `false` for any metadata error, so a self-referential marker — where `stat` returns `ELOOP`
+    /// — read as ABSENT and demoted. Found by `pmtui-codex` in the fix for the malformed case,
+    /// which only ever exercised a successful `stat`.
+    #[test]
+    fn a_marker_that_cannot_be_statted_keeps_the_posture() {
+        let dir = tempfile::tempdir().unwrap();
+        let sp = parked(dir.path());
+        let marker = sp.needs_you();
+        std::fs::create_dir_all(marker.parent().expect("a parent")).unwrap();
+        // A LINK TO ITSELF: the entry is there, and every read of it fails with ELOOP.
+        std::os::unix::fs::symlink(&marker, &marker).unwrap();
+        assert!(
+            std::fs::read(&marker).is_err(),
+            "precondition: it cannot be read"
+        );
+        assert!(!marker.exists(), "precondition: exists() says no");
+
+        let v = ProjectView::read_agent_loop("bot", &sp, true, 2000);
+        assert_eq!(
+            v.posture,
+            Posture::Monitoring,
+            "an entry we could not stat is not an entry that is gone"
+        );
+    }
+
+    /// A `working` REPORT IS NOT A CLAIM ABOUT NOW. It says the agent made progress on its LAST
+    /// wake and wants another tick; whether it is working at this instant is the PANE's answer,
+    /// which this layer cannot see.
+    #[test]
+    fn a_working_report_does_not_keep_a_park_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let sp = parked(dir.path());
+        std::fs::write(
+            sp.needs_you(),
+            r#"{"state":"working","seq":8,"status":"still going"}"#,
+        )
+        .unwrap();
+        let v = ProjectView::read_agent_loop("bot", &sp, true, 2000);
+        assert_eq!(v.posture, Posture::Fresh);
+    }
+
+    /// AND A BLOCKED REPORT STILL WINS, which is what this read was added for.
+    #[test]
+    fn a_blocked_report_still_raises_needs_you() {
+        let dir = tempfile::tempdir().unwrap();
+        let sp = parked(dir.path());
+        std::fs::write(
+            sp.needs_you(),
+            r#"{"state":"blocked","seq":9,"status":"waiting"}"#,
+        )
+        .unwrap();
+        let v = ProjectView::read_agent_loop("bot", &sp, true, 2000);
+        assert_eq!(v.posture, Posture::NeedsYou);
+    }
+}

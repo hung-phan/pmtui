@@ -1174,6 +1174,13 @@ advances the record of that session, so the record stays as it was when the mode
 terminal therefore sets the state that the dashboard shows. The open decision stays in the record and
 stays visible. Only the claim that the product waits for a person goes away.
 
+**ON A SESSION THE SUPERVISOR DOES NOT DRIVE, THE STATE WORD AND THE GLYPH MUST READ ONE PANE.** The
+record of such a session does not advance, so the product MUST show work when the terminal is
+working. A supervisor park MUST NOT outlive the drive that made it: with no report from the agent the
+product MUST NOT keep it. An agent's OWN report of monitoring MUST survive, because the worker wrote
+it and the worker still runs. A report the product CANNOT READ MUST leave the state alone, because a
+failed read is not evidence. A FALSY LIVENESS FLAG MUST NOT COUNT AS DEATH.
+
 **A SESSION WITH NOTHING IN FLIGHT MUST READ `idle`, AND MUST TRAVEL AS `fresh`.** Nothing in flight
 means no turn, no wake pending and no open decision. A person reads `idle` on the dashboard and in
 the session listing. The `state` field of a document keeps the word `fresh`, because another build

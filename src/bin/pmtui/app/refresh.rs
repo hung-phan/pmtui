@@ -642,21 +642,42 @@ pub(crate) fn session_work_summary(entry: &ProjectEntry, paths: &ProjectPaths) -
 ///
 /// A FROZEN LEDGER DOES NOT OUTRANK A WORKING AGENT. On a row pmd does not drive, nothing advances
 /// the ledger or the needs-you marker, so a question already settled in the terminal would keep
-/// `needs you` on a row whose agent is plainly mid-turn. The STOP ITSELF STAYS in `v.stops` — only
-/// the claim changes.
+/// `needs you` on a row whose agent is plainly mid-turn, and a quiet ledger would keep `idle`
+/// through a whole turn. The STOP ITSELF STAYS in `v.stops` — only the claim changes.
 ///
-/// `Fresh` IS JUST AS FROZEN, and this gate missed that for as long as it existed: it asked only
-/// whether the posture needed ATTENTION, so a Standard row whose agent was working drew the quiet
-/// word. `docs/SPEC.md` already promised the opposite — "a working terminal therefore sets the state
-/// that the dashboard shows" — so the code disagreed with the spec rather than lacking a feature.
+/// `docs/SPEC.md` requires this: "a working terminal therefore sets the state that the dashboard
+/// shows".
 ///
 /// EVERY OTHER POSTURE IS LEFT ALONE. `Running` and `Monitoring` exist only on a row pmd drives,
 /// which the first test excludes, and `Working` is already the answer.
-/// → `docs/decisions.md`, "a frozen Fresh is as stale as a frozen needs you".
+/// → `docs/decisions.md`, "the word follows the pane the glyph follows".
 fn live_work_outranks_the_record(v: &ProjectView) -> bool {
     !agent_manager::daemon::pmd_drives_row(v.mode, v.tier)
         && (v.posture.needs_attention() || v.posture == Posture::Fresh)
-        && v.agent_working == Some(true)
+        && dashboard_pane_is_working(v)
+}
+
+/// Whether THIS LAYER sees the pane as working, by the reading [`display::status_category`]'s own
+/// undriven arms use — so the word and the glyph cannot disagree about one row.
+///
+/// `agent_working == None` IS WORKING HERE, and that is the whole subtlety. `refresh` runs a
+/// multi-frame stability gate, so `None` means "live, and not yet CONFIRMED idle" — a turn must not
+/// read idle while the gate waits for its frames. Demanding `Some(true)` is what drew `idle` beside
+/// a CORRECT filled glyph on a working session, reported by the human on their own fleet.
+///
+/// NOT SHARED WITH THE SESSION LISTING, whose `None` means the OPPOSITE: it survived one short
+/// recheck that found no movement. `pmtui-codex` measured a first attempt that shared one predicate
+/// — a quiet Standard pane with an open Publish stop crossed as `working`, `needs_you: false`, and
+/// the far board put it in Pending. One field, two producers, two meanings.
+///
+/// A FAR ROW IS ITS HOST'S TO SEE, so not-known is not working there: `refresh` blanks a stale
+/// host's rows to `None` for exactly that reason.
+fn dashboard_pane_is_working(v: &ProjectView) -> bool {
+    if v.host.is_some() {
+        v.agent_working == Some(true)
+    } else {
+        v.session_live && v.agent_working != Some(false)
+    }
 }
 
 #[cfg(test)]
