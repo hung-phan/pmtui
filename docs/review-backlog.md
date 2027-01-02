@@ -348,9 +348,9 @@ fence is the registry write lease, not the broker lock" (2026-12-30).
     native build and its smoke test STAY, and this row is not to be reopened on a single bad
     release. THE TRIGGER IS A COUNT: more than three attempts on one release's arm64 leg. v0.5.7,
     v0.5.8 and v0.5.9 each allocated on their first attempt. v0.5.10 was cancelled at 15:00 with
-    `steps=0` and its ONE rerun allocated and built, so it sits at two attempts and well under the
-    trigger. Four releases, three first-try: the rate is not monotonic, which is what "intermittent
-    and external" already says.
+    `steps=0` and its ONE rerun allocated and built, so it sits at two attempts. v0.5.11 allocated
+    first try again, in about five minutes. Five releases, four first-try: the rate is not monotonic,
+    which is what "intermittent and external" already says.
   - **The asymmetry is the lead** — `macos-15-intel` allocated and built in under five minutes on the
     same run where `macos-15` arm64 got nothing, twice. So this is arm64 capacity for that image
     generation, not the workflow's own configuration. The pairing is deliberate and documented: both

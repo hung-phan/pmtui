@@ -10,6 +10,15 @@ This is a JOURNAL, not a specification. It records what happened and when.
   `docs/SPEC.md`; how to develop and what to watch out for lives in `AGENTS.md`. This file
   holds only the history: what was done, why it was done then, and what was measured.
 
+## 2027-01-02 — v0.5.11
+
+Published with nine assets, and `darwin/arm64` allocated on its FIRST attempt in about five minutes —
+no rerun, unlike v0.5.10 the day before. Five releases now, four of them first-try.
+
+Carries the working-session fix (#327), `idle` on screen with `fresh` on the wire (#326), the README's
+why-and-limits and the Scheduler in the demo GIF (#325), and the Scheduler form's Agent and Model
+rows (#322).
+
 ## 2027-01-02 — a working Standard session no longer reads idle
 
 The human, straight after choosing the word: *"i feel fresh is currently show the working session
