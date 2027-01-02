@@ -433,7 +433,15 @@ pub(crate) fn render_list_plain(path: &Path, peers: &[Peer]) -> String {
             } else if s.working == Some(true) {
                 "working".to_string()
             } else {
-                s.state.clone()
+                // THROUGH THE SAME MAPPER THE DASHBOARD DRAWS, so one surface cannot call a row
+                // `idle` while the other calls it `fresh`. The `state` FIELD beside this line is
+                // untouched: `--json` is read by other builds, this line is read by a person.
+                match agent_manager::view::Posture::from_label(&s.state) {
+                    Some(posture) => crate::display::posture_word(posture).to_string(),
+                    // A word this build does not know is a NEWER host's. Print what it said rather
+                    // than inventing a posture for it.
+                    None => s.state.clone(),
+                }
             };
             // "reachable" STAYS, and is not replaced by the state: the message skill tells an
             // agent that only a session reading `reachable` can accept a message now, so the word

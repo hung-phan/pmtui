@@ -27,6 +27,11 @@ human set one. `this session` is you.
 
 The state comes first after the dash. It says what that session does now. `needs you` means a human
 decision is open, and it also says how long that decision waited. `working` means a turn runs now.
+`idle` means nothing is in flight: no turn, no wake pending and no open decision. An idle peer can
+still take your message.
+
+`--list --json` prints the word `fresh` in its `state` field for an idle session. The two spellings
+are the same state. Branch on the field `needs_you`, and not on the word.
 
 The tags say if the pane can take your message. Only a session with the tag `reachable` can accept a
 message now. The other two answers are `a human is attached` and `no agent running`.
